@@ -32,15 +32,29 @@ func TestOwnerOnlyInvitesAPI(t *testing.T) {
 	defer pool.Close()
 	files, _ := filepath.Glob("../../migrations/*.sql")
 	sort.Strings(files)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire migration conn: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7384001)`); err != nil {
+		conn.Release()
+		t.Fatalf("advisory lock: %v", err)
+	}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
 			t.Fatalf("read %s: %v", f, err)
 		}
-		if _, err := pool.Exec(ctx, string(b)); err != nil {
+		if _, err := conn.Exec(ctx, string(b)); err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
 			t.Fatalf("apply %s: %v", f, err)
 		}
 	}
+	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+	conn.Release()
 
 	st := store.New(pool)
 	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }

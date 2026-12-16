@@ -131,15 +131,29 @@ func testPGStore(t *testing.T) (*store.Store, context.Context) {
 		t.Fatalf("glob migrations: %v", err)
 	}
 	sort.Strings(files)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire migration conn: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7384001)`); err != nil {
+		conn.Release()
+		t.Fatalf("advisory lock: %v", err)
+	}
 	for _, f := range files {
 		sqlBytes, err := os.ReadFile(f)
 		if err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
 			t.Fatalf("read migration %s: %v", f, err)
 		}
-		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
+		if _, err := conn.Exec(ctx, string(sqlBytes)); err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
 			t.Fatalf("apply %s: %v", f, err)
 		}
 	}
+	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+	conn.Release()
 	return store.New(pool), ctx
 }
 
