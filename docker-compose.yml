@@ -35,6 +35,9 @@ services:
       AUTH_MODE: ${AUTH_MODE:-ibeco}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN-.ibeco.me}
       IBECO_BASE_URL: ${IBECO_BASE_URL:-https://ibeco.me}
+      # Page loads on these retired hosts go to PUBLIC_ORIGIN; /api and /gateway still answer.
+      OLD_HOSTS: ${OLD_HOSTS:-}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-}

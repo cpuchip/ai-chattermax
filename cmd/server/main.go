@@ -140,7 +140,7 @@ func main() {
 	// SPA + static assets.
 	root.Handle("/", spaHandler(staticFS))
 
-	srv := &http.Server{Addr: ":" + cfg.Port, Handler: root}
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: redirectOldHosts(os.Getenv("OLD_HOSTS"), os.Getenv("PUBLIC_ORIGIN"), root)}
 	go func() {
 		log.Printf("listening on :%s (auth=%s)", cfg.Port, cfg.AuthMode)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
