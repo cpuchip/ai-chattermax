@@ -33,8 +33,12 @@ services:
       # Production auth: borrow the ibeco.me session. Set AUTH_MODE=dev only for
       # a throwaway/local instance (name login, no real identity).
       AUTH_MODE: ${AUTH_MODE:-ibeco}
-      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-.ibeco.me}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN-.ibeco.me}
       IBECO_BASE_URL: ${IBECO_BASE_URL:-https://ibeco.me}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-}
+      GOOGLE_LINK_BECOMING_EMAILS: ${GOOGLE_LINK_BECOMING_EMAILS:-}
       # DH-4: the dnd-tools sidecar (sheets for /attack, /check, /char…).
       # Internal service-name URL; the key gates writes (set it in the
       # deployment env — commands stay politely disabled if unset).

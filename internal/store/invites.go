@@ -284,11 +284,11 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 		return GoogleLoginResult{}, err
 	}
 
-	if len(becomingIDs) > 1 {
-		return GoogleLoginResult{}, ErrAmbiguousBecomingEmail
-	}
-	if len(becomingIDs) == 1 {
+	if len(becomingIDs) > 0 {
 		if in.AllowBecomingLink != nil && in.AllowBecomingLink[email] {
+			if len(becomingIDs) > 1 {
+				return GoogleLoginResult{}, ErrAmbiguousBecomingEmail
+			}
 			err = tx.QueryRow(ctx, `
 				UPDATE users
 				SET google_sub       = $1,
@@ -315,9 +315,9 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 			}
 			return res, nil
 		}
-		// Unlisted old becoming account: never auto-link; report ID for audit logging
-		// (caller logs user ID only, never email) and require a fresh invite.
-		res.UnlistedBecomingID = becomingIDs[0]
+		// Unlisted old becoming account(s): never auto-link and never fail as ambiguous;
+		// report ID(s) for audit logging (user ID only, never email) and proceed to invite step.
+		res.UnlistedBecomingID = strings.Join(becomingIDs, ",")
 	}
 
 	// Step 3: brand-new Google user — requires a valid single-use 1-hour invite.

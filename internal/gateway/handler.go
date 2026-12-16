@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -23,10 +24,24 @@ const (
 	historyOnJoin  = 50
 )
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin:     func(r *http.Request) bool { return true },
+// originChecker returns a WebSocket Origin verifier. In strict mode (google auth),
+// requests with no Origin header (persona/non-browser clients) are allowed, while
+// browser requests must match the server's own Host over http or https.
+func originChecker(strict bool) func(*http.Request) bool {
+	if !strict {
+		return func(*http.Request) bool { return true }
+	}
+	return func(r *http.Request) bool {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin == "" {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return false
+		}
+		return strings.EqualFold(u.Host, r.Host)
+	}
 }
 
 // UserResolver resolves the human behind a request (the session cookie).
@@ -34,16 +49,32 @@ type UserResolver func(r *http.Request) (store.User, bool)
 
 // Handler upgrades /gateway connections and runs the per-client pumps.
 type Handler struct {
-	hub     *Hub
-	store   *store.Store
-	resolve UserResolver
-	dnd     *dnd.Client
+	hub      *Hub
+	store    *store.Store
+	resolve  UserResolver
+	dnd      *dnd.Client
+	upgrader websocket.Upgrader
 }
 
 // NewHandler builds the gateway handler. dndClient may be a disabled client
 // (no URL) — the D&D commands then explain themselves instead of working.
 func NewHandler(hub *Hub, st *store.Store, resolve UserResolver, dndClient *dnd.Client) *Handler {
-	return &Handler{hub: hub, store: st, resolve: resolve, dnd: dndClient}
+	return &Handler{
+		hub:     hub,
+		store:   st,
+		resolve: resolve,
+		dnd:     dndClient,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  1024,
+			WriteBufferSize: 1024,
+			CheckOrigin:     originChecker(false),
+		},
+	}
+}
+
+// SetStrictOrigin enforces same-host (or absent) Origin on WebSocket upgrades.
+func (h *Handler) SetStrictOrigin(strict bool) {
+	h.upgrader.CheckOrigin = originChecker(strict)
 }
 
 // ServeHTTP authenticates (session cookie → human, or ?key= → persona), upgrades
@@ -54,7 +85,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("gateway upgrade: %v", err)
 		return

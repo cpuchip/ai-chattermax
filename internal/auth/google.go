@@ -30,10 +30,13 @@ const (
 	defaultGoogleTokenURL = "https://oauth2.googleapis.com/token"
 	defaultGoogleJWKSURL  = "https://www.googleapis.com/oauth2/v3/certs"
 
-	oauthStateCookieName = "chattermax_oauth_state"
-	oauthStateTTL        = 10 * time.Minute
-	jwksCacheTTL         = 5 * time.Minute
+	oauthStateCookieName    = "chattermax_oauth_state"
+	oauthStateTTL           = 10 * time.Minute
+	jwksCacheTTL            = 5 * time.Minute
+	defaultMaxPendingStates = 1024
 )
+
+var errTooManyPendingLogins = errors.New("too many pending logins")
 
 // GoogleConfig holds Google OIDC parameters. Endpoints default to Google's
 // standard OIDC URLs and may be overridden in tests to point at a local fake issuer.
@@ -46,6 +49,7 @@ type GoogleConfig struct {
 	TokenURL           string
 	JWKSURL            string
 	AllowedIssuers     []string
+	MaxPendingStates   int
 	HTTPClient         *http.Client
 	Now                func() time.Time
 }
@@ -119,6 +123,9 @@ func newGoogleOIDC(cfg GoogleConfig) *googleOIDC {
 	if len(cfg.AllowedIssuers) == 0 {
 		cfg.AllowedIssuers = []string{"https://accounts.google.com", "accounts.google.com"}
 	}
+	if cfg.MaxPendingStates <= 0 {
+		cfg.MaxPendingStates = defaultMaxPendingStates
+	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -176,6 +183,9 @@ func (g *googleOIDC) createState(inviteTokenHash, nextPath string) (state, nonce
 		if now.After(v.expiresAt) {
 			delete(g.states, k)
 		}
+	}
+	if len(g.states) >= g.cfg.MaxPendingStates {
+		return "", "", "", "", errTooManyPendingLogins
 	}
 	g.states[state] = oauthPendingState{
 		nonce:             nonce,
@@ -503,7 +513,11 @@ func (s *Service) GoogleLoginHandler(w http.ResponseWriter, r *http.Request) {
 			nextPath = r.PostFormValue("redirect")
 		}
 	} else {
-		rawInvite = strings.TrimSpace(r.URL.Query().Get("invite"))
+		// Never accept an invite token in a GET query string (keeps tokens out of URLs/logs/Referer).
+		if r.URL.Query().Has("invite") {
+			writeAuthErrorPage(w, http.StatusBadRequest, "Invite links must be opened from the invite page.")
+			return
+		}
 		nextPath = r.URL.Query().Get("next")
 		if nextPath == "" {
 			nextPath = r.URL.Query().Get("redirect")
@@ -514,6 +528,11 @@ func (s *Service) GoogleLoginHandler(w http.ResponseWriter, r *http.Request) {
 
 	state, nonce, challenge, cookieBinding, err := s.google.createState(inviteHash, nextPath)
 	if err != nil {
+		if errors.Is(err, errTooManyPendingLogins) {
+			w.Header().Set("Retry-After", "60")
+			writeAuthErrorPage(w, http.StatusTooManyRequests, "Too many sign-ins in progress. Please try again in a minute.")
+			return
+		}
 		writeAuthErrorPage(w, http.StatusInternalServerError, "Could not start Google sign-in.")
 		return
 	}
@@ -700,16 +719,30 @@ func writeAuthErrorPage(w http.ResponseWriter, code int, msg string) {
 	_ = authErrTmpl.Execute(w, struct{ Message string }{Message: msg})
 }
 
+func urlOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 // InviteLandingHandler serves GET /invite/{token}. It renders a confirmation
 // page with a POST button, consumes NOTHING (safe against link previews), sets
 // Referrer-Policy: no-referrer, and never logs the token.
 func (s *Service) InviteLandingHandler(w http.ResponseWriter, r *http.Request) {
 	setSensitivePageHeaders(w)
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
 	if s.google == nil {
 		writeAuthErrorPage(w, http.StatusNotFound, "Google sign-in is not enabled.")
 		return
 	}
+	// Chromium enforces CSP form-action across redirects after a POST form submit,
+	// so include the configured OIDC AuthURL origin (e.g. https://accounts.google.com).
+	formAction := "'self'"
+	if authOrigin := urlOrigin(s.google.cfg.AuthURL); authOrigin != "" {
+		formAction += " " + authOrigin
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action "+formAction)
 	rawToken := strings.TrimSpace(r.PathValue("token"))
 	tokenHash := store.HashInviteToken(rawToken)
 	serverName, valid, err := s.store.InviteStatusByHash(r.Context(), tokenHash)

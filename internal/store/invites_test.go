@@ -230,4 +230,39 @@ func TestGoogleAuthAndInvitesStore(t *testing.T) {
 	}); !errors.Is(err, ErrInviteInvalid) {
 		t.Fatalf("expired invite must fail with ErrInviteInvalid, got %v", err)
 	}
+
+	// 7. Two old becoming accounts sharing the same UNLISTED email: MUST NOT fail as ambiguous;
+	//    must proceed to the invite step and create a brand-new account.
+	dupUnlistedEmail := uniq("dup-unlisted") + "@example.test"
+	oldDup1, err := st.UpsertUserBySubject(ctx, uniq("becoming:dup1"), "Dup One", dupUnlistedEmail, "")
+	if err != nil {
+		t.Fatalf("seed dup1: %v", err)
+	}
+	oldDup2, err := st.UpsertUserBySubject(ctx, uniq("becoming:dup2"), "Dup Two", dupUnlistedEmail, "")
+	if err != nil {
+		t.Fatalf("seed dup2: %v", err)
+	}
+	_, rawDupInv, err := st.CreateInvite(ctx, sv.ID, owner.ID, time.Hour)
+	if err != nil {
+		t.Fatalf("CreateInvite dup: %v", err)
+	}
+	resDupUnlisted, err := st.ResolveGoogleLogin(ctx, GoogleLoginInput{
+		Sub:               uniq("sub-dup-unlisted"),
+		Email:             dupUnlistedEmail,
+		DisplayName:       "Fresh User",
+		InviteTokenHash:   HashInviteToken(rawDupInv),
+		AllowBecomingLink: map[string]bool{}, // unlisted!
+	})
+	if err != nil || !resDupUnlisted.Created || resDupUnlisted.User.ID == oldDup1.ID || resDupUnlisted.User.ID == oldDup2.ID {
+		t.Fatalf("two old accounts with unlisted email must proceed to invite and create new user: res=%+v err=%v", resDupUnlisted, err)
+	}
+	// When the duplicate email IS listed, it must still refuse as ErrAmbiguousBecomingEmail.
+	if _, err := st.ResolveGoogleLogin(ctx, GoogleLoginInput{
+		Sub:               uniq("sub-dup-listed"),
+		Email:             dupUnlistedEmail,
+		DisplayName:       "Ambiguous Listed",
+		AllowBecomingLink: map[string]bool{dupUnlistedEmail: true},
+	}); !errors.Is(err, ErrAmbiguousBecomingEmail) {
+		t.Fatalf("two old accounts with listed email must return ErrAmbiguousBecomingEmail, got %v", err)
+	}
 }

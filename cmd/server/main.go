@@ -102,6 +102,7 @@ func main() {
 	api := httpapi.New(st, cfg.AuthMode, dndClient)
 	hub := gateway.NewHub()
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
+	gw.SetStrictOrigin(cfg.AuthMode == "google")
 
 	// Protected API routes (the user is required + placed in context).
 	protected := http.NewServeMux()

@@ -244,6 +244,11 @@ func TestGoogleAuthFlowSecurityAndRaces(t *testing.T) {
 		if rr.Header().Get("Referrer-Policy") != "no-referrer" {
 			t.Fatalf("expected Referrer-Policy: no-referrer, got %q", rr.Header().Get("Referrer-Policy"))
 		}
+		csp := rr.Header().Get("Content-Security-Policy")
+		wantFormAction := "form-action 'self' " + issuer.server.URL
+		if !strings.Contains(csp, wantFormAction) {
+			t.Fatalf("invite CSP must include %q so Chromium allows POST->redirect to AuthURL; got %q", wantFormAction, csp)
+		}
 		if !strings.Contains(rr.Body.String(), `action="/auth/google/login"`) || !strings.Contains(rr.Body.String(), `method="post"`) {
 			t.Fatalf("invite landing should render POST form to /auth/google/login")
 		}
@@ -519,5 +524,30 @@ func TestGoogleAuthFlowSecurityAndRaces(t *testing.T) {
 	svc.GoogleCallbackHandler(rrSig, reqSig)
 	if rrSig.Code != http.StatusBadRequest {
 		t.Fatalf("forged RSA signature must fail with 400, got %d", rrSig.Code)
+	}
+
+	// 11. GET /auth/google/login?invite=... is refused (400): invites must be submitted by POST only.
+	rrGetInv := httptest.NewRecorder()
+	svc.GoogleLoginHandler(rrGetInv, httptest.NewRequest(http.MethodGet, "/auth/google/login?invite=secret-in-url", nil))
+	if rrGetInv.Code != http.StatusBadRequest {
+		t.Fatalf("GET /auth/google/login?invite=... must return 400, got %d", rrGetInv.Code)
+	}
+
+	// 12. Pending state map is capped and refuses politely with 429 when full.
+	cappedCfg := cfg
+	cappedCfg.MaxPendingStates = 3
+	cappedSvc := NewService(st, NewAuthenticator("google", ""), "", false)
+	cappedSvc.EnableGoogle(cappedCfg)
+	for i := 0; i < 3; i++ {
+		rr := httptest.NewRecorder()
+		cappedSvc.GoogleLoginHandler(rr, httptest.NewRequest(http.MethodGet, "/auth/google/login", nil))
+		if rr.Code != http.StatusFound {
+			t.Fatalf("login %d under cap should return 302, got %d", i, rr.Code)
+		}
+	}
+	rrFull := httptest.NewRecorder()
+	cappedSvc.GoogleLoginHandler(rrFull, httptest.NewRequest(http.MethodGet, "/auth/google/login", nil))
+	if rrFull.Code != http.StatusTooManyRequests || rrFull.Header().Get("Retry-After") == "" {
+		t.Fatalf("login over pending cap must return 429 with Retry-After, got %d retry=%q", rrFull.Code, rrFull.Header().Get("Retry-After"))
 	}
 }
