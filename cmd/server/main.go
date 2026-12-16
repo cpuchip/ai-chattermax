@@ -28,7 +28,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "persona-profile-sync-2026-06-11"
+const buildTag = "google-auth-invites-2026-12-16"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -62,6 +62,17 @@ func main() {
 	}
 
 	authService := auth.NewService(st, auth.NewAuthenticator(cfg.AuthMode, cfg.IbecoBaseURL), cfg.CookieDomain, cfg.CookieSecure)
+	if cfg.AuthMode == "google" {
+		if cfg.GoogleClientID == "" || cfg.GoogleClientSecret == "" || cfg.GoogleRedirectURL == "" {
+			log.Fatalf("AUTH_MODE=google requires GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URL")
+		}
+		authService.EnableGoogle(auth.GoogleConfig{
+			ClientID:           cfg.GoogleClientID,
+			ClientSecret:       cfg.GoogleClientSecret,
+			RedirectURL:        cfg.GoogleRedirectURL,
+			LinkBecomingEmails: auth.ParseEmailList(cfg.GoogleLinkBecomingEmails),
+		})
+	}
 	// A brand-new user (member of no servers) gets their own server so they land
 	// somewhere they own. Collaboration is via invite links, not auto-join.
 	authService.OnLogin = func(ctx context.Context, user store.User) {
@@ -118,6 +129,10 @@ func main() {
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler) // persona-key auth
 	root.HandleFunc("POST /api/auth/login", authService.LoginHandler)
 	root.HandleFunc("POST /api/auth/logout", authService.LogoutHandler)
+	root.HandleFunc("GET /auth/google/login", authService.GoogleLoginHandler)
+	root.HandleFunc("POST /auth/google/login", authService.GoogleLoginHandler)
+	root.HandleFunc("GET /auth/google/callback", authService.GoogleCallbackHandler)
+	root.HandleFunc("GET /invite/{token}", authService.InviteLandingHandler)
 	root.Handle("GET /gateway", gw)
 	// Everything else under /api/ requires auth.
 	root.Handle("/api/", protectedHandler)

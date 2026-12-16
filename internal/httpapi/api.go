@@ -35,6 +35,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/servers", a.createServer)
 	mux.HandleFunc("POST /api/servers/join", a.joinServer)
 	mux.HandleFunc("GET /api/servers/{id}", a.getServer)
+	mux.HandleFunc("POST /api/servers/{id}/invites", a.createInvite)
+	mux.HandleFunc("GET /api/servers/{id}/invites", a.listInvites)
+	mux.HandleFunc("DELETE /api/servers/{id}/invites/{inviteId}", a.revokeInvite)
 	mux.HandleFunc("GET /api/servers/{id}/rooms", a.listRooms)
 	mux.HandleFunc("POST /api/servers/{id}/rooms", a.createRoom)
 	mux.HandleFunc("GET /api/servers/{id}/registry", a.registry)
@@ -269,6 +272,76 @@ func (a *API) getServer(w http.ResponseWriter, r *http.Request) {
 		sv.JoinToken = ""
 	}
 	writeJSON(w, 200, sv)
+}
+
+func (a *API) createInvite(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	serverID := r.PathValue("id")
+	role, ok := a.member(w, r, serverID, u.ID)
+	if !ok {
+		return
+	}
+	if role != "owner" {
+		writeErr(w, http.StatusForbidden, "only the server owner can create invites")
+		return
+	}
+	inv, rawToken, err := a.store.CreateInvite(r.Context(), serverID, u.ID, store.DefaultInviteTTL)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not create invite")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":        inv.ID,
+		"serverId":  inv.ServerID,
+		"url":       "/invite/" + rawToken,
+		"token":     rawToken,
+		"expiresAt": inv.ExpiresAt,
+		"createdAt": inv.CreatedAt,
+	})
+}
+
+func (a *API) listInvites(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	serverID := r.PathValue("id")
+	role, ok := a.member(w, r, serverID, u.ID)
+	if !ok {
+		return
+	}
+	if role != "owner" {
+		writeErr(w, http.StatusForbidden, "only the server owner can view invites")
+		return
+	}
+	list, err := a.store.ListOpenInvites(r.Context(), serverID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not list invites")
+		return
+	}
+	writeJSON(w, http.StatusOK, orEmpty(list))
+}
+
+func (a *API) revokeInvite(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	serverID := r.PathValue("id")
+	inviteID := r.PathValue("inviteId")
+	role, ok := a.member(w, r, serverID, u.ID)
+	if !ok {
+		return
+	}
+	if role != "owner" {
+		writeErr(w, http.StatusForbidden, "only the server owner can cancel invites")
+		return
+	}
+	revoked, err := a.store.RevokeInvite(r.Context(), serverID, inviteID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not cancel invite")
+		return
+	}
+	if !revoked {
+		writeErr(w, http.StatusNotFound, "open invite not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- rooms ------------------------------------------------------------------

@@ -21,6 +21,7 @@ const userKey ctxKey = 0
 type Service struct {
 	store        *store.Store
 	auth         Authenticator
+	google       *googleOIDC
 	cookieDomain string
 	cookieSecure bool
 	// OnLogin, if set, runs after a successful login (e.g. give a brand-new user
@@ -33,8 +34,13 @@ func NewService(st *store.Store, a Authenticator, cookieDomain string, cookieSec
 	return &Service{store: st, auth: a, cookieDomain: cookieDomain, cookieSecure: cookieSecure}
 }
 
-// Mode reports the authenticator mode ("dev" | "ibeco") — surfaced to the client
-// so the login UI knows whether to show a name field.
+// EnableGoogle attaches Google OIDC sign-in and invite landing handlers.
+func (s *Service) EnableGoogle(cfg GoogleConfig) {
+	s.google = newGoogleOIDC(cfg)
+}
+
+// Mode reports the authenticator mode ("dev" | "ibeco" | "google") — surfaced
+// to the client so the login UI knows what controls to render.
 func (s *Service) Mode() string { return s.auth.Mode() }
 
 // UserFrom returns the authenticated user from the request context.

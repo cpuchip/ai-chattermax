@@ -30,12 +30,26 @@ type Authenticator interface {
 	Mode() string
 }
 
-// NewAuthenticator returns the dev or ibeco authenticator for the given mode.
+// NewAuthenticator returns the dev, ibeco, or google authenticator for the given mode.
 func NewAuthenticator(mode, ibecoBaseURL string) Authenticator {
-	if mode == "ibeco" {
+	switch mode {
+	case "ibeco":
 		return ibecoAuth{baseURL: strings.TrimRight(ibecoBaseURL, "/"), client: &http.Client{Timeout: 8 * time.Second}}
+	case "google":
+		return googleAuth{}
+	default:
+		return devAuth{}
 	}
-	return devAuth{}
+}
+
+// --- google: browser OIDC redirect flow (never signs in via POST /api/auth/login) ---
+
+type googleAuth struct{}
+
+func (googleAuth) Mode() string { return "google" }
+
+func (googleAuth) Authenticate(_ *http.Request) (Identity, error) {
+	return Identity{}, fmt.Errorf("%w: use Google sign-in at /auth/google/login", ErrUnauthenticated)
 }
 
 // --- dev: name login (local only) -------------------------------------------

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed } from 'vue'
 import { state, actions } from '../store'
-import { api, type Room, type PersonaKey, type Persona } from '../api'
+import { api, type Room, type PersonaKey, type Persona, type ServerInvite } from '../api'
 
 const inviteLink = computed(() =>
   state.currentServerToken ? `${location.origin}/?join=${state.currentServerToken}` : '')
@@ -9,6 +9,37 @@ const copied = ref(false)
 async function copyInvite() {
   try { await navigator.clipboard.writeText(inviteLink.value); copied.value = true; setTimeout(() => (copied.value = false), 1800) }
   catch { /* clipboard blocked */ }
+}
+
+const isOwner = computed(() => Boolean(state.me && actions.currentServer()?.ownerUserId === state.me.id))
+const openInvites = ref<ServerInvite[]>([])
+const createdOneUseLink = ref('')
+const oneUseCopied = ref(false)
+const inviteErr = ref('')
+async function loadOpenInvites() {
+  if (!isOwner.value || !state.currentServerId) { openInvites.value = []; return }
+  try { openInvites.value = await api.listInvites(state.currentServerId) } catch { openInvites.value = [] }
+}
+loadOpenInvites()
+async function createOneUseInvite() {
+  if (!state.currentServerId) return
+  inviteErr.value = ''
+  try {
+    const res = await api.createInvite(state.currentServerId)
+    createdOneUseLink.value = `${location.origin}${res.url}`
+    await loadOpenInvites()
+  } catch (e) {
+    inviteErr.value = e instanceof Error ? e.message : String(e)
+  }
+}
+async function copyOneUseInvite() {
+  try { await navigator.clipboard.writeText(createdOneUseLink.value); oneUseCopied.value = true; setTimeout(() => (oneUseCopied.value = false), 1800) }
+  catch { /* clipboard blocked */ }
+}
+async function cancelOneUseInvite(id: string) {
+  if (!state.currentServerId) return
+  try { await api.revokeInvite(state.currentServerId, id); await loadOpenInvites() }
+  catch (e) { inviteErr.value = e instanceof Error ? e.message : String(e) }
 }
 
 const newName = ref('')
@@ -130,6 +161,24 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <p class="cm-hint">Share this — anyone who opens it and signs in joins this server.</p>
         </template>
         <p v-else class="cm-hint">Only the owner or admins can see the invite link.</p>
+        <template v-if="isOwner">
+          <label class="cm-label" style="margin-top:14px">One-use invites (1 hour)</label>
+          <div class="cm-formrow">
+            <button class="cm-btn sm" @click="createOneUseInvite">Create one-use invite</button>
+          </div>
+          <div v-if="createdOneUseLink" style="margin-top:8px">
+            <div class="cm-formrow">
+              <input class="cm-field" :value="createdOneUseLink" readonly @focus="($event.target as HTMLInputElement).select()" />
+              <button class="cm-btn sm" @click="copyOneUseInvite">{{ oneUseCopied ? 'Copied!' : 'Copy' }}</button>
+            </div>
+            <p class="cm-hint">Shown once. Valid for one person and one hour.</p>
+          </div>
+          <p v-if="inviteErr" class="cm-err">{{ inviteErr }}</p>
+          <div v-for="inv in openInvites" :key="inv.id" class="cm-rrow" style="margin-top:6px">
+            <span style="flex:1" class="pmeta">Expires {{ fmtDate(inv.expiresAt) }}</span>
+            <button class="cm-btn sm alt" @click="cancelOneUseInvite(inv.id)">Cancel</button>
+          </div>
+        </template>
         <label class="cm-label" style="margin-top:14px">Members ({{ state.registry.length }})</label>
         <div v-for="m in state.registry" :key="m.userId" class="cm-rrow" style="margin-bottom:4px">
           <span class="on" /><span style="flex:1">{{ m.displayName }}</span><span class="pmeta">{{ m.role }}</span>

@@ -40,6 +40,16 @@ type Server struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+// Invite is an open single-use invite's metadata. Neither the raw token nor its
+// hash is ever serialized in list responses.
+type Invite struct {
+	ID        string    `json:"id"`
+	ServerID  string    `json:"serverId"`
+	CreatedBy string    `json:"createdBy"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // Room is a channel.
 type Room struct {
 	ID         string    `json:"id"`

@@ -2,6 +2,8 @@
 
 export interface User { id: string; displayName: string; avatarUrl?: string; mood?: string }
 export interface Server { id: string; slug: string; name: string; ownerUserId: string; joinToken?: string }
+export interface ServerInvite { id: string; serverId: string; createdBy: string; expiresAt: string; createdAt: string }
+export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
 export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string }
 export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; respondPolicy: string; avatarUrl?: string }
 export interface Notification { id: string; kind: string; roomId: string; roomName?: string; messageId: string; from: string; snippet: string; createdAt: string; readAt?: string }
@@ -54,6 +56,10 @@ export const api = {
 
   servers: () => req<Server[]>('GET', '/api/servers'),
   server: (id: string) => req<Server>('GET', `/api/servers/${id}`),
+  listInvites: (serverId: string) => req<ServerInvite[]>('GET', `/api/servers/${serverId}/invites`),
+  createInvite: (serverId: string) => req<CreatedInvite>('POST', `/api/servers/${serverId}/invites`, {}),
+  revokeInvite: (serverId: string, inviteId: string) =>
+    req<void>('DELETE', `/api/servers/${serverId}/invites/${inviteId}`),
   createServer: (name: string) => req<Server>('POST', '/api/servers', { name }),
   joinServer: (token: string) => req<Server>('POST', '/api/servers/join', { token }),
 
