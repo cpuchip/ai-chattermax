@@ -22,7 +22,7 @@ ARG CACHEBUST=2026-06-11-persona-profile-sync
 RUN echo "cachebust ${CACHEBUST}" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /chattermax ./cmd/server
 
 # --- runtime stage ---
-FROM alpine:3.20
+FROM alpine:3.24
 RUN apk add --no-cache ca-certificates wget && adduser -D -u 10001 app
 COPY --from=build /chattermax /usr/local/bin/chattermax
 USER app
