@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { state, actions } from '../store'
-import LcarsModal from './LcarsModal.vue'
+import BridgeModal from './BridgeModal.vue'
 
 function initials(s: string) {
   return s.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('')
@@ -59,115 +59,122 @@ async function dmUser(id: string) {
 
 <template>
   <aside class="cm-sidebar" :class="{ open: state.ui.drawer }">
-    <!-- servers -->
+    <!-- servers (pinned top) -->
     <div class="cm-servers">
       <button
         v-for="s in state.servers" :key="s.id"
-        class="cm-server" :class="{ active: s.id === state.currentServerId }"
+        type="button" class="cm-server" :class="{ active: s.id === state.currentServerId }"
         :title="s.name" @click="actions.selectServer(s.id)"
       >{{ initials(s.name) }}</button>
-      <button class="cm-server add" title="Add a server" @click="showAdd = true">+</button>
+      <button type="button" class="cm-server add" title="Add a server" aria-label="Add a server" @click="showAdd = true">+</button>
     </div>
 
-    <!-- channels -->
-    <div class="cm-group">
-      <span>Channels</span>
-      <button title="Create channel" @click="showRoom = true">＋</button>
+    <!-- scrollable navigation lists -->
+    <div class="cm-nav-scroll">
+      <!-- channels -->
+      <div class="cm-group">
+        <span>Channels</span>
+        <button type="button" title="Create channel" aria-label="Create channel" @click="showRoom = true">＋</button>
+      </div>
+      <button
+        v-for="r in state.rooms" :key="r.id"
+        type="button" class="cm-pill" :class="{ active: r.id === state.currentRoomId && state.ui.view === 'chat' }"
+        @click="actions.selectRoom(r.id)"
+      >
+        <span class="ico">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
+        <span class="cm-pill-label">{{ r.name }}</span>
+      </button>
+
+      <!-- personas (click to DM a dm-enabled persona) -->
+      <div class="cm-group"><span>Personas</span></div>
+      <button
+        v-for="p in state.personas" :key="p.id"
+        type="button" class="cm-pill persona" :title="p.dmEnabled ? 'Direct message ' + p.displayName : p.displayName + ' (DMs off)'"
+        @click="dmPersona(p.id)"
+      >
+        <span class="ico">◆</span>
+        <span class="cm-pill-label">{{ p.displayName }}</span>
+      </button>
+      <p v-if="!state.personas.length" class="cm-rempty">none yet — add in Settings</p>
+
+      <!-- direct messages -->
+      <div class="cm-group">
+        <span>Direct Messages</span>
+        <button type="button" title="New direct message" aria-label="New direct message" @click="showDM = true">＋</button>
+      </div>
+      <button
+        v-for="d in state.dms" :key="d.id"
+        type="button" class="cm-pill" :class="{ active: d.id === state.currentDMId && state.ui.view === 'chat' }"
+        @click="actions.selectDM(d.id)"
+      >
+        <span class="ico">{{ d.otherKind === 'persona' ? '◆' : '@' }}</span>
+        <span class="cm-pill-label">{{ d.otherName }}</span>
+      </button>
+      <p v-if="dmErr" class="cm-rempty cm-err-inline">{{ dmErr }}</p>
     </div>
-    <button
-      v-for="r in state.rooms" :key="r.id"
-      class="cm-pill" :class="{ active: r.id === state.currentRoomId && state.ui.view === 'chat' }"
-      @click="actions.selectRoom(r.id)"
-    >
-      <span class="ico">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.name }}</span>
-    </button>
 
-    <!-- personas (click to DM a dm-enabled persona) -->
-    <div class="cm-group"><span>Personas</span></div>
-    <button
-      v-for="p in state.personas" :key="p.id"
-      class="cm-pill persona" :title="p.dmEnabled ? 'Direct message ' + p.displayName : p.displayName + ' (DMs off)'"
-      @click="dmPersona(p.id)"
-    >
-      <span class="ico">◆</span>
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ p.displayName }}</span>
-    </button>
-    <p v-if="!state.personas.length" class="cm-rempty">none yet — add in Settings</p>
+    <!-- pinned footer: Settings + User card -->
+    <div class="cm-sidebar-foot">
+      <button type="button" class="cm-pill" :class="{ active: state.ui.view === 'settings' }" @click="actions.openSettings()">
+        <span class="ico">⚙</span><span>Settings</span>
+      </button>
 
-    <!-- direct messages -->
-    <div class="cm-group">
-      <span>Direct Messages</span>
-      <button title="New direct message" @click="showDM = true">＋</button>
-    </div>
-    <button
-      v-for="d in state.dms" :key="d.id"
-      class="cm-pill" :class="{ active: d.id === state.currentDMId && state.ui.view === 'chat' }"
-      @click="actions.selectDM(d.id)"
-    >
-      <span class="ico">{{ d.otherKind === 'persona' ? '◆' : '@' }}</span>
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ d.otherName }}</span>
-    </button>
-    <p v-if="dmErr" class="cm-rempty" style="color:var(--lcars-red)">{{ dmErr }}</p>
-
-    <div class="cm-spacer" />
-
-    <button class="cm-pill" :class="{ active: state.ui.view === 'settings' }" @click="actions.openSettings()">
-      <span class="ico">⚙</span><span>Settings</span>
-    </button>
-
-    <div class="cm-user">
-      <span class="cm-server" style="width:30px;height:30px;font-size:.75rem">{{ initials(state.me?.displayName ?? '?') }}</span>
-      <span class="name">{{ state.me?.displayName }}<small :class="state.connected ? '' : ''">{{ state.connected ? 'online' : 'connecting…' }}</small></span>
-      <button class="cm-link" @click="actions.logout()">Log out</button>
+      <div class="cm-user">
+        <span class="cm-user-ava" aria-hidden="true">{{ initials(state.me?.displayName ?? '?') }}</span>
+        <span class="name" :title="state.me?.displayName">
+          {{ state.me?.displayName }}
+          <small :class="{ offline: !state.connected }">{{ state.connected ? 'online' : 'reconnecting…' }}</small>
+        </span>
+        <button type="button" class="cm-link" @click="actions.logout()">Log out</button>
+      </div>
     </div>
 
     <!-- dialogs -->
-    <LcarsModal v-if="showAdd" title="Add a Server" @close="showAdd = false">
+    <BridgeModal v-if="showAdd" title="Add a Server" @close="showAdd = false">
       <label class="cm-label">Create a new server</label>
       <div class="cm-formrow">
         <input v-model="serverName" class="cm-field" placeholder="e.g. Bridge Crew" autofocus @keyup.enter="createServer" />
-        <button class="cm-btn sm" :disabled="busy" @click="createServer">Create</button>
+        <button type="button" class="cm-btn sm" :disabled="busy" @click="createServer">Create</button>
       </div>
-      <hr style="border:none;border-top:1px solid #222;margin:18px 0" />
+      <hr class="cm-divider" />
       <label class="cm-label">Join with an invite link or pin</label>
       <div class="cm-formrow">
         <input v-model="joinToken" class="cm-field" placeholder="paste invite link or pin" @keyup.enter="joinServer" />
-        <button class="cm-btn sm alt" :disabled="busy" @click="joinServer">Join</button>
+        <button type="button" class="cm-btn sm alt" :disabled="busy" @click="joinServer">Join</button>
       </div>
-      <p v-if="joinErr" class="cm-err" style="text-align:left">{{ joinErr }}</p>
-    </LcarsModal>
+      <p v-if="joinErr" class="cm-err" style="text-align:left" role="alert">{{ joinErr }}</p>
+    </BridgeModal>
 
-    <LcarsModal v-if="showRoom" title="New Channel" @close="showRoom = false">
+    <BridgeModal v-if="showRoom" title="New Channel" @close="showRoom = false">
       <label class="cm-label">Channel name</label>
       <input v-model="roomName" class="cm-field" placeholder="e.g. main-game" autofocus @keyup.enter="createRoom" />
       <label class="cm-label" style="margin-top:14px">Visibility</label>
       <div class="cm-radio">
-        <label :class="{ sel: roomVis === 'public' }" @click="roomVis = 'public'"># Public</label>
-        <label :class="{ sel: roomVis === 'private' }" @click="roomVis = 'private'">🔒 Private</label>
+        <label :class="{ sel: roomVis === 'public' }" tabindex="0" @click="roomVis = 'public'" @keyup.enter="roomVis = 'public'"># Public</label>
+        <label :class="{ sel: roomVis === 'private' }" tabindex="0" @click="roomVis = 'private'" @keyup.enter="roomVis = 'private'">🔒 Private</label>
       </div>
       <template #footer>
-        <button class="cm-btn sm alt" @click="showRoom = false">Cancel</button>
-        <button class="cm-btn sm" :disabled="busy" @click="createRoom">Create</button>
+        <button type="button" class="cm-btn sm alt" @click="showRoom = false">Cancel</button>
+        <button type="button" class="cm-btn sm" :disabled="busy" @click="createRoom">Create</button>
       </template>
-    </LcarsModal>
+    </BridgeModal>
 
-    <LcarsModal v-if="showDM" title="New Direct Message" @close="showDM = false">
+    <BridgeModal v-if="showDM" title="New Direct Message" @close="showDM = false">
       <label class="cm-label">Message a persona</label>
       <button
         v-for="p in state.personas.filter((p) => p.dmEnabled)" :key="p.id"
-        class="cm-pill" style="margin-bottom:4px" @click="dmPersona(p.id)"
+        type="button" class="cm-pill persona" style="margin-bottom:6px" @click="dmPersona(p.id)"
       ><span class="ico">◆</span><span>{{ p.displayName }}</span></button>
       <p v-if="!state.personas.some((p) => p.dmEnabled)" class="cm-hint">No personas accept DMs yet — enable it in Settings.</p>
 
       <label class="cm-label" style="margin-top:14px">Message a person</label>
       <button
         v-for="m in state.registry.filter((m) => m.userId !== state.me?.id)" :key="m.userId"
-        class="cm-pill" style="margin-bottom:4px" @click="dmUser(m.userId)"
+        type="button" class="cm-pill" style="margin-bottom:6px" @click="dmUser(m.userId)"
       ><span class="ico">@</span><span>{{ m.displayName }}</span></button>
       <p v-if="state.registry.filter((m) => m.userId !== state.me?.id).length === 0" class="cm-hint">No other members in this server yet.</p>
 
-      <p v-if="dmErr" class="cm-err" style="text-align:left">{{ dmErr }}</p>
-    </LcarsModal>
+      <p v-if="dmErr" class="cm-err" style="text-align:left" role="alert">{{ dmErr }}</p>
+    </BridgeModal>
   </aside>
 </template>

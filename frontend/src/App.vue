@@ -9,7 +9,10 @@ onMounted(() => actions.init())
 
 <template>
   <div v-if="state.loading" class="cm-login">
-    <span style="color: var(--lcars-text-muted); font-family: var(--font-lcars); letter-spacing: 2px">INITIALIZING…</span>
+    <div class="cm-loading">
+      <img src="/ship-badge-128.png" width="44" height="44" alt="Ship badge" />
+      <span>INITIALIZING BRIDGE…</span>
+    </div>
   </div>
   <Login v-else-if="!state.me" />
   <Shell v-else />

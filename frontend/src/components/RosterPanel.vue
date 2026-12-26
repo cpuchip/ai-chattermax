@@ -32,46 +32,68 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
 
 <template>
   <aside class="cm-rosterpanel" :class="{ open: state.ui.rosterOpen }">
-    <div class="cm-rosterhead">In Channel</div>
+    <div class="cm-rosterhead" :class="{ offline: !state.connected }">In Channel</div>
 
-    <template v-if="personas.length">
-      <div class="cm-rgroup">Agents — {{ personas.length }}</div>
-      <template v-for="p in personas" :key="p.id">
-        <div class="cm-rrow">
-          <span class="ico">◆</span><span>{{ p.name }}</span>
-          <button v-if="dmEnabled(p.id)" class="cm-rdm" title="Message" @click="actions.openDMWithPersona(p.id)">✉</button>
-        </div>
-        <div v-for="sp in castOf(p.id)" :key="sp.id" class="cm-rrow cm-rcast" :title="'voiced by ' + p.name">
-          <span class="ico">▹</span><span>{{ sp.displayName }}</span>
-          <button v-if="hpByName(sp.displayName)" class="cm-hpchip" title="Open sheet"
-                  @click="openSheet(sp.displayName)">❤ {{ hpByName(sp.displayName)!.hp_current }}/{{ hpByName(sp.displayName)!.hp_max }}</button>
-        </div>
+    <div class="cm-roster-scroll">
+      <template v-if="personas.length">
+        <div class="cm-rgroup">Agents — {{ personas.length }}</div>
+        <template v-for="p in personas" :key="p.id">
+          <div class="cm-rrow">
+            <span class="ico">◆</span><span class="cm-rname">{{ p.name }}</span>
+            <button v-if="dmEnabled(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message agent" @click="actions.openDMWithPersona(p.id)">✉</button>
+          </div>
+          <div v-for="sp in castOf(p.id)" :key="sp.id" class="cm-rrow cm-rcast" :title="'voiced by ' + p.name">
+            <span class="ico">▹</span><span class="cm-rname">{{ sp.displayName }}</span>
+            <button v-if="hpByName(sp.displayName)" type="button" class="cm-hpchip" title="Open sheet"
+                    @click="openSheet(sp.displayName)">❤ {{ hpByName(sp.displayName)!.hp_current }}/{{ hpByName(sp.displayName)!.hp_max }}</button>
+          </div>
+        </template>
       </template>
-    </template>
 
-    <div class="cm-rgroup">Online — {{ humans.length }}</div>
-    <div v-for="p in humans" :key="p.id" class="cm-rrow">
-      <span class="on" /><span>{{ p.name }}</span>
-      <span v-if="p.mood" class="cm-rmood">{{ p.mood }}</span>
-      <button v-if="hpByPlayer(p.name)" class="cm-hpchip" :title="hpByPlayer(p.name)!.name + ' — open sheet'"
-              @click="openSheet(hpByPlayer(p.name)!.name)">❤ {{ hpByPlayer(p.name)!.hp_current }}/{{ hpByPlayer(p.name)!.hp_max }}</button>
-      <button v-if="!isMe(p.id)" class="cm-rdm" title="Message" @click="actions.openDMWithUser(p.id)">✉</button>
+      <div class="cm-rgroup">Online — {{ humans.length }}</div>
+      <div v-for="p in humans" :key="p.id" class="cm-rrow">
+        <span class="on" /><span class="cm-rname">{{ p.name }}</span>
+        <span v-if="p.mood" class="cm-rmood">{{ p.mood }}</span>
+        <button v-if="hpByPlayer(p.name)" type="button" class="cm-hpchip" :title="hpByPlayer(p.name)!.name + ' — open sheet'"
+                @click="openSheet(hpByPlayer(p.name)!.name)">❤ {{ hpByPlayer(p.name)!.hp_current }}/{{ hpByPlayer(p.name)!.hp_max }}</button>
+        <button v-if="!isMe(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message member" @click="actions.openDMWithUser(p.id)">✉</button>
+      </div>
+      <p v-if="!humans.length" class="cm-rempty">just you, so far</p>
     </div>
-    <p v-if="!humans.length" class="cm-rempty">just you, so far</p>
 
-    <div class="cm-rgroup" style="margin-top:auto">Your mood</div>
-    <div class="cm-moodpick">
-      <button v-for="m in MOODS" :key="m" class="cm-mood-opt" :class="{ on: state.me?.mood === m }"
-              @click="pickMood(m)">{{ m }}</button>
+    <div class="cm-roster-foot">
+      <div class="cm-rgroup" style="margin-top:0">Your mood</div>
+      <div class="cm-moodpick">
+        <button v-for="m in MOODS" :key="m" type="button" class="cm-mood-opt" :class="{ on: state.me?.mood === m }"
+                :aria-label="'Set mood ' + m" @click="pickMood(m)">{{ m }}</button>
+      </div>
     </div>
   </aside>
 </template>
 
 <style scoped>
-.cm-hpchip {
-  margin-left: auto; background: rgba(255, 80, 80, 0.12); border: 1px solid rgba(255, 80, 80, 0.35);
-  border-radius: 999px; color: inherit; font-size: 0.7rem; padding: 0 7px; cursor: pointer;
+.cm-rname {
+  flex: 1 1 90px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cm-hpchip:hover { background: rgba(255, 80, 80, 0.28) }
+.cm-hpchip {
+  margin-left: auto;
+  min-height: 36px;
+  background: rgba(185, 28, 28, 0.34);
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  border-radius: 999px;
+  color: #fecaca;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 2px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cm-hpchip:hover {
+  background: rgba(185, 28, 28, 0.56);
+  border-color: #fca5a5;
+}
 </style>

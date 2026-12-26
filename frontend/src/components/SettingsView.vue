@@ -189,13 +189,13 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
       <div class="cm-card">
         <label class="cm-label">Room</label>
         <div class="cm-formrow">
-          <select v-model="campRoom" class="cm-field" style="width:auto;padding:6px 8px" @change="campMsg = ''">
+          <select v-model="campRoom" class="cm-field" style="width:auto" @change="campMsg = ''">
             <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
           </select>
           <span class="pmeta">{{ boundName ? `plays ${boundName}` : 'D&D off' }}</span>
         </div>
         <div class="cm-formrow" style="margin-top:8px">
-          <select v-model="campSel" class="cm-field" style="width:auto;padding:6px 8px">
+          <select v-model="campSel" class="cm-field" style="width:auto">
             <option value="">— pick a campaign —</option>
             <option v-for="c in campaigns" :key="c.id" :value="c.name">{{ c.name }}{{ c.room_id ? ' (bound elsewhere)' : '' }}</option>
           </select>
@@ -219,7 +219,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
             <div class="pmeta">host: {{ p.hostRef || '—' }} · {{ p.hostKind }}</div>
           </div>
           <div v-if="mine(p.ownerUserId)" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select v-model="grantSel[p.id]" class="cm-field" style="width:auto;padding:6px 8px">
+            <select v-model="grantSel[p.id]" class="cm-field" style="width:auto">
               <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
             </select>
             <button class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
@@ -228,7 +228,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           </div>
           <span v-else class="pmeta">owned by another crew member</span>
         </div>
-        <p v-if="grantMsg[p.id]" class="cm-hint" style="color:var(--lcars-teal)">{{ grantMsg[p.id] }}</p>
+        <p v-if="grantMsg[p.id]" class="cm-hint" style="color:var(--ship-teal-light)">{{ grantMsg[p.id] }}</p>
         <div v-if="revealed[p.id]" class="cm-keybox">
           <div class="warn">⚠ Copy now — shown once</div>
           <code>{{ revealed[p.id] }}</code>

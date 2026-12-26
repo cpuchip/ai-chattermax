@@ -3,9 +3,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useCharacterPanel } from '../composables/useCharacterPanel'
 import type { DndCharacter } from '../api'
 
-// DH-4: the /char sheet panel — ScripturePanel's movable-LCARS mold pointed at
-// a dnd-tools character. View by default; Edit unlocks the fields the table
-// actually touches mid-session (HP, AC, speed, abilities, conditions, notes).
+// DH-4: the /char sheet panel — movable bridge panel pointed at a dnd-tools
+// character. View by default; Edit unlocks the fields the table actually
+// touches mid-session (HP, AC, speed, abilities, conditions, notes).
 
 const { state, close, save, setEditing } = useCharacterPanel()
 
@@ -99,14 +99,14 @@ const slotLevels = computed(() =>
         {{ c ? c.name : 'Character' }}
         <span v-if="c" class="cp-sub">{{ [c.species, c.class && `${c.class} ${c.level}`].filter(Boolean).join(' · ') }}</span>
       </span>
-      <button v-if="c && !state.editing" class="cp-btn" @click="setEditing(true)" title="Edit sheet">✎</button>
-      <button v-if="state.editing" class="cp-btn" @click="setEditing(false)" title="Cancel">↩</button>
-      <button class="cp-btn" @click="close" title="Close">✕</button>
+      <button v-if="c && !state.editing" type="button" class="cp-btn" @click="setEditing(true)" title="Edit sheet" aria-label="Edit sheet">✎</button>
+      <button v-if="state.editing" type="button" class="cp-btn" @click="setEditing(false)" title="Cancel" aria-label="Cancel edit">↩</button>
+      <button type="button" class="cp-btn" @click="close" title="Close" aria-label="Close character panel">✕</button>
     </div>
 
     <div class="cp-body">
       <p v-if="state.loading" class="cp-dim">loading sheet…</p>
-      <p v-else-if="state.error" class="cp-error">{{ state.error }}</p>
+      <p v-else-if="state.error" class="cp-error" role="alert">{{ state.error }}</p>
 
       <template v-else-if="c && !state.editing">
         <div class="cp-vitals">
@@ -185,10 +185,10 @@ const slotLevels = computed(() =>
         <label class="cp-editrow">Alignment <input v-model="edit.alignment" /></label>
         <label class="cp-editrow">Conditions <input v-model="edit.conditions" placeholder="poisoned, prone" /></label>
         <label class="cp-editrow">Notes <textarea v-model="edit.notes" rows="4" /></label>
-        <p v-if="state.error" class="cp-error">{{ state.error }}</p>
+        <p v-if="state.error" class="cp-error" role="alert">{{ state.error }}</p>
         <div class="cp-actions">
-          <button class="cp-save" @click="submit">Save</button>
-          <button class="cp-cancel" @click="setEditing(false)">Cancel</button>
+          <button type="button" class="cp-save" @click="submit">Save</button>
+          <button type="button" class="cp-cancel" @click="setEditing(false)">Cancel</button>
         </div>
       </template>
     </div>
@@ -197,52 +197,76 @@ const slotLevels = computed(() =>
 
 <style scoped>
 .char-panel {
-  position: fixed; z-index: 60; width: 420px; max-width: calc(100vw - 16px);
-  max-height: min(72vh, 640px); display: flex; flex-direction: column;
-  background: var(--panel, #0c0c14); border: 1px solid var(--accent, #f90);
-  border-radius: 14px 14px 6px 6px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
-  font-size: 0.85rem;
+  position: fixed; z-index: 60; width: 440px; max-width: calc(100vw - 16px);
+  max-height: min(76vh, 660px); display: flex; flex-direction: column;
+  background: var(--ship-navy-surface); border: var(--ship-border);
+  border-radius: var(--ship-radius-lg); box-shadow: var(--ship-shadow);
+  color: var(--ship-text-primary); font-size: var(--ship-text-base); overflow: hidden;
 }
 .cp-head {
-  display: flex; align-items: center; gap: 8px; padding: 8px 10px;
-  background: var(--accent, #f90); color: #000; cursor: grab; user-select: none;
-  border-radius: 12px 12px 0 0; font-weight: 700;
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px; min-height: 54px;
+  background: var(--ship-navy-header); border-bottom: 1px solid rgba(212, 168, 83, 0.42);
+  color: var(--ship-gold-bright); cursor: grab; user-select: none; font-weight: 800;
 }
-.cp-grip { opacity: 0.6 }
-.cp-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.cp-sub { font-weight: 400; opacity: 0.75; margin-left: 6px; font-size: 0.78rem }
-.cp-btn { background: rgba(0,0,0,0.18); border: 0; border-radius: 6px; padding: 2px 8px; cursor: pointer; color: #000 }
-.cp-btn:hover { background: rgba(0,0,0,0.32) }
-.cp-body { overflow-y: auto; padding: 10px 12px 12px }
-.cp-vitals { display: flex; gap: 12px; flex-wrap: wrap; font-weight: 600; margin-bottom: 6px }
-.cp-hp.low { color: #f55 }
-.cp-conditions { margin-bottom: 6px }
+.cp-grip { color: var(--ship-gold); font-size: 18px; }
+.cp-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ship-text-title); }
+.cp-sub { font-weight: 600; color: var(--ship-teal-light); margin-left: 6px; font-size: var(--ship-text-base); }
+.cp-btn {
+  background: var(--ship-navy-card); border: var(--ship-border-subtle); border-radius: var(--ship-radius-sm);
+  min-width: var(--ship-touch-min); min-height: var(--ship-touch-min); cursor: pointer;
+  color: var(--ship-text-primary); font-size: 16px; font-weight: 800;
+}
+.cp-btn:hover { background: var(--ship-navy-hover); border-color: var(--ship-gold-border-hi); }
+.cp-body { overflow-y: auto; padding: 14px 16px 16px; }
+.cp-vitals { display: flex; gap: 14px; flex-wrap: wrap; font-weight: 700; margin-bottom: 8px; color: var(--ship-text-primary); }
+.cp-hp.low { color: var(--ship-danger); }
+.cp-conditions { margin-bottom: 8px; }
 .cp-chip {
-  display: inline-block; background: rgba(255, 153, 0, 0.16); border: 1px solid rgba(255, 153, 0, 0.4);
-  border-radius: 999px; padding: 0 8px; margin: 0 4px 4px 0; font-size: 0.75rem;
+  display: inline-block; background: rgba(56, 178, 172, 0.16); border: 1px solid rgba(94, 234, 212, 0.45);
+  color: var(--ship-teal-light); border-radius: 999px; padding: 2px 10px; margin: 0 4px 4px 0; font-size: var(--ship-text-base);
 }
-.cp-abilities { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 8px 0 }
-.cp-ab { text-align: center; background: rgba(255,255,255,0.04); border-radius: 8px; padding: 4px 2px }
-.cp-ab-key { font-size: 0.65rem; opacity: 0.7 }
-.cp-ab-score { font-weight: 700; font-size: 1rem }
-.cp-ab-mod { font-size: 0.75rem; opacity: 0.85 }
-.cp-ab-edit { width: 100%; text-align: center; background: rgba(0,0,0,0.4); border: 1px solid #444; border-radius: 6px; color: inherit; padding: 2px 0 }
-.cp-sect { margin: 10px 0 2px; font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.65 }
-.cp-row { margin: 2px 0; line-height: 1.4 }
-.cp-dim { opacity: 0.6 }
-.cp-notes { white-space: pre-wrap }
-.cp-meta { margin-top: 10px; font-size: 0.75rem }
-.cp-error { color: #f66 }
-.cp-editgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 4px }
-.cp-editgrid label, .cp-editrow { display: flex; flex-direction: column; gap: 2px; font-size: 0.72rem; opacity: 0.9 }
-.cp-editrow { margin: 6px 0 }
+.cp-abilities { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 10px 0; }
+.cp-ab { text-align: center; background: var(--ship-navy-card); border: var(--ship-border-hair); border-radius: var(--ship-radius-sm); padding: 6px 2px; }
+.cp-ab-key { font-size: 12px; font-weight: 800; color: var(--ship-gold); }
+.cp-ab-score { font-weight: 800; font-size: 16px; color: var(--ship-text-primary); }
+.cp-ab-mod { font-size: 13px; color: var(--ship-teal-light); font-weight: 700; }
+.cp-ab-edit {
+  width: 100%; min-height: 36px; text-align: center; background: var(--ship-navy-deep);
+  border: var(--ship-border-subtle); border-radius: 6px; color: var(--ship-text-primary); padding: 4px 0; font: inherit;
+}
+.cp-sect {
+  margin: 12px 0 4px; font-size: var(--ship-text-base); font-weight: 800; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--ship-gold-bright); border-bottom: var(--ship-border-hair); padding-bottom: 2px;
+}
+.cp-row { margin: 4px 0; line-height: 1.45; }
+.cp-dim { color: var(--ship-text-secondary); }
+.cp-notes { white-space: pre-wrap; }
+.cp-meta { margin-top: 12px; font-size: 13px; color: var(--ship-text-muted); }
+.cp-error { color: var(--ship-danger); font-weight: 600; }
+.cp-editgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 6px; }
+.cp-editgrid label, .cp-editrow {
+  display: flex; flex-direction: column; gap: 4px; font-size: var(--ship-text-base); font-weight: 700; color: var(--ship-gold-bright);
+}
+.cp-editrow { margin: 8px 0; }
 .cp-editgrid input, .cp-editrow input, .cp-editrow textarea {
-  background: rgba(0,0,0,0.4); border: 1px solid #444; border-radius: 6px; color: inherit; padding: 4px 6px; font: inherit;
+  min-height: var(--ship-touch-min); background: var(--ship-navy-deep); border: var(--ship-border-subtle);
+  border-radius: var(--ship-radius-sm); color: var(--ship-text-primary); padding: 8px 10px; font: inherit; font-weight: 400;
 }
-.cp-actions { display: flex; gap: 8px; margin-top: 8px }
-.cp-save { background: var(--accent, #f90); color: #000; border: 0; border-radius: 8px; padding: 5px 14px; font-weight: 700; cursor: pointer }
-.cp-cancel { background: transparent; color: inherit; border: 1px solid #555; border-radius: 8px; padding: 5px 12px; cursor: pointer }
+.cp-actions { display: flex; gap: 10px; margin-top: 12px; }
+.cp-save {
+  min-height: var(--ship-touch-min); background: var(--ship-gold-fill); color: var(--ship-text-on-gold);
+  border: 1.5px solid var(--ship-gold-border-hi); border-radius: var(--ship-radius-sm);
+  padding: 8px 18px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; cursor: pointer;
+}
+.cp-save:hover { background: var(--ship-gold-bright); }
+.cp-cancel {
+  min-height: var(--ship-touch-min); background: var(--ship-teal-fill); color: var(--ship-text-primary);
+  border: 1.5px solid var(--ship-teal-light); border-radius: var(--ship-radius-sm);
+  padding: 8px 16px; font-weight: 700; cursor: pointer;
+}
+.cp-cancel:hover { background: #238390; }
 @media (max-width: 640px) {
-  .char-panel { left: 8px !important; right: 8px; width: auto }
+  .char-panel { left: 8px !important; right: 8px; width: auto; }
+  .cp-head { cursor: default; }
 }
 </style>

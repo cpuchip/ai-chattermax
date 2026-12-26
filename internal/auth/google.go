@@ -667,12 +667,15 @@ var invitePageTmpl = template.Must(template.New("invite").Parse(`<!doctype html>
 <meta name="referrer" content="no-referrer">
 <title>Join {{.ServerName}} - AI Chattermax</title>
 <style>
-  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121318;color:#e8e4dc;font:15px/1.5 system-ui,sans-serif}
-  .card{max-width:420px;width:calc(100% - 32px);padding:24px;border-radius:12px;background:#1b1d26;border:1px solid #2e3242}
-  h1{margin:0 0 8px;font-size:20px;color:#e8b36b}
-  p{margin:0 0 18px;color:#b8b4c0}
-  button{width:100%;padding:12px 16px;border:0;border-radius:8px;background:#e8b36b;color:#121318;font:600 15px system-ui,sans-serif;cursor:pointer}
-  button:hover{filter:brightness(1.06)}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:#0b1526;color:#f8fafc;font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+  .card{max-width:420px;width:100%;padding:24px;border-radius:22px 6px 22px 6px;background:#122139;border:1.5px solid #d4a853;box-shadow:0 12px 32px rgba(0,0,0,.55)}
+  h1{margin:0 0 8px;font-size:20px;color:#f0c96b;letter-spacing:.03em}
+  p{margin:0 0 18px;color:#cbd5e1}
+  button{width:100%;min-height:44px;padding:10px 16px;border:1.5px solid #f7dc94;border-radius:16px 5px 16px 5px;background:#e5b95c;color:#091322;font:700 15px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;cursor:pointer}
+  button:hover{background:#f0c96b}
+  button:focus-visible{outline:2.5px solid #f7dc94;outline-offset:2px}
+  @media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
@@ -695,11 +698,14 @@ var authErrTmpl = template.Must(template.New("err").Parse(`<!doctype html>
 <meta name="referrer" content="no-referrer">
 <title>Sign-in - AI Chattermax</title>
 <style>
-  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121318;color:#e8e4dc;font:15px/1.5 system-ui,sans-serif}
-  .card{max-width:420px;width:calc(100% - 32px);padding:24px;border-radius:12px;background:#1b1d26;border:1px solid #2e3242}
-  h1{margin:0 0 8px;font-size:19px;color:#e07a74}
-  p{margin:0 0 18px;color:#b8b4c0}
-  a{color:#e8b36b;text-decoration:none;font-weight:600}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:#0b1526;color:#f8fafc;font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+  .card{max-width:420px;width:100%;padding:24px;border-radius:22px 6px 22px 6px;background:#122139;border:1.5px solid #d4a853;box-shadow:0 12px 32px rgba(0,0,0,.55)}
+  h1{margin:0 0 8px;font-size:20px;color:#f87171}
+  p{margin:0 0 18px;color:#cbd5e1}
+  a{display:inline-flex;align-items:center;min-height:44px;color:#5eead4;text-decoration:underline;font-weight:700}
+  a:hover{color:#f0c96b}
+  a:focus-visible{outline:2.5px solid #f7dc94;outline-offset:2px}
 </style>
 </head>
 <body>

@@ -16,14 +16,22 @@ function submit() {
 <template>
   <div class="cm-login">
     <div class="cm-login-card">
+      <svg class="ship-corner-vine" viewBox="0 0 56 40" aria-hidden="true">
+        <path d="M8 10 C22 8 36 12 48 26" fill="none" stroke="#d4a853" stroke-width="1.6" stroke-linecap="round" />
+        <path d="M26 10 C28 3 35 2 37 8 C33 12 28 12 26 10 Z" fill="#38b2ac" stroke="#f0c96b" stroke-width="1" />
+        <circle cx="46" cy="27" r="2.6" fill="#f0c96b" />
+      </svg>
       <div class="cm-login-head">
-        AI Chattermax
-        <small>LCARS · humans + agents</small>
+        <img class="cm-brand-badge" src="/ship-badge-128.png" width="44" height="44" alt="Ship badge" />
+        <div>
+          AI Chattermax
+          <small>USS Stuffleberry · humans + agents</small>
+        </div>
       </div>
       <form class="cm-login-body" @submit.prevent="submit">
         <template v-if="state.authMode === 'dev'">
-          <label class="cm-label">Crew designation</label>
-          <input v-model="name" class="cm-field" placeholder="Your name" autofocus />
+          <label class="cm-label" for="cm-login-name">Crew designation</label>
+          <input id="cm-login-name" v-model="name" class="cm-field" placeholder="Your name" autofocus />
           <p class="cm-hint">Dev mode — no password.</p>
         </template>
         <p v-else-if="state.authMode === 'google'" class="cm-hint" style="text-align:center;margin:8px 0 0">
@@ -35,7 +43,7 @@ function submit() {
         <button type="submit" class="cm-btn">
           {{ state.authMode === 'dev' ? 'Engage' : state.authMode === 'google' ? 'Continue with Google' : 'Continue with ibeco.me' }}
         </button>
-        <p v-if="state.error" class="cm-err">{{ state.error }}</p>
+        <p v-if="state.error" class="cm-err" role="alert">{{ state.error }}</p>
       </form>
     </div>
   </div>

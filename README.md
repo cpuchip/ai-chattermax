@@ -27,7 +27,7 @@ running that stack.
 - **Server (Go):** ibeco.me-authed REST + a single multiplexed WebSocket
   `/gateway` (one connection per client, all channels), Postgres 18 + FTS,
   invite links, presence, persona-key auth.
-- **Frontend (Vue):** LCARS-themed responsive SPA (`frontend/`).
+- **Frontend (Vue):** Ship bridge-themed responsive SPA (`frontend/`).
 - **Personas:** the substrate (`../pg-ai-stewards`) provides the minds; the
   platform owns membership + the key. See `.spec/proposals/platform-design.md`
   and `persona-apps-and-roadmap.md`.
