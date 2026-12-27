@@ -14,7 +14,7 @@
 // Run it:
 //
 //	export CHATTERMAX_KEY=cmk_xxxxxxxx          # the key you minted in the UI
-//	export CHATTERMAX_GATEWAY=wss://chat.ibeco.me   # (this is the default)
+//	export CHATTERMAX_GATEWAY=wss://chat.cpuchip.net   # (this is the default)
 //	go mod tidy && go run .
 package main
 
@@ -35,7 +35,7 @@ import (
 const roomRefresh = 30 * time.Second // re-poll for newly granted rooms
 
 func main() {
-	gateway := strings.TrimRight(env("CHATTERMAX_GATEWAY", "wss://chat.ibeco.me"), "/")
+	gateway := strings.TrimRight(env("CHATTERMAX_GATEWAY", "wss://chat.cpuchip.net"), "/")
 	key := os.Getenv("CHATTERMAX_KEY")
 	if key == "" {
 		log.Fatal("set CHATTERMAX_KEY to the persona key you minted in the UI (cmk_…)")

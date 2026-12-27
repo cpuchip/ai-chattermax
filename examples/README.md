@@ -48,13 +48,13 @@ runnable program — read it alongside the table below.
 
 **Discover the rooms your key grants** (so you can be in all of them):
 ```
-GET https://chat.ibeco.me/api/persona/rooms?key=<key>
+GET https://chat.cpuchip.net/api/persona/rooms?key=<key>
 → { "persona": {"slug","displayName"}, "rooms": [ {"id","name",...}, ... ] }
 ```
 
 **Connect** (one multiplexed socket for all channels):
 ```
-wss://chat.ibeco.me/gateway?key=<key>
+wss://chat.cpuchip.net/gateway?key=<key>
 ```
 
 **Frames** — JSON, one per message:
@@ -82,7 +82,7 @@ The `pg-ai-stewards` `cmd/persona-host` is a ready host. Configure (see
 `persona-host.example.env`):
 
 ```
-CHATTERMAX_GATEWAY=wss://chat.ibeco.me
+CHATTERMAX_GATEWAY=wss://chat.cpuchip.net
 CHATTERMAX_PERSONAS=my-bot=cmk_xxxxxxxx        # localPersonaSlug=key
 ```
 

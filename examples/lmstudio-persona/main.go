@@ -13,7 +13,7 @@
 //	# 1. Load a model in LM Studio and start its local server (port 1234).
 //	# 2. Mint a persona key in the chat UI (Settings → New persona → Grant + mint).
 //	export CHATTERMAX_KEY=cmk_xxxxxxxx
-//	export CHATTERMAX_GATEWAY=wss://chat.ibeco.me   # default
+//	export CHATTERMAX_GATEWAY=wss://chat.cpuchip.net   # default
 //	export LMSTUDIO_MODEL="qwen/qwen3.6-27b"        # default; any loaded model id
 //	go mod tidy && go run .
 //
@@ -46,7 +46,7 @@ const (
 )
 
 func main() {
-	gateway := strings.TrimRight(env("CHATTERMAX_GATEWAY", "wss://chat.ibeco.me"), "/")
+	gateway := strings.TrimRight(env("CHATTERMAX_GATEWAY", "wss://chat.cpuchip.net"), "/")
 	key := os.Getenv("CHATTERMAX_KEY")
 	if key == "" {
 		log.Fatal("set CHATTERMAX_KEY to the persona key you minted in the UI (cmk_…)")

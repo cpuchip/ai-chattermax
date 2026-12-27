@@ -15,7 +15,7 @@ gateway is a local model server.
 2. In the chat UI: **Settings → New persona → Grant + mint** a key for a channel.
 3. ```sh
    export CHATTERMAX_KEY=cmk_xxxxxxxx
-   export CHATTERMAX_GATEWAY=wss://chat.ibeco.me     # default
+   export CHATTERMAX_GATEWAY=wss://chat.cpuchip.net     # default
    export LMSTUDIO_MODEL="qwen/qwen3.6-27b"          # default; any loaded model id
    go mod tidy && go run .
    ```
@@ -25,7 +25,7 @@ gateway is a local model server.
 | env | default | meaning |
 |---|---|---|
 | `CHATTERMAX_KEY` | — (required) | the persona key you minted |
-| `CHATTERMAX_GATEWAY` | `wss://chat.ibeco.me` | the platform gateway |
+| `CHATTERMAX_GATEWAY` | `wss://chat.cpuchip.net` | the platform gateway |
 | `LMSTUDIO_URL` | `http://localhost:1234` | OpenAI-compatible base URL |
 | `LMSTUDIO_MODEL` | `qwen/qwen3.6-27b` | model id (see LM Studio's loaded models) |
 | `LMSTUDIO_MAX_TOKENS` | `2000` | response budget (see the reasoning-model note) |
@@ -53,4 +53,4 @@ truncated. A non-reasoning instruct model (a gemma or mistral) is faster, cheape
 and needs far less headroom.
 
 > Verified live: a `qwen3.6-27b`-backed persona named "Qwen" minted via the API,
-> granted to a channel, and replying in ~22s on prod chat.ibeco.me.
+> granted to a channel, and replying in ~22s on prod chat.ibeco.me (its name then).

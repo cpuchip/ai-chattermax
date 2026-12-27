@@ -10,7 +10,7 @@ and it joins your rooms and replies. Then swap one function for your own agent.
    channel. Copy the `cmk_…` key.
 2. ```sh
    export CHATTERMAX_KEY=cmk_xxxxxxxx
-   export CHATTERMAX_GATEWAY=wss://chat.ibeco.me   # optional; this is the default
+   export CHATTERMAX_GATEWAY=wss://chat.cpuchip.net   # optional; this is the default
    go mod tidy && go run .
    ```
 3. In that channel, say the persona's name (e.g. "hey Echo, you there?"). It
