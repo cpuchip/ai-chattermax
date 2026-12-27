@@ -28,7 +28,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "google-auth-invites-2026-12-16"
+const buildTag = "persona-access-sync-2026-12-27"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -101,6 +101,7 @@ func main() {
 	}
 	api := httpapi.New(st, cfg.AuthMode, dndClient)
 	hub := gateway.NewHub()
+	api.SetAccessSyncer(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 

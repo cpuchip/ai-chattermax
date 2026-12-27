@@ -14,17 +14,31 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
+// AccessSyncer propagates persona access changes to live gateway connections.
+type AccessSyncer interface {
+	DisconnectPersonaKey(personaID, keyID string)
+	DisconnectPersona(personaID string)
+	UnsubscribePersonaChannel(personaID, channel string)
+}
+
 // API holds the dependencies for the REST handlers.
 type API struct {
 	store    *store.Store
 	authMode string
 	dnd      *dnd.Client
+	syncer   AccessSyncer
 }
 
 // New builds the API. dndClient may be disabled (no URL) — the /api/dnd/*
 // routes then answer 501.
 func New(st *store.Store, authMode string, dndClient *dnd.Client) *API {
 	return &API{store: st, authMode: authMode, dnd: dndClient}
+}
+
+// SetAccessSyncer attaches the live gateway hub so persona updates apply to
+// open connections immediately.
+func (a *API) SetAccessSyncer(s AccessSyncer) {
+	a.syncer = s
 }
 
 // Register attaches the (authenticated) REST routes to a mux. The caller wraps
@@ -607,6 +621,11 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "room not in this server")
 		return
 	}
+	canAccess, err := a.store.UserCanAccessRoom(r.Context(), in.RoomID, u.ID)
+	if err != nil || !canAccess {
+		writeErr(w, 403, "no access to this room")
+		return
+	}
 	if err := a.store.GrantPersonaRoom(r.Context(), personaID, in.RoomID, u.ID); err != nil {
 		writeErr(w, 500, "could not grant")
 		return
@@ -684,6 +703,9 @@ func (a *API) deletePersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not delete persona")
 		return
 	}
+	if a.syncer != nil {
+		a.syncer.DisconnectPersona(p.ID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -707,9 +729,13 @@ func (a *API) revokePersonaKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := a.store.RevokePersonaKey(r.Context(), p.ID, r.PathValue("keyId")); err != nil {
+	keyID := r.PathValue("keyId")
+	if err := a.store.RevokePersonaKey(r.Context(), p.ID, keyID); err != nil {
 		writeErr(w, 500, "could not revoke key")
 		return
+	}
+	if a.syncer != nil {
+		a.syncer.DisconnectPersonaKey(p.ID, keyID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -734,9 +760,13 @@ func (a *API) revokePersonaGrant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := a.store.RevokePersonaRoom(r.Context(), p.ID, r.PathValue("roomId")); err != nil {
+	roomID := r.PathValue("roomId")
+	if err := a.store.RevokePersonaRoom(r.Context(), p.ID, roomID); err != nil {
 		writeErr(w, 500, "could not revoke grant")
 		return
+	}
+	if a.syncer != nil {
+		a.syncer.UnsubscribePersonaChannel(p.ID, roomID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

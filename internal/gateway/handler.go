@@ -80,7 +80,7 @@ func (h *Handler) SetStrictOrigin(strict bool) {
 // ServeHTTP authenticates (session cookie → human, or ?key= → persona), upgrades
 // to WebSocket, and runs the read/write pumps.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	who, human, persona, ok := h.authenticate(r)
+	who, human, persona, keyID, ok := h.authenticate(r)
 	if !ok {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
@@ -91,11 +91,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &Client{
-		hub:  h.hub,
-		conn: conn,
-		send: make(chan []byte, sendBuffer),
-		who:  who,
-		subs: make(map[string]bool),
+		hub:   h.hub,
+		conn:  conn,
+		send:  make(chan []byte, sendBuffer),
+		who:   who,
+		keyID: keyID,
+		subs:  make(map[string]bool),
 	}
 	h.hub.register(c)
 	c.enqueue(marshal(readyFrame{Type: "ready", Session: who}))
@@ -104,19 +105,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.readPump(c, human, persona)
 }
 
-func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.User, persona *store.Persona, ok bool) {
+func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.User, persona *store.Persona, keyID string, ok bool) {
 	if u, found := h.resolve(r); found {
 		who = Participant{ID: u.ID, Name: u.DisplayName, Kind: "human", Avatar: u.AvatarURL, Mood: u.Mood}
-		return who, &u, nil, true
+		return who, &u, nil, "", true
 	}
 	if key := r.URL.Query().Get("key"); key != "" {
-		p, found, err := h.store.ValidatePersonaKey(r.Context(), key)
+		p, kid, found, err := h.store.ValidatePersonaKeyWithID(r.Context(), key)
 		if err == nil && found {
 			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL}
-			return who, nil, &p, true
+			return who, nil, &p, kid, true
 		}
 	}
-	return Participant{}, nil, nil, false
+	return Participant{}, nil, nil, "", false
 }
 
 // readPump reads frames until the connection closes, then cleans up presence.
@@ -162,7 +163,9 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			}
 		case "typing":
 			if f.Channel != "" {
-				h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name}), c)
+				if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
+					h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name}), c)
+				}
 			}
 		case "reaction":
 			h.handleReaction(c, f, human, persona)
@@ -479,6 +482,10 @@ func (h *Handler) channelKind(c *Client, channel string, human *store.User, pers
 			return "dm", true
 		}
 	case persona != nil:
+		if active, err := h.store.IsPersonaKeyActive(ctx, persona.ID, c.keyID); err != nil || !active {
+			h.hub.DisconnectPersonaKey(persona.ID, c.keyID)
+			return "", false
+		}
 		if ok, _ := h.store.PersonaCanAccessRoom(ctx, persona.ID, channel); ok {
 			return "room", true
 		}

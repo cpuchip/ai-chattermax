@@ -12,6 +12,7 @@ type Client struct {
 	conn   *websocket.Conn
 	send   chan []byte
 	who    Participant
+	keyID  string // persona_keys.id for persona connections; empty for humans
 	mu     sync.Mutex
 	closed bool
 	subs   map[string]bool // channels this client is subscribed to
@@ -54,7 +55,109 @@ func (h *Hub) unregister(c *Client) []string {
 			}
 		}
 	}
+	clear(c.subs)
 	return chans
+}
+
+type disconnectedClient struct {
+	client *Client
+	chans  []string
+}
+
+func (h *Hub) disconnectMatching(match func(*Client) bool) {
+	h.mu.Lock()
+	var dropped []disconnectedClient
+	for c := range h.clients {
+		if !match(c) {
+			continue
+		}
+		delete(h.clients, c)
+		var chans []string
+		for ch := range c.subs {
+			if set := h.subs[ch]; set != nil {
+				delete(set, c)
+				if len(set) == 0 {
+					delete(h.subs, ch)
+				}
+			}
+			// Only announce presence leave if no other live socket of the same
+			// participant remains subscribed to this channel.
+			stillHere := false
+			for other := range h.subs[ch] {
+				if other.who.ID == c.who.ID {
+					stillHere = true
+					break
+				}
+			}
+			if !stillHere {
+				chans = append(chans, ch)
+			}
+		}
+		clear(c.subs)
+		dropped = append(dropped, disconnectedClient{client: c, chans: chans})
+	}
+	h.mu.Unlock()
+
+	for _, d := range dropped {
+		for _, ch := range d.chans {
+			h.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &d.client.who}), d.client)
+		}
+		d.client.closeSend()
+		if d.client.conn != nil {
+			_ = d.client.conn.Close()
+		}
+	}
+}
+
+// DisconnectPersonaKey closes every live connection authenticated with the given
+// persona key, leaving other keys and participants untouched.
+func (h *Hub) DisconnectPersonaKey(personaID, keyID string) {
+	if personaID == "" || keyID == "" {
+		return
+	}
+	h.disconnectMatching(func(c *Client) bool {
+		return c.who.Kind == "persona" && c.who.ID == personaID && c.keyID == keyID
+	})
+}
+
+// DisconnectPersona closes every live connection belonging to the given persona.
+func (h *Hub) DisconnectPersona(personaID string) {
+	if personaID == "" {
+		return
+	}
+	h.disconnectMatching(func(c *Client) bool {
+		return c.who.Kind == "persona" && c.who.ID == personaID
+	})
+}
+
+// UnsubscribePersonaChannel removes a persona's live connections from one channel
+// while keeping their sockets and other channel subscriptions open.
+func (h *Hub) UnsubscribePersonaChannel(personaID, channel string) {
+	if personaID == "" || channel == "" {
+		return
+	}
+	h.mu.Lock()
+	var leftWho *Participant
+	if set := h.subs[channel]; set != nil {
+		for c := range set {
+			if c.who.Kind == "persona" && c.who.ID == personaID {
+				delete(set, c)
+				delete(c.subs, channel)
+				if leftWho == nil {
+					w := c.who
+					leftWho = &w
+				}
+			}
+		}
+		if len(set) == 0 {
+			delete(h.subs, channel)
+		}
+	}
+	h.mu.Unlock()
+
+	if leftWho != nil {
+		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
+	}
 }
 
 // subscribe adds a client to a channel. Returns false if it was already subscribed.
