@@ -506,19 +506,6 @@ func (a *API) enrichBridgeItems(ctx context.Context, serverID, userID string, it
 				return "", "", false
 			}
 		}
-		// Pass 3: unique first-word fallback across ALL visible rooms.
-		for _, rp := range rplist {
-			var hits []string
-			for _, p := range rp.personas {
-				fields := strings.Fields(p.DisplayName)
-				if len(fields) > 0 && strings.ToLower(fields[0]) == target {
-					hits = append(hits, p.Slug)
-				}
-			}
-			if len(hits) == 1 {
-				return hits[0], rp.roomID, true
-			}
-		}
 		return "", "", false
 	}
 
