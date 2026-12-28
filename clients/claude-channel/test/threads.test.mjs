@@ -7,7 +7,7 @@ import { createInboundGate } from "../../attach/lib/frame.mjs";
 import { createAgentInbox, formatThreadContextBlock } from "../inbox.mjs";
 
 function mkTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "chattermax-t653-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "chattermax-threads-"));
 }
 
 test("thread wake uses ONLY thread context (not unrelated room quiet chatter) and caps length", () => {

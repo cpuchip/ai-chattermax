@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import RosterPanel from './RosterPanel.vue'
 import { state } from '../store'
 
-describe('RosterPanel T649 honest agent status', () => {
+describe('RosterPanel honest agent status', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-28T06:12:00Z'))

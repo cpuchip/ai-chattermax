@@ -4,6 +4,8 @@
 package gateway
 
 import (
+	"encoding/json"
+
 	"github.com/cpuchip/ai-chattermax/internal/giphy"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
@@ -13,7 +15,7 @@ import (
 // frame types: "ready", "message", "message.edited", "message.deleted",
 // "history", "presence", "typing", "reaction", "mood", "status", "cast",
 // "program", "initiative", "notification", "policy", "notice", "unsubscribed",
-// "room.updated", "persona.paused", "card.changed", "pins.changed",
+// "room.updated", "persona.paused", "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
 // "attachment.removed", "emoji.changed", "error".
 //
@@ -132,18 +134,20 @@ type messageEditedFrame struct {
 }
 
 type messageDeletedFrame struct {
-	Type                 string   `json:"type"` // "message.deleted"
-	Channel              string   `json:"channel"`
-	ChannelKind          string   `json:"channelKind,omitempty"` // room | dm
-	MessageID            string   `json:"messageId"`
-	MessageNum           int64    `json:"messageNum,omitempty"`
-	SenderName           string   `json:"sender,omitempty"`
-	SenderKind           string   `json:"senderKind,omitempty"`
-	DeletedAt            string   `json:"deletedAt"`
-	ChangeSeq            int64    `json:"changeSeq,omitempty"`
-	RemovedAttachmentIDs []string `json:"removedAttachmentIds,omitempty"`
-	RemovedNoteIDs       []string `json:"removedNoteIds,omitempty"`
-	WorkingUpdate        bool     `json:"workingUpdate,omitempty"`
+	Type                 string               `json:"type"` // "message.deleted"
+	Channel              string               `json:"channel"`
+	ChannelKind          string               `json:"channelKind,omitempty"` // room | dm
+	MessageID            string               `json:"messageId"`
+	MessageNum           int64                `json:"messageNum,omitempty"`
+	SenderName           string               `json:"sender,omitempty"`
+	SenderKind           string               `json:"senderKind,omitempty"`
+	DeletedAt            string               `json:"deletedAt"`
+	ChangeSeq            int64                `json:"changeSeq,omitempty"`
+	ThreadRootID         string          `json:"threadRootId,omitempty"`
+	Thread               json.RawMessage `json:"thread,omitempty"`
+	RemovedAttachmentIDs []string             `json:"removedAttachmentIds,omitempty"`
+	RemovedNoteIDs       []string             `json:"removedNoteIds,omitempty"`
+	WorkingUpdate        bool                 `json:"workingUpdate,omitempty"`
 }
 
 type pinsChangedFrame struct {
@@ -278,6 +282,12 @@ type cardChangedFrame struct {
 	Type    string         `json:"type"` // "card.changed"
 	Channel string         `json:"channel"`
 	Card    store.CardView `json:"card"`
+}
+
+type taskChangedFrame struct {
+	Type    string         `json:"type"` // "task.changed"
+	Channel string         `json:"channel"`
+	Task    store.TaskView `json:"task"`
 }
 
 type errorFrame struct {

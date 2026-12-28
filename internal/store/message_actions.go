@@ -56,6 +56,7 @@ type DeleteMessageResult struct {
 	RemovedAttachments  []StoredAttachment
 	RemovedPictureNotes []RemovedPictureNoteRef
 	DeletedNoteMessages []Message
+	UpdatedTasks        []TaskView
 	Unpinned            bool
 }
 
@@ -631,6 +632,10 @@ func (s *Store) DeleteRoomMessageByUser(ctx context.Context, roomID, messageID, 
 	if err != nil {
 		return DeleteMessageResult{}, err
 	}
+	updatedTasks, err := scrubTasksForDeletedMessageTx(ctx, tx, roomID, messageID, prevBody)
+	if err != nil {
+		return DeleteMessageResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return DeleteMessageResult{}, err
 	}
@@ -640,6 +645,7 @@ func (s *Store) DeleteRoomMessageByUser(ctx context.Context, roomID, messageID, 
 		RemovedAttachments:  atts,
 		RemovedPictureNotes: notes,
 		DeletedNoteMessages: delNoteMsgs,
+		UpdatedTasks:        updatedTasks,
 		Unpinned:            unpinned,
 	}, nil
 }

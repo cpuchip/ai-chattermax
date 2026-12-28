@@ -466,7 +466,7 @@ func TestWorkingRoomsAPIAndGatewayEnforcement(t *testing.T) {
 		t.Fatalf("expected fresh room_resting notification after short path message cleared rest")
 	}
 
-	// 11. Picture notes (hmi #37883): leaving a picture note counts as a person speaking
+	// 11. Picture notes: leaving a picture note counts as a person speaking
 	// (clears working_resting_at) and respects a paused persona STOP both live and on catch-up.
 	att, err := st.CreatePendingAttachment(ctx, store.PendingAttachmentInput{
 		RoomID:         room.ID,
@@ -550,7 +550,7 @@ func TestWorkingRoomsAPIAndGatewayEnforcement(t *testing.T) {
 		t.Fatalf("picture note missing from history")
 	}
 
-	// 12. Card wakes (T646 seam): paused persona stays silent on card wake (quiet line),
+	// 12. Card wakes: paused persona stays silent on card wake (quiet line),
 	// while a stopped room still wakes a non-paused persona when a human answers a card.
 	resp = doReq("PATCH", "/api/personas/"+alpha.ID+"/pause", ownerTok, map[string]any{"paused": true})
 	resp.Body.Close()

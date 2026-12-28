@@ -106,6 +106,38 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) netip.Addr {
 	return peer
 }
 
+// NormalizeRateLimitIP converts an IP address into the network key used for
+// rate limits, open-code caps, and same-connection checks: exact IPv4 address,
+// or the /64 prefix for IPv6 so every device on one home IPv6 subnet shares a
+// bucket and counts as the same connection.
+func NormalizeRateLimitIP(ip netip.Addr) string {
+	if !ip.IsValid() {
+		return ""
+	}
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
+}
+
+func normalizeStoredOriginKey(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "/") {
+		if pref, err := netip.ParsePrefix(raw); err == nil {
+			return pref.Masked().String()
+		}
+		return raw
+	}
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		return NormalizeRateLimitIP(addr)
+	}
+	return raw
+}
+
 // MaskRoughOrigin turns an IP address into a coarse prefix suitable for the
 // approval screen without revealing full host addresses.
 func MaskRoughOrigin(ip netip.Addr) string {
@@ -281,10 +313,7 @@ func (a *API) attachStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := ClientIP(r, a.trustedProxies)
-	ipStr := ""
-	if ip.IsValid() {
-		ipStr = ip.String()
-	}
+	ipStr := NormalizeRateLimitIP(ip)
 	lim := a.ensureAttachLimiters()
 	if ipStr != "" && !lim.startByIP.allow(ipStr, time.Now()) {
 		w.Header().Set("Retry-After", "60")
@@ -381,17 +410,14 @@ func (a *API) attachLookup(w http.ResponseWriter, r *http.Request) {
 	connectionMatch := ""
 	connectionText := ""
 	if len(a.trustedProxies) > 0 {
-		browserIP := ClientIP(r, a.trustedProxies)
-		var reqIP netip.Addr
-		if found.RequesterIP != "" {
-			reqIP, _ = netip.ParseAddr(found.RequesterIP)
-		}
-		if browserIP.IsValid() && reqIP.IsValid() && browserIP.Unmap() == reqIP.Unmap() {
+		browserKey := NormalizeRateLimitIP(ClientIP(r, a.trustedProxies))
+		reqKey := normalizeStoredOriginKey(found.RequesterIP)
+		if browserKey != "" && reqKey != "" && browserKey == reqKey {
 			connectionMatch = "same"
-			connectionText = "Same internet connection as this phone"
+			connectionText = "Same internet connection as this device"
 		} else {
 			connectionMatch = "different"
-			connectionText = "A different connection (normal when the phone is on mobile data)"
+			connectionText = "A different connection (normal when this device is on mobile data)"
 		}
 	}
 

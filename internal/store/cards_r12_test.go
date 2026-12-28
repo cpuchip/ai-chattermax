@@ -122,7 +122,7 @@ func TestCardsRelease12Requirements(t *testing.T) {
 		t.Fatalf("expected no duplicate auto-withdraw wake, got %d err=%v", len(wakes2), err)
 	}
 
-	// (2b, lepton #37865) One answered and then EVERYBODY asked is gone (the answerer too):
+	// One answered and then EVERYBODY asked is gone (the answerer too):
 	// MUST settle as "answered" with pending_until = now + 60s, and wake once!
 	if err := st.AddRoomMember(ctx, room.ID, bob.ID, "member"); err != nil {
 		t.Fatal(err)

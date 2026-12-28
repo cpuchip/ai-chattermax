@@ -41,7 +41,11 @@ func (a *API) personaFromCardReq(w http.ResponseWriter, r *http.Request) (store.
 		return store.Persona{}, false
 	}
 	p, ok, err := a.store.ValidatePersonaKey(r.Context(), key)
-	if err != nil || !ok {
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return store.Persona{}, false
+	}
+	if !ok {
 		writeErr(w, http.StatusUnauthorized, "invalid persona key")
 		return store.Persona{}, false
 	}
@@ -152,7 +156,7 @@ func (a *API) AnswerCardHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.cardBroadcaster != nil {
-		// Condition 4 (hmi #4): NEVER send pending/partial taps to persona sockets.
+		// Never send pending/partial taps to persona sockets.
 		a.cardBroadcaster.BroadcastCardChanged(card.RoomID, card, nil)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -236,7 +240,7 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.cardBroadcaster != nil {
-		// Condition 4 (hmi #4): NEVER leak undo activity to persona sockets.
+		// Never leak undo activity to persona sockets.
 		a.cardBroadcaster.BroadcastCardChanged(card.RoomID, card, nil)
 	}
 	w.Header().Set("Cache-Control", "no-store")

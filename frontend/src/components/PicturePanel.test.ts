@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import PicturePanel from './PicturePanel.vue'
 import { state, actions } from '../store'
 
-describe('PicturePanel T647 Slice 1', () => {
+describe('PicturePanel', () => {
   beforeEach(() => {
     state.me = { id: 'u1', displayName: 'Alice' }
     state.currentRoomId = 'r1'

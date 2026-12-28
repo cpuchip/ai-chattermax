@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { state, actions } from '../store'
-import { api, type Attachment, type Message, type RoomUsage } from '../api'
+import { api, type Attachment, type Message, type RoomUsage, type TaskView } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
@@ -9,6 +9,8 @@ import AnimatedEmoji from './AnimatedEmoji.vue'
 import AttachmentList from './AttachmentList.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
+import MakeTaskModal from './MakeTaskModal.vue'
+import TaskCard from './TaskCard.vue'
 import { insertAtCursor } from '../lib/emoji'
 import { parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
 import {
@@ -239,6 +241,63 @@ const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
 const activeCh = computed(() => state.currentDMId || state.currentRoomId)
 const messages = computed(() => state.messages[activeCh.value] ?? [])
+const roomTasks = computed<TaskView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.tasks[state.currentRoomId] ?? [])))
+const messageNumById = computed(() => {
+  const map = new Map<string, number>()
+  for (const m of messages.value) {
+    if (m.num) map.set(m.id, m.num)
+  }
+  return map
+})
+
+type FeedItem =
+  | { kind: 'message'; key: string; message: Message; msgIndex: number; breakGroup: boolean; attachedTasks: TaskView[] }
+  | { kind: 'task'; key: string; task: TaskView }
+
+const feedItems = computed<FeedItem[]>(() => {
+  const msgs = messages.value
+  if (dm.value || !roomTasks.value.length) {
+    return msgs.map((m, idx) => ({ kind: 'message', key: m.id, message: m, msgIndex: idx, breakGroup: false, attachedTasks: [] }))
+  }
+  const msgIdSet = new Set(msgs.map((m) => m.id))
+  const attached = new Map<string, TaskView[]>()
+  const unanchored: TaskView[] = []
+  for (const t of roomTasks.value) {
+    if (t.sourceMessageId && msgIdSet.has(t.sourceMessageId)) {
+      const arr = attached.get(t.sourceMessageId) ?? []
+      arr.push(t)
+      attached.set(t.sourceMessageId, arr)
+    } else {
+      unanchored.push(t)
+    }
+  }
+  for (const arr of attached.values()) {
+    arr.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  }
+  unanchored.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+
+  const out: FeedItem[] = []
+  let ui = 0
+  let prevWasTask = false
+  for (let idx = 0; idx < msgs.length; idx++) {
+    const m = msgs[idx]
+    const mTime = Date.parse(m.ts)
+    while (ui < unanchored.length && Date.parse(unanchored[ui].createdAt) <= mTime) {
+      const t = unanchored[ui++]
+      out.push({ kind: 'task', key: `task-${t.id}`, task: t })
+      prevWasTask = true
+    }
+    const att = attached.get(m.id) ?? []
+    out.push({ kind: 'message', key: m.id, message: m, msgIndex: idx, breakGroup: prevWasTask, attachedTasks: att })
+    prevWasTask = att.length > 0
+  }
+  while (ui < unanchored.length) {
+    const t = unanchored[ui++]
+    out.push({ kind: 'task', key: `task-${t.id}`, task: t })
+  }
+  return out
+})
+
 const replyTarget = computed(() => state.replyTarget && state.replyTarget.channel === activeCh.value ? state.replyTarget : null)
 const placeholder = computed(() => dm.value ? `Message ${dm.value.otherName}` : `Message #${room.value?.name ?? ''}`)
 
@@ -259,9 +318,12 @@ function scrollToMsg(id: string) {
   }
 }
 
-// T652: edit, delete, pins, and message permalinks.
+// Message actions: edit, delete, pins, and message permalinks.
 const menuFor = ref('')
 const sheetMsg = ref<Message | null>(null)
+const makeTaskSource = ref<Message | null>(null)
+const highlightTaskId = ref('')
+let highlightTaskTimer: ReturnType<typeof setTimeout> | undefined
 const editingMsgId = ref('')
 const editDraft = ref('')
 const editSaving = ref(false)
@@ -349,6 +411,27 @@ function sheetAction(fn: (m: Message) => void) {
   if (!target) return
   fn(target)
   closeMsgSheet()
+}
+
+function openMakeTask(m: Message | null) {
+  if (!m || dm.value || !state.me || m.id.startsWith('local-') || m.deletedAt) return
+  menuFor.value = ''
+  pickerFor.value = ''
+  sheetMsg.value = null
+  makeTaskSource.value = m
+}
+
+function onTaskCreated(task: TaskView) {
+  highlightTaskId.value = task.id
+  if (highlightTaskTimer) clearTimeout(highlightTaskTimer)
+  highlightTaskTimer = setTimeout(() => {
+    if (highlightTaskId.value === task.id) highlightTaskId.value = ''
+  }, 2200)
+  nextTick(() => {
+    const el = scroller.value?.querySelector(`[data-task-id="${CSS.escape(task.id)}"]`) as HTMLElement | null
+    const reduced = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    el?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+  })
 }
 
 function startEdit(m: typeof messages.value[number]) {
@@ -748,6 +831,11 @@ function onDocKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && sheetMsg.value) {
     e.preventDefault()
     closeMsgSheet()
+    return
+  }
+  if (e.key === 'Escape' && state.pinsOpen) {
+    e.preventDefault()
+    actions.closePinsPanel()
     return
   }
   if (e.key === 'Escape' && menuFor.value) {
@@ -1413,6 +1501,8 @@ watch(activeCh, async (ch, prevCh) => {
   roomUsage.value = null
   workErr.value = ''
   menuFor.value = ''
+  sheetMsg.value = null
+  makeTaskSource.value = null
   cancelEdit()
   if (ch) {
     try {
@@ -1685,156 +1775,177 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
     </div>
 
     <div ref="scroller" class="cm-msgs" @scroll="onScroll" @error.capture="onEmojiImgError">
-      <p v-if="!messages.length" class="cm-empty">No transmissions yet. Say hello.</p>
-      <template v-for="(m, idx) in messages" :key="m.id">
-        <div v-if="firstUnreadId === m.id" class="cm-unread-line" role="separator"><span>New messages</span></div>
-        <div v-if="m.systemNotice || m.senderKind === 'system'" :data-msg-id="m.id" class="cm-sysline" role="status">
-          <span class="cm-sysline-txt">{{ m.body }}</span>
-          <span class="cm-time">{{ timeOf(m.ts) }}</span>
-          <span v-if="m.num" class="cm-msg-num">#{{ m.num }}</span>
+      <p v-if="!messages.length && !roomTasks.length" class="cm-empty">No transmissions yet. Say hello.</p>
+      <template v-for="item in feedItems" :key="item.key">
+        <div v-if="item.kind === 'task'" class="cm-task-slot">
+          <TaskCard
+            :task="item.task"
+            :me="state.me"
+            :highlight="highlightTaskId === item.task.id"
+            :source-num="item.task.sourceMessageId ? messageNumById.get(item.task.sourceMessageId) : undefined"
+            @jump-source="scrollToMsg"
+          />
         </div>
-        <div v-else :data-msg-id="m.id" class="cm-msg" :class="{ mine: isMine(m.senderId), grouped: isGroupedWithPrev(idx) }" @click="onMessageTap($event, m)">
-          <div class="cm-ava" :class="{ persona: m.senderKind === 'persona' }">
-            {{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}
+        <template v-else>
+          <div v-if="firstUnreadId === item.message.id" class="cm-unread-line" role="separator"><span>New messages</span></div>
+          <div v-if="item.message.systemNotice || item.message.senderKind === 'system'" :data-msg-id="item.message.id" class="cm-sysline" role="status">
+            <span class="cm-sysline-txt">{{ item.message.body }}</span>
+            <span class="cm-time">{{ timeOf(item.message.ts) }}</span>
+            <span v-if="item.message.num" class="cm-msg-num">#{{ item.message.num }}</span>
           </div>
-          <div class="cm-body">
-            <div class="cm-meta">
-              <span class="cm-ava-inline" :class="{ persona: m.senderKind === 'persona' }" aria-hidden="true">
-                {{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}
-              </span>
-              <span class="cm-who" :class="{ persona: m.senderKind === 'persona' }">{{ m.sender }}</span>
-              <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
-              <span class="cm-time">{{ timeOf(m.ts) }}</span>
-              <span v-if="m.num" class="cm-msg-num">#{{ m.num }}</span>
-              <button
-                v-if="!m.id.startsWith('local-') && !m.deletedAt"
-                type="button"
-                class="cm-msg-a11y-more"
-                aria-label="Message actions"
-                title="Message actions"
-                @click.stop="openMsgSheet(m)"
-              >⋯</button>
-              <span v-if="m.editedAt && !m.deletedAt" class="cm-edited-tag" :title="'Edited ' + new Date(m.editedAt).toLocaleString()">(edited)</span>
-              <span v-if="!dm && !m.deletedAt && pinnedIdSet.has(m.id)" class="cm-pin-badge" title="Pinned">📌</span>
-              <span v-if="copiedLinkMsgId === m.id" class="cm-copied-tag" role="status">Link copied</span>
+          <div v-else :data-msg-id="item.message.id" class="cm-msg" :class="{ mine: isMine(item.message.senderId), grouped: !item.breakGroup && isGroupedWithPrev(item.msgIndex) }" @click="onMessageTap($event, item.message)">
+            <div class="cm-ava" :class="{ persona: item.message.senderKind === 'persona' }">
+              {{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}
             </div>
-            <div v-if="m.deletedAt" class="cm-deleted-line">Message deleted</div>
-            <template v-else>
-              <button v-if="m.replyTo" type="button" class="cm-quote" @click="scrollToMsg(m.replyTo.id)">
-                <span class="cm-quote-who">↩ {{ m.replyTo.sender }}<template v-if="m.replyTo.num"> #{{ m.replyTo.num }}</template></span>
-                <span class="cm-quote-txt" :class="{ deleted: m.replyTo.deleted }">{{ m.replyTo.deleted ? 'Message deleted' : m.replyTo.quote }}</span>
-              </button>
-              <button
-                v-if="m.pictureSpot && !dm"
-                type="button"
-                class="cm-spot-tag"
-                :title="`Open picture at spot ${m.pictureSpot.spotNum} (${m.pictureSpot.region})`"
-                @click="actions.openPictureByAttachmentId(activeCh, m.pictureSpot.attachmentId, m.pictureSpot.noteId, m.pictureSpot.removed)"
-              >
-                on the picture, spot {{ m.pictureSpot.spotNum }}
-              </button>
-              <div v-if="editingMsgId === m.id" class="cm-edit-box">
-                <textarea
-                  v-model="editDraft"
-                  class="cm-edit-input"
-                  rows="3"
-                  aria-label="Edit message"
-                  @keydown="onEditKeydown($event, m)"
-                />
-                <div class="cm-edit-hint">Edits don't notify or wake anyone.</div>
-                <div v-if="editError" class="cm-edit-err" role="alert">{{ editError }}</div>
-                <div class="cm-edit-acts">
-                  <button type="button" class="cm-edit-save" :disabled="editSaving" @click="saveEdit(m)">{{ editSaving ? 'Saving…' : 'Save' }}</button>
-                  <button type="button" class="cm-edit-cancel" :disabled="editSaving" @click="cancelEdit">Cancel</button>
-                </div>
-              </div>
-              <div v-else-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
-                <template v-for="(tok, gi) in jumboEmojis(m.body)" :key="gi">
-                  <span v-if="tok.kind === 'custom' && tok.custom && failedJumboUrls[customEmojiUrl(tok.custom, useStillEmoji)]">:{{ tok.custom.name }}:</span>
-                  <img
-                    v-else-if="tok.kind === 'custom' && tok.custom"
-                    :src="customEmojiUrl(tok.custom, useStillEmoji)"
-                    :alt="`:${tok.custom.name}:`"
-                    :title="`:${tok.custom.name}:`"
-                    :width="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-                    :height="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-                    class="cm-custom-emoji-jumbo"
-                    loading="lazy"
-                    decoding="async"
-                    referrerpolicy="no-referrer"
-                  />
-                  <AnimatedEmoji
-                    v-else
-                    :emoji="tok.value"
-                    :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-                    :lazy-animate="true"
-                  />
-                </template>
-              </div>
-              <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId), 'long-agent': isLongAgentText(m), folded: isLongMessage(m.body) && !expanded[m.id] }" @click="onBodyClick" v-html="renderMessageBody(m.body)" />
-              <div v-if="isGroupedWithPrev(idx) && !m.deletedAt && (m.editedAt || !m.id.startsWith('local-'))" class="cm-grouped-foot">
-                <span v-if="m.editedAt" class="cm-edited-tag cm-edited-grouped" :title="'Edited ' + new Date(m.editedAt).toLocaleString()">(edited)</span>
+            <div class="cm-body">
+              <div class="cm-meta">
+                <span class="cm-ava-inline" :class="{ persona: item.message.senderKind === 'persona' }" aria-hidden="true">
+                  {{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}
+                </span>
+                <span class="cm-who" :class="{ persona: item.message.senderKind === 'persona' }">{{ item.message.sender }}</span>
+                <span v-if="item.message.senderKind === 'persona'" class="cm-badge">agent</span>
+                <span class="cm-time">{{ timeOf(item.message.ts) }}</span>
+                <span v-if="item.message.num" class="cm-msg-num">#{{ item.message.num }}</span>
                 <button
-                  v-if="!m.id.startsWith('local-')"
+                  v-if="!item.message.id.startsWith('local-') && !item.message.deletedAt"
                   type="button"
-                  class="cm-msg-a11y-grouped"
-                  :aria-label="`Message actions for ${m.num ? '#' + m.num + ' ' : ''}by ${m.sender}`"
-                  @click.stop="openMsgSheet(m)"
+                  class="cm-msg-a11y-more"
+                  aria-label="Message actions"
+                  title="Message actions"
+                  @click.stop="openMsgSheet(item.message)"
                 >⋯</button>
+                <span v-if="item.message.editedAt && !item.message.deletedAt" class="cm-edited-tag" :title="'Edited ' + new Date(item.message.editedAt).toLocaleString()">(edited)</span>
+                <span v-if="!dm && !item.message.deletedAt && pinnedIdSet.has(item.message.id)" class="cm-pin-badge" title="Pinned">📌</span>
+                <span v-if="copiedLinkMsgId === item.message.id" class="cm-copied-tag" role="status">Link copied</span>
               </div>
-              <button v-if="editingMsgId !== m.id && m.body && !jumboEmojis(m.body) && isLongMessage(m.body)" type="button" class="cm-fold-btn" @click="toggleFold(m.id)">
-                {{ expanded[m.id] ? 'Show less' : `Show more (${lineCount(m.body)} lines)` }}
-              </button>
-              <AttachmentList
-                v-if="m.attachments?.length"
-                :attachments="m.attachments"
-                :can-remove="canRemoveAtt(m.senderId)"
-                :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
-                :giphy-rating="state.giphy.rating"
-                :tap-to-load="tapToLoadGifs"
-                :interactive-open="!dm"
-                :resolved-gifs="resolvedGifs"
-                @remove="removeSentAttachment"
-                @media-load="onMediaLoad"
-                @open-picture="(att) => actions.openPicture(state.currentRoomId, m.id, m.sender, att)"
-              />
-              <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
-                <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
-                        :title="c.names.join(', ')" @click="actions.toggleReaction(m.id, c.emoji)">
-                  {{ c.emoji }} <span class="n">{{ c.count }}</span>
+              <div v-if="item.message.deletedAt" class="cm-deleted-line">Message deleted</div>
+              <template v-else>
+                <button v-if="item.message.replyTo" type="button" class="cm-quote" @click="scrollToMsg(item.message.replyTo.id)">
+                  <span class="cm-quote-who">↩ {{ item.message.replyTo.sender }}<template v-if="item.message.replyTo.num"> #{{ item.message.replyTo.num }}</template></span>
+                  <span class="cm-quote-txt" :class="{ deleted: item.message.replyTo.deleted }">{{ item.message.replyTo.deleted ? 'Message deleted' : item.message.replyTo.quote }}</span>
                 </button>
-              </div>
-            </template>
-            <button
-              v-if="!dm && m.thread && m.thread.count > 0"
-              type="button"
-              class="cm-thread-line"
-              @click="actions.openThread(activeCh, m)"
-            >
-              <span class="cm-thread-count">{{ m.thread.count === 1 ? '1 reply' : `${m.thread.count} replies` }}</span>
-              <span v-if="m.thread.lastSender" class="cm-thread-last">· Last by {{ m.thread.lastSender }}</span>
-              <span class="cm-thread-chev" aria-hidden="true">›</span>
-            </button>
-          </div>
-          <div v-if="!m.id.startsWith('local-') && !m.deletedAt" class="cm-reactwrap">
-            <button v-if="!dm" type="button" class="cm-react-btn" title="Reply in thread" aria-label="Reply in thread" @click.stop="actions.openThread(activeCh, m)">💬</button>
-            <button type="button" class="cm-react-btn" title="Reply" aria-label="Reply" @click.stop="startReply(m)">↩</button>
-            <button type="button" class="cm-react-btn" title="Add reaction" aria-label="Add reaction" @click.stop="togglePicker(m.id)">☺+</button>
-            <button type="button" class="cm-react-btn" title="More actions" aria-label="More actions"
-                    aria-haspopup="menu" :aria-expanded="menuFor === m.id" @click.stop="toggleMoreMenu(m.id)">⋯</button>
-            <div v-if="pickerFor === m.id" class="cm-react-pop">
-              <button v-for="e in PALETTE" :key="e" class="cm-react-opt" @click.stop="pick(m.id, e)">{{ e }}</button>
-            </div>
-            <div v-if="menuFor === m.id" class="cm-more-pop" role="menu" aria-label="Message actions">
-              <button v-if="canEditMessage(m)" type="button" class="cm-more-item" role="menuitem" data-action="edit" @click.stop="startEdit(m)">Edit</button>
-              <button v-if="!dm" type="button" class="cm-more-item" role="menuitem" :data-action="pinnedIdSet.has(m.id) ? 'unpin' : 'pin'" @click.stop="togglePinAction(m)">
-                {{ pinnedIdSet.has(m.id) ? 'Unpin' : 'Pin' }}
+                <button
+                  v-if="item.message.pictureSpot && !dm"
+                  type="button"
+                  class="cm-spot-tag"
+                  :title="`Open picture at spot ${item.message.pictureSpot.spotNum} (${item.message.pictureSpot.region})`"
+                  @click="actions.openPictureByAttachmentId(activeCh, item.message.pictureSpot.attachmentId, item.message.pictureSpot.noteId, item.message.pictureSpot.removed)"
+                >
+                  on the picture, spot {{ item.message.pictureSpot.spotNum }}
+                </button>
+                <div v-if="editingMsgId === item.message.id" class="cm-edit-box">
+                  <textarea
+                    v-model="editDraft"
+                    class="cm-edit-input"
+                    rows="3"
+                    aria-label="Edit message"
+                    @keydown="onEditKeydown($event, item.message)"
+                  />
+                  <div class="cm-edit-hint">Edits don't notify or wake anyone.</div>
+                  <div v-if="editError" class="cm-edit-err" role="alert">{{ editError }}</div>
+                  <div class="cm-edit-acts">
+                    <button type="button" class="cm-edit-save" :disabled="editSaving" @click="saveEdit(item.message)">{{ editSaving ? 'Saving…' : 'Save' }}</button>
+                    <button type="button" class="cm-edit-cancel" :disabled="editSaving" @click="cancelEdit">Cancel</button>
+                  </div>
+                </div>
+                <div v-else-if="item.message.body && jumboEmojis(item.message.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(item.message.senderId) }">
+                  <template v-for="(tok, gi) in jumboEmojis(item.message.body)" :key="gi">
+                    <span v-if="tok.kind === 'custom' && tok.custom && failedJumboUrls[customEmojiUrl(tok.custom, useStillEmoji)]">:{{ tok.custom.name }}:</span>
+                    <img
+                      v-else-if="tok.kind === 'custom' && tok.custom"
+                      :src="customEmojiUrl(tok.custom, useStillEmoji)"
+                      :alt="`:${tok.custom.name}:`"
+                      :title="`:${tok.custom.name}:`"
+                      :width="jumboEmojis(item.message.body)!.length <= 2 ? 48 : 40"
+                      :height="jumboEmojis(item.message.body)!.length <= 2 ? 48 : 40"
+                      class="cm-custom-emoji-jumbo"
+                      loading="lazy"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                    />
+                    <AnimatedEmoji
+                      v-else
+                      :emoji="tok.value"
+                      :size="jumboEmojis(item.message.body)!.length <= 2 ? 48 : 40"
+                      :lazy-animate="true"
+                    />
+                  </template>
+                </div>
+                <div v-else-if="item.message.body" class="cm-bubble cm-md" :class="{ persona: item.message.senderKind === 'persona' && !isMine(item.message.senderId), 'long-agent': isLongAgentText(item.message), folded: isLongMessage(item.message.body) && !expanded[item.message.id] }" @click="onBodyClick" v-html="renderMessageBody(item.message.body)" />
+                <div v-if="!item.breakGroup && isGroupedWithPrev(item.msgIndex) && !item.message.deletedAt && (item.message.editedAt || !item.message.id.startsWith('local-'))" class="cm-grouped-foot">
+                  <span v-if="item.message.editedAt" class="cm-edited-tag cm-edited-grouped" :title="'Edited ' + new Date(item.message.editedAt).toLocaleString()">(edited)</span>
+                  <button
+                    v-if="!item.message.id.startsWith('local-')"
+                    type="button"
+                    class="cm-msg-a11y-grouped"
+                    :aria-label="`Message actions for ${item.message.num ? '#' + item.message.num + ' ' : ''}by ${item.message.sender}`"
+                    @click.stop="openMsgSheet(item.message)"
+                  >⋯</button>
+                </div>
+                <button v-if="editingMsgId !== item.message.id && item.message.body && !jumboEmojis(item.message.body) && isLongMessage(item.message.body)" type="button" class="cm-fold-btn" @click="toggleFold(item.message.id)">
+                  {{ expanded[item.message.id] ? 'Show less' : `Show more (${lineCount(item.message.body)} lines)` }}
+                </button>
+                <AttachmentList
+                  v-if="item.message.attachments?.length"
+                  :attachments="item.message.attachments"
+                  :can-remove="canRemoveAtt(item.message.senderId)"
+                  :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
+                  :giphy-rating="state.giphy.rating"
+                  :tap-to-load="tapToLoadGifs"
+                  :interactive-open="!dm"
+                  :resolved-gifs="resolvedGifs"
+                  @remove="removeSentAttachment"
+                  @media-load="onMediaLoad"
+                  @open-picture="(att) => actions.openPicture(state.currentRoomId, item.message.id, item.message.sender, att)"
+                />
+                <div v-if="chips(item.message).length || pickerFor === item.message.id" class="cm-reactions">
+                  <button v-for="c in chips(item.message)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
+                          :title="c.names.join(', ')" @click="actions.toggleReaction(item.message.id, c.emoji)">
+                    {{ c.emoji }} <span class="n">{{ c.count }}</span>
+                  </button>
+                </div>
+              </template>
+              <button
+                v-if="!dm && item.message.thread && item.message.thread.count > 0"
+                type="button"
+                class="cm-thread-line"
+                @click="actions.openThread(activeCh, item.message)"
+              >
+                <span class="cm-thread-count">{{ item.message.thread.count === 1 ? '1 reply' : `${item.message.thread.count} replies` }}</span>
+                <span v-if="item.message.thread.lastSender" class="cm-thread-last">· Last by {{ item.message.thread.lastSender }}</span>
+                <span class="cm-thread-chev" aria-hidden="true">›</span>
               </button>
-              <button type="button" class="cm-more-item" role="menuitem" data-action="copy-link" @click.stop="copyMessageLink(m)">Copy link</button>
-              <button v-if="canDeleteMessage(m)" type="button" class="cm-more-item danger" role="menuitem" data-action="delete" @click.stop="deleteMessageAction(m)">Delete</button>
+            </div>
+            <div v-if="!item.message.id.startsWith('local-') && !item.message.deletedAt" class="cm-reactwrap">
+              <button v-if="!dm" type="button" class="cm-react-btn" title="Reply in thread" aria-label="Reply in thread" @click.stop="actions.openThread(activeCh, item.message)">💬</button>
+              <button type="button" class="cm-react-btn" title="Reply" aria-label="Reply" @click.stop="startReply(item.message)">↩</button>
+              <button type="button" class="cm-react-btn" title="Add reaction" aria-label="Add reaction" @click.stop="togglePicker(item.message.id)">☺+</button>
+              <button type="button" class="cm-react-btn" title="More actions" aria-label="More actions"
+                      aria-haspopup="menu" :aria-expanded="menuFor === item.message.id" @click.stop="toggleMoreMenu(item.message.id)">⋯</button>
+              <div v-if="pickerFor === item.message.id" class="cm-react-pop">
+                <button v-for="e in PALETTE" :key="e" class="cm-react-opt" @click.stop="pick(item.message.id, e)">{{ e }}</button>
+              </div>
+              <div v-if="menuFor === item.message.id" class="cm-more-pop" role="menu" aria-label="Message actions">
+                <button v-if="!dm && state.me" type="button" class="cm-more-item" role="menuitem" data-action="make-task" @click.stop="openMakeTask(item.message)">Make this a task</button>
+                <button v-if="canEditMessage(item.message)" type="button" class="cm-more-item" role="menuitem" data-action="edit" @click.stop="startEdit(item.message)">Edit</button>
+                <button v-if="!dm" type="button" class="cm-more-item" role="menuitem" :data-action="pinnedIdSet.has(item.message.id) ? 'unpin' : 'pin'" @click.stop="togglePinAction(item.message)">
+                  {{ pinnedIdSet.has(item.message.id) ? 'Unpin' : 'Pin' }}
+                </button>
+                <button type="button" class="cm-more-item" role="menuitem" data-action="copy-link" @click.stop="copyMessageLink(item.message)">Copy link</button>
+                <button v-if="canDeleteMessage(item.message)" type="button" class="cm-more-item danger" role="menuitem" data-action="delete" @click.stop="deleteMessageAction(item.message)">Delete</button>
+              </div>
             </div>
           </div>
-        </div>
+          <div v-for="t in item.attachedTasks" :key="`task-${t.id}`" class="cm-task-slot anchored">
+            <TaskCard
+              :task="t"
+              :me="state.me"
+              :highlight="highlightTaskId === t.id"
+              :source-num="item.message.num"
+              @jump-source="scrollToMsg"
+            />
+          </div>
+        </template>
       </template>
     </div>
 
@@ -1860,6 +1971,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         <div class="cm-sheet-list">
           <button type="button" class="cm-sheet-item" @click="sheetAction((m) => startReply(m))">↩ Reply</button>
           <button v-if="!dm" type="button" class="cm-sheet-item" @click="sheetAction((m) => actions.openThread(activeCh, m))">💬 Thread</button>
+          <button v-if="!dm && state.me" type="button" class="cm-sheet-item" data-action="make-task" @click="sheetAction((m) => openMakeTask(m))">Make this a task</button>
           <button v-if="canEditMessage(sheetMsg)" type="button" class="cm-sheet-item" @click="sheetAction((m) => startEdit(m))">✏️ Edit</button>
           <button v-if="!dm" type="button" class="cm-sheet-item" @click="sheetAction((m) => togglePinAction(m))">
             📌 {{ pinnedIdSet.has(sheetMsg.id) ? 'Unpin' : 'Pin' }}
@@ -1984,5 +2096,13 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                 @keydown="onKeydown" @input="updateToken(); resizeComposer(); notifyTyping()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend">{{ verifyingSend ? 'Checking…' : 'Send' }}</button>
     </form>
+
+    <MakeTaskModal
+      v-if="makeTaskSource && !dm && state.currentRoomId"
+      :room-id="state.currentRoomId"
+      :source-message="makeTaskSource"
+      @close="makeTaskSource = null"
+      @created="onTaskCreated"
+    />
   </section>
 </template>

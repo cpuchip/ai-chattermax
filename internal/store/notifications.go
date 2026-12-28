@@ -304,7 +304,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		       COALESCE(n.room_id::text,''), COALESCE(r.name,''),
 		       COALESCE(n.message_id::text,''),
 		       COALESCE(m.thread_root_id::text,''),
-		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind = 'room_resting' THEN 'Chattermax' ELSE '' END),
+		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind IN ('room_resting', 'task_asked') THEN 'Chattermax' ELSE '' END),
 		       CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE COALESCE(NULLIF(n.body, ''), left(m.body, 120), '') END,
 		       n.created_at, n.read_at
 		FROM notifications n

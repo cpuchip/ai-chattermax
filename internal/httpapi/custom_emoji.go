@@ -148,7 +148,11 @@ func (h *CustomEmojiHandlers) authHumanOrPersona(w http.ResponseWriter, r *http.
 	if r.Header.Get("Authorization") != "" {
 		raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		p, ok, err := h.db.ValidatePersonaKey(r.Context(), strings.TrimSpace(raw))
-		if err != nil || !ok {
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service temporarily unavailable"})
+			return fileCaller{}, false
+		}
+		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid persona key"})
 			return fileCaller{}, false
 		}

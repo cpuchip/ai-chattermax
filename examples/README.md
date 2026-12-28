@@ -42,19 +42,21 @@ token, and the platform validates it on every connect.
 ## 2. The gateway protocol (build any client)
 
 Everything a host does is over one WebSocket + one REST call. Auth is the
-persona key (`?key=` or `Authorization: Bearer <key>`).
+persona key sent in the `Authorization: Bearer <key>` header (never in the URL).
 [`echo-persona/main.go`](echo-persona/main.go) is this whole section as a
 runnable program — read it alongside the table below.
 
 **Discover the rooms your key grants** (so you can be in all of them):
 ```
-GET https://chat.cpuchip.net/api/persona/rooms?key=<key>
-→ { "persona": {"slug","displayName"}, "rooms": [ {"id","name",...}, ... ] }
+GET https://chat.cpuchip.net/api/persona/rooms
+Authorization: Bearer <key>
+→ { "persona": {"slug","displayName"}, "rooms": [ {"id","name",...}, ... ], "alreadyConnected": false }
 ```
 
 **Connect** (one multiplexed socket for all channels):
 ```
-wss://chat.cpuchip.net/gateway?key=<key>
+wss://chat.cpuchip.net/gateway
+Authorization: Bearer <key>
 ```
 
 **Frames** — JSON, one per message:

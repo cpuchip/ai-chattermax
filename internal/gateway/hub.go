@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -469,6 +470,14 @@ func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, r
 	if msg.DeletedAt != nil {
 		deletedAt = msg.DeletedAt.UTC().Format(time.RFC3339)
 	}
+	var threadRaw json.RawMessage
+	if msg.ThreadRootID != "" {
+		if msg.Thread != nil {
+			threadRaw = marshal(msg.Thread)
+		} else {
+			threadRaw = json.RawMessage("null")
+		}
+	}
 	basePayload := marshal(messageDeletedFrame{
 		Type:                 "message.deleted",
 		Channel:              channel,
@@ -479,6 +488,8 @@ func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, r
 		SenderKind:           msg.SenderKind,
 		DeletedAt:            deletedAt,
 		ChangeSeq:            msg.ChangeSeq,
+		ThreadRootID:         msg.ThreadRootID,
+		Thread:               threadRaw,
 		RemovedAttachmentIDs: removedAttIDs,
 		RemovedNoteIDs:       removedNoteIDs,
 	})
@@ -494,6 +505,8 @@ func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, r
 			SenderKind:           msg.SenderKind,
 			DeletedAt:            deletedAt,
 			ChangeSeq:            msg.ChangeSeq,
+			ThreadRootID:         msg.ThreadRootID,
+			Thread:               threadRaw,
 			RemovedAttachmentIDs: removedAttIDs,
 			RemovedNoteIDs:       removedNoteIDs,
 			WorkingUpdate:        true,
@@ -568,6 +581,43 @@ func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, pers
 	for _, c := range personas {
 		c.enqueue(personaPayload)
 	}
+}
+
+// BroadcastTaskChanged pushes a room-scoped task.changed frame to subscribers
+// of roomID. Any cross-room links and cross-room link back events are stripped
+// from the shared broadcast so viewers who cannot read another room never see
+// them; individual GET requests include viewer-scoped cross-room links.
+func (h *Hub) BroadcastTaskChanged(roomID string, task store.TaskView) {
+	if len(task.Links) > 0 {
+		sameRoom := make([]store.TaskLinkView, 0, len(task.Links))
+		for _, lk := range task.Links {
+			if lk.TargetRoomID == roomID {
+				sameRoom = append(sameRoom, lk)
+			}
+		}
+		task.Links = sameRoom
+	}
+	if len(task.Back) > 0 {
+		cleanBack := make([]store.TaskEventView, 0, len(task.Back))
+		for _, ev := range task.Back {
+			if (ev.Event == "link_added" || ev.Event == "link_removed") && ev.Detail != nil {
+				if tr, ok := ev.Detail["targetRoomId"].(string); ok && tr != "" && tr != roomID {
+					continue
+				}
+			}
+			cleanBack = append(cleanBack, ev)
+		}
+		task.Back = cleanBack
+	}
+	task.BackTotal = len(task.Back)
+	if len(task.Back) > store.TaskBroadcastBackLimit {
+		task.Back = task.Back[len(task.Back)-store.TaskBroadcastBackLimit:]
+	}
+	h.broadcast(roomID, marshal(taskChangedFrame{
+		Type:    "task.changed",
+		Channel: roomID,
+		Task:    task,
+	}), nil)
 }
 
 // subscribe adds a client to a channel. Returns false if it was already subscribed.

@@ -157,6 +157,160 @@ export interface DndCharacter {
   features: string[]; notes: string
 }
 
+// Tasks with a goal (one record, two sides).
+export interface TaskActorRef {
+  kind: 'user' | 'persona' | 'system' | string
+  id?: string
+  name: string
+}
+export interface TaskCriterion {
+  id: string
+  position: number
+  name: string
+  text: string
+  personDecides: boolean
+  passed: boolean
+}
+export interface TaskGoalView {
+  version: number
+  outcome: string
+  outOfScope?: string
+  writtenBy: TaskActorRef
+  reason?: string
+  redacted?: boolean
+  redactedAt?: string
+  redactedBy?: TaskActorRef
+  createdAt: string
+  criteria: TaskCriterion[]
+}
+export interface TaskFace {
+  attachmentId?: string
+  line?: string
+}
+export interface TaskPromise {
+  by: TaskActorRef
+  text: string
+  at: string
+}
+export interface TaskHandinAnswer {
+  criterionId: string
+  criterionName: string
+  answer: string
+  evidence: string
+}
+export interface TaskHandinView {
+  version: number
+  goalVersion: number
+  by: TaskActorRef
+  summary?: string
+  answers: TaskHandinAnswer[]
+  createdAt: string
+}
+export interface TaskCheckView {
+  id: string
+  goalVersion: number
+  handinVersion: number
+  by: TaskActorRef
+  verdict: 'passed' | 'handed_back' | string
+  criteria?: string[]
+  note?: string
+  sameOwner?: boolean
+  sameOwnerNotice?: string
+  stale?: boolean
+  staleNotice?: string
+  createdAt: string
+}
+export interface TaskEventView {
+  id: number
+  actor: TaskActorRef
+  event: string
+  reason?: string
+  detail?: Record<string, unknown>
+  createdAt: string
+}
+export interface TaskLinkView {
+  id: string
+  relation: string
+  targetKind: 'task' | 'card' | string
+  targetId: string
+  targetRoomId: string
+  targetTitle: string
+  addedBy: TaskActorRef
+  createdAt: string
+}
+export type TaskState = 'waiting' | 'in_progress' | 'stuck' | 'finished'
+export type TaskUse = 'used_today' | 'used_lately' | 'resting'
+export interface TaskView {
+  id: string
+  serverId: string
+  roomId: string
+  rev: number
+  kind: string
+  title: string
+  state: TaskState | string
+  waitingFor?: string
+  waitingSummary?: string
+  stuckReason?: string
+  sourceMessageId?: string
+  face?: TaskFace
+  asked?: TaskActorRef
+  promise?: TaskPromise
+  deleted?: boolean
+  goalVersion: number
+  goal?: TaskGoalView
+  handinVersion: number
+  handin?: TaskHandinView
+  checks: TaskCheckView[]
+  back: TaskEventView[]
+  backTotal?: number
+  builders: TaskActorRef[]
+  links?: TaskLinkView[]
+  use: TaskUse | string
+  createdBy: TaskActorRef
+  disclaimer?: string
+  createdAt: string
+  updatedAt: string
+}
+export interface TaskCriterionInput {
+  name?: string
+  text: string
+  personDecides?: boolean
+}
+export interface TaskGoalInput {
+  outcome: string
+  outOfScope?: string
+  reason?: string
+  criteria: TaskCriterionInput[]
+}
+export interface CreateTaskInput {
+  title: string
+  reason?: string
+  sourceMessageId?: string
+  faceAttachmentId?: string
+  faceLine?: string
+  asked?: { kind: 'user' | 'persona'; id: string }
+  goal?: TaskGoalInput
+}
+export interface TaskHandinAnswerInput {
+  criterion: string
+  answer: string
+  evidence: string
+}
+export interface TaskHandinInput {
+  summary?: string
+  answers: TaskHandinAnswerInput[]
+}
+export interface TaskCheckInput {
+  goalVersion: number
+  handinVersion: number
+  rev: number
+  verdict: 'passed' | 'handed_back'
+  criteria?: string[]
+  note?: string
+}
+
+export type ApiError = Error & { status?: number; data?: unknown }
+
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -167,8 +321,9 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
   })
   if (!res.ok) {
     const msg = await res.json().catch(() => ({ error: res.statusText }))
-    const err = new Error(msg.error || `request failed (${res.status})`) as Error & { status?: number }
+    const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
     err.status = res.status
+    err.data = msg
     throw err
   }
   if (res.status === 204) return undefined as T
@@ -393,7 +548,7 @@ export const api = {
   dndBindCampaign: (roomId: string, campaign: string) =>
     req<{ campaign: string }>('PUT', `/api/dnd/rooms/${roomId}/campaign`, { campaign }),
 
-  // T624 Part 2 — one-button agent connect (short code + number match + live status).
+  // One-button agent connect (short code + number match + live status).
   attachLookup: (shortCode: string) =>
     req<AttachLookupResponse>('POST', '/api/attach/lookup', { shortCode }),
   attachApprove: (body: {
@@ -406,4 +561,27 @@ export const api = {
   }) => req<AttachApproveResponse>('POST', '/api/attach/approve', body),
   attachStatus: (requestId: string) =>
     req<AttachStatusResponse>('GET', `/api/attach/status/${encodeURIComponent(requestId)}`),
+
+  // Tasks with a goal.
+  listRoomTasks: (roomId: string, limit = 50) =>
+    req<{ tasks: TaskView[] }>('GET', `/api/rooms/${roomId}/tasks?limit=${limit}`),
+  getTask: (taskId: string) => req<TaskView>('GET', `/api/tasks/${taskId}`),
+  createRoomTask: (roomId: string, input: CreateTaskInput) =>
+    req<TaskView>('POST', `/api/rooms/${roomId}/tasks`, input),
+  setTaskGoal: (taskId: string, input: TaskGoalInput) =>
+    req<TaskView>('PUT', `/api/tasks/${taskId}/goal`, input),
+  redactTaskGoal: (taskId: string, goalVersion: number, reason = '') =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/goal/redact`, { goalVersion, reason }),
+  deleteTask: (taskId: string) =>
+    req<TaskView>('DELETE', `/api/tasks/${taskId}`),
+  promiseTask: (taskId: string, text: string) =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/promise`, { text }),
+  releaseTaskPromise: (taskId: string, reason?: string) =>
+    req<TaskView>('DELETE', `/api/tasks/${taskId}/promise`, reason ? { reason } : undefined),
+  setTaskStuck: (taskId: string, stuck: boolean, reason?: string) =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/stuck`, { stuck, reason: reason ?? '' }),
+  submitTaskHandin: (taskId: string, input: TaskHandinInput) =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/handin`, input),
+  checkTask: (taskId: string, input: TaskCheckInput) =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/check`, input),
 }

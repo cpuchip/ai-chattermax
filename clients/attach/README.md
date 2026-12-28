@@ -38,13 +38,13 @@ and write, and asks for confirmation before touching disk.
 macOS / Linux:
 
 ```bash
-d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/aa78e1f216e966fe237ad70f97901ef848b8b476/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref aa78e1f216e966fe237ad70f97901ef848b8b476 claude --run; rm -rf "$d"
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT INT TERM && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/fdfb7621c4b416729f3f08e4f7a9563cba3a6c9f/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref fdfb7621c4b416729f3f08e4f7a9563cba3a6c9f claude --run)
 ```
 
 Windows PowerShell (5.1 and 7):
 
 ```powershell
-$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/aa78e1f216e966fe237ad70f97901ef848b8b476/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref aa78e1f216e966fe237ad70f97901ef848b8b476 claude --run; rm $f }
+$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; try { irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/fdfb7621c4b416729f3f08e4f7a9563cba3a6c9f/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref fdfb7621c4b416729f3f08e4f7a9563cba3a6c9f claude --run } } finally { rm -EA 0 $f }
 ```
 
 Note: Claude Code's opening screen may briefly show `server:chattermax · no MCP server configured with that name` even though the connection is active and working.
@@ -75,7 +75,7 @@ Note: Claude Code's opening screen may briefly show `server:chattermax · no MCP
   so keys are never forwarded to another host.
 - **Isolated Claude Code start line without a shell.** `attach claude` starts
   Claude Code directly (`shell: false`) with
-  `--setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read" --dangerously-load-development-channels server:chattermax`.
+  `--setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read,mcp__chattermax__chattermax_task_create,mcp__chattermax__chattermax_task_list,mcp__chattermax__chattermax_task_read,mcp__chattermax__chattermax_task_goal,mcp__chattermax__chattermax_task_promise,mcp__chattermax__chattermax_task_stuck,mcp__chattermax__chattermax_task_handin,mcp__chattermax__chattermax_task_check,mcp__chattermax__chattermax_task_link" --dangerously-load-development-channels server:chattermax`.
   Using `--tools=` works identically in PowerShell 5.1, PowerShell 7, cmd, bash,
   zsh, and direct process launch. It never inherits personal claude.ai connectors
   or loosened permission defaults, ignores any other servers in `.mcp.json`,

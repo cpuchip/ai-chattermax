@@ -372,7 +372,19 @@ func TestAttachWrongTapsLockoutAndOpenCap(t *testing.T) {
 		if !errors.Is(err, ErrAttachWrongNumber) {
 			t.Fatalf("tap %d: expected ErrAttachWrongNumber, got %v", i, err)
 		}
-		// Burned request must no longer be discoverable.
+		// Wrong number sets status=burned; "None of these" sets status=cancelled so the terminal can tell them apart.
+		polled, err := s.PollAttachRequest(ctx, req.PollSecret)
+		if err != nil {
+			t.Fatalf("poll after wrong tap %d: %v", i, err)
+		}
+		wantStatus := "burned"
+		if i == 2 {
+			wantStatus = "cancelled"
+		}
+		if polled.Status != wantStatus {
+			t.Fatalf("tap %d (noneOfThese=%v): expected poll status %q, got %q", i, i == 2, wantStatus, polled.Status)
+		}
+		// Burned/cancelled request must no longer be discoverable.
 		if _, err := s.LookupAttachRequest(ctx, req.ShortCode, cora.ID); !errors.Is(err, ErrAttachNotFound) {
 			t.Fatalf("burned request %d should return ErrAttachNotFound, got %v", i, err)
 		}

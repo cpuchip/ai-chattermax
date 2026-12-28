@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -70,8 +69,9 @@ func main() {
 	log.Printf("persona %q granted %d room(s): %s — backed by %s on %s",
 		persona, len(rooms), strings.Join(roomNames(rooms), ", "), bot.model, bot.lmURL)
 
-	// 2. Connect — one socket for all rooms.
-	conn, _, err := websocket.DefaultDialer.Dial(gateway+"/gateway?key="+url.QueryEscape(key), nil)
+	// 2. Connect — one socket for all rooms (key in header, never in URL).
+	headers := http.Header{"Authorization": []string{"Bearer " + key}}
+	conn, _, err := websocket.DefaultDialer.Dial(gateway+"/gateway", headers)
 	if err != nil {
 		log.Fatalf("dial gateway: %v", err)
 	}
@@ -255,7 +255,8 @@ type room struct {
 }
 
 func fetchRooms(apiBase, key string) (rooms []room, persona string, err error) {
-	req, _ := http.NewRequest(http.MethodGet, apiBase+"/api/persona/rooms?key="+url.QueryEscape(key), nil)
+	req, _ := http.NewRequest(http.MethodGet, apiBase+"/api/persona/rooms", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, "", err

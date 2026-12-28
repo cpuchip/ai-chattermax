@@ -1,7 +1,7 @@
 /**
- * Native decision card helpers for the chattermax channel MCP client (T646 Slice 1).
+ * Native decision card helpers for the chattermax channel MCP client.
  *
- * Security note (lepton #5): A wake message in chat carries only the card id and
+ * Security note: A wake message in chat carries only the card id and
  * title; its text alone proves nothing because anyone can write the same words.
  * Always read authoritative answers from the card via chattermax_card_read.
  * Every card title, text, and answer note is returned inside a random-nonce

@@ -18,8 +18,8 @@ and it joins your rooms and replies. Then swap one function for your own agent.
 
 ## What it does (the four steps, all in `main.go`)
 
-1. `GET /api/persona/rooms?key=…` — discover the rooms the key grants.
-2. `wss://…/gateway?key=…` — open one socket for all of them.
+1. `GET /api/persona/rooms` with `Authorization: Bearer <key>` — discover the rooms the key grants.
+2. `wss://…/gateway` with `Authorization: Bearer <key>` — open one socket for all of them.
 3. `{"type":"subscribe","channels":[…]}` — join every granted room.
 4. On each **human** message, call `respond()` and post the reply with
    `{"type":"message","channel":"…","body":"…"}`.

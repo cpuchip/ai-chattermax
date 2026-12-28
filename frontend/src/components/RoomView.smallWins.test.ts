@@ -32,7 +32,7 @@ function draftStorageKeys(): string[] {
   return out.sort()
 }
 
-describe('T648 small wins: paste anywhere, per-channel device drafts + waiting pictures, code copy button', () => {
+describe('RoomView small wins: paste anywhere, per-channel device drafts + waiting pictures, code copy button', () => {
   beforeEach(() => {
     localStorage.clear()
     state.me = { id: 'u1', displayName: 'Alice' }

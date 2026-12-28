@@ -8,7 +8,7 @@ import (
 
 func TestThreads_EndToEndStoreRules(t *testing.T) {
 	s, ctx := testStore(t)
-	suf := fmt.Sprintf("t653-%d", time.Now().UnixNano())
+	suf := fmt.Sprintf("threads-%d", time.Now().UnixNano())
 
 	alice, err := s.UpsertUserBySubject(ctx, "sub-alice-"+suf, "Alice "+suf, "alice-"+suf+"@example.com", "")
 	if err != nil {
@@ -69,7 +69,7 @@ func TestThreads_EndToEndStoreRules(t *testing.T) {
 		t.Fatalf("ResolveThreadRootInChannel(rep1) = %q, %v; want %q (one level only)", flatRoot, err, root.ID)
 	}
 
-	// 4. Older client compatibility (lepton point 1): replying to rep1 with NO threadRootID
+	// 4. Older client compatibility: replying to rep1 with NO threadRootID
 	// still resolves rep1's thread_root_id via ResolveReplyThreadRootInChannel.
 	inheritedRoot, err := s.ThreadRootForMessageInChannel(ctx, r1.ID, rep1.ID)
 	if err != nil || inheritedRoot != root.ID {
@@ -118,8 +118,8 @@ func TestThreads_EndToEndStoreRules(t *testing.T) {
 		t.Fatalf("participants excluding bob (after charlie left) = %v, want [%s]", participants, alice.ID)
 	}
 
-	// 9. T652 + T653 real delete pair (lepton point 6):
-	// Deleting rep2 via T652's DeleteRoomMessageByUser lowers count to 1 and updates lastSender to Bob!
+	// 9. Message delete + threads real delete pair:
+	// Deleting rep2 via DeleteRoomMessageByUser lowers count to 1 and updates lastSender to Bob.
 	if _, err := s.DeleteRoomMessageByUser(ctx, r1.ID, rep2.ID, alice.ID); err != nil {
 		t.Fatalf("DeleteRoomMessageByUser(rep2): %v", err)
 	}
@@ -131,7 +131,7 @@ func TestThreads_EndToEndStoreRules(t *testing.T) {
 		t.Fatalf("after deleting rep2: Thread = %+v, want count=1 last=%q", topAfterDel[0].Thread, bob.DisplayName)
 	}
 
-	// Deleting root via T652's DeleteRoomMessageByUser leaves the short line and keeps thread readable below it!
+	// Deleting root via DeleteRoomMessageByUser leaves the short line and keeps thread readable below it.
 	if _, err := s.DeleteRoomMessageByUser(ctx, r1.ID, root.ID, alice.ID); err != nil {
 		t.Fatalf("DeleteRoomMessageByUser(root): %v", err)
 	}

@@ -4,7 +4,7 @@ import AttachAgentView from './AttachAgentView.vue'
 import { api } from '../api'
 import { ATTACH_CLIENT_REF, captureAttachHashFromLocation, PENDING_ATTACH_CODE_KEY } from '../lib/attach'
 
-describe('AttachAgentView (T624 Part 2)', () => {
+describe('AttachAgentView', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     sessionStorage.clear()
@@ -41,15 +41,19 @@ describe('AttachAgentView (T624 Part 2)', () => {
     await w.find('button[data-os="mac"]').trigger('click')
     expect(w.text()).toContain('Press Cmd and Space, type Terminal, press Enter.')
     expect(cmdText()).toContain('curl -fsSL')
+    expect(cmdText()).toContain("trap 'rm -rf \"$d\"' EXIT INT TERM")
     expect(cmdText()).toContain('--run --url')
 
     await w.find('button[data-os="linux"]').trigger('click')
     expect(w.text()).toContain('Open a terminal.')
     expect(cmdText()).toContain('curl -fsSL')
+    expect(cmdText()).toContain("trap 'rm -rf \"$d\"' EXIT INT TERM")
 
     await w.find('button[data-os="windows"]').trigger('click')
     expect(w.text()).toContain('Press the Windows key, type PowerShell, press Enter.')
+    expect(w.text()).toContain('It will ask you to type y twice before showing your code.')
     expect(cmdText()).toContain('irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/')
+    expect(cmdText()).toContain('finally { rm -EA 0 $f }')
     expect(cmdText()).toContain('--run --url')
     w.unmount()
 
@@ -69,7 +73,7 @@ describe('AttachAgentView (T624 Part 2)', () => {
       deviceName: 'Cora-Laptop',
       ageSeconds: 12,
       connectionMatch: 'same',
-      connectionText: 'Same internet connection as this phone',
+      connectionText: 'Same internet connection as this device',
       choices: [17, 42, 88],
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
       servers: [{ id: 'sv-1', slug: 'ship', name: 'Bridge Server', ownerUserId: 'u-1' }],
@@ -116,7 +120,7 @@ describe('AttachAgentView (T624 Part 2)', () => {
     expect(w.text()).toContain('Never tap a number somebody sent you')
     expect(w.text()).toContain('What this computer calls itself')
     expect(w.text()).toContain('Cora-Laptop')
-    expect(w.text()).toContain('Same internet connection as this phone')
+    expect(w.text()).toContain('Same internet connection as this device')
     expect((w.find('#cm-attach-name').element as HTMLInputElement).value).toBe('Agy')
 
     const numBtns = w.findAll('.cm-attach-numbtn')
@@ -232,6 +236,59 @@ describe('AttachAgentView (T624 Part 2)', () => {
     await flushPromises()
     expect(approveSpy).toHaveBeenCalledWith(expect.objectContaining({ noneOfThese: true }))
     expect(wNone.text()).toContain("Stopped. Nothing was created. If you didn't start this yourself, you don't need to do anything.")
+    expect(sessionStorage.getItem(PENDING_ATTACH_CODE_KEY)).toBeNull()
     wNone.unmount()
+  })
+
+  it('keeps the pending attach code across a page reload while verifying and clears it after approval', async () => {
+    sessionStorage.setItem(PENDING_ATTACH_CODE_KEY, 'K7M2-P9QX')
+    const lookupSpy = vi.spyOn(api, 'attachLookup').mockResolvedValue({
+      requestId: 'req-reload',
+      agentKind: 'claude',
+      deviceName: 'Cora-Laptop',
+      ageSeconds: 9,
+      connectionMatch: 'same',
+      choices: [14, 52, 77],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      servers: [{ id: 'sv-1', slug: 'ship', name: 'Bridge Server', ownerUserId: 'u-1' }],
+      roomsByServer: {
+        'sv-1': [{ id: 'r-1', serverId: 'sv-1', slug: 'general', name: 'general', visibility: 'public', topic: '' }],
+      },
+    })
+    vi.spyOn(api, 'attachApprove').mockResolvedValue({
+      requestId: 'req-reload',
+      status: 'approved',
+      personaName: 'Claude',
+      personaSlug: 'claude',
+      roomIds: ['r-1'],
+      approvedAt: new Date().toISOString(),
+    })
+    vi.spyOn(api, 'attachStatus').mockResolvedValue({
+      requestId: 'req-reload',
+      state: 'waiting',
+      personaName: 'Claude',
+      personaSlug: 'claude',
+      roomIds: ['r-1'],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    })
+
+    const w1 = mount(AttachAgentView)
+    await flushPromises()
+    expect(w1.text()).toContain('Cora-Laptop')
+    // Code remains in sessionStorage while still on the verify screen.
+    expect(sessionStorage.getItem(PENDING_ATTACH_CODE_KEY)).toBe('K7M2-P9QX')
+    w1.unmount()
+
+    // Simulate page reload on /attach (hash already stripped).
+    const w2 = mount(AttachAgentView)
+    await flushPromises()
+    expect(lookupSpy).toHaveBeenCalledTimes(2)
+    expect(w2.text()).toContain('Cora-Laptop')
+
+    // Approving clears the pending code.
+    await w2.findAll('.cm-attach-numbtn')[0].trigger('click')
+    await flushPromises()
+    expect(sessionStorage.getItem(PENDING_ATTACH_CODE_KEY)).toBeNull()
+    w2.unmount()
   })
 })

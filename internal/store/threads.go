@@ -15,7 +15,7 @@ import (
 var ErrThreadNotFound = errors.New("thread not found")
 
 // ThreadSummary is computed live from messages (never a stored counter) so
-// deletions (T652) automatically update the count and last responder.
+// deletions automatically update the count and last responder.
 type ThreadSummary struct {
 	Count          int       `json:"count"`
 	LastAt         time.Time `json:"lastAt"`
@@ -63,7 +63,7 @@ func (s *Store) ResolveThreadRootInChannel(ctx context.Context, roomID, ref stri
 // ThreadRootForMessageInChannel returns the existing thread_root_id of a
 // message in roomID, or "" if the message is top-level (not inside a thread).
 // Used so older clients (e.g. attached agents) that only pass replyTo on a
-// thread message automatically land in that same thread (lepton point 1).
+// thread message automatically land in that same thread.
 func (s *Store) ThreadRootForMessageInChannel(ctx context.Context, roomID, messageID string) (string, error) {
 	if !IsValidUUID(roomID) || !IsValidUUID(messageID) {
 		return "", nil
@@ -136,7 +136,7 @@ func (s *Store) ListRoomMessagesTopLevel(ctx context.Context, roomID string, lim
 
 // ListThreadMessages loads the canonical root message and the most recent
 // live replies in that thread (oldest-first), plus total live reply count.
-// Even if the root message body was cleared (T652 delete), the root shell and
+// Even if the root message body was cleared by delete, the root shell and
 // all live replies below it remain readable.
 func (s *Store) ListThreadMessages(ctx context.Context, roomID, messageRef string, limit int) (Message, []Message, int, error) {
 	if limit <= 0 || limit > 200 {
@@ -287,7 +287,7 @@ func (s *Store) attachThreadSummaries(ctx context.Context, msgs []Message) error
 
 // ThreadParticipantUserIDs returns distinct human user IDs who wrote either the
 // root message or a live reply in the thread AND are still current members of
-// the room's server (lepton point 4), excluding excludeUserID.
+// the room's server, excluding excludeUserID.
 func (s *Store) ThreadParticipantUserIDs(ctx context.Context, roomID, threadRootID, excludeUserID string) ([]string, error) {
 	if !IsValidUUID(roomID) || !IsValidUUID(threadRootID) {
 		return nil, nil
@@ -323,4 +323,17 @@ func (s *Store) ThreadParticipantUserIDs(ctx context.Context, roomID, threadRoot
 		out = append(out, uid)
 	}
 	return out, rows.Err()
+}
+
+// ThreadSummaryForRoot computes the current live ThreadSummary for rootID
+// (or nil when zero live replies remain).
+func (s *Store) ThreadSummaryForRoot(ctx context.Context, rootID string) (*ThreadSummary, error) {
+	if !IsValidUUID(rootID) {
+		return nil, nil
+	}
+	msgs := []Message{{ID: rootID}}
+	if err := s.attachThreadSummaries(ctx, msgs); err != nil {
+		return nil, err
+	}
+	return msgs[0].Thread, nil
 }

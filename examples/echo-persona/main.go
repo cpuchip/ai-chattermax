@@ -3,7 +3,7 @@
 // It shows the WHOLE protocol in one file — no database, no substrate, no LLM:
 //
 //	1. discover the rooms your persona key is granted  (GET /api/persona/rooms)
-//	2. open one WebSocket for all of them              (wss://…/gateway?key=)
+//	2. open one WebSocket for all of them              (wss://…/gateway, Authorization: Bearer header)
 //	3. subscribe to every granted room                 ({"type":"subscribe",...})
 //	4. reply to each human message                     ({"type":"message",...})
 //
@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -49,8 +48,9 @@ func main() {
 	}
 	log.Printf("persona %q is granted %d room(s): %s", persona, len(rooms), strings.Join(roomNames(rooms), ", "))
 
-	// 2. Connect — one socket carries every channel.
-	conn, _, err := websocket.DefaultDialer.Dial(gateway+"/gateway?key="+url.QueryEscape(key), nil)
+	// 2. Connect — one socket carries every channel (key in header, never in URL).
+	headers := http.Header{"Authorization": []string{"Bearer " + key}}
+	conn, _, err := websocket.DefaultDialer.Dial(gateway+"/gateway", headers)
 	if err != nil {
 		log.Fatalf("dial gateway: %v", err)
 	}
@@ -140,10 +140,11 @@ type room struct {
 	Name string `json:"name"`
 }
 
-// fetchRooms calls GET /api/persona/rooms?key= and returns the granted rooms +
-// the persona's display name. This is the only REST call a host needs.
+// fetchRooms calls GET /api/persona/rooms with Authorization: Bearer <key> and
+// returns the granted rooms + the persona's display name.
 func fetchRooms(apiBase, key string) (rooms []room, persona string, err error) {
-	req, _ := http.NewRequest(http.MethodGet, apiBase+"/api/persona/rooms?key="+url.QueryEscape(key), nil)
+	req, _ := http.NewRequest(http.MethodGet, apiBase+"/api/persona/rooms", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, "", err

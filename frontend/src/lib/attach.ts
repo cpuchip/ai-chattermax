@@ -1,9 +1,9 @@
-// Helpers for T624 Part 2 /attach#<shortCode> fragment handoff, pinned
+// Helpers for /attach#<shortCode> fragment handoff, pinned
 // one-command installer line, and per-server remembered channel selection.
 
 // Single source of truth for the pinned client commit SHA handed out by the
 // Connect an agent page (verified in tests to match clients/attach/README.md).
-export const ATTACH_CLIENT_REF = 'aa78e1f216e966fe237ad70f97901ef848b8b476'
+export const ATTACH_CLIENT_REF = 'fdfb7621c4b416729f3f08e4f7a9563cba3a6c9f'
 
 export type AttachPlatform = 'windows' | 'mac' | 'linux'
 
@@ -23,9 +23,9 @@ export function buildAttachOneLiner(
   const cleanOrigin = String(origin || 'https://chat.cpuchip.net').replace(/\/+$/, '')
   const url = `https://raw.githubusercontent.com/cpuchip/ai-chattermax/${ref}/clients/attach/bootstrap.mjs`
   if (platform === 'windows') {
-    return `$f="$env:TEMP\\cm-$([guid]::NewGuid()).mjs"; irm "${url}" -OutFile $f; if ($?) { node $f --ref ${ref} claude --run --url ${cleanOrigin}; rm $f }`
+    return `$f="$env:TEMP\\cm-$([guid]::NewGuid()).mjs"; try { irm "${url}" -OutFile $f; if ($?) { node $f --ref ${ref} claude --run --url ${cleanOrigin} } } finally { rm -EA 0 $f }`
   }
-  return `d=$(mktemp -d) && curl -fsSL "${url}" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref ${ref} claude --run --url ${cleanOrigin}; rm -rf "$d"`
+  return `(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT INT TERM && curl -fsSL "${url}" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref ${ref} claude --run --url ${cleanOrigin})`
 }
 
 export function connectorSourceUrl(ref = ATTACH_CLIENT_REF): string {
@@ -81,6 +81,14 @@ export function consumePendingAttachCode(): string {
   } catch {
     return ''
   }
+}
+
+export function savePendingAttachCode(code: string): void {
+  const clean = String(code || '').trim()
+  if (!clean) return
+  try {
+    sessionStorage.setItem(PENDING_ATTACH_CODE_KEY, clean)
+  } catch { /* private mode */ }
 }
 
 export function clearPendingAttachCode(): void {

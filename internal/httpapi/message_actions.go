@@ -25,7 +25,7 @@ type MessageActionBroadcaster interface {
 	BroadcastPictureNoteDeleted(roomID, attachmentID, noteID string)
 }
 
-// SetMessageActionBroadcaster attaches the live gateway hub for T652 events.
+// SetMessageActionBroadcaster attaches the live gateway hub for message action events.
 func (a *API) SetMessageActionBroadcaster(b MessageActionBroadcaster) {
 	a.msgBroadcaster = b
 }
@@ -272,6 +272,11 @@ func (a *API) deleteRoomMessage(w http.ResponseWriter, r *http.Request) {
 		removedNoteIDs = append(removedNoteIDs, n.NoteID)
 	}
 	if a.msgBroadcaster != nil {
+		if res.Message.ThreadRootID != "" {
+			if summary, serr := a.store.ThreadSummaryForRoot(r.Context(), res.Message.ThreadRootID); serr == nil {
+				res.Message.Thread = summary
+			}
+		}
 		candidates := a.priorAddressedForMessage(r.Context(), roomID, "room", res.PrevBody, res.Message, "")
 		a.msgBroadcaster.BroadcastMessageDeleted(roomID, "room", res.Message, removedAttIDs, removedNoteIDs, candidates)
 		for _, dm := range res.DeletedNoteMessages {
@@ -285,6 +290,9 @@ func (a *API) deleteRoomMessage(w http.ResponseWriter, r *http.Request) {
 				a.msgBroadcaster.BroadcastPinsChanged(roomID, pins)
 			}
 		}
+	}
+	for _, ut := range res.UpdatedTasks {
+		a.broadcastTask(ut)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, res.Message)
@@ -547,6 +555,10 @@ func (a *API) PersonaDeleteMessageHandler(w http.ResponseWriter, r *http.Request
 		if ch == "" {
 			ch = res.Message.DMID
 			kind = "dm"
+		} else if res.Message.ThreadRootID != "" {
+			if summary, serr := a.store.ThreadSummaryForRoot(r.Context(), res.Message.ThreadRootID); serr == nil {
+				res.Message.Thread = summary
+			}
 		}
 		a.msgBroadcaster.BroadcastMessageDeleted(ch, kind, res.Message, removedAttIDs, removedNoteIDs, nil)
 		if kind == "room" {

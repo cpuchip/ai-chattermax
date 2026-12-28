@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // CreatePersona registers a member-owned persona in a server.
@@ -231,25 +234,32 @@ func (s *Store) ValidatePersonaKey(ctx context.Context, raw string) (Persona, bo
 }
 
 // ValidatePersonaKeyWithID resolves a raw key to its persona and key row ID
-// (active persona, non-revoked key), touching last_used_at.
+// (active persona, non-revoked key, owner still a member of the persona's server),
+// touching last_used_at. Unknown/revoked/non-member returns (Persona{}, "", false, nil);
+// database faults return a non-nil error so callers never confuse outages with bad keys.
 func (s *Store) ValidatePersonaKeyWithID(ctx context.Context, raw string) (Persona, string, bool, error) {
 	var p Persona
 	var keyID string
 	h := hashKey(raw)
 	err := s.pool.QueryRow(ctx, `
 		SELECT k.id, p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''), p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused, p.respond_policy, p.created_at
-		FROM persona_keys k JOIN personas p ON p.id = k.persona_id
+		FROM persona_keys k
+		JOIN personas p ON p.id = k.persona_id
+		JOIN server_members sm ON sm.server_id = p.server_id AND sm.user_id = p.owner_user_id
 		WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND p.status = 'active'`, h,
 	).Scan(&keyID, &p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Persona{}, "", false, nil
+	}
 	if err != nil {
-		return Persona{}, "", false, nil //nolint:nilerr // unknown key is not an error
+		return Persona{}, "", false, fmt.Errorf("validate persona key: %w", err)
 	}
 	_, _ = s.pool.Exec(ctx, `UPDATE persona_keys SET last_used_at = now() WHERE id = $1`, keyID)
 	return p, keyID, true, nil
 }
 
 // IsPersonaKeyActive reports whether keyID still belongs to an active persona
-// and has not been revoked.
+// whose owner is still a member of its server and has not been revoked.
 func (s *Store) IsPersonaKeyActive(ctx context.Context, personaID, keyID string) (bool, error) {
 	if personaID == "" || keyID == "" {
 		return false, nil
@@ -258,7 +268,9 @@ func (s *Store) IsPersonaKeyActive(ctx context.Context, personaID, keyID string)
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1
-			FROM persona_keys k JOIN personas p ON p.id = k.persona_id
+			FROM persona_keys k
+			JOIN personas p ON p.id = k.persona_id
+			JOIN server_members sm ON sm.server_id = p.server_id AND sm.user_id = p.owner_user_id
 			WHERE k.id = $1 AND k.persona_id = $2 AND k.revoked_at IS NULL AND p.status = 'active'
 		)`, keyID, personaID).Scan(&ok)
 	return ok, err

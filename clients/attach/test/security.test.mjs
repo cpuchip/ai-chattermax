@@ -188,20 +188,44 @@ test("CLAUDE_ALLOWED_TOOLS includes chattermax_get and chattermax_react and matc
   const pin = uniquePins[0];
   const repoRoot = findGitRoot(path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../../.."));
   if (repoRoot) {
-    let pinnedAttach = "";
+    let pinExists = false;
     try {
-      pinnedAttach = execFileSync("git", ["show", `${pin}:clients/attach/attach.mjs`], {
+      execFileSync("git", ["cat-file", "-e", `${pin}^{commit}`], {
+        cwd: repoRoot,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      pinExists = true;
+    } catch {
+      pinExists = false;
+    }
+    if (pinExists) {
+      const pinnedAttach = execFileSync("git", ["show", `${pin}:clients/attach/attach.mjs`], {
         cwd: repoRoot,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });
-    } catch {
-      pinnedAttach = "";
-    }
-    if (pinnedAttach) {
       assert.ok(
         pinnedAttach.includes(CLAUDE_ALLOWED_TOOLS),
         `pinned commit ${pin} clients/attach/attach.mjs CLAUDE_ALLOWED_TOOLS drifted from current README/attach.mjs`,
+      );
+      const diffOut = execFileSync(
+        "git",
+        ["diff", "--name-only", pin, "--", "clients/"],
+        { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const isReadmeOrTest = (p) =>
+        /(^|\/)README\.md$/i.test(p) ||
+        /(^|\/)test\//.test(p) ||
+        /\.test\.[^/]+$/.test(p) ||
+        /(^|\/)test-[^/]+$/.test(p);
+      const drifted = diffOut
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && !isReadmeOrTest(s));
+      assert.deepEqual(
+        drifted,
+        [],
+        `pinned commit ${pin} in clients/attach/README.md drifted from current client files: ${drifted.join(", ")}`,
       );
     }
   }

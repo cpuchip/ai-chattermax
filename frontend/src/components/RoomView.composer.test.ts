@@ -11,7 +11,7 @@ function mockMainWidth(w: ReturnType<typeof mount>, width: number) {
   window.dispatchEvent(new Event('resize'))
 }
 
-describe('RoomView T641 narrow composer, + menu, and auto-grow', () => {
+describe('RoomView narrow composer, + menu, and auto-grow', () => {
   beforeEach(() => {
     resetGiphyMemoryCache()
     state.me = { id: 'u1', displayName: 'Alice' }

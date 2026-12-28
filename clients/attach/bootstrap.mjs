@@ -131,16 +131,55 @@ export function unpackAtomically(tarballPath, installDir, { runTar = null } = {}
   }
 }
 
+export function formatBootstrapPlan({
+  pinned,
+  installDir,
+  url,
+  passThrough = [],
+  details = false,
+  folderDisplay = "~/.chattermax",
+}) {
+  if (details) {
+    const attachEntry = path.join(installDir, "clients", "attach", "attach.mjs");
+    return [
+      "",
+      "Chattermax client bootstrap",
+      `  Repository:   https://github.com/${REPO}`,
+      `  Pinned ref:   ${pinned} (immutable version)`,
+      `  Download URL: ${url}`,
+      `  Install dir:  ${installDir} (user-owned, no admin rights)`,
+      `  Next step:    node "${attachEntry}" ${passThrough.join(" ")}`,
+      "",
+    ].join("\n");
+  }
+  return [
+    "",
+    `This downloads this chat's own connector (open code: https://github.com/${REPO}/tree/${pinned}/clients) into a folder of yours, ${folderDisplay}, and starts it.`,
+    "",
+  ].join("\n");
+}
+
 async function askConfirm(question) {
   if (!process.stdin.isTTY) return false;
-  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    const ans = await new Promise((resolve) => rl.question(question, resolve));
-    const norm = String(ans || "").trim().toLowerCase();
-    return norm === "y" || norm === "yes";
-  } finally {
-    rl.close();
-  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(val);
+    };
+    rl.once("SIGINT", () => {
+      try { process.stderr.write("\n"); } catch {}
+      finish(false);
+    });
+    rl.once("close", () => finish(false));
+    rl.question(question, (answer) => {
+      const norm = String(answer || "").trim().toLowerCase();
+      finish(norm === "y" || norm === "yes");
+    });
+  });
 }
 
 async function main() {
@@ -148,7 +187,8 @@ async function main() {
     assertNodeVersion();
   } catch (err) {
     console.error(`[bootstrap] ${err.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const rawArgs = process.argv.slice(2);
@@ -156,6 +196,7 @@ async function main() {
 
   let ref = "";
   let yes = false;
+  let details = false;
   const passThrough = [];
 
   for (let i = 0; i < rawArgs.length; i++) {
@@ -167,6 +208,9 @@ async function main() {
     } else if (a === "--yes" || a === "-y") {
       yes = true;
       passThrough.push(a);
+    } else if (a === "--details") {
+      details = true;
+      passThrough.push(a);
     } else {
       passThrough.push(a);
     }
@@ -174,28 +218,28 @@ async function main() {
 
   const pinned = assertPinnedRef(ref);
   const url = archiveUrlForRef(pinned);
-  const home = process.env.CHATTERMAX_HOME
+  const customHome = Boolean(process.env.CHATTERMAX_HOME);
+  const home = customHome
     ? path.resolve(process.env.CHATTERMAX_HOME)
     : path.join(os.homedir(), ".chattermax");
   const installDir = path.join(home, "client", pinned);
   const attachEntry = path.join(installDir, "clients", "attach", "attach.mjs");
 
-  console.log([
-    "",
-    "Chattermax client bootstrap",
-    `  Repository:   https://github.com/${REPO}`,
-    `  Pinned ref:   ${pinned} (immutable version)`,
-    `  Download URL: ${url}`,
-    `  Install dir:  ${installDir} (user-owned, no admin rights)`,
-    `  Next step:    node "${attachEntry}" ${passThrough.join(" ")}`,
-    "",
-  ].join("\n"));
+  console.log(formatBootstrapPlan({
+    pinned,
+    installDir,
+    url,
+    passThrough,
+    details,
+    folderDisplay: customHome ? home : "~/.chattermax",
+  }));
 
   if (!yes) {
-    const ok = await askConfirm("Download this pinned version and run attach? [y/N] ");
+    const ok = await askConfirm("Download it? [y/N] ");
     if (!ok) {
       console.error("Cancelled.");
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   }
 
@@ -213,7 +257,13 @@ async function main() {
   const child = spawn(process.execPath, [attachEntry, ...passThrough], {
     stdio: "inherit",
   });
-  child.on("exit", (code) => process.exit(code ?? 0));
+  child.on("error", (err) => {
+    console.error(`[bootstrap] ${err.message}`);
+    process.exitCode = 1;
+  });
+  child.on("exit", (code) => {
+    process.exitCode = code ?? 0;
+  });
 }
 
 const samePath = (a, b) => {
@@ -227,6 +277,6 @@ const samePath = (a, b) => {
 if (process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url))) {
   main().catch((err) => {
     console.error(`[bootstrap] ${err.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

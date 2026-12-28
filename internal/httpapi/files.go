@@ -180,22 +180,25 @@ func (c fileCaller) isUploader(att store.StoredAttachment) bool {
 // resolveCaller accepts either a human session cookie or a persona key sent in
 // the Authorization: Bearer header. Query-string keys (?key=) are intentionally
 // refused on file routes so secrets do not land in HTTP access logs.
-func (fh *FileHandlers) resolveCaller(r *http.Request) (fileCaller, bool) {
+func (fh *FileHandlers) resolveCaller(r *http.Request) (fileCaller, bool, error) {
 	if fh.userFromReq != nil {
 		if u, ok := fh.userFromReq(r); ok {
-			return fileCaller{user: &u}, true
+			return fileCaller{user: &u}, true, nil
 		}
 	}
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		key := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 		if key != "" {
 			p, ok, err := fh.db.ValidatePersonaKey(r.Context(), key)
-			if err == nil && ok {
-				return fileCaller{persona: &p}, true
+			if err != nil {
+				return fileCaller{}, false, err
+			}
+			if ok {
+				return fileCaller{persona: &p}, true, nil
 			}
 		}
 	}
-	return fileCaller{}, false
+	return fileCaller{}, false, nil
 }
 
 func (fh *FileHandlers) canAccessRoom(ctx context.Context, c fileCaller, roomID string) (bool, error) {
@@ -224,7 +227,10 @@ func (fh *FileHandlers) checkOrigin(r *http.Request) bool {
 }
 
 func (fh *FileHandlers) health(w http.ResponseWriter, r *http.Request) {
-	if _, ok := fh.resolveCaller(r); !ok {
+	if _, ok, err := fh.resolveCaller(r); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	} else if !ok {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
 	}
@@ -245,7 +251,11 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "cross-origin upload refused")
 		return
 	}
-	caller, ok := fh.resolveCaller(r)
+	caller, ok, err := fh.resolveCaller(r)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
@@ -472,7 +482,11 @@ func (fh *FileHandlers) downloadThumb(w http.ResponseWriter, r *http.Request) {
 }
 
 func (fh *FileHandlers) serveFile(w http.ResponseWriter, r *http.Request, thumb bool) {
-	caller, ok := fh.resolveCaller(r)
+	caller, ok, err := fh.resolveCaller(r)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
@@ -561,7 +575,11 @@ func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "cross-origin request refused")
 		return
 	}
-	caller, ok := fh.resolveCaller(r)
+	caller, ok, err := fh.resolveCaller(r)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return

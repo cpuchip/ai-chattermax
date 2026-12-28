@@ -78,12 +78,12 @@ func TestHubPersonaStatusTTLMultiConnAndPrivateNote(t *testing.T) {
 	if got := find(pubRoster, "p1"); got.Status != "working" || got.StatusNote != "" {
 		t.Fatalf("r-pub human leaked private note: %+v", got)
 	}
-	// Other agents NEVER receive status notes (lepton #3).
+	// Other agents NEVER receive status notes.
 	if got := find(agentRoster, "p1"); got.Status != "working" || got.StatusNote != "" {
 		t.Fatalf("persona roster should never include note: %+v", got)
 	}
 
-	// Disconnecting ONE of two sockets must NOT clear working (lepton #4).
+	// Disconnecting ONE of two sockets must NOT clear working.
 	h.unregister(p1)
 	if got := find(h.rosterFor("r-pub", "human"), "p1"); got.Status != "working" {
 		t.Fatalf("status cleared while second socket still live: %+v", got)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/netip"
 	"strings"
 	"time"
 	"unicode"
@@ -305,8 +306,19 @@ func (s *Store) CreateAttachRequest(ctx context.Context, in CreateAttachInput) (
 	}
 	if reqIP != "" {
 		var ipOpen int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM attach_requests WHERE status = 'pending' AND expires_at > now() AND requester_ip = $1`, reqIP).Scan(&ipOpen); err != nil {
-			return CreatedAttachRequest{}, fmt.Errorf("count ip open attach: %w", err)
+		if addr, perr := netip.ParseAddr(reqIP); perr == nil && addr.Unmap().Is6() {
+			pfx := netip.PrefixFrom(addr.Unmap(), 64).Masked().String()
+			if err := tx.QueryRow(ctx, `
+				SELECT count(*) FROM attach_requests
+				WHERE status = 'pending' AND expires_at > now()
+				  AND requester_ip <> ''
+				  AND requester_ip::inet <<= $1::cidr`, pfx).Scan(&ipOpen); err != nil {
+				return CreatedAttachRequest{}, fmt.Errorf("count ipv6 /64 open attach: %w", err)
+			}
+		} else {
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM attach_requests WHERE status = 'pending' AND expires_at > now() AND requester_ip = $1`, reqIP).Scan(&ipOpen); err != nil {
+				return CreatedAttachRequest{}, fmt.Errorf("count ip open attach: %w", err)
+			}
 		}
 		if ipOpen >= attachMaxOpenPerIP {
 			return CreatedAttachRequest{}, ErrAttachTooManyOpen
@@ -477,9 +489,15 @@ func (s *Store) ApproveAttachRequest(ctx context.Context, in ApproveAttachInput)
 		return ApprovedAttachResult{}, ErrAttachNotFound
 	}
 
-	// Wrong number or "None of these": burn immediately and record the wrong tap.
+	// Wrong number or "None of these": stop immediately and record the wrong tap.
+	// Use 'cancelled' for "None of these" and 'burned' for a wrong number so the
+	// polling terminal prints the matching plain-English sentence without a schema change.
 	if in.NoneOfThese || in.TappedNumber != int(verifyNumber) {
-		if _, err := tx.Exec(ctx, `UPDATE attach_requests SET status = 'burned' WHERE id = $1`, in.RequestID); err != nil {
+		nextStatus := "burned"
+		if in.NoneOfThese {
+			nextStatus = "cancelled"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE attach_requests SET status = $2 WHERE id = $1`, in.RequestID, nextStatus); err != nil {
 			return ApprovedAttachResult{}, fmt.Errorf("burn attach request: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO attach_wrong_taps (user_id, request_id) VALUES ($1, $2)`, in.UserID, in.RequestID); err != nil {

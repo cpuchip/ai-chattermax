@@ -65,6 +65,23 @@ import {
   updateCard,
 } from "./cards.mjs";
 import {
+  TASK_DISCLAIMER,
+  addTaskLink,
+  checkTask,
+  createTask,
+  formatTaskList,
+  formatTaskView,
+  listTasks,
+  promiseTask,
+  readTask,
+  redactTaskGoal,
+  releaseTaskPromise,
+  removeTaskLink,
+  setTaskGoal,
+  setTaskStuck,
+  submitTaskHandin,
+} from "./tasks.mjs";
+import {
   CATCHUP_LOOKBACK,
   createAgentInbox,
   formatLookupMessage,
@@ -179,6 +196,7 @@ const rooms = new Map(); // roomId -> {id, slug, name, kind: 'room'|'dm', roomKi
 const subscribed = new Set();
 const joinedBefore = new Set(); // channels that already completed initial baseline join
 const lastChangeSeq = new Map(); // channelId -> highest seen changeSeq for reconnect edit/delete sync
+const changeCatchupPages = new Map(); // channelId -> follow-up change-sync page count
 const catchingUp = new Map(); // channelId -> { msgs: Array, pages: number, channelKind?: string }
 const coalesceTimers = new Map(); // channelId -> Timeout for non-sliding working-room coalesce
 const deferredTimers = new Map(); // channelId -> Timeout for ceiling retry flush
@@ -440,6 +458,10 @@ async function discoverRooms() {
   if (!r.ok) throw new Error(`persona/rooms ${r.status}: ${redactSecrets(await r.text())}`);
   const j = await r.json();
   if (j.persona?.respondPolicy) respondPolicy = j.persona.respondPolicy;
+  if (j.alreadyConnected && !ws) {
+    const pName = sanitizeField(j.persona?.displayName || "This agent", 64, "This agent");
+    log(`${pName} is already connected from another window; both would answer.`);
+  }
   if (typeof j.persona?.paused === "boolean") {
     applyPersonaPausedTransition(j.persona.paused);
   }
@@ -902,7 +924,10 @@ function handleFrame(f) {
       break;
     }
     case "history": {
-      noteChangeSeq(f.channel, f.changeSeq ?? 0);
+      const prevChangeSeq = lastChangeSeq.get(f.channel) ?? -1;
+      const frameChangeSeq = Number(f.changeSeq ?? 0);
+      noteChangeSeq(f.channel, frameChangeSeq);
+      const isChangePage = (changeCatchupPages.get(f.channel) || 0) > 0;
       if (Array.isArray(f.updated) && f.updated.length) {
         const cu = catchingUp.get(f.channel);
         for (const rawUpd of f.updated) {
@@ -921,6 +946,20 @@ function handleFrame(f) {
             }
           }
         }
+      }
+      if (Array.isArray(f.updated) && f.updated.length >= 200 && frameChangeSeq > prevChangeSeq) {
+        const nextPages = (changeCatchupPages.get(f.channel) || 0) + 1;
+        if (nextPages < 25) {
+          changeCatchupPages.set(f.channel, nextPages);
+          ws.send(JSON.stringify({ type: "history", channel: f.channel, afterChangeSeq: frameChangeSeq, limit: 1 }));
+        } else {
+          changeCatchupPages.delete(f.channel);
+        }
+      } else if (isChangePage) {
+        changeCatchupPages.delete(f.channel);
+      }
+      if (isChangePage) {
+        return;
       }
       const waiters = pendingHistory.get(f.channel);
       if (waiters && waiters.length && !f.afterId && !f.afterNum) {
@@ -1057,8 +1096,13 @@ function dial() {
       sock = new WebSocket(`${WS_BASE}/gateway`, {
         headers: { Authorization: `Bearer ${KEY}` },
       });
-    } catch {
-      sock = new WebSocket(`${WS_BASE}/gateway?key=${encodeURIComponent(KEY)}`);
+    } catch (err) {
+      reject(
+        new Error(
+          `This Node.js runtime cannot send Authorization headers on WebSocket connections (${redactSecrets(err?.message || "unsupported")}). Upgrade to Node.js 22 or newer so your persona key never appears in a URL.`,
+        ),
+      );
+      return;
     }
     sock.onopen = () => resolve(sock);
     sock.onerror = () => reject(new Error("gateway dial failed"));
@@ -1105,6 +1149,7 @@ async function run() {
       statusKeeper.onDisconnect();
       subscribed.clear();
       unsubscribedAt.clear();
+      changeCatchupPages.clear();
       clearAllCatchUps();
       clearAllCoalesceTimers();
       clearAllDeferredTimers();
@@ -1476,6 +1521,197 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
         required: ["id"],
       },
     },
+    {
+      name: "chattermax_task_create",
+      description:
+        "Create a task record in a granted room (optional source_message_id, face_line or face_attachment_id, and initial goal). " +
+        "Note: whoever writes the goal in force cannot promise or build the task. " +
+        TASK_DISCLAIMER,
+      inputSchema: {
+        type: "object",
+        properties: {
+          room: { type: "string", description: "Room slug, name, or id" },
+          title: { type: "string", description: "Short plain-text title" },
+          reason: { type: "string", description: "Optional short reason why this task was created" },
+          source_message_id: { type: "string", description: "Optional message UUID in this room (linked without copying text)" },
+          face_line: { type: "string", description: "Optional one-line face description (mutually exclusive with face_attachment_id)" },
+          face_attachment_id: { type: "string", description: "Optional image attachment UUID in this room" },
+          goal: {
+            type: "object",
+            description: "Optional initial goal (outcome, 1 to 3 criteria, out_of_scope, reason)",
+            properties: {
+              outcome: { type: "string" },
+              out_of_scope: { type: "string" },
+              reason: { type: "string" },
+              criteria: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string" },
+                    text: { type: "string" },
+                    person_decides: { type: "boolean" },
+                  },
+                  required: ["text"],
+                },
+              },
+            },
+            required: ["outcome", "criteria"],
+          },
+        },
+        required: ["room", "title"],
+      },
+    },
+    {
+      name: "chattermax_task_list",
+      description: "List tasks in granted rooms (optional room filter).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          room: { type: "string", description: "Optional room slug, name, or id" },
+          limit: { type: "number", description: "Max tasks to return (default 50)" },
+        },
+      },
+    },
+    {
+      name: "chattermax_task_read",
+      description:
+        "Read one task record with its state, promise, goal, hand-in, checks, and back log. " +
+        "Always read authoritative task state with this tool after a wake message. " +
+        TASK_DISCLAIMER,
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+        },
+        required: ["id"],
+      },
+    },
+    {
+      name: "chattermax_task_goal",
+      description:
+        "Write or update a task's goal (outcome + 1 to 3 criteria; refuses any past or present builder), " +
+        "or redact mistaken private text from a goal version with redact=true and goal_version.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+          outcome: { type: "string", description: "One sentence: how we know it worked" },
+          criteria: {
+            type: "array",
+            description: "1 to 3 things that must still be true at the end",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                text: { type: "string" },
+                person_decides: { type: "boolean", description: "True if only a signed-in person may pass this criterion" },
+              },
+              required: ["text"],
+            },
+          },
+          out_of_scope: { type: "string" },
+          reason: { type: "string" },
+          redact: { type: "boolean", description: "Set true to redact private text from goal_version" },
+          goal_version: { type: "number", description: "Goal version to redact when redact=true" },
+        },
+        required: ["id"],
+      },
+    },
+    {
+      name: "chattermax_task_promise",
+      description:
+        "Take or update YOUR OWN promise on a task (refused if you wrote the goal in force or another holds it), " +
+        "or release your own promise with release=true.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+          text: { type: "string", description: "What you promise to do (required unless release=true)" },
+          release: { type: "boolean", description: "Set true to release your own active promise" },
+          reason: { type: "string", description: "Optional reason when releasing" },
+        },
+        required: ["id"],
+      },
+    },
+    {
+      name: "chattermax_task_stuck",
+      description: "Mark a task stuck (requires one plain sentence reason) or unstuck (stuck=false).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+          stuck: { type: "boolean" },
+          reason: { type: "string", description: "One plain sentence saying why (required when stuck=true)" },
+        },
+        required: ["id", "stuck"],
+      },
+    },
+    {
+      name: "chattermax_task_handin",
+      description:
+        "Submit a hand-in answering EVERY active goal criterion by name with concrete evidence " +
+        "(a link, test, or picture). Leaving any criterion out is refused and names the missing one.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+          summary: { type: "string", description: "Optional short summary" },
+          answers: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                criterion: { type: "string", description: "Criterion name or id" },
+                answer: { type: "string" },
+                evidence: { type: "string", description: "Link, test output, or picture showing it" },
+              },
+              required: ["criterion", "answer", "evidence"],
+            },
+          },
+        },
+        required: ["id", "answers"],
+      },
+    },
+    {
+      name: "chattermax_task_check",
+      description:
+        "Second pair of eyes check on a hand-in (verdict: passed or handed_back). " +
+        "Refused for any builder (past or present), refused on person_decides criteria for agent keys, " +
+        "and pinned to goal_version + handin_version + rev (409 returns current task). " +
+        TASK_DISCLAIMER,
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+          goal_version: { type: "number" },
+          handin_version: { type: "number" },
+          rev: { type: "number" },
+          verdict: { type: "string", description: "passed | handed_back" },
+          criteria: { type: "array", items: { type: "string" }, description: "Optional subset of criterion names for passed" },
+          note: { type: "string", description: "Plain explanation (required for handed_back)" },
+        },
+        required: ["id", "goal_version", "handin_version", "rev", "verdict"],
+      },
+    },
+    {
+      name: "chattermax_task_link",
+      description:
+        "Add or remove a Belongs-to link (part_of or came_from) between a task and another task, card, or message. " +
+        "Only whoever made or works on the task may edit links; links into another room show nothing to viewers who cannot read that room.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Task UUID" },
+          op: { type: "string", description: "add | remove" },
+          relation: { type: "string", description: "part_of | came_from (for add)" },
+          target_kind: { type: "string", description: "task | card | message (for add)" },
+          target_id: { type: "string", description: "Target UUID (for add)" },
+          link_id: { type: "string", description: "Link UUID (for remove)" },
+        },
+        required: ["id", "op"],
+      },
+    },
   ];
   if (filesEnabled) {
     tools.push(
@@ -1803,6 +2039,124 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (name === "chattermax_card_read") {
       const card = await readCard(BASE, KEY, args.id);
       return text(formatCardView(card));
+    }
+    if (name === "chattermax_task_create") {
+      const room = roomByRef(args.room);
+      if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
+      const payload = {
+        roomId: room.id,
+        title: args.title,
+        reason: args.reason || "",
+        sourceMessageId: args.source_message_id || "",
+        faceLine: args.face_line || "",
+        faceAttachmentId: args.face_attachment_id || "",
+      };
+      if (args.goal) {
+        payload.goal = {
+          outcome: args.goal.outcome || "",
+          outOfScope: args.goal.out_of_scope || "",
+          reason: args.goal.reason || "",
+          criteria: (args.goal.criteria || []).map((c) => ({
+            name: c.name || "",
+            text: c.text || "",
+            personDecides: Boolean(c.person_decides),
+          })),
+        };
+      }
+      const task = await createTask(BASE, KEY, payload);
+      return text(formatTaskView(task));
+    }
+    if (name === "chattermax_task_list") {
+      let roomId = "";
+      if (args.room) {
+        const room = roomByRef(args.room);
+        if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
+        roomId = room.id;
+      }
+      const res = await listTasks(BASE, KEY, roomId, Number(args.limit) || 50);
+      return text(formatTaskList(res?.tasks || []));
+    }
+    if (name === "chattermax_task_read") {
+      const task = await readTask(BASE, KEY, args.id);
+      return text(formatTaskView(task));
+    }
+    if (name === "chattermax_task_goal") {
+      if (args.redact) {
+        const task = await redactTaskGoal(BASE, KEY, args.id, {
+          goalVersion: Number(args.goal_version) || 0,
+          reason: args.reason || "",
+        });
+        return text(formatTaskView(task));
+      }
+      const task = await setTaskGoal(BASE, KEY, args.id, {
+        outcome: args.outcome || "",
+        outOfScope: args.out_of_scope || "",
+        reason: args.reason || "",
+        criteria: (args.criteria || []).map((c) => ({
+          name: c.name || "",
+          text: c.text || "",
+          personDecides: Boolean(c.person_decides),
+        })),
+      });
+      return text(formatTaskView(task));
+    }
+    if (name === "chattermax_task_promise") {
+      const task = args.release
+        ? await releaseTaskPromise(BASE, KEY, args.id, args.reason || "")
+        : await promiseTask(BASE, KEY, args.id, args.text || "");
+      return text(formatTaskView(task));
+    }
+    if (name === "chattermax_task_stuck") {
+      const task = await setTaskStuck(BASE, KEY, args.id, Boolean(args.stuck), args.reason || "");
+      return text(formatTaskView(task));
+    }
+    if (name === "chattermax_task_handin") {
+      const task = await submitTaskHandin(BASE, KEY, args.id, {
+        summary: args.summary || "",
+        answers: (args.answers || []).map((a) => ({
+          criterion: a.criterion || "",
+          answer: a.answer || "",
+          evidence: a.evidence || "",
+        })),
+      });
+      return text(formatTaskView(task));
+    }
+    if (name === "chattermax_task_check") {
+      try {
+        const task = await checkTask(BASE, KEY, args.id, {
+          goalVersion: Number(args.goal_version) || 0,
+          handinVersion: Number(args.handin_version) || 0,
+          rev: Number(args.rev) || 0,
+          verdict: args.verdict || "",
+          criteria: Array.isArray(args.criteria) ? args.criteria : [],
+          note: args.note || "",
+        });
+        return text(formatTaskView(task));
+      } catch (err) {
+        if (err?.status === 409 && err?.currentTask) {
+          return text(
+            `conflict: ${redactSecrets(err.message)}\nCurrent task:\n${formatTaskView(err.currentTask)}`,
+            true,
+          );
+        }
+        throw err;
+      }
+    }
+    if (name === "chattermax_task_link") {
+      const op = String(args.op || "").toLowerCase();
+      if (op === "remove") {
+        const task = await removeTaskLink(BASE, KEY, args.id, args.link_id);
+        return text(formatTaskView(task));
+      }
+      if (op === "add") {
+        const task = await addTaskLink(BASE, KEY, args.id, {
+          relation: args.relation || "",
+          targetKind: args.target_kind || "",
+          targetId: args.target_id || "",
+        });
+        return text(formatTaskView(task));
+      }
+      return text('op must be "add" or "remove"', true);
     }
   } catch (e) {
     return text(`chattermax error: ${redactSecrets(e.message)}`, true);

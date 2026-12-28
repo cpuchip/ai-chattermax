@@ -50,7 +50,7 @@ type CardWaiter struct {
 	Name string `json:"name"`
 }
 
-// CardChoicePiece binds one choice label to a specific piece version (#37763).
+// CardChoicePiece binds one choice label to a specific piece version.
 type CardChoicePiece struct {
 	PieceID string `json:"piece_id"`
 	Version int    `json:"version"`
@@ -67,7 +67,7 @@ type CardAnswer struct {
 	AnsweredAt   time.Time `json:"at"`
 }
 
-// CardPieceRef is reserved for T647. In T646 Slice 1 only empty values are accepted.
+// CardPieceRef is reserved for piece-linked cards; only empty values are currently accepted.
 type CardPieceRef struct {
 	ID      string `json:"id,omitempty"`
 	Version int    `json:"version,omitempty"`
@@ -446,7 +446,7 @@ func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []Card
 	}
 
 	if forPersona {
-		// Condition 4 (hmi #4): agents never see partial or pending answers
+		// Agents never see partial or pending answers
 		// (nor updatedAt movement!) before the 60 s undo window has elapsed.
 		settledAndReady := c.state == "answered" && c.pendingUntil != nil && !now.Before(*c.pendingUntil)
 		if settledAndReady {
@@ -515,7 +515,7 @@ func (s *Store) CreateCard(ctx context.Context, p Persona, in CreateCardInput) (
 		return CardView{}, CardView{}, err
 	}
 
-	// Verify persona has room access (lepton #6) and learn server_id.
+	// Verify persona has room access and learn server_id.
 	var serverID string
 	var allowed bool
 	err = tx.QueryRow(ctx, `
@@ -532,7 +532,7 @@ func (s *Store) CreateCard(ctx context.Context, p Persona, in CreateCardInput) (
 		return CardView{}, CardView{}, err
 	}
 
-	// Resolve waitingOn display names against room readers (lepton T646 #3).
+	// Resolve waitingOn display names against room readers.
 	var waiters []string
 	seenWaiter := map[string]bool{}
 	addWaiter := func(id string) {
@@ -599,7 +599,7 @@ func (s *Store) CreateCard(ctx context.Context, p Persona, in CreateCardInput) (
 		return CardView{}, CardView{}, errBadInput("at least one person must be asked")
 	}
 
-	// Verify every asked user can read this room right now (lepton #4).
+	// Verify every asked user can read this room right now.
 	for _, uid := range waiters {
 		if !isValidUUID(uid) {
 			return CardView{}, CardView{}, errBadInput("invalid user id in waitingOnIds")
@@ -696,7 +696,7 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 	if err != nil {
 		return CardView{}, CardView{}, err
 	}
-	// lepton #6: an agent may change or withdraw only its own cards.
+	// An agent may change or withdraw only its own cards.
 	if c.ownerPersonaID == nil || *c.ownerPersonaID != personaID || c.createdByKind != "persona" || c.createdByID != personaID {
 		return CardView{}, CardView{}, ErrCardNotFound
 	}
@@ -714,7 +714,7 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 			return CardView{}, CardView{}, ErrCardAnswering
 		}
 	} else if ansCount > 0 {
-		// lepton #3: refuse edits while anyone is answering, without leaking
+		// Refuse edits while anyone is answering, without leaking
 		// who answered or what they chose.
 		return CardView{}, CardView{}, ErrCardAnswering
 	}
@@ -880,7 +880,7 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 	var ansPieceID *string
 	var ansPieceVersion *int
 	if choice == "" {
-		// #37864 (3): own words without a button choice count as an answer.
+		// Own words without a button choice count as an answer.
 		if note == "" {
 			return CardView{}, errBadInput("choose a button or write an answer")
 		}
@@ -896,7 +896,7 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 			return CardView{}, errBadInput("choice must match one of the card's buttons")
 		}
 		if cp, ok := c.choicePieces[choice]; ok && cp.PieceID != "" && cp.Version > 0 {
-			// #37763: verify the choice's piece_id still matches the card's piece.
+			// Verify the choice's piece_id still matches the card's piece.
 			if c.pieceID == nil || *c.pieceID != cp.PieceID {
 				return CardView{}, errBadInput("choice piece version does not belong to this card's piece")
 			}
@@ -925,7 +925,7 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 	for _, a := range answers {
 		answeredBy[a.ByID] = true
 	}
-	// lepton T646 #2a: waiters who left the room no longer count toward
+	// Waiters who left the room no longer count toward
 	// "everybody has answered" so cards cannot get stuck forever.
 	_, gone, werr := resolveWaiters(ctx, tx, c.roomID, c.waitingOnIDs)
 	if werr != nil {
@@ -948,7 +948,7 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 		}
 	}
 	if presentCount == 0 {
-		// lepton #37865: nobody left + >=1 answer settles normally.
+		// Nobody left + >=1 answer settles normally.
 		allAnswered = len(answers) > 0
 	}
 
@@ -1269,10 +1269,10 @@ func (s *Store) RunCardWakePass(ctx context.Context, now time.Time) ([]CardWakeR
 	if now.IsZero() {
 		now = time.Now()
 	}
-	// Step A1 (#37864 (2)): auto-withdraw open cards with NO answers when nobody asked is left.
+	// Step A1: auto-withdraw open cards with NO answers when nobody asked is left.
 	results := s.autoWithdrawMissingAllWaiters(ctx, now)
 
-	// Step A2 (lepton T646 #2a & #37865): settle open cards with >=1 answer when
+	// Step A2: settle open cards with >=1 answer when
 	// all remaining present waiters have answered (or nobody is left).
 	s.settleCardsMissingWaiters(ctx, now)
 
@@ -1618,7 +1618,7 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 	var wakeMsg *Message
 	var wakeMsgID *string
 	if wakeStatus == "sent" {
-		// Server-authored wake notice (lepton #5): carries only card id + title;
+		// Server-authored wake notice: carries only card id + title;
 		// the agent must call chattermax_card_read to read the authoritative answers.
 		// A paused persona skips addressed here (quiet line on next real wake),
 		// while a stopped/paused room still wakes a non-paused persona.

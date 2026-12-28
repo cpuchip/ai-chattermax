@@ -43,6 +43,7 @@ type API struct {
 	filesEnabled     bool
 	bridge           *bridge.Service
 	cardBroadcaster        CardBroadcaster
+	taskBroadcaster        TaskBroadcaster
 	cardUserResolver       func(*http.Request) (store.User, bool)
 	pictureNoteBroadcaster PictureNoteBroadcaster
 	msgBroadcaster         MessageActionBroadcaster
@@ -112,6 +113,19 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/rooms/{id}/pins/{messageId}", a.unpinRoomMessage)
 	mux.HandleFunc("GET /api/rooms/{id}/search", a.roomSearch)
 	mux.HandleFunc("GET /api/rooms/{id}/cards", a.listRoomCards)
+	mux.HandleFunc("GET /api/rooms/{id}/tasks", a.listRoomTasks)
+	mux.HandleFunc("POST /api/rooms/{id}/tasks", a.createRoomTask)
+	mux.HandleFunc("GET /api/tasks/{id}", a.getTask)
+	mux.HandleFunc("DELETE /api/tasks/{id}", a.deleteTask)
+	mux.HandleFunc("PATCH /api/tasks/{id}/face", a.updateTaskFace)
+	mux.HandleFunc("PUT /api/tasks/{id}/goal", a.setTaskGoal)
+	mux.HandleFunc("POST /api/tasks/{id}/goal/redact", a.redactTaskGoal)
+	mux.HandleFunc("POST /api/tasks/{id}/promise", a.promiseTask)
+	mux.HandleFunc("DELETE /api/tasks/{id}/promise", a.releaseTaskPromise)
+	mux.HandleFunc("POST /api/tasks/{id}/stuck", a.setTaskStuck)
+	mux.HandleFunc("POST /api/tasks/{id}/handin", a.submitTaskHandin)
+	mux.HandleFunc("POST /api/tasks/{id}/links", a.addTaskLink)
+	mux.HandleFunc("DELETE /api/tasks/{id}/links/{linkId}", a.removeTaskLink)
 	mux.HandleFunc("GET /api/rooms/{id}/attachments/{attachmentId}/notes", a.listRoomPictureNotes)
 	mux.HandleFunc("POST /api/rooms/{id}/attachments/{attachmentId}/notes", a.createRoomPictureNote)
 	mux.HandleFunc("GET /api/cards/{id}", a.getCard)
@@ -140,7 +154,11 @@ func (a *API) PersonaMessageByNumHandler(w http.ResponseWriter, r *http.Request)
 		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	p, ok, err := a.store.ValidatePersonaKey(r.Context(), strings.TrimSpace(key))
-	if err != nil || !ok {
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
+	if !ok {
 		writeErr(w, 401, "invalid persona key")
 		return
 	}
@@ -202,7 +220,11 @@ func (a *API) PersonaRoomsHandler(w http.ResponseWriter, r *http.Request) {
 		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	p, ok, err := a.store.ValidatePersonaKey(r.Context(), strings.TrimSpace(key))
-	if err != nil || !ok {
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
+	if !ok {
 		writeErr(w, 401, "invalid persona key")
 		return
 	}
@@ -210,6 +232,10 @@ func (a *API) PersonaRoomsHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 500, "could not load rooms")
 		return
+	}
+	alreadyConnected := false
+	if a.attachPresence != nil {
+		alreadyConnected, _, _ = a.attachPresence.PersonaLiveStatus(p.ID)
 	}
 	writeJSON(w, 200, map[string]any{
 		"persona": map[string]any{
@@ -219,7 +245,8 @@ func (a *API) PersonaRoomsHandler(w http.ResponseWriter, r *http.Request) {
 			"respondPolicy": p.RespondPolicy,
 			"paused":        p.Paused,
 		},
-		"rooms": orEmpty(rooms),
+		"rooms":            orEmpty(rooms),
+		"alreadyConnected": alreadyConnected,
 	})
 }
 
@@ -287,7 +314,11 @@ func (a *API) PersonaDMsHandler(w http.ResponseWriter, r *http.Request) {
 		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	p, ok, err := a.store.ValidatePersonaKey(r.Context(), strings.TrimSpace(key))
-	if err != nil || !ok {
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
+	if !ok {
 		writeErr(w, 401, "invalid persona key")
 		return
 	}
@@ -310,7 +341,11 @@ func (a *API) PersonaProfileHandler(w http.ResponseWriter, r *http.Request) {
 		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	p, ok, err := a.store.ValidatePersonaKey(r.Context(), strings.TrimSpace(key))
-	if err != nil || !ok {
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
+	if !ok {
 		writeErr(w, 401, "invalid persona key")
 		return
 	}

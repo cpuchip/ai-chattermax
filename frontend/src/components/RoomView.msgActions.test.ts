@@ -4,7 +4,7 @@ import RoomView from './RoomView.vue'
 import { state, actions } from '../store'
 import { api } from '../api'
 
-describe('T652: edit, delete, pins, and message links', () => {
+describe('Message actions: edit, delete, pins, and message links', () => {
   beforeEach(() => {
     localStorage.clear()
     state.me = { id: 'u1', displayName: 'Alice' }

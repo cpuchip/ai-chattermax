@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import ThreadPanel from './ThreadPanel.vue'
 import { state, actions } from '../store'
 
-describe('ThreadPanel T653', () => {
+describe('ThreadPanel', () => {
   beforeEach(() => {
     state.me = { id: 'u1', displayName: 'Alice' }
     state.currentRoomId = 'r1'

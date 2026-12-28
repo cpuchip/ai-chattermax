@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "own-stops-2026-12-29"
+const buildTag = "release-15-tasks-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -134,12 +134,13 @@ func main() {
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 	api.SetCardBroadcaster(hub)
+	api.SetTaskBroadcaster(hub)
 	api.SetPictureNoteBroadcaster(hub)
 	api.SetMessageActionBroadcaster(hub)
 	api.SetCardUserResolver(authService.UserFromRequest)
 
-	// Background card wake loop (T646 Slice 1): runs every 5 s, surviving
-	// restarts and closed browser tabs.
+	// Background card + task wake loop: runs every 5 s, surviving restarts and
+	// closed browser tabs.
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -148,11 +149,17 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				results, werr := st.RunCardWakePass(ctx, time.Now())
+				now := time.Now()
+				results, werr := st.RunCardWakePass(ctx, now)
 				if werr != nil {
 					log.Printf("card wake pass: %v", werr)
 				}
 				api.BroadcastCardWakes(ctx, results)
+				taskResults, terr := st.RunTaskWakePass(ctx, now)
+				if terr != nil {
+					log.Printf("task wake pass: %v", terr)
+				}
+				api.BroadcastTaskWakes(ctx, taskResults)
 			}
 		}
 	}()
@@ -328,10 +335,24 @@ func main() {
 	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)      // persona-key auth
 	root.HandleFunc("GET /api/persona/cards", api.PersonaListCardsHandler)              // persona-key auth
 	root.HandleFunc("GET /api/persona/cards/{id}", api.PersonaGetCardHandler)                                         // persona-key auth
+	root.HandleFunc("GET /api/persona/tasks", api.PersonaListTasksHandler)                                            // persona-key auth
+	root.HandleFunc("GET /api/persona/tasks/{id}", api.PersonaGetTaskHandler)                                         // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks", api.PersonaCreateTaskHandler)                                          // persona-key auth
+	root.HandleFunc("PATCH /api/persona/tasks/{id}/face", api.PersonaUpdateTaskFaceHandler)                           // persona-key auth
+	root.HandleFunc("PUT /api/persona/tasks/{id}/goal", api.PersonaSetTaskGoalHandler)                                // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks/{id}/goal/redact", api.PersonaRedactTaskGoalHandler)                     // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks/{id}/promise", api.PersonaPromiseTaskHandler)                            // persona-key auth
+	root.HandleFunc("DELETE /api/persona/tasks/{id}/promise", api.PersonaReleaseTaskPromiseHandler)                   // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks/{id}/stuck", api.PersonaSetTaskStuckHandler)                             // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks/{id}/handin", api.PersonaSubmitTaskHandinHandler)                        // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks/{id}/check", api.PersonaCheckTaskHandler)                                // persona-key auth
+	root.HandleFunc("POST /api/persona/tasks/{id}/links", api.PersonaAddTaskLinkHandler)                              // persona-key auth
+	root.HandleFunc("DELETE /api/persona/tasks/{id}/links/{linkId}", api.PersonaRemoveTaskLinkHandler)                // persona-key auth
 	root.HandleFunc("GET /api/persona/rooms/{id}/attachments/{attachmentId}/notes", api.PersonaListPictureNotesHandler) // persona-key auth
 	root.HandleFunc("GET /api/persona/rooms/{id}/threads/{messageId}", api.PersonaRoomThreadHandler)           // persona-key auth
 	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)               // cookie-only auth
 	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
+	root.HandleFunc("POST /api/tasks/{id}/check", api.CheckTaskHandler)                 // cookie-only auth
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth
 	api.RegisterAttachPublic(root)                                                      // one-button connect start/poll/cancel/claim
 	if fileHandlers != nil {

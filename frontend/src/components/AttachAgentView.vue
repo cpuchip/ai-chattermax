@@ -7,10 +7,11 @@ import {
   captureAttachHashFromLocation,
   clearPendingAttachCode,
   connectorSourceUrl,
-  consumePendingAttachCode,
   detectAttachPlatform,
   loadRememberedRooms,
   normalizeAttachCode,
+  peekPendingAttachCode,
+  savePendingAttachCode,
   saveRememberedRooms,
   type AttachPlatform,
 } from '../lib/attach'
@@ -163,10 +164,11 @@ async function lookupCode(raw?: string) {
     initServerAndRooms(res)
     personaName.value = res.agentKind === 'agy' ? 'Agy' : 'Claude'
     phase.value = 'verify'
-    clearPendingAttachCode()
+    savePendingAttachCode(raw ?? codeInput.value)
   } catch (e) {
     const status = (e as { status?: number } | null)?.status
     if (status === 404) {
+      clearPendingAttachCode()
       error.value = EXPIRED_CODE_TEXT
     } else {
       error.value = e instanceof Error ? e.message : EXPIRED_CODE_TEXT
@@ -245,6 +247,7 @@ async function tapChoice(num?: number, noneOfThese = false) {
       noneOfThese,
     })
     saveRememberedRooms(selectedServerId.value, selectedRoomIds.value)
+    clearPendingAttachCode()
     activePersonaName.value = res.personaName
     const firstRoom = availableRooms.value.find((r) => selectedRoomIds.value.includes(r.id))
     activeFirstChannel.value = firstRoom?.name || firstRoom?.slug || 'general'
@@ -254,12 +257,15 @@ async function tapChoice(num?: number, noneOfThese = false) {
     const msg = e instanceof Error ? e.message : String(e)
     const status = (e as { status?: number } | null)?.status
     if (noneOfThese) {
+      clearPendingAttachCode()
       endedMessage.value = NONE_OF_THESE_TEXT
       phase.value = 'rejected'
     } else if (status === 400 && /not the number|stopped this request|didn't come from your computer/i.test(msg)) {
+      clearPendingAttachCode()
       endedMessage.value = WRONG_NUMBER_TEXT
       phase.value = 'rejected'
     } else if (status === 404) {
+      clearPendingAttachCode()
       error.value = EXPIRED_CODE_TEXT
     } else {
       error.value = msg
@@ -271,6 +277,7 @@ async function tapChoice(num?: number, noneOfThese = false) {
 
 function resetFlow() {
   stopPolling()
+  clearPendingAttachCode()
   lookup.value = null
   codeInput.value = ''
   personaName.value = ''
@@ -283,6 +290,7 @@ function resetFlow() {
 
 function goBackToChat() {
   stopPolling()
+  clearPendingAttachCode()
   if (typeof location !== 'undefined' && location.pathname.startsWith('/attach')) {
     try { history.replaceState({}, '', '/') } catch { /* ignore */ }
   }
@@ -309,7 +317,7 @@ onMounted(() => {
     window.addEventListener('resize', onResize)
     window.addEventListener('hashchange', onHashChange)
   }
-  const incoming = props.initialCode || state.attachInitialCode || consumePendingAttachCode()
+  const incoming = props.initialCode || state.attachInitialCode || peekPendingAttachCode()
   state.attachInitialCode = ''
   if (incoming) {
     codeInput.value = incoming
@@ -384,7 +392,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p class="cm-hint cm-attach-os-hint">{{ osInstruction }}</p>
-            <p class="cm-hint">Copy this line, paste it into that window and press Enter.</p>
+            <p class="cm-hint">Copy this line, paste it into that window and press Enter. It will ask you to type <strong>y</strong> twice before showing your code.</p>
             <div class="cm-attach-cmdrow">
               <code class="cm-attach-cmd">{{ connectCommand }}</code>
               <button type="button" class="cm-btn sm" @click="copyCommand">

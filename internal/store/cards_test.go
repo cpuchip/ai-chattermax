@@ -64,7 +64,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 	}
 	_ = pKey
 
-	// lepton #6: persona without room grant cannot create cards there.
+	// Persona without room grant cannot create cards there.
 	_, _, err = st.CreateCard(ctx, q, CreateCardInput{
 		RoomID: privRoom.ID, Title: "Nope", Choices: []string{"Yes"}, WaitingOnIDs: []string{alice.ID},
 	})
@@ -72,7 +72,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("ungranted persona create: got %v want ErrCardForbidden", err)
 	}
 
-	// Non-empty piece refused until T647.
+	// Non-empty piece refused when piece linking is disabled.
 	_, _, err = st.CreateCard(ctx, p, CreateCardInput{
 		RoomID: privRoom.ID, Title: "With piece", Choices: []string{"Yes"}, WaitingOnIDs: []string{alice.ID},
 		Piece: &CardPieceRef{ID: "p1", Version: 1, Title: "Stage"},
@@ -89,7 +89,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("Later choice: got %v want ErrCardBadInput", err)
 	}
 
-	// lepton #4: cannot ask someone who cannot read the private room (Carol).
+	// Cannot ask someone who cannot read the private room (Carol).
 	_, _, err = st.CreateCard(ctx, p, CreateCardInput{
 		RoomID: privRoom.ID, Title: "Ask stranger", Choices: []string{"Yes"}, WaitingOnIDs: []string{carol.ID},
 	})
@@ -125,7 +125,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("persona q read private card: got %v want ErrCardNotFound", err)
 	}
 
-	// lepton #6: persona Q cannot edit/withdraw P's card.
+	// Persona Q cannot edit/withdraw P's card.
 	newTitle := "Hijack"
 	if _, _, err := st.UpdateCard(ctx, q.ID, hv.ID, UpdateCardInput{Title: &newTitle}); !errors.Is(err, ErrCardNotFound) {
 		t.Fatalf("persona q edit P card: got %v want ErrCardNotFound", err)
@@ -149,7 +149,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("non-member carol answer: got %v want ErrCardNotFound", err)
 	}
 
-	// Concurrent 2-person taps on exact same rev: both succeed, NO joint result (lepton #1).
+	// Concurrent 2-person taps on exact same rev: both succeed, NO joint result.
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	wg.Add(2)
@@ -180,14 +180,14 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("persona updatedAt moved during tap: before=%v after=%v", hv.UpdatedAt, pvNow.UpdatedAt)
 	}
 
-	// lepton #3: edit or withdraw during the running minute gets ErrCardAnswering (exact sentence).
+	// Edit or withdraw during the running minute gets ErrCardAnswering (exact sentence).
 	if _, _, err := st.UpdateCard(ctx, p.ID, hv.ID, UpdateCardInput{Withdraw: true}); !errors.Is(err, ErrCardAnswering) {
 		t.Fatalf("withdraw during minute: got %v want ErrCardAnswering", err)
 	}
 
-	// lepton #2: BOTH Alice and Bob can undo inside the minute; when Alice undoes,
+	// Both Alice and Bob can undo inside the minute; when Alice undoes,
 	// Bob's answer stays (agent still sees open/no answers, edit still refused),
-	// while withdrawing a half-answered OPEN card IS allowed (lepton T646 #2b).
+	// while withdrawing a half-answered OPEN card IS allowed.
 	hvAfterUndo1, err := st.UndoCardAnswer(ctx, alice.ID, hv.ID)
 	if err != nil || hvAfterUndo1.State != "open" || len(hvAfterUndo1.Answers) != 1 || hvAfterUndo1.PendingUntil != nil {
 		t.Fatalf("after first undo: %+v err=%v", hvAfterUndo1, err)
@@ -196,7 +196,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 	if _, _, err := st.UpdateCard(ctx, p.ID, hv.ID, UpdateCardInput{Title: &editTitleBlocked}); !errors.Is(err, ErrCardAnswering) {
 		t.Fatalf("edit with 1 partial answer: got %v want ErrCardAnswering", err)
 	}
-	// When Bob also undoes (0 answers left), card CAN be edited again (lepton #3)!
+	// When Bob also undoes (0 answers left), card CAN be edited again.
 	if _, err := st.UndoCardAnswer(ctx, bob.ID, hv.ID); err != nil {
 		t.Fatalf("second undo: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("catch-up wake message lost metadata: %+v err=%v", msgs, err)
 	}
 
-	// Missing waiter after creation (lepton #4): remove Bob from privRoom.
+	// Missing waiter after creation: remove Bob from privRoom.
 	c2, _, err := st.CreateCard(ctx, p, CreateCardInput{
 		RoomID: privRoom.ID, Title: "Waiter leaves", Choices: []string{"Ok"}, WaitingOnIDs: []string{bob.ID},
 	})
@@ -312,7 +312,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("over cap create: got %v want ErrCardRateLimited", err)
 	}
 
-	// #37763: choice carrying {piece_id, version} validates against the card's piece
+	// Choice carrying {piece_id, version} validates against the card's piece
 	// and stores version + choice atomically in card_answers.
 	_, _, err = st.CreateCard(ctx, p, CreateCardInput{
 		RoomID: privRoom.ID, Title: "Bad choice piece", Choices: []string{"Keep v1"},
@@ -323,7 +323,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("choicePieces without card piece: got %v want ErrCardBadInput", err)
 	}
 
-	// Directly attach a piece_id + choice_pieces to c2 (as T647 will) and verify
+	// Directly attach a piece_id + choice_pieces to c2 and verify
 	// AnswerCard stores version alongside choice and rejects mismatched piece_id.
 	if _, err := st.pool.Exec(ctx, `
 		UPDATE cards
@@ -347,7 +347,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// lepton T646 #3: waiting_on by display names (exact unique match + plain refusal with valid names).
+	// waiting_on by display names (exact unique match + plain refusal with valid names).
 	p2, err := st.CreatePersona(ctx, sv.ID, alice.ID, uniq("agent-n"), "AgentN", "", "host")
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +373,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 	if err != nil || len(byName.WaitingOnIDs) != 2 {
 		t.Fatalf("create by waitingOn names: %+v err=%v", byName, err)
 	}
-	// Half-answered open card: Alice taps, then agent withdraws cleanly (lepton #2b),
+	// Half-answered open card: Alice taps, then agent withdraws cleanly,
 	// keeping Alice's answer visible to humans while hiding it from the agent.
 	if _, err := st.AnswerCard(ctx, alice.ID, byName.ID, 1, "Yes", "keep visible"); err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("withdraw half-answered: h=%+v p=%+v err=%v", wHuman, wPersona, err)
 	}
 
-	// Half-answered card where the second person leaves: 5 s pass settles automatically (lepton #2a)!
+	// Half-answered card where the second person leaves: 5 s pass settles automatically.
 	twoCard, _, err := st.CreateCard(ctx, p2, CreateCardInput{
 		RoomID: privRoom.ID, Title: "Two then leave", Choices: []string{"Yes"}, WaitingOn: []string{"Alice", "Bob"},
 	})

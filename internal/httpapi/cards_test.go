@@ -118,7 +118,7 @@ func TestCardHTTPAuthCSRFAndPendingLock(t *testing.T) {
 		t.Fatalf("persona key answer: got %d want 403 (%s)", pkAns.Code, pkAns.Body.String())
 	}
 
-	// 3. lepton #7: cross-origin cookie tap in google auth mode -> 403.
+	// 3. Cross-origin cookie tap in google auth mode -> 403.
 	csrfAns := doJSON(api.AnswerCardHandler, "POST", "https://chat.example.test/api/cards/"+created.ID+"/answer", created.ID,
 		map[string]string{"X-Test-User": "alice", "Origin": "https://evil.example"},
 		map[string]any{"rev": 1, "choice": "Yes"})
@@ -165,7 +165,7 @@ func TestCardHTTPAuthCSRFAndPendingLock(t *testing.T) {
 		t.Fatalf("stale rev response: got %d %s", staleRec.Code, staleRec.Body.String())
 	}
 
-	// 7. lepton T646 #4: ?key= in query string MUST be refused (401) on new agent routes.
+	// 7. ?key= in query string MUST be refused (401) on new agent routes.
 	qReq := httptest.NewRequest("GET", "https://chat.example.test/api/persona/cards?key="+pKey, nil)
 	qRec := httptest.NewRecorder()
 	api.PersonaListCardsHandler(qRec, qReq)

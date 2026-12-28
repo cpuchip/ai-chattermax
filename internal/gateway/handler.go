@@ -97,7 +97,12 @@ func (h *Handler) SetVersion(v string) {
 // ServeHTTP authenticates (session cookie → human, or ?key= → persona), upgrades
 // to WebSocket, and runs the read/write pumps.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	who, human, persona, keyID, ok := h.authenticate(r)
+	who, human, persona, keyID, ok, authErr := h.authenticate(r)
+	if authErr != nil {
+		log.Printf("gateway authenticate: %v", authErr)
+		http.Error(w, `{"error":"service temporarily unavailable"}`, http.StatusServiceUnavailable)
+		return
+	}
 	if !ok {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
@@ -122,10 +127,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.readPump(c, human, persona)
 }
 
-func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.User, persona *store.Persona, keyID string, ok bool) {
+func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.User, persona *store.Persona, keyID string, ok bool, err error) {
 	if u, found := h.resolve(r); found {
 		who = Participant{ID: u.ID, Name: u.DisplayName, Kind: "human", Avatar: u.AvatarURL, Mood: u.Mood}
-		return who, &u, nil, "", true
+		return who, &u, nil, "", true, nil
 	}
 	var key string
 	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
@@ -135,13 +140,16 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 		key = r.URL.Query().Get("key")
 	}
 	if key != "" {
-		p, kid, found, err := h.store.ValidatePersonaKeyWithID(r.Context(), key)
-		if err == nil && found {
+		p, kid, found, verr := h.store.ValidatePersonaKeyWithID(r.Context(), key)
+		if verr != nil {
+			return Participant{}, nil, nil, "", false, verr
+		}
+		if found {
 			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL, RespondPolicy: p.RespondPolicy, Paused: p.Paused}
-			return who, nil, &p, kid, true
+			return who, nil, &p, kid, true, nil
 		}
 	}
-	return Participant{}, nil, nil, "", false
+	return Participant{}, nil, nil, "", false, nil
 }
 
 // readPump reads frames until the connection closes, then cleans up presence.

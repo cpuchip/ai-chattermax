@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, RoomStop, SubPersona } from './api'
+import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
 
 export interface ServerNotice {
   code: string
@@ -14,8 +14,8 @@ export interface GatewayHandlers {
   onReady?: (who: Participant, version?: string) => void
   onMessage?: (channel: string, msg: Message) => void
   onMessageEdited?: (channel: string, msg: Message, changeSeq?: number) => void
-  onMessageDeleted?: (channel: string, messageId: string, deletedAt: string, removedAttachmentIds?: string[], removedNoteIds?: string[], changeSeq?: number) => void
-  onHistory?: (channel: string, msgs: Message[], updated?: Message[], changeSeq?: number) => void
+  onMessageDeleted?: (channel: string, messageId: string, deletedAt: string, removedAttachmentIds?: string[], removedNoteIds?: string[], changeSeq?: number, threadRootId?: string, thread?: ThreadSummary | null) => void
+  onHistory?: (channel: string, msgs: Message[], updated?: Message[], changeSeq?: number, changeOnly?: boolean) => void
   onPinsChanged?: (channel: string, pins: RoomPin[]) => void
   onPictureNoteUpdated?: (channel: string, attachmentId: string, note: PictureNote) => void
   onPictureNoteDeleted?: (channel: string, attachmentId: string, noteId: string) => void
@@ -34,6 +34,7 @@ export interface GatewayHandlers {
   onCustomEmojiChanged?: (serverId: string) => void
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number) => void
   onPersonaPaused?: (personaId: string, paused: boolean) => void
+  onTaskChanged?: (channel: string, task: TaskView) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -43,6 +44,7 @@ export class Gateway {
   private ws: WebSocket | null = null
   private subs = new Set<string>()
   private changeSeqs = new Map<string, number>()
+  private changeSyncPages = new Map<string, number>()
   private closedByUser = false
   private backoff = 500
   private nextRetryMs: number | null = null
@@ -61,6 +63,7 @@ export class Gateway {
       for (const ch of this.subs) this.rawSubscribe(ch)
     }
     ws.onclose = () => {
+      this.changeSyncPages.clear()
       this.handlers.onStatus?.(false)
       if (!this.closedByUser) {
         const baseDelay = this.nextRetryMs ?? this.backoff
@@ -143,6 +146,13 @@ export class Gateway {
       case 'message.deleted':
         if (f.messageId) {
           if (typeof f.changeSeq === 'number') this.setChangeSeq(f.channel, f.changeSeq)
+          const threadRootId = typeof f.threadRootId === 'string' && f.threadRootId ? f.threadRootId : undefined
+          const threadSummary: ThreadSummary | null | undefined =
+            f.thread && typeof f.thread === 'object'
+              ? f.thread
+              : threadRootId
+                ? null
+                : undefined
           this.handlers.onMessageDeleted?.(
             f.channel,
             f.messageId,
@@ -150,18 +160,35 @@ export class Gateway {
             Array.isArray(f.removedAttachmentIds) ? f.removedAttachmentIds : undefined,
             Array.isArray(f.removedNoteIds) ? f.removedNoteIds : undefined,
             typeof f.changeSeq === 'number' ? f.changeSeq : undefined,
+            threadRootId,
+            threadSummary,
           )
         }
         break
       case 'history': {
+        const prevSeq = this.changeSeqs.get(f.channel) ?? -1
         const seq = typeof f.changeSeq === 'number' ? f.changeSeq : 0
         this.setChangeSeq(f.channel, seq)
+        const updated = Array.isArray(f.updated) ? f.updated : undefined
+        const inChangeSync = (this.changeSyncPages.get(f.channel) ?? 0) > 0
         this.handlers.onHistory?.(
           f.channel,
           f.messages ?? [],
-          Array.isArray(f.updated) ? f.updated : undefined,
+          updated,
           seq,
+          inChangeSync,
         )
+        if (updated && updated.length >= 200 && seq > prevSeq) {
+          const pages = (this.changeSyncPages.get(f.channel) ?? 0) + 1
+          if (pages < 25) {
+            this.changeSyncPages.set(f.channel, pages)
+            this.rawSend({ type: 'history', channel: f.channel, afterChangeSeq: seq, limit: 1, threaded: true })
+          } else {
+            this.changeSyncPages.delete(f.channel)
+          }
+        } else {
+          this.changeSyncPages.delete(f.channel)
+        }
         break
       }
       case 'pins.changed':
@@ -231,6 +258,11 @@ export class Gateway {
       case 'persona.paused':
         if (f.personaId) {
           this.handlers.onPersonaPaused?.(f.personaId, Boolean(f.paused))
+        }
+        break
+      case 'task.changed':
+        if (f.channel && f.task) {
+          this.handlers.onTaskChanged?.(f.channel, f.task)
         }
         break
       case 'notice':

@@ -27,7 +27,7 @@ func TestMessageEditDeletePinsAndAround(t *testing.T) {
 		t.Fatalf("outsider: %v", err)
 	}
 
-	sv, err := st.CreateServer(ctx, uniq("srv-t652"), "T652 Ship", owner.ID)
+	sv, err := st.CreateServer(ctx, uniq("srv-msg-actions"), "Msg Actions Ship", owner.ID)
 	if err != nil {
 		t.Fatalf("server: %v", err)
 	}

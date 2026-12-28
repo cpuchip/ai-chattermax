@@ -1,7 +1,34 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
-import { api, type Attachment, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type PictureNote, type RoomPin, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
+import {
+  api,
+  type ApiError,
+  type Attachment,
+  type Command,
+  type CreateTaskInput,
+  type DndCharacter,
+  type GifSendItem,
+  type GiphyConfig,
+  type InitiativeRound,
+  type PictureNote,
+  type RoomPin,
+  type SubPersona,
+  type TaskCheckInput,
+  type TaskGoalInput,
+  type TaskHandinInput,
+  type TaskView,
+  type ThreadSummary,
+  type User,
+  type Server,
+  type Room,
+  type Persona,
+  type Message,
+  type Notification,
+  type Participant,
+  type RegistryMember,
+  type DMSummary,
+} from './api'
 import { Gateway } from './gateway'
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
@@ -37,6 +64,7 @@ interface State {
   personas: Persona[]
   registry: RegistryMember[]
   messages: Record<string, Message[]>
+  tasks: Record<string, TaskView[]>
   roster: Record<string, Participant[]>
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
   typingPersonas: Record<string, Record<string, number>> // channel → personaId → expiry ms
@@ -92,6 +120,7 @@ export const state = reactive<State>({
   personas: [],
   registry: [],
   messages: {},
+  tasks: {},
   roster: {},
   typing: {},
   typingPersonas: {},
@@ -226,12 +255,14 @@ function applyMessageEditToState(ch: string, updated: Message) {
   }
 }
 
-function applyMessageDeleteToState(
+export function applyMessageDeleteToState(
   ch: string,
   messageId: string,
   deletedAt: string,
   removedAttachmentIds?: string[],
   removedNoteIds?: string[],
+  threadRootId?: string,
+  threadSummary?: ThreadSummary | null,
 ) {
   const list = state.messages[ch]
   if (list) {
@@ -267,30 +298,48 @@ function applyMessageDeleteToState(
     if (!tlist) continue
     const ttarget = tlist.find((m) => m.id === messageId)
     if (ttarget) {
+      const wasLive = !ttarget.deletedAt
       ttarget.body = ''
       ttarget.deletedAt = deletedAt
       ttarget.editedAt = undefined
       ttarget.attachments = []
       ttarget.pictureSpot = undefined
       ttarget.reactions = []
-      const live = tlist.filter((m) => !m.deletedAt)
-      const nextSummary = live.length
-        ? {
-            count: live.length,
-            lastAt: live[live.length - 1].ts,
-            lastSender: live[live.length - 1].sender,
-            lastSenderKind: live[live.length - 1].senderKind,
-          }
-        : undefined
-      const mainRoot = state.messages[ch]?.find((m) => m.id === tid)
-      if (mainRoot) mainRoot.thread = nextSummary
-      if (state.threadRoots[tid]) state.threadRoots[tid].thread = nextSummary
+      // Only recompute locally when the server didn't supply an authoritative
+      // threadSummary AND this thread is actually open (full list loaded).
+      if (threadSummary === undefined) {
+        const mainRoot = state.messages[ch]?.find((m) => m.id === tid)
+        if (state.activeThread?.rootId === tid) {
+          const live = tlist.filter((m) => !m.deletedAt)
+          const nextSummary = live.length
+            ? {
+                count: live.length,
+                lastAt: live[live.length - 1].ts,
+                lastSender: live[live.length - 1].sender,
+                lastSenderKind: live[live.length - 1].senderKind,
+              }
+            : undefined
+          if (mainRoot) mainRoot.thread = nextSummary
+          if (state.threadRoots[tid]) state.threadRoots[tid].thread = nextSummary
+        } else if (wasLive && mainRoot?.thread) {
+          const nextCount = Math.max(0, mainRoot.thread.count - 1)
+          const nextSummary = nextCount > 0 ? { ...mainRoot.thread, count: nextCount } : undefined
+          mainRoot.thread = nextSummary
+          if (state.threadRoots[tid]) state.threadRoots[tid].thread = nextSummary
+        }
+      }
     }
     for (const m of tlist) {
       if (m.replyTo && m.replyTo.id === messageId) {
         m.replyTo = { ...m.replyTo, quote: '', deleted: true }
       }
     }
+  }
+  if (threadRootId && threadSummary !== undefined) {
+    const nextSummary = threadSummary && threadSummary.count > 0 ? threadSummary : undefined
+    const mainRoot = state.messages[ch]?.find((m) => m.id === threadRootId)
+    if (mainRoot) mainRoot.thread = nextSummary
+    if (state.threadRoots[threadRootId]) state.threadRoots[threadRootId].thread = nextSummary
   }
   if (removedAttachmentIds?.length) {
     const attSet = new Set(removedAttachmentIds)
@@ -316,6 +365,47 @@ function applyMessageDeleteToState(
   }
 }
 
+const deletedTaskIds = new Set<string>()
+
+export function upsertTask(roomId: string, incoming: TaskView) {
+  if (!roomId || !incoming?.id) return
+  if (incoming.deleted) {
+    deletedTaskIds.add(incoming.id)
+    const list = state.tasks[roomId]
+    if (list) {
+      state.tasks[roomId] = list.filter((t) => t.id !== incoming.id)
+    }
+    return
+  }
+  if (deletedTaskIds.has(incoming.id)) return
+  const list = (state.tasks[roomId] ||= [])
+  const idx = list.findIndex((t) => t.id === incoming.id)
+  if (idx >= 0) {
+    if ((list[idx].rev ?? 0) > (incoming.rev ?? 0)) return
+    list.splice(idx, 1, incoming)
+  } else {
+    list.push(incoming)
+  }
+}
+
+export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room): Room {
+  if (!existing) return incoming
+  const curRev = existing.workRev ?? 0
+  const nextRev = incoming.workRev ?? 0
+  if (nextRev < curRev) {
+    return {
+      ...incoming,
+      roomKind: existing.roomKind,
+      workingUntil: existing.workingUntil,
+      workingPaused: existing.workingPaused,
+      workingPausedOrphan: existing.workingPausedOrphan,
+      stops: existing.stops,
+      workRev: existing.workRev,
+    }
+  }
+  return incoming
+}
+
 function ensureGateway() {
   if (gateway) return
   if (!visibilityHooked && typeof document !== 'undefined') {
@@ -336,6 +426,9 @@ function ensureGateway() {
         state.restartNote = ''
         if (hadConnected) {
           invalidateCustomEmojiCache()
+          if (state.currentServerId) {
+            void actions.refreshServerState(state.currentServerId)
+          }
           if (state.filesEnabled && state.currentServerId) {
             void loadCustomEmoji(state.currentServerId, true)
           }
@@ -344,6 +437,7 @@ function ensureGateway() {
           }
           if (state.currentRoomId) {
             void actions.loadPins(state.currentRoomId)
+            void actions.loadRoomTasks(state.currentRoomId)
           }
           if (state.activeThread) {
             void actions.refreshActiveThread()
@@ -378,14 +472,14 @@ function ensureGateway() {
       if (sendErrorTimer) clearTimeout(sendErrorTimer)
       sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
     },
-    onHistory: (ch, msgs, updated) => {
-      if (!state.viewingAround[ch]) {
+    onHistory: (ch, msgs, updated, _seq, changeOnly) => {
+      if (!changeOnly && !state.viewingAround[ch]) {
         state.messages[ch] = msgs.filter((m) => !m.threadRootId)
       }
       if (updated?.length) {
         for (const u of updated) {
           if (u.deletedAt) {
-            applyMessageDeleteToState(ch, u.id, u.deletedAt)
+            applyMessageDeleteToState(ch, u.id, u.deletedAt, undefined, undefined, u.threadRootId, u.thread)
           } else {
             applyMessageEditToState(ch, u)
           }
@@ -395,8 +489,8 @@ function ensureGateway() {
     onMessageEdited: (ch, msg) => {
       applyMessageEditToState(ch, msg)
     },
-    onMessageDeleted: (ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds) => {
-      applyMessageDeleteToState(ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds)
+    onMessageDeleted: (ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds, _changeSeq, threadRootId, threadSummary) => {
+      applyMessageDeleteToState(ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds, threadRootId, threadSummary)
     },
     onPinsChanged: (ch, pins) => {
       state.pins[ch] = pins
@@ -430,9 +524,10 @@ function ensureGateway() {
         }
         if (!replacedLocal && !alreadyKnown) {
           const isOpen = state.activeThread?.rootId === rootId
+          const liveCount = tlist.filter((m) => !m.deletedAt).length
           const bumpRoot = (r: Message | undefined) => {
             if (!r) return
-            const nextCount = isOpen ? tlist.length : (r.thread?.count ?? 0) + 1
+            const nextCount = isOpen ? liveCount : (r.thread?.count ?? 0) + 1
             r.thread = {
               count: nextCount,
               lastAt: msg.ts,
@@ -540,12 +635,14 @@ function ensureGateway() {
     onRoomUpdated: (ch, roomKind, workingUntil, workingPaused, stops, workingPausedOrphan, workRev) => {
       const r = state.rooms.find((x) => x.id === ch)
       if (!r) return
-      if (typeof workRev === 'number' && typeof r.workRev === 'number' && workRev < r.workRev) return
+      const curRev = r.workRev ?? 0
+      const nextRev = workRev ?? 0
+      if (nextRev < curRev) return
       r.roomKind = roomKind
       r.workingUntil = workingUntil
       r.workingPaused = Boolean(workingPaused)
       r.workingPausedOrphan = Boolean(workingPausedOrphan)
-      if (typeof workRev === 'number') r.workRev = workRev
+      r.workRev = nextRev
       r.stops = stops ?? (workingPaused ? r.stops : [])
     },
     onPersonaPaused: (personaId, paused) => {
@@ -555,6 +652,9 @@ function ensureGateway() {
         const rp = m.personas?.find((x) => x.id === personaId)
         if (rp) rp.paused = paused
       }
+    },
+    onTaskChanged: (ch, task) => {
+      upsertTask(ch, task)
     },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
@@ -712,8 +812,9 @@ export const actions = {
     state.activeThread = null; state.threadRoots = {}; state.threadMessages = {}; state.threadLoading = false
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
+    deletedTaskIds.clear()
     clearAllDeviceDrafts()
-    state.messages = {}; state.roster = {}
+    state.messages = {}; state.tasks = {}; state.roster = {}
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
@@ -769,7 +870,10 @@ export const actions = {
     state.bridgeEnabled = false
     state.pinsOpen = false
     if (state.ui.view === 'bridge') state.ui.view = 'chat'
-    state.rooms = await api.rooms(id)
+    const fetchedRooms = await api.rooms(id)
+    if (!state.me || state.currentServerId !== id) return
+    const prevById = new Map(state.rooms.map((r) => [r.id, r]))
+    state.rooms = fetchedRooms.map((r) => mergeRoomWithWorkRev(prevById.get(r.id), r))
     try { state.personas = await api.personas(id) } catch { state.personas = [] }
     try { state.registry = await api.registry(id) } catch { state.registry = [] }
     try { state.dms = await api.listDMs() } catch { state.dms = [] }
@@ -787,6 +891,7 @@ export const actions = {
       state.ui.drawer = false
       void this.loadDndRoster(preserveRoomId)
       void this.loadPins(preserveRoomId)
+      void this.loadRoomTasks(preserveRoomId)
     } else if (state.rooms.length) {
       this.selectRoom(state.rooms[0].id)
     } else {
@@ -815,6 +920,141 @@ export const actions = {
     state.ui.workPanelOpen = false
     this.loadDndRoster(id)
     void this.loadPins(id)
+    void this.loadRoomTasks(id)
+  },
+
+  async refreshServerState(serverId: string) {
+    if (!serverId || !state.me) return
+    try {
+      const fetched = await api.rooms(serverId)
+      if (!state.me || state.currentServerId !== serverId) return
+      const prevById = new Map(state.rooms.map((r) => [r.id, r]))
+      state.rooms = fetched.map((r) => mergeRoomWithWorkRev(prevById.get(r.id), r))
+    } catch {
+      // Non-fatal: keep existing room list until next refresh.
+    }
+    try {
+      const personas = await api.personas(serverId)
+      if (!state.me || state.currentServerId !== serverId) return
+      state.personas = personas
+    } catch {
+      // Non-fatal: keep existing personas until next refresh.
+    }
+  },
+
+  async loadRoomTasks(roomId: string) {
+    if (!roomId || !state.me) return
+    try {
+      const res = await api.listRoomTasks(roomId)
+      if (!state.me) return
+      const incoming = (res.tasks ?? []).filter((t) => !t.deleted && !deletedTaskIds.has(t.id))
+      const existing = (state.tasks[roomId] ?? []).filter((t) => !t.deleted && !deletedTaskIds.has(t.id))
+      const byId = new Map<string, TaskView>()
+      for (const t of incoming) byId.set(t.id, t)
+      const missingIds: string[] = []
+      for (const prev of existing) {
+        const fetched = byId.get(prev.id)
+        if (!fetched) {
+          byId.set(prev.id, prev)
+          missingIds.push(prev.id)
+        } else if ((prev.rev ?? 0) > (fetched.rev ?? 0)) {
+          byId.set(prev.id, prev)
+        }
+      }
+      state.tasks[roomId] = [...byId.values()]
+      // Probe cards missing from the fresh list: 404 means the task was removed while offline.
+      for (const id of missingIds) {
+        void api.getTask(id).then(
+          (fresh) => {
+            if (!state.me) return
+            upsertTask(fresh.roomId || roomId, fresh)
+          },
+          (err) => {
+            if (!state.me) return
+            if ((err as ApiError)?.status === 404) {
+              deletedTaskIds.add(id)
+              const cur = state.tasks[roomId]
+              if (cur) state.tasks[roomId] = cur.filter((t) => t.id !== id)
+            }
+          },
+        )
+      }
+    } catch {
+      if (state.me && !state.tasks[roomId]) state.tasks[roomId] = []
+    }
+  },
+
+  async createTask(roomId: string, input: CreateTaskInput): Promise<TaskView> {
+    const created = await api.createRoomTask(roomId, input)
+    upsertTask(created.roomId || roomId, created)
+    return created
+  },
+
+  async setTaskGoal(taskId: string, input: TaskGoalInput): Promise<TaskView> {
+    const updated = await api.setTaskGoal(taskId, input)
+    upsertTask(updated.roomId, updated)
+    return updated
+  },
+
+  async redactTaskGoal(taskId: string, goalVersion: number, reason = ''): Promise<TaskView> {
+    const updated = await api.redactTaskGoal(taskId, goalVersion, reason)
+    upsertTask(updated.roomId, updated)
+    return updated
+  },
+
+  async deleteTask(taskId: string): Promise<TaskView> {
+    const removed = await api.deleteTask(taskId)
+    upsertTask(removed.roomId, { ...removed, deleted: true })
+    return removed
+  },
+
+  async refreshTask(taskId: string): Promise<TaskView> {
+    const fresh = await api.getTask(taskId)
+    upsertTask(fresh.roomId, fresh)
+    return fresh
+  },
+
+  async promiseTask(taskId: string, text: string): Promise<TaskView> {
+    const updated = await api.promiseTask(taskId, text)
+    upsertTask(updated.roomId, updated)
+    return updated
+  },
+
+  async releaseTaskPromise(taskId: string, reason?: string): Promise<TaskView> {
+    const updated = await api.releaseTaskPromise(taskId, reason)
+    upsertTask(updated.roomId, updated)
+    return updated
+  },
+
+  async setTaskStuck(taskId: string, stuck: boolean, reason?: string): Promise<TaskView> {
+    const updated = await api.setTaskStuck(taskId, stuck, reason)
+    upsertTask(updated.roomId, updated)
+    return updated
+  },
+
+  async submitTaskHandin(taskId: string, input: TaskHandinInput): Promise<TaskView> {
+    const updated = await api.submitTaskHandin(taskId, input)
+    upsertTask(updated.roomId, updated)
+    return updated
+  },
+
+  async checkTask(taskId: string, input: TaskCheckInput): Promise<TaskView> {
+    try {
+      const updated = await api.checkTask(taskId, input)
+      upsertTask(updated.roomId, updated)
+      return updated
+    } catch (e) {
+      const err = e as ApiError
+      const payload = err?.data as { task?: TaskView } | undefined
+      if (err?.status === 409 && payload?.task?.id) {
+        upsertTask(payload.task.roomId, payload.task)
+        const staleErr = new Error('The task changed before your check went through. Read the latest version and try again.') as ApiError
+        staleErr.status = 409
+        staleErr.data = err.data
+        throw staleErr
+      }
+      throw e
+    }
   },
 
   // DH-4: the room campaign's sheets (HP chips). Rooms without a bound
@@ -1350,12 +1590,9 @@ export const actions = {
     const updated = await api.updateRoomWork(roomId, patch)
     const idx = state.rooms.findIndex((r) => r.id === roomId)
     if (idx >= 0) {
-      const curRev = state.rooms[idx].workRev
-      const nextRev = updated.workRev
-      if (typeof nextRev === 'number' && typeof curRev === 'number' && nextRev < curRev) {
-        return state.rooms[idx]
-      }
-      state.rooms.splice(idx, 1, updated)
+      const merged = mergeRoomWithWorkRev(state.rooms[idx], updated)
+      state.rooms.splice(idx, 1, merged)
+      return merged
     }
     return updated
   },

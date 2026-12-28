@@ -99,7 +99,7 @@ async function dmUser(id: string) {
         <span class="ico">◆</span>
         <span class="cm-pill-label">{{ p.displayName }}</span>
       </button>
-      <p v-if="!state.personas.length" class="cm-rempty">none yet — add in Settings</p>
+      <p v-if="!state.personas.length" class="cm-rempty">none yet, add in Settings</p>
 
       <!-- direct messages -->
       <div class="cm-group">

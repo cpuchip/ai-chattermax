@@ -35,17 +35,19 @@ export async function discoverRooms({ baseUrl, key }) {
   return {
     persona: data.persona || {},
     rooms: Array.isArray(data.rooms) ? data.rooms : [],
+    alreadyConnected: Boolean(data.alreadyConnected),
   };
 }
 
-function openGatewaySocket(wsUrl, cleanKey) {
+export function openGatewaySocket(wsUrl, cleanKey, WS = WebSocket) {
   try {
-    return new WebSocket(`${wsUrl}/gateway`, {
+    return new WS(`${wsUrl}/gateway`, {
       headers: { Authorization: `Bearer ${cleanKey}` },
     });
-  } catch {
-    // Fallback for runtimes whose WebSocket constructor rejects the options object.
-    return new WebSocket(`${wsUrl}/gateway?key=${encodeURIComponent(cleanKey)}`);
+  } catch (err) {
+    throw new Error(
+      `This Node.js runtime cannot send Authorization headers on WebSocket connections (${redactSecrets(err?.message || "unsupported")}). Upgrade to Node.js 22 or newer so your persona key never appears in a URL.`,
+    );
   }
 }
 
@@ -56,7 +58,7 @@ function openGatewaySocket(wsUrl, cleanKey) {
 export async function probeConnection({ baseUrl, key, timeoutMs = 15_000 }) {
   const { baseUrl: cleanBase, wsUrl } = validateServerUrl(baseUrl);
   const cleanKey = validateKeyFormat(key);
-  const { persona, rooms } = await discoverRooms({ baseUrl: cleanBase, key: cleanKey });
+  const { persona, rooms, alreadyConnected } = await discoverRooms({ baseUrl: cleanBase, key: cleanKey });
 
   const session = await new Promise((resolve, reject) => {
     let settled = false;
@@ -93,7 +95,7 @@ export async function probeConnection({ baseUrl, key, timeoutMs = 15_000 }) {
     };
   });
 
-  return { persona, rooms, session };
+  return { persona, rooms, session, alreadyConnected };
 }
 
 /**

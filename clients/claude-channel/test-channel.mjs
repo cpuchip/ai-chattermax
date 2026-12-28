@@ -709,9 +709,9 @@ test("Working rooms: coalesce, reaction framing, 6-wake low-novelty REST + novel
     assert.equal(inboxCatch.deferredMessages("r-catch").length, 1, "capped guest message stays deferred after catchUp peel");
     assert.equal(inboxCatch.deferredMessages("r-catch")[0].id, "cg-4");
 
-    // 8. T646 card wake (senderKind="system", systemNotice=false) wakes immediately in both
+    // 8. Decision card wake (senderKind="system", systemNotice=false) wakes immediately in both
     // active working and stopped rooms, never gets blocked by systemNotice check, and stays
-    // quiet when personaPaused=true; T642 systemNotice=true never wakes.
+    // quiet when personaPaused=true; systemNotice=true never wakes.
     const cardInbox = createAgentInbox({
       gate: createInboundGate({ stateDir: path.join(stateDir, "card-wake"), workEnabled: true, now: () => clock }),
     });

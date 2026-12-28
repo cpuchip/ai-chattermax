@@ -1,5 +1,5 @@
 // Translation helpers between Chattermax's server CardView shape and the
-// guest question-card wire shape (T646, Release 12 start).
+// question-card wire shape.
 
 export interface ServerCardWaiter {
   id: string

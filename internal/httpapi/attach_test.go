@@ -109,6 +109,7 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 
 	mux := http.NewServeMux()
 	api.RegisterAttachPublic(mux)
+	mux.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)
 	protected := http.NewServeMux()
 	api.Register(protected)
 	mux.Handle("/api/", authSvc.Required(protected))
@@ -224,6 +225,12 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 		t.Fatalf("expected state=waiting before gateway connect, got %+v", st1)
 	}
 
+	// Check /api/persona/rooms alreadyConnected=false BEFORE WS subscribe!
+	prBefore := getPersonaRoomsJSON(t, srv.URL+"/api/persona/rooms", claimed.Key)
+	if prBefore["alreadyConnected"] != false {
+		t.Fatalf("expected alreadyConnected=false before WS subscribe, got %v", prBefore)
+	}
+
 	// 6. Connect to /gateway using Authorization: Bearer <key> header (no ?key= in URL!) and subscribe to room.
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/gateway"
 	hdr := http.Header{"Authorization": []string{"Bearer " + claimed.Key}}
@@ -254,6 +261,17 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 	st3 := getAttachStatus(t, srv.URL+"/api/attach/status/"+reqID, coraTok)
 	if st3.State != "connected" || st3.ConnectedSince == "" {
 		t.Fatalf("expected state=connected with connectedSince after channel subscribe, got %+v", st3)
+	}
+
+	// Check /api/persona/rooms alreadyConnected=true while subscribed, with ZERO location/IP fields!
+	prLive := getPersonaRoomsJSON(t, srv.URL+"/api/persona/rooms", claimed.Key)
+	if prLive["alreadyConnected"] != true {
+		t.Fatalf("expected alreadyConnected=true while subscribed, got %v", prLive)
+	}
+	for _, forbidden := range []string{"ip", "host", "device", "location", "where", "clients"} {
+		if _, leaked := prLive[forbidden]; leaked {
+			t.Fatalf("persona/rooms must never reveal %q: %v", forbidden, prLive)
+		}
 	}
 
 	// 7. Nonsense UUIDs answer 404/400, NEVER 500!
@@ -307,7 +325,7 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 	_ = json.NewDecoder(startSame.Body).Decode(&sSame)
 	startSame.Body.Close()
 
-	// Cora looks up from SAME external IP -> "Same internet connection as this phone".
+	// Cora looks up from SAME external IP -> "Same internet connection as this device".
 	lSame := postJSON(t, srv.URL+"/api/attach/lookup", map[string]any{"shortCode": sSame.ShortCode}, map[string]string{
 		"Cookie":          "chattermax_session=" + coraTok,
 		"Origin":          srv.URL,
@@ -316,10 +334,10 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 	var lSameBody map[string]any
 	_ = json.NewDecoder(lSame.Body).Decode(&lSameBody)
 	lSame.Body.Close()
-	if lSame.StatusCode != http.StatusOK || lSameBody["connectionText"] != "Same internet connection as this phone" {
+	if lSame.StatusCode != http.StatusOK || lSameBody["connectionText"] != "Same internet connection as this device" {
 		t.Fatalf("expected same-connection wording, status=%d body=%v", lSame.StatusCode, lSameBody)
 	}
-	// Cora reloads from DIFFERENT IP (mobile data) -> "A different connection (normal when the phone is on mobile data)".
+	// Cora reloads from DIFFERENT IP (mobile data) -> "A different connection (normal when this device is on mobile data)".
 	lDiff := postJSON(t, srv.URL+"/api/attach/lookup", map[string]any{"shortCode": sSame.ShortCode}, map[string]string{
 		"Cookie":          "chattermax_session=" + coraTok,
 		"Origin":          srv.URL,
@@ -328,8 +346,63 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 	var lDiffBody map[string]any
 	_ = json.NewDecoder(lDiff.Body).Decode(&lDiffBody)
 	lDiff.Body.Close()
-	if lDiff.StatusCode != http.StatusOK || lDiffBody["connectionText"] != "A different connection (normal when the phone is on mobile data)" {
+	if lDiff.StatusCode != http.StatusOK || lDiffBody["connectionText"] != "A different connection (normal when this device is on mobile data)" {
 		t.Fatalf("expected different-connection wording, status=%d body=%v", lDiff.StatusCode, lDiffBody)
+	}
+
+	// 10. IPv6 /64 grouping: two addresses in same /64 count as same connection AND share the 5-open cap.
+	v6Prefix := fmt.Sprintf("2001:db8:%x:%x", (time.Now().UnixMicro()>>16)&0xffff, time.Now().UnixMicro()&0xffff)
+	var v6FirstCode string
+	for i := 1; i <= 5; i++ {
+		r6 := postJSON(t, srv.URL+"/api/attach/start", map[string]any{
+			"agentKind":  "claude",
+			"deviceName": "V6-Host",
+		}, map[string]string{"X-Forwarded-For": fmt.Sprintf("%s::%x", v6Prefix, i)})
+		if r6.StatusCode != http.StatusCreated {
+			r6.Body.Close()
+			t.Fatalf("ipv6 start %d expected 201, got %d", i, r6.StatusCode)
+		}
+		var b6 struct {
+			ShortCode string `json:"shortCode"`
+		}
+		_ = json.NewDecoder(r6.Body).Decode(&b6)
+		r6.Body.Close()
+		if i == 1 {
+			v6FirstCode = b6.ShortCode
+		}
+	}
+	// 6th open code from a DIFFERENT host address in the SAME /64 must be refused (429)!
+	r6Sixth := postJSON(t, srv.URL+"/api/attach/start", map[string]any{
+		"agentKind":  "claude",
+		"deviceName": "V6-Host-6",
+	}, map[string]string{"X-Forwarded-For": v6Prefix + ":abcd::99"})
+	r6Sixth.Body.Close()
+	if r6Sixth.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("6th open code in same IPv6 /64 expected 429, got %d", r6Sixth.StatusCode)
+	}
+	// Lookup from another address in the SAME /64 reports same connection.
+	lV6Same := postJSON(t, srv.URL+"/api/attach/lookup", map[string]any{"shortCode": v6FirstCode}, map[string]string{
+		"Cookie":          "chattermax_session=" + coraTok,
+		"Origin":          srv.URL,
+		"X-Forwarded-For": v6Prefix + ":beef::7",
+	})
+	var lV6SameBody map[string]any
+	_ = json.NewDecoder(lV6Same.Body).Decode(&lV6SameBody)
+	lV6Same.Body.Close()
+	if lV6Same.StatusCode != http.StatusOK || lV6SameBody["connectionText"] != "Same internet connection as this device" {
+		t.Fatalf("same IPv6 /64 expected same connection, status=%d body=%v", lV6Same.StatusCode, lV6SameBody)
+	}
+	// Lookup from a DIFFERENT /64 reports different connection.
+	lV6Diff := postJSON(t, srv.URL+"/api/attach/lookup", map[string]any{"shortCode": v6FirstCode}, map[string]string{
+		"Cookie":          "chattermax_session=" + coraTok,
+		"Origin":          srv.URL,
+		"X-Forwarded-For": "2001:db8:9999:8888::1",
+	})
+	var lV6DiffBody map[string]any
+	_ = json.NewDecoder(lV6Diff.Body).Decode(&lV6DiffBody)
+	lV6Diff.Body.Close()
+	if lV6Diff.StatusCode != http.StatusOK || lV6DiffBody["connectionText"] != "A different connection (normal when this device is on mobile data)" {
+		t.Fatalf("different IPv6 /64 expected different connection, status=%d body=%v", lV6Diff.StatusCode, lV6DiffBody)
 	}
 	// Dax tries to open Cora's code -> 404!
 	lDax := postJSON(t, srv.URL+"/api/attach/lookup", map[string]any{"shortCode": sSame.ShortCode}, map[string]string{
@@ -404,6 +477,25 @@ func getAttachStatus(t *testing.T, url, cookieTok string) attachStatusResp {
 	var out attachStatusResp
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatalf("decode status: %v", err)
+	}
+	return out
+}
+
+func getPersonaRoomsJSON(t *testing.T, url, key string) map[string]any {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("get persona rooms: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("persona rooms HTTP %d", resp.StatusCode)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode persona rooms: %v", err)
 	}
 	return out
 }

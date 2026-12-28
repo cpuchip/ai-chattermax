@@ -1,6 +1,11 @@
 package gateway
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/cpuchip/ai-chattermax/internal/store"
+)
 
 func newTestClient(id string) *Client {
 	return &Client{
@@ -150,5 +155,41 @@ func TestHubUnsubscribePersonaChannelNotifiesPersona(t *testing.T) {
 		}
 	default:
 		t.Fatal("other client did not receive presence leave frame")
+	}
+}
+
+func TestBroadcastTaskChangedCapsBackAt20(t *testing.T) {
+	h := NewHub()
+	sub := newTestClient("u1")
+	h.register(sub)
+	h.subscribe(sub, "r1")
+
+	back := make([]store.TaskEventView, 35)
+	for i := range back {
+		back[i] = store.TaskEventView{ID: int64(i + 1), Event: "face_updated"}
+	}
+	h.BroadcastTaskChanged("r1", store.TaskView{
+		ID:   "t1",
+		Rev:  35,
+		Back: back,
+	})
+
+	select {
+	case raw := <-sub.send:
+		var f taskChangedFrame
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("unmarshal frame: %v", err)
+		}
+		if f.Task.BackTotal != 35 {
+			t.Fatalf("BackTotal = %d, want 35", f.Task.BackTotal)
+		}
+		if len(f.Task.Back) != store.TaskBroadcastBackLimit {
+			t.Fatalf("broadcast Back len = %d, want %d", len(f.Task.Back), store.TaskBroadcastBackLimit)
+		}
+		if f.Task.Back[0].ID != 16 || f.Task.Back[len(f.Task.Back)-1].ID != 35 {
+			t.Fatalf("broadcast Back range = [%d..%d], want [16..35]", f.Task.Back[0].ID, f.Task.Back[len(f.Task.Back)-1].ID)
+		}
+	default:
+		t.Fatal("subscriber did not receive task.changed frame")
 	}
 }
