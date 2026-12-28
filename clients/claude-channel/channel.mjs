@@ -35,6 +35,7 @@ import {
   formatAttachmentLines,
   uploadOutboxFile,
 } from "./files.mjs";
+import { formatMessageWithGifs } from "./giphy.mjs";
 
 const KEY = process.env.CHATTERMAX_KEY || "";
 const BASE = (process.env.CHATTERMAX_URL || "http://localhost:8080").replace(/\/+$/, "");
@@ -122,6 +123,7 @@ function handleFrame(f) {
       }
       const room = rooms.get(f.channel);
       const attLines = formatAttachmentLines(m.attachments);
+      const text = formatMessageWithGifs(m.body, m.attachments);
       if (notifySession) {
         const meta = {
           from: m.sender,
@@ -132,13 +134,13 @@ function handleFrame(f) {
         };
         if (attLines.length) meta.attachments = attLines.join("\n");
         notifySession({
-          content: m.body,
+          content: text,
           // meta keys must be identifiers — letters, digits, underscore.
           meta,
         });
       } else {
         const suffix = attLines.length ? ` ${attLines.join(" ")}` : "";
-        log(`#${room?.slug || f.channel} ${m.sender} (${m.senderKind}): ${m.body}${suffix}`);
+        log(`#${room?.slug || f.channel} ${m.sender} (${m.senderKind}): ${text}${suffix}`);
       }
       break;
     }
