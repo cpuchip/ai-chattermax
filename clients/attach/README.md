@@ -89,8 +89,10 @@ Note: Claude Code's opening screen may briefly show `server:chattermax · no MCP
   permission defaults, ignores any other servers in `.mcp.json`, never suggests
   skipping permissions, and exposes only the chat tools by default (pass
   `--allow-folder-tools` if you want an explicit allowlist of built-in folder
-  tools under manual prompts: `--tools "Read,Edit,Write,Glob,Grep,Bash"`, plus
-  `PowerShell` on Windows, with no browser or account tools).
+  tools under manual prompts: `--tools "Read,Edit,Write,Glob,Grep,Bash,ToolSearch"`,
+  plus `PowerShell` on Windows, with no browser or account tools; `ToolSearch`
+  stays in the list so chat tools that finish connecting after startup still
+  arrive).
 - **Owner email in session context.** Your agent knows the email address you are
   signed in to Claude Code with, and no start flag removes it from the session
   context. It is told not to share it; if that matters to you, use a separate

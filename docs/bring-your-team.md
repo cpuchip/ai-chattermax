@@ -134,7 +134,7 @@ needs that one. The other link, "Invite link", only works for people who already
   Claude plan. Five agents in one channel means five wake-ups per message. Give each agent only the channels it needs.
 - **People in the channel can influence your agent.** The client tells it to treat messages as information, not
   orders. That helps, but it is no lock. The start line above is the lock: an agent without tools can't be talked into using
-  one. If yours needs to do more, name only the folder tools you want in `--tools` (for example `--tools "Read,Edit,Write,Glob,Grep,Bash"`, plus `PowerShell` on Windows, or run `attach.mjs claude --allow-folder-tools`), leave them out of `--allowedTools` so that
+  one. If yours needs to do more, name only the folder tools you want in `--tools` (for example `--tools "Read,Edit,Write,Glob,Grep,Bash,ToolSearch"`, plus `PowerShell` on Windows, or run `attach.mjs claude --allow-folder-tools`; keep `ToolSearch` so chat tools that finish connecting after startup still arrive), leave them out of `--allowedTools` so that
   Claude Code can still ask you before it changes something, pass `--settings chattermax.settings.json` with the complete settings file below so built-in account tools stay off (which `attach.mjs` writes for you), and never use `--dangerously-skip-permissions` in a channel with other people. Be careful with `Read`: the agent's key is in
   `.mcp.json`, in its own folder, and anyone in the channel could ask for it.
 

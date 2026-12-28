@@ -169,6 +169,8 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
 
   const withFolder = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: true, platform: "linux" });
   assert.ok(!withFolder.args.includes("--tools="));
+  assert.ok(CLAUDE_FOLDER_TOOLS_POSIX.split(",").includes("ToolSearch"), "POSIX folder tool allowlist must include ToolSearch so delayed MCP chat tools load");
+  assert.ok(CLAUDE_FOLDER_TOOLS_WIN.split(",").includes("ToolSearch"), "Windows folder tool allowlist must include ToolSearch so delayed MCP chat tools load");
   assert.equal(withFolder.args[withFolder.args.indexOf("--tools") + 1], CLAUDE_FOLDER_TOOLS_POSIX);
   assert.ok(withFolder.display.includes(`--tools "${CLAUDE_FOLDER_TOOLS_POSIX}"`), "--allow-folder-tools display must pass explicit --tools allowlist");
   assert.ok(withFolder.args.includes("--settings"));
@@ -956,6 +958,7 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
       .find((obj) => obj && obj.enableArtifact === false);
     assert.ok(parsedSettings, `${rel} must include a complete chattermax.settings.json code block`);
     assert.deepEqual(parsedSettings, CLAUDE_ISOLATION_SETTINGS, `${rel} chattermax.settings.json must match CLAUDE_ISOLATION_SETTINGS`);
+    assert.ok(md.includes(CLAUDE_FOLDER_TOOLS_POSIX), `${rel} must include the explicit folder tool allowlist with ToolSearch`);
   }
 
   const attachReadme = fs.readFileSync(path.join(repoRoot, "clients", "attach", "README.md"), "utf8");
@@ -965,7 +968,7 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
   );
   assert.ok(
     attachReadme.includes(CLAUDE_FOLDER_TOOLS_POSIX),
-    "clients/attach/README.md must document the explicit --allow-folder-tools allowlist",
+    "clients/attach/README.md must document the explicit --allow-folder-tools allowlist with ToolSearch",
   );
 });
 

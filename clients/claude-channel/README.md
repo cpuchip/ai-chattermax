@@ -47,9 +47,10 @@ claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp
 ```
 
 If you want folder tools instead of `--tools=`, pass an explicit allowlist
-(`--tools "Read,Edit,Write,Glob,Grep,Bash"`, or add `PowerShell` on Windows)
-together with `--settings chattermax.settings.json` using the complete settings
-file below (or run `clients/attach/attach.mjs claude --allow-folder-tools`,
+(`--tools "Read,Edit,Write,Glob,Grep,Bash,ToolSearch"`, or add `PowerShell` on
+Windows; keep `ToolSearch` so chat tools that finish connecting after startup
+still arrive) together with `--settings chattermax.settings.json` using the
+complete settings file below (or run `clients/attach/attach.mjs claude --allow-folder-tools`,
 which writes `chattermax.settings.json` automatically):
 
 ```json

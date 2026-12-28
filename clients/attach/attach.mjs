@@ -78,9 +78,11 @@ export const CLAUDE_MCP_CONFIG_FILE = "chattermax.mcp.json";
 export const CLAUDE_SETTINGS_FILE = "chattermax.settings.json";
 // Explicit built-in tool allowlist for --allow-folder-tools so new Claude Code
 // tools never silently leak into folder agents. Windows includes PowerShell so
-// machines without Git Bash still have a working shell tool.
-export const CLAUDE_FOLDER_TOOLS_POSIX = "Read,Edit,Write,Glob,Grep,Bash";
-export const CLAUDE_FOLDER_TOOLS_WIN = "Read,Edit,Write,Glob,Grep,Bash,PowerShell";
+// machines without Git Bash still have a working shell tool. ToolSearch stays in
+// both lists because MCP chat tools that finish connecting after the first turn
+// only become callable when ToolSearch is present.
+export const CLAUDE_FOLDER_TOOLS_POSIX = "Read,Edit,Write,Glob,Grep,Bash,ToolSearch";
+export const CLAUDE_FOLDER_TOOLS_WIN = "Read,Edit,Write,Glob,Grep,Bash,PowerShell,ToolSearch";
 export function claudeFolderTools(platform = process.platform) {
   return platform === "win32" ? CLAUDE_FOLDER_TOOLS_WIN : CLAUDE_FOLDER_TOOLS_POSIX;
 }
