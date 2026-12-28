@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"bufio"
+	"bytes"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -121,6 +124,22 @@ func (s *uploadServer) arrived(n int) {
 	s.t.Fatalf("%d unfinished uploads on disk, want %d", len(left), n)
 }
 
+// stored waits until n unfinished bytes are counted.
+func (s *uploadServer) stored(n int64) {
+	s.t.Helper()
+	var got int64
+	for range 500 {
+		s.fh.running.mu.Lock()
+		got = s.fh.running.bytes
+		s.fh.running.mu.Unlock()
+		if got == n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Fatalf("%d unfinished bytes, want %d", got, n)
+}
+
 func (u *slowUpload) want(t *testing.T, what string, code int, text string) {
 	t.Helper()
 	select {
@@ -170,7 +189,7 @@ func TestUnfinishedUploadsShareSpace(t *testing.T) {
 	s := newUploadServer(t, FileLimits{MaxUnfinishedBytes: 1 << 20})
 	first := s.start("u1", 700<<10)
 	<-first.sent
-	s.arrived(1)
+	s.stored(700 << 10) // sent isn't stored yet: both could still push each other out
 	second := s.start("u2", 700<<10)
 	second.finish()
 	second.want(t, "no room beside the first", http.StatusServiceUnavailable, "try again")
@@ -205,6 +224,131 @@ func TestUnfinishedUploadsShareSpace(t *testing.T) {
 	again := s.start("u2", 700<<10)
 	again.finish()
 	again.want(t, "the first is gone", http.StatusCreated, "a.txt")
+}
+
+// Nothing else ends an upload that has gone silent: the server has no timeouts,
+// and the proxy in front may have none.
+func TestUploadsEnd(t *testing.T) {
+	s := newUploadServer(t, FileLimits{MaxUnfinishedBytes: 1 << 20})
+	s.fh.silentFor, s.fh.uploadFor = 300*time.Millisecond, time.Minute
+	s.start("u1", 700<<10).want(t, "one that has gone silent", http.StatusBadRequest, "stopped arriving")
+	s.arrived(0)
+	after := s.start("u1", 700<<10)
+	after.finish()
+	after.want(t, "its room is free again", http.StatusCreated, "a.txt")
+
+	drip := func(gap time.Duration, n int) answer {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		go func() {
+			w, err := mw.CreateFormFile("files", "a.txt")
+			for i := 0; i < n && err == nil; i++ {
+				_, err = w.Write([]byte("a"))
+				time.Sleep(gap)
+			}
+			_ = mw.Close()
+			_ = pw.Close()
+		}()
+		req, _ := http.NewRequest(http.MethodPost, s.url+"/api/rooms/r1/files", pr)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Test-User", "u1")
+		res, err := http.DefaultClient.Do(req)
+		_ = pr.Close()
+		if err != nil {
+			return answer{0, err.Error()}
+		}
+		defer res.Body.Close()
+		text, _ := io.ReadAll(res.Body)
+		return answer{res.StatusCode, string(text)}
+	}
+	if a := drip(50*time.Millisecond, 20); a.code != http.StatusCreated {
+		t.Fatalf("slow but alive: got %d %q", a.code, a.text)
+	}
+	s.fh.uploadFor = 500 * time.Millisecond
+	if a := drip(50*time.Millisecond, 60); a.code != http.StatusBadRequest || !strings.Contains(a.text, "took too long") {
+		t.Fatalf("one that never ends: got %d %q", a.code, a.text)
+	}
+	s.arrived(0)
+
+	// One that is refused and then goes silent ends too.
+	s.fh.uploadFor = time.Minute
+	s.start("u1", 2<<20).want(t, "refused, then silent", http.StatusServiceUnavailable, "try again")
+
+	// The limit is for arriving, not for the work after the last byte.
+	for range uploadSlots {
+		s.fh.slots <- struct{}{}
+	}
+	time.AfterFunc(900*time.Millisecond, func() {
+		for range uploadSlots {
+			<-s.fh.slots
+		}
+	})
+	// Sent with its length, as a browser does: only then has the server seen the
+	// end of the body, and watches the connection while the files wait.
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	w, _ := mw.CreateFormFile("files", "a.txt")
+	_, _ = w.Write([]byte("hello"))
+	_ = mw.Close()
+	req, _ := http.NewRequest(http.MethodPost, s.url+"/api/rooms/r1/files", &form)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Test-User", "u1")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if text, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusCreated {
+		t.Fatalf("all there, waiting to be stored: got %d %q", res.StatusCode, text)
+	}
+}
+
+// A fourth upload is refused before it's read. Whatever it still owes, it gets
+// its answer when the drain is over, also when it has gone silent.
+func TestRefusedThenSilent(t *testing.T) {
+	s := newUploadServer(t, FileLimits{})
+	s.fh.drainFor = 300 * time.Millisecond
+	for range 3 {
+		s.start("u1", 1000)
+	}
+	s.arrived(3)
+	for what, length := range map[string]string{
+		"little left": "Content-Length: 100000",
+		"much left":   "Content-Length: 5000000",
+		"chunked":     "Transfer-Encoding: chunked",
+	} {
+		c, err := net.Dial("tcp", strings.TrimPrefix(s.url, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(c, "POST /api/rooms/r1/files HTTP/1.1\r\nHost: x\r\nX-Test-User: u1\r\nContent-Type: multipart/form-data; boundary=x\r\n"+length+"\r\n\r\n5\r\n--x\r\n")
+		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		res, err := http.ReadResponse(bufio.NewReader(c), nil)
+		_ = c.Close()
+		if err != nil {
+			t.Errorf("%s: no answer: %v", what, err)
+		} else if res.StatusCode != http.StatusTooManyRequests {
+			t.Errorf("%s: got %d", what, res.StatusCode)
+		}
+	}
+}
+
+type lateBody struct{ reads int }
+
+func (b *lateBody) Read([]byte) (int, error) { b.reads++; return 0, os.ErrDeadlineExceeded }
+func (b *lateBody) Close() error             { return nil }
+
+func TestTimedBodyStaysEnded(t *testing.T) {
+	late := &lateBody{}
+	b := &timedBody{ReadCloser: late, rc: http.NewResponseController(httptest.NewRecorder()), silent: time.Minute, end: time.Now().Add(time.Hour)}
+	for range 2 {
+		if _, err := b.Read(make([]byte, 1)); err != errSilent {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if late.reads != 1 {
+		t.Fatalf("waited %d times for a sender who is gone", late.reads)
+	}
 }
 
 func TestRemoveLeftoverUploads(t *testing.T) {

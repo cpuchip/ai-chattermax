@@ -88,6 +88,8 @@ type FileHandlers struct {
 	slotWait    time.Duration
 	running     *runningUploads
 	drainFor    time.Duration
+	silentFor   time.Duration // an upload ends when nothing arrives for this long,
+	uploadFor   time.Duration // and when it hasn't all arrived after this long
 }
 
 // A file is read into memory only by an upload that holds a slot, so many large
@@ -106,6 +108,8 @@ func NewFileHandlers(db FileDB, fs filestore.Store, userFromReq func(*http.Reque
 		slotWait:    time.Minute,
 		running:     &runningUploads{byCaller: map[string]int{}, maxBytes: limits.MaxUnfinishedBytes},
 		drainFor:    20 * time.Second,
+		silentFor:   time.Minute,
+		uploadFor:   9 * time.Minute,
 	}
 }
 
@@ -294,6 +298,7 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	defer end()
 	temp := &uploadTemp{all: fh.running}
 	defer temp.remove()
+	r.Body = &timedBody{ReadCloser: r.Body, rc: http.NewResponseController(w), silent: fh.silentFor, end: time.Now().Add(fh.uploadFor)}
 	files, err := readUploadForm(r, temp, fh.limits.MaxFileBytes, fh.limits.MaxFilesPerUpload)
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -306,6 +311,10 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("Too many files at once (limit is %d).", fh.limits.MaxFilesPerUpload))
 		case errors.Is(err, errFormSpace):
 			writeErr(w, http.StatusServiceUnavailable, busyText)
+		case errors.Is(err, errSilent):
+			writeErr(w, http.StatusBadRequest, "The upload stopped arriving. Please try again.")
+		case errors.Is(err, errTooLong):
+			writeErr(w, http.StatusBadRequest, "The upload took too long. Please send fewer files at once.")
 		case errors.Is(err, errFormDisk):
 			log.Printf("files upload: %v", err)
 			writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")

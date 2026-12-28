@@ -16,7 +16,11 @@ import (
 // for minutes.
 const maxRunningUploads = 3
 
-var errFormSpace = errors.New("no room for another unfinished upload")
+var (
+	errFormSpace = errors.New("no room for another unfinished upload")
+	errSilent    = errors.New("the upload stopped arriving")
+	errTooLong   = errors.New("the upload took too long")
+)
 
 // runningUploads counts what is under way: uploads per caller, and the bytes of
 // all of them that lie on disk before they are stored.
@@ -112,13 +116,42 @@ func (f *tempFile) Write(p []byte) (int, error) {
 
 func (f *tempFile) Close() error { return f.f.Close() }
 
+// timedBody ends an upload that stops arriving, or that never comes to its end.
+// Once it has ended it stays ended. The limit doesn't reach the work that comes
+// after the last byte: net/http lifts it when it sees the end of the body.
+type timedBody struct {
+	io.ReadCloser
+	rc     *http.ResponseController
+	silent time.Duration
+	end    time.Time
+	err    error
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	if b.err != nil {
+		return 0, b.err
+	}
+	until, late := time.Now().Add(b.silent), errSilent
+	if until.After(b.end) {
+		until, late = b.end, errTooLong
+	}
+	_ = b.rc.SetReadDeadline(until)
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = late
+	}
+	b.err = err
+	return n, err
+}
+
 // drain reads a body that is refused before it was looked at, for a while: a
-// browser may drop an answer that comes while it is still sending.
+// browser may drop an answer that comes while it is still sending. The deadline
+// stays: net/http reads on by itself before it answers, and sets a new one for
+// the next request.
 func drain(w http.ResponseWriter, body io.Reader, max time.Duration) {
 	rc := http.NewResponseController(w)
 	if rc.SetReadDeadline(time.Now().Add(max)) != nil {
 		return
 	}
 	_, _ = io.Copy(io.Discard, body)
-	_ = rc.SetReadDeadline(time.Time{})
 }
