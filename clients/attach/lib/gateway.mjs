@@ -38,6 +38,17 @@ export async function discoverRooms({ baseUrl, key }) {
   };
 }
 
+function openGatewaySocket(wsUrl, cleanKey) {
+  try {
+    return new WebSocket(`${wsUrl}/gateway`, {
+      headers: { Authorization: `Bearer ${cleanKey}` },
+    });
+  } catch {
+    // Fallback for runtimes whose WebSocket constructor rejects the options object.
+    return new WebSocket(`${wsUrl}/gateway?key=${encodeURIComponent(cleanKey)}`);
+  }
+}
+
 /**
  * Verifies a persona key end-to-end: discovers rooms over HTTP and receives a
  * "ready" frame on the WebSocket gateway, then disconnects cleanly.
@@ -56,7 +67,7 @@ export async function probeConnection({ baseUrl, key, timeoutMs = 15_000 }) {
       reject(new Error(`gateway did not send ready frame within ${timeoutMs} ms`));
     }, timeoutMs);
 
-    const ws = new WebSocket(`${wsUrl}/gateway?key=${encodeURIComponent(cleanKey)}`);
+    const ws = openGatewaySocket(wsUrl, cleanKey);
     ws.onmessage = (ev) => {
       let f;
       try { f = JSON.parse(ev.data); } catch { return; }
@@ -258,7 +269,7 @@ export function createGatewayClient({
 
   function dial() {
     return new Promise((resolve, reject) => {
-      const sock = new WebSocket(`${wsUrl}/gateway?key=${encodeURIComponent(cleanKey)}`);
+      const sock = openGatewaySocket(wsUrl, cleanKey);
       sock.onopen = () => resolve(sock);
       sock.onerror = () => reject(new Error("gateway WebSocket dial failed"));
     });

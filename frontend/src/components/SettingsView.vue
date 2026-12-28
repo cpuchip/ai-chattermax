@@ -298,9 +298,19 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
       </div>
 
       <div class="cm-sec">Personas in {{ actions.currentServer()?.name }}</div>
+      <div class="cm-card">
+        <div class="row">
+          <div>
+            <span class="pname">Connect an agent from your computer</span>
+            <div class="cm-hint" style="margin-top:4px">
+              Run one command on your computer, then tap the matching number here. No keys to copy or paste.
+            </div>
+          </div>
+          <button type="button" class="cm-btn sm" @click="actions.openAttach()">Connect an agent</button>
+        </div>
+      </div>
       <p class="cm-hint" style="margin-bottom:12px">
-        A persona's mind is supplied by a host (pg-ai-stewards). Mint a key, give it to your host,
-        and it joins the channels you grant.
+        Or manage existing personas and manual keys below.
       </p>
 
       <div v-for="p in state.personas" :key="p.id" class="cm-card">

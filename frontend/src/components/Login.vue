@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { state, actions } from '../store'
+import { isAttachRoute } from '../lib/attach'
 
 const name = ref('')
 function submit() {
   if (state.authMode === 'google') {
-    location.href = '/auth/google/login'
+    location.href = isAttachRoute() ? '/auth/google/login?next=/attach' : '/auth/google/login'
     return
   }
   if (state.authMode === 'dev' && !name.value.trim()) return

@@ -36,6 +36,7 @@ import {
   sanitizeField,
 } from "./lib/frame.mjs";
 import { probeConnection } from "./lib/gateway.mjs";
+import { renderQrUnicode } from "./lib/qr.mjs";
 import {
   assertNodeVersion,
   defaultDataHome,
@@ -43,6 +44,7 @@ import {
   findGitRoot,
   redactSecrets,
   refuseCliKey,
+  safeFetch,
   safeSlug,
   validateKeyFormat,
   validateServerUrl,
@@ -235,6 +237,8 @@ export function parseAttachArgs(argv) {
     allowGitRepo: false,
     allowExistingDir: false,
     replaceKey: false,
+    keyPrompt: false,
+    details: false,
     run: false,
     yes: false,
     skipNpmInstall: false,
@@ -280,6 +284,10 @@ export function parseAttachArgs(argv) {
       opts.allowExistingDir = true;
     } else if (a === "--replace-key") {
       opts.replaceKey = true;
+    } else if (a === "--key-prompt") {
+      opts.keyPrompt = true;
+    } else if (a === "--details") {
+      opts.details = true;
     } else if (a === "--run") {
       opts.run = true;
     } else if (a === "--yes" || a === "-y") {
@@ -329,11 +337,13 @@ function usageText() {
     "  --allow-git-repo            Allow creating the agent folder inside an existing git repository",
     "  --allow-existing-dir        Allow using a folder that already has Claude settings, CLAUDE.md, or chattermax.mcp.json",
     "  --replace-key               Allow replacing a different key already saved for the same persona",
+    "  --key-prompt                Paste a pre-minted persona key instead of using the one-button connect flow",
+    "  --details                   Print the full technical settings summary before starting",
     "  --run                       Start the agent right after setup succeeds",
-    "  --yes                       Skip the pre-flight confirmation prompt",
+    "  --yes                       Skip the pre-flight confirmation prompt (never skips the 'Is that you?' check)",
     "  -h, --help                  Show this help",
     "",
-    "Note: Never pass a persona key as a command-line argument. You will be prompted without echo.",
+    "Note: Never pass a persona key as a command-line argument.",
   ].join("\n");
 }
 
@@ -415,16 +425,27 @@ export async function promptHidden(promptText, { input = process.stdin, output =
   });
 }
 
-async function promptYesNo(question, { input = process.stdin, output = process.stderr } = {}) {
+export async function promptYesNo(question, { input = process.stdin, output = process.stderr } = {}) {
   if (!input.isTTY) return false;
-  const rl = readline.createInterface({ input, output });
-  try {
-    const answer = await new Promise((resolve) => rl.question(question, resolve));
-    const norm = String(answer || "").trim().toLowerCase();
-    return norm === "y" || norm === "yes";
-  } finally {
-    rl.close();
-  }
+  const rl = readline.createInterface({ input, output, terminal: true });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(val);
+    };
+    rl.once("SIGINT", () => {
+      try { output.write("\n"); } catch {}
+      finish(false);
+    });
+    rl.once("close", () => finish(false));
+    rl.question(question, (answer) => {
+      const norm = String(answer || "").trim().toLowerCase();
+      finish(norm === "y" || norm === "yes");
+    });
+  });
 }
 
 function forwardSlashes(p) {
@@ -465,14 +486,180 @@ function derivePersonaIdTag(probed, key) {
   return crypto.createHash("sha256").update(key).digest("hex").slice(0, 8);
 }
 
+async function attachPostJson(url, body, fetchFn = safeFetch) {
+  const res = await fetchFn(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { res, data };
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Runs the T624 Part 2 short-code + QR + number-match + keyboard confirmation flow.
+ * Zero persona or key exists on the server until the user confirms "Is that you? [y/N]"
+ * at this keyboard (default No).
+ */
+export async function connectWithCode({
+  baseUrl,
+  kind = "claude",
+  deviceName = os.hostname(),
+  output = process.stdout,
+  confirmApproval = (summary) => promptYesNo(`${summary} Is that you? [y/N] `),
+  fetchFn = safeFetch,
+  sleep = defaultSleep,
+  pollIntervalMs = 2000,
+  maxWaitMs = 10 * 60 * 1000,
+  registerSignal = true,
+}) {
+  const { baseUrl: cleanBase } = validateServerUrl(baseUrl);
+  const safeDevice = sanitizeField(deviceName, 80, "This computer");
+
+  const startCall = await attachPostJson(
+    `${cleanBase}/api/attach/start`,
+    { agentKind: kind, deviceName: safeDevice },
+    fetchFn,
+  );
+  if (!startCall.res.ok || !startCall.data?.shortCode || !startCall.data?.pollSecret) {
+    const msg = startCall.data?.error || `HTTP ${startCall.res.status}`;
+    throw new Error(`could not start connect request: ${redactSecrets(msg)}`);
+  }
+
+  const formattedCode = sanitizeField(
+    startCall.data.formattedCode || startCall.data.shortCode,
+    24,
+    startCall.data.shortCode,
+  );
+  const verifyNumber = Number(startCall.data.verifyNumber);
+  if (!Number.isInteger(verifyNumber) || verifyNumber < 10 || verifyNumber > 99) {
+    throw new Error("server returned an invalid verification number");
+  }
+  const pollSecret = String(startCall.data.pollSecret);
+  // Build the approve URL strictly from the validated baseUrl and short code;
+  // verifyNumber is NEVER put in the URL or QR code.
+  const approveUrl = `${cleanBase}/attach#${formattedCode}`;
+  const qrText = renderQrUnicode(approveUrl, { ansi: Boolean(output?.isTTY) });
+
+  output.write([
+    "",
+    "Open this link on your phone or browser (or open Settings -> Personas -> Connect an agent):",
+    `  ${approveUrl}`,
+    "",
+    qrText,
+    "",
+    `  Code:        ${formattedCode}`,
+    `  Your number: ${verifyNumber}`,
+    "",
+    "Tap the matching number on your phone or browser. Waiting (up to 10 minutes)...",
+    "",
+  ].join("\n"));
+
+  const cancelRemote = async () => {
+    try {
+      await attachPostJson(`${cleanBase}/api/attach/cancel`, { pollSecret }, fetchFn);
+    } catch {
+      // best effort on cancel
+    }
+  };
+
+  let aborted = false;
+  const onSigInt = () => {
+    aborted = true;
+  };
+  if (registerSignal) process.once("SIGINT", onSigInt);
+
+  const deadline = Date.now() + maxWaitMs;
+  let approved = null;
+  try {
+    while (!aborted && Date.now() < deadline) {
+      const pollCall = await attachPostJson(
+        `${cleanBase}/api/attach/poll`,
+        { pollSecret },
+        fetchFn,
+      );
+      if (pollCall.res.status === 404) {
+        throw new Error("connect request expired or was not found");
+      }
+      if (!pollCall.res.ok) {
+        await sleep(pollIntervalMs);
+        continue;
+      }
+      const st = pollCall.data?.status;
+      if (st === "approved") {
+        approved = pollCall.data;
+        break;
+      }
+      if (st === "burned") {
+        throw new Error("That's not the number on your computer. To be safe we stopped this request, and nothing was created. Was it you? Run the line on your computer again and tap the new number.");
+      }
+      if (st === "cancelled") {
+        throw new Error("connect request was cancelled");
+      }
+      if (st === "expired") {
+        throw new Error("connect request expired before approval");
+      }
+      await sleep(pollIntervalMs);
+    }
+
+    if (aborted) {
+      await cancelRemote();
+      throw new Error("cancelled by user; no agent or key was created");
+    }
+    if (!approved) {
+      await cancelRemote();
+      throw new Error("timed out waiting for approval");
+    }
+
+    const approver = sanitizeField(approved.approverName, 64, "someone");
+    const serverName = sanitizeField(approved.serverName, 64, "a server");
+    const personaName = sanitizeField(approved.personaName, 64, "Agent");
+    const roomLabels = (Array.isArray(approved.rooms) ? approved.rooms : [])
+      .map((r) => `#${sanitizeField(r?.slug || r?.name, 64, "room")}`);
+    const channelsText = roomLabels.length ? roomLabels.join(", ") : "(none)";
+    const summary = `Approved by ${approver} for ${serverName} as ${personaName}, channels: ${channelsText}.`;
+
+    const confirmed = await confirmApproval(summary);
+    if (!confirmed) {
+      await cancelRemote();
+      throw new Error("cancelled at keyboard; no agent or key was created");
+    }
+
+    const claimCall = await attachPostJson(
+      `${cleanBase}/api/attach/claim`,
+      { pollSecret },
+      fetchFn,
+    );
+    if (!claimCall.res.ok || !claimCall.data?.key) {
+      const msg = claimCall.data?.error || `HTTP ${claimCall.res.status}`;
+      throw new Error(`could not claim connect request: ${redactSecrets(msg)}`);
+    }
+    return {
+      key: validateKeyFormat(claimCall.data.key),
+      persona: claimCall.data.persona || {},
+      rooms: Array.isArray(claimCall.data.rooms) ? claimCall.data.rooms : [],
+    };
+  } finally {
+    if (registerSignal) process.off("SIGINT", onSigInt);
+  }
+}
+
 /**
  * Core setup workflow, exported for testing without spawning a subprocess.
  */
 export async function runAttach(opts, {
-  readKey = () => promptHidden("Paste persona key (input hidden, starts with cmk_): "),
-  confirmPlan = () => promptYesNo("Proceed? [y/N] "),
-  confirmWorkingRooms = () =>
-    promptYesNo("Allow this agent to coordinate with other agents in rooms an admin marks as Working? [y/N] "),
+  readKey = null,
+  confirmPlan = () => promptYesNo("Go on? [y/N] "),
+  confirmApproval = (summary) => promptYesNo(`${summary} Is that you? [y/N] `),
   confirmExistingDir = (files) =>
     promptYesNo(
       `Continue using this folder with existing ${files.join(", ")}? [y/N] `,
@@ -480,6 +667,9 @@ export async function runAttach(opts, {
   confirmReplaceKey = (keyPath) =>
     promptYesNo(`A different key already exists at ${keyPath}. Replace it? [y/N] `),
   probe = probeConnection,
+  fetchFn = safeFetch,
+  sleep = defaultSleep,
+  pollIntervalMs = 2000,
   installClaudeDeps = () => ensureClaudeChannelDeps(process.stderr),
   findClaude = null,
   checkBinary = null,
@@ -510,7 +700,9 @@ export async function runAttach(opts, {
       : findClaudeBinary({ platform });
   const binPresent = Boolean(binInfo.found);
   if (!binPresent && opts.run) {
-    throw new Error(`"${requiredBin}" is not installed or not on PATH; install ${requiredBin} before using --run`);
+    throw new Error(
+      `Claude Code is not installed or not on PATH on this computer. Get it at https://docs.anthropic.com/en/docs/claude-code/overview, sign in once, then run this line again.`,
+    );
   }
 
   const binStatusLine = !binPresent
@@ -519,29 +711,48 @@ export async function runAttach(opts, {
       ? `${requiredBin} found (installed through npm), start it with the line below`
       : `${requiredBin} found on PATH`;
 
-  let workingRooms = Boolean(opts.workingRooms);
-  if (!opts.workingRoomsSet && !opts.yes && process.stdin.isTTY) {
-    workingRooms = await confirmWorkingRooms();
-  }
+  const workingRooms = Boolean(opts.workingRooms);
   const effectiveMaxTurns = opts.maxTurnsPerHourSet
     ? opts.maxTurnsPerHour
     : (workingRooms ? DEFAULT_WORK_MAX_TURNS_PER_HOUR : opts.maxTurnsPerHour);
 
-  output.write([
-    "",
-    `Chattermax attach (${opts.kind})`,
-    `  Server:            ${baseUrl}`,
-    `  Private key store: ${path.join(dataHome, "keys")} (user-only permissions)`,
-    `  Agent folder:      ${opts.dir ? path.resolve(opts.dir) : path.join(os.homedir(), "chattermax-agents", "<persona>-<id>")}`,
-    `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
-    `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
-    `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
-    `  Safety:            isolated Claude Code (--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
-    "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
-    `  Binary check:      ${binStatusLine}`,
-    "  Admin rights:      none required",
-    "",
-  ].join("\n"));
+  const folderDisplay = opts.dir ? path.resolve(opts.dir) : "~/chattermax-agents";
+  if (opts.details) {
+    output.write([
+      "",
+      `Chattermax attach (${opts.kind})`,
+      `  Server:            ${baseUrl}`,
+      `  Private key store: ${path.join(dataHome, "keys")} (user-only permissions)`,
+      `  Agent folder:      ${opts.dir ? path.resolve(opts.dir) : path.join(os.homedir(), "chattermax-agents", "<persona>-<id>")}`,
+      `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
+      `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
+      `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
+      `  Safety:            isolated Claude Code (--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
+      "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
+      `  Binary check:      ${binStatusLine}`,
+      "  Admin rights:      none required",
+      "",
+    ].join("\n"));
+  } else {
+    const summaryLines = [
+      "",
+      `This connects a Claude agent on this computer to ${hostname}.`,
+      `  It gets its own folder: ${folderDisplay}`,
+      opts.allowFolderTools
+        ? "  It has chat tools and folder tools under manual prompts."
+        : "  It has chat tools only. It can't open your other files or run programs.",
+      workingRooms
+        ? `  It answers people, and may join rooms an admin marks as Working (at most ${effectiveMaxTurns} turns/hour).`
+        : `  It answers people, not other agents, at most ${effectiveMaxTurns} times an hour.`,
+      "  Its key stays on this computer, in a file only you can read.",
+      "  Good to know: Claude knows the email address you're signed in with.",
+    ];
+    if (!binPresent || binInfo.kind === "npm-cmd") {
+      summaryLines.push(`  Claude CLI: ${binStatusLine}`);
+    }
+    summaryLines.push("");
+    output.write(summaryLines.join("\n"));
+  }
 
   if (!opts.yes && process.stdin.isTTY) {
     const ok = await confirmPlan();
@@ -550,8 +761,26 @@ export async function runAttach(opts, {
     }
   }
 
-  const rawKey = await readKey();
-  const key = validateKeyFormat(rawKey);
+  let key;
+  const useKeyPrompt = Boolean(opts.keyPrompt) || typeof readKey === "function";
+  if (useKeyPrompt) {
+    const keyReader = typeof readKey === "function"
+      ? readKey
+      : () => promptHidden("Paste persona key (input hidden, starts with cmk_): ");
+    const rawKey = await keyReader();
+    key = validateKeyFormat(rawKey);
+  } else {
+    const claimed = await connectWithCode({
+      baseUrl,
+      kind: opts.kind,
+      output,
+      confirmApproval,
+      fetchFn,
+      sleep,
+      pollIntervalMs,
+    });
+    key = claimed.key;
+  }
 
   output.write("Testing connection...\n");
   const probed = await probe({ baseUrl, key });
@@ -560,7 +789,7 @@ export async function runAttach(opts, {
   const idTag = derivePersonaIdTag(probed, key);
   const identitySlug = `${personaSlug}-${idTag}`;
   const roomList = probed.rooms.map((r) => `#${sanitizeField(r.slug || r.name, 64, "room")}`).join(", ") || "(none yet)";
-  output.write(`Connected as "${personaName}" (${identitySlug}). Granted channels: ${roomList}\n`);
+  output.write(`Key verified for "${personaName}" (${identitySlug}). Granted channels: ${roomList}\n`);
 
   const agentDir = opts.dir
     ? path.resolve(opts.dir)
@@ -661,16 +890,48 @@ export async function runAttach(opts, {
     bin: binInfo.bin || "claude",
   });
 
-  const startHeader = startCommand.shellLabel
-    ? `Start command (${startCommand.shellLabel}):`
-    : "Start command:";
+  // Write a small next-day start script inside agentDir (never contains any key).
+  const isWin = platform === "win32";
+  const startScriptName = isWin ? "start.cmd" : "start.sh";
+  const startScriptPath = path.join(agentDir, startScriptName);
+  const toolsFlag = opts.allowFolderTools ? "" : " --tools=";
+  const claudeArgsLine =
+    `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
+    `--permission-mode manual${toolsFlag} --allowedTools "${CLAUDE_ALLOWED_TOOLS}" ` +
+    `--dangerously-load-development-channels server:chattermax`;
+  if (isWin) {
+    const cmdBin = binInfo.bin || "claude";
+    const cmdContent = [
+      "@echo off",
+      'cd /d "%~dp0"',
+      `${cmdBin} ${claudeArgsLine}`,
+      "",
+    ].join("\r\n");
+    fs.writeFileSync(startScriptPath, cmdContent, "utf8");
+  } else {
+    const shBin = binInfo.bin || "claude";
+    const shContent = [
+      "#!/usr/bin/env sh",
+      'cd "$(dirname "$0")"',
+      `exec ${shBin} ${claudeArgsLine}`,
+      "",
+    ].join("\n");
+    fs.writeFileSync(startScriptPath, shContent, { encoding: "utf8", mode: 0o755 });
+    try { fs.chmodSync(startScriptPath, 0o755); } catch {}
+  }
+
   const lines = [
     "",
     binPresent ? "Setup complete." : `Setup files written, but "${requiredBin}" is not installed or not on PATH.`,
     `  Agent folder: ${agentDir}`,
-    `  Config file:  ${configPath} (contains no raw key; .mcp.json untouched)`,
-    `  Key file:     ${keyFile} (verified user-only)`,
+    `  To start it again later: ${startScriptPath}`,
   ];
+  if (opts.details) {
+    lines.push(
+      `  Config file:  ${configPath} (contains no raw key; .mcp.json untouched)`,
+      `  Key file:     ${keyFile} (verified user-only)`,
+    );
+  }
   if (!binPresent) {
     lines.push(`  Missing:      install "${requiredBin}" and ensure it is on your PATH before starting.`);
   } else if (!binInfo.canDirectRun) {
@@ -678,10 +939,17 @@ export async function runAttach(opts, {
   }
   lines.push(
     "",
-    startHeader,
-    `  ${startCommand.display}`,
+    "When Claude starts:",
+    '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
+    '  2. Claude now warns about "development channels". Take that seriously: it means a program that isn\'t on Claude\'s own list of approved channels. This one is this chat\'s own connector, its code is open for anyone to read. If you\'re fine with that, press Enter. If you\'re not sure, choose Exit; nothing breaks.',
     "",
   );
+  if (!opts.run || !binInfo.canDirectRun) {
+    const startHeader = startCommand.shellLabel
+      ? `Start command (${startCommand.shellLabel}):`
+      : "Start command:";
+    lines.push(startHeader, `  ${startCommand.display}`, "");
+  }
   output.write(lines.join("\n"));
 
   return {
@@ -694,6 +962,7 @@ export async function runAttach(opts, {
     keyFile,
     stateDir,
     configPath,
+    startScriptPath,
     permResult,
     binPresent,
     binInfo,

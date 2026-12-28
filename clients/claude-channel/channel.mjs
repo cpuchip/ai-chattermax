@@ -594,6 +594,13 @@ function subscribeAll() {
   const newlySubscribing = ids.filter((id) => !subscribed.has(id));
   if (!newlySubscribing.length) return;
   ws.send(JSON.stringify({ type: "subscribe", channels: newlySubscribing }));
+  const labels = newlySubscribing
+    .map((id) => rooms.get(id))
+    .filter(Boolean)
+    .map((r) => (r.kind === "dm" ? sanitizeField(r.name || r.slug, 64, "dm") : `#${sanitizeField(r.slug || r.name, 64, "room")}`));
+  if (labels.length && me?.name) {
+    log(`connected, ${sanitizeField(me.name, 64, "Agent")} is in ${labels.join(", ")}`);
+  }
   for (const id of newlySubscribing) {
     subscribed.add(id);
     // On reconnect (or process restart with persisted delivered #num), fetch from
@@ -1045,7 +1052,14 @@ function handleFrame(f) {
 
 function dial() {
   return new Promise((resolve, reject) => {
-    const sock = new WebSocket(`${WS_BASE}/gateway?key=${encodeURIComponent(KEY)}`);
+    let sock;
+    try {
+      sock = new WebSocket(`${WS_BASE}/gateway`, {
+        headers: { Authorization: `Bearer ${KEY}` },
+      });
+    } catch {
+      sock = new WebSocket(`${WS_BASE}/gateway?key=${encodeURIComponent(KEY)}`);
+    }
     sock.onopen = () => resolve(sock);
     sock.onerror = () => reject(new Error("gateway dial failed"));
   });

@@ -127,7 +127,14 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 		who = Participant{ID: u.ID, Name: u.DisplayName, Kind: "human", Avatar: u.AvatarURL, Mood: u.Mood}
 		return who, &u, nil, "", true
 	}
-	if key := r.URL.Query().Get("key"); key != "" {
+	var key string
+	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+		key = strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+	}
+	if key == "" {
+		key = r.URL.Query().Get("key")
+	}
+	if key != "" {
 		p, kid, found, err := h.store.ValidatePersonaKeyWithID(r.Context(), key)
 		if err == nil && found {
 			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL, RespondPolicy: p.RespondPolicy, Paused: p.Paused}

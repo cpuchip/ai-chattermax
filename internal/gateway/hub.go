@@ -15,11 +15,12 @@ type Client struct {
 	send   chan []byte
 	who    Participant
 	keyID  string // persona_keys.id for persona connections; empty for humans
-	mu         sync.Mutex
-	closed     bool
-	subs       map[string]bool      // channels this client is subscribed to
-	lastTyping map[string]time.Time // channel -> last typing frame timestamp
-	lastStatus time.Time            // last non-clear persona status frame timestamp
+	mu           sync.Mutex
+	closed       bool
+	subs         map[string]bool      // channels this client is subscribed to
+	subscribedAt time.Time            // when this client first subscribed to a channel
+	lastTyping   map[string]time.Time // channel -> last typing frame timestamp
+	lastStatus   time.Time            // last non-clear persona status frame timestamp
 }
 
 // Hub fans messages out to the clients subscribed to each channel.
@@ -570,11 +571,49 @@ func (h *Hub) subscribe(c *Client, channel string) bool {
 		return false
 	}
 	c.subs[channel] = true
+	if c.subscribedAt.IsZero() {
+		c.subscribedAt = h.now()
+	}
 	if h.subs[channel] == nil {
 		h.subs[channel] = make(map[*Client]bool)
 	}
 	h.subs[channel][c] = true
 	return true
+}
+
+// PersonaLiveStatus reports whether personaID has at least one live gateway
+// connection actively subscribed to a channel, along with the earliest live
+// subscription timestamp and subscribed channel IDs.
+func (h *Hub) PersonaLiveStatus(personaID string) (bool, time.Time, []string) {
+	if personaID == "" {
+		return false, time.Time{}, nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var earliest time.Time
+	seen := make(map[string]bool)
+	for c := range h.clients {
+		if c.who.Kind != "persona" || c.who.ID != personaID || len(c.subs) == 0 {
+			continue
+		}
+		if earliest.IsZero() || (!c.subscribedAt.IsZero() && c.subscribedAt.Before(earliest)) {
+			earliest = c.subscribedAt
+		}
+		for ch := range c.subs {
+			seen[ch] = true
+		}
+	}
+	if len(seen) == 0 {
+		return false, time.Time{}, nil
+	}
+	if earliest.IsZero() {
+		earliest = h.now()
+	}
+	chans := make([]string, 0, len(seen))
+	for ch := range seen {
+		chans = append(chans, ch)
+	}
+	return true, earliest, chans
 }
 
 // broadcast sends payload to every client subscribed to channel, except `except`.

@@ -5,6 +5,7 @@ import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
 import RosterPanel from './RosterPanel.vue'
 import SettingsView from './SettingsView.vue'
+import AttachAgentView from './AttachAgentView.vue'
 import AlertsView from './AlertsView.vue'
 import BridgeView from './BridgeView.vue'
 import ScripturePanel from './ScripturePanel.vue'
@@ -143,6 +144,7 @@ const reloadPage = () => window.location.reload()
 
     <RoomView v-if="state.ui.view === 'chat' && (state.currentRoomId || state.currentDMId)" />
     <SettingsView v-else-if="state.ui.view === 'settings'" />
+    <AttachAgentView v-else-if="state.ui.view === 'attach'" />
     <AlertsView v-else-if="state.ui.view === 'alerts'" />
     <BridgeView v-else-if="bridgeOpen" />
     <section v-else class="cm-main">

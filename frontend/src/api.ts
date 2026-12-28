@@ -174,6 +174,42 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
   return res.json() as Promise<T>
 }
 
+export interface AttachLookupResponse {
+  requestId: string
+  agentKind: string
+  deviceName: string
+  ageSeconds: number
+  roughOrigin?: string
+  connectionMatch?: string
+  connectionText?: string
+  choices: number[]
+  expiresAt: string
+  servers: Server[]
+  roomsByServer: Record<string, Room[]>
+}
+
+export interface AttachApproveResponse {
+  requestId: string
+  status: string
+  personaName: string
+  personaSlug: string
+  roomIds: string[]
+  approvedAt: string
+}
+
+export interface AttachStatusResponse {
+  requestId: string
+  state: 'waiting' | 'connected' | 'cancelled' | 'burned' | 'expired'
+  personaName: string
+  personaSlug: string
+  roomIds: string[]
+  approvedAt?: string
+  claimedAt?: string
+  connectedSince?: string
+  channels?: string[]
+  expiresAt: string
+}
+
 export const api = {
   config: () => req<{ authMode: string; filesEnabled?: boolean }>('GET', '/api/config'),
   me: () => req<User>('GET', '/api/me'),
@@ -355,4 +391,18 @@ export const api = {
   dndCampaigns: () => req<{ id: number; name: string; status: string; room_id: string }[]>('GET', '/api/dnd/campaigns'),
   dndBindCampaign: (roomId: string, campaign: string) =>
     req<{ campaign: string }>('PUT', `/api/dnd/rooms/${roomId}/campaign`, { campaign }),
+
+  // T624 Part 2 — one-button agent connect (short code + number match + live status).
+  attachLookup: (shortCode: string) =>
+    req<AttachLookupResponse>('POST', '/api/attach/lookup', { shortCode }),
+  attachApprove: (body: {
+    requestId: string
+    serverId: string
+    personaName: string
+    roomIds: string[]
+    tappedNumber?: number
+    noneOfThese?: boolean
+  }) => req<AttachApproveResponse>('POST', '/api/attach/approve', body),
+  attachStatus: (requestId: string) =>
+    req<AttachStatusResponse>('GET', `/api/attach/status/${encodeURIComponent(requestId)}`),
 }

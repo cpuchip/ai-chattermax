@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/auth"
@@ -45,6 +47,10 @@ type API struct {
 	pictureNoteBroadcaster PictureNoteBroadcaster
 	msgBroadcaster         MessageActionBroadcaster
 	fileStore              filestore.Store
+	trustedProxies         []netip.Prefix
+	attachPresence         AttachPresence
+	attachLimOnce          sync.Once
+	attachLim              *attachLimiterState
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
@@ -116,6 +122,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/notifications/read", a.readNotifications)
 	mux.HandleFunc("GET /api/dms", a.listMyDMs)
 	mux.HandleFunc("POST /api/dms", a.openDM)
+	mux.HandleFunc("POST /api/attach/lookup", a.attachLookup)
+	mux.HandleFunc("POST /api/attach/approve", a.attachApprove)
+	mux.HandleFunc("GET /api/attach/status/{id}", a.attachStatus)
 	mux.HandleFunc("GET /api/dms/{id}/messages", a.dmMessages)
 	mux.HandleFunc("GET /api/dms/{id}/messages/around/{messageId}", a.dmMessagesAround)
 	mux.HandleFunc("PATCH /api/dms/{id}/messages/{messageId}", a.editDMMessage)

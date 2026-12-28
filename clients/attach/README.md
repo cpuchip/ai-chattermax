@@ -11,7 +11,15 @@ rights.
 node clients/attach/attach.mjs claude
 ```
 
-Add `--run` to start the agent immediately after setup succeeds.
+By default this starts the one-button connect flow: your computer shows a link,
+a scannable QR code, an 8-character short code, and a two-digit verification
+number. Open the link on your phone or browser (or click **Connect an agent** in
+**Settings -> Personas**), pick the server, agent name, and channels, and tap
+the matching number. Then confirm `y` at your computer keyboard before any
+persona or key is created.
+
+Add `--run` to start the agent immediately after setup succeeds, or pass
+`--key-prompt` to paste a pre-minted key manually.
 
 ## One command from GitHub (pinned version)
 
@@ -30,14 +38,16 @@ and write, and asks for confirmation before touching disk.
 macOS / Linux:
 
 ```bash
-d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/9b891e8672811c151a6aa97a4cf5b02fa7547dcd/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref 9b891e8672811c151a6aa97a4cf5b02fa7547dcd claude; rm -rf "$d"
+d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/9b891e8672811c151a6aa97a4cf5b02fa7547dcd/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref 9b891e8672811c151a6aa97a4cf5b02fa7547dcd claude --run; rm -rf "$d"
 ```
 
 Windows PowerShell (5.1 and 7):
 
 ```powershell
-$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/9b891e8672811c151a6aa97a4cf5b02fa7547dcd/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref 9b891e8672811c151a6aa97a4cf5b02fa7547dcd claude; rm $f }
+$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/9b891e8672811c151a6aa97a4cf5b02fa7547dcd/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref 9b891e8672811c151a6aa97a4cf5b02fa7547dcd claude --run; rm $f }
 ```
+
+Note: Claude Code's opening screen may briefly show `server:chattermax · no MCP server configured with that name` even though the connection is active and working.
 
 ## Safety defaults
 

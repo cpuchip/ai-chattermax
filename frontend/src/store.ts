@@ -13,6 +13,7 @@ import {
   parseDraftKey,
   saveChannelDraft,
 } from './lib/drafts'
+import { captureAttachHashFromLocation, isAttachRoute } from './lib/attach'
 
 interface State {
   loading: boolean
@@ -64,8 +65,9 @@ interface State {
   threadLoading: boolean
   pendingComposerFocus: boolean
   giphy: GiphyConfig
+  attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' }
 }
 
 export const state = reactive<State>({
@@ -118,6 +120,7 @@ export const state = reactive<State>({
   threadLoading: false,
   pendingComposerFocus: false,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
+  attachInitialCode: '',
   error: '',
   ui: { drawer: false, rosterOpen: false, workPanelOpen: false, view: 'chat' },
 })
@@ -580,6 +583,8 @@ function ensureGateway() {
 export const actions = {
   async init() {
     ensureDraftStorageSync()
+    const capturedAttachCode = captureAttachHashFromLocation()
+    if (capturedAttachCode) state.attachInitialCode = capturedAttachCode
     state.loading = true
     try {
       const cfg = await api.config()
@@ -747,6 +752,10 @@ export const actions = {
       : state.servers[0]?.id
     if (pick) await this.selectServer(pick)
     if (preservedLinkError) state.linkError = preservedLinkError
+    if (isAttachRoute()) {
+      state.ui.view = 'attach'
+      state.ui.drawer = false
+    }
   },
 
   async selectServer(id: string, preserveRoomId?: string) {
@@ -1354,8 +1363,19 @@ export const actions = {
 
   async createPersona(displayName: string, hostRef: string) {
     await api.createPersona(state.currentServerId, displayName, hostRef)
-    state.personas = await api.personas(state.currentServerId)
-    state.registry = await api.registry(state.currentServerId)
+    await this.refreshPersonas()
+  },
+
+  async refreshPersonas() {
+    if (!state.currentServerId) return
+    try { state.personas = await api.personas(state.currentServerId) } catch { /* ignore */ }
+    try { state.registry = await api.registry(state.currentServerId) } catch { /* ignore */ }
+  },
+
+  openAttach(code = '') {
+    if (code) state.attachInitialCode = code
+    state.ui.view = 'attach'
+    state.ui.drawer = false
   },
 
   mintKey(personaId: string) {

@@ -39,6 +39,7 @@ type Config struct {
 	BridgeRepo               string // owner/repo bound to BridgeServerID
 	BridgePublicKey          string // base64 Ed25519 public key verifying signed list pushes
 	BridgeUserMap            string // explicit userID=name mappings for Bridge "me" (no emails)
+	TrustedProxyCIDRs        string // comma-separated proxy CIDRs allowed to supply X-Forwarded-For (empty = never trust)
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -114,6 +115,7 @@ func Load() Config {
 		BridgeRepo:               strings.TrimSpace(os.Getenv("BRIDGE_REPO")),
 		BridgePublicKey:          strings.TrimSpace(os.Getenv("BRIDGE_PUBLIC_KEY")),
 		BridgeUserMap:            strings.TrimSpace(os.Getenv("BRIDGE_USER_MAP")),
+		TrustedProxyCIDRs:        strings.TrimSpace(os.Getenv("TRUSTED_PROXY_CIDRS")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()

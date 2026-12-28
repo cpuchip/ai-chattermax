@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "release-13-2026-12-29"
+const buildTag = "release-14-attach-connect-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -104,6 +104,14 @@ func main() {
 		log.Printf("dnd-tools integration enabled: %s", cfg.DNDURL)
 	}
 	api := httpapi.New(st, cfg.AuthMode, dndClient)
+	trustedProxies, perr := httpapi.ParseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs)
+	if perr != nil {
+		log.Fatalf("TRUSTED_PROXY_CIDRS: %v", perr)
+	}
+	if len(trustedProxies) == 0 {
+		log.Printf("TRUSTED_PROXY_CIDRS is empty: attach requests will not compare caller networks or read X-Forwarded-For")
+	}
+	api.SetTrustedProxyCIDRs(trustedProxies)
 	bridgeSvc, berr := bridge.NewService(bridge.Config{
 		ServerID:  cfg.BridgeServerID,
 		Repo:      cfg.BridgeRepo,
@@ -119,6 +127,7 @@ func main() {
 	}
 	hub := gateway.NewHub()
 	api.SetAccessSyncer(hub)
+	api.SetAttachPresence(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 	api.SetCardBroadcaster(hub)
@@ -321,6 +330,7 @@ func main() {
 	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)               // cookie-only auth
 	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth
+	api.RegisterAttachPublic(root)                                                      // one-button connect start/poll/cancel/claim
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
 	}
@@ -390,6 +400,7 @@ func personalSlug(name string) string {
 func spaHandler(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		clean := strings.TrimPrefix(r.URL.Path, "/")

@@ -67,6 +67,9 @@ services:
       BRIDGE_REPO: ${BRIDGE_REPO:-}
       BRIDGE_PUBLIC_KEY: ${BRIDGE_PUBLIC_KEY:-}
       BRIDGE_USER_MAP: ${BRIDGE_USER_MAP:-}
+      # Optional comma-separated reverse-proxy CIDRs allowed to supply X-Forwarded-For
+      # for rate limiting and coarse origin display (empty = ignore forwarded headers).
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
     volumes:
       - chat-files:/data/files
     mem_limit: 768m

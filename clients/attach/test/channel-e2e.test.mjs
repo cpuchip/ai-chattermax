@@ -103,7 +103,9 @@ function createMockGateway({ key, persona, rooms, history = [], maxFrameBytes = 
 
   server.on("upgrade", (req, socket) => {
     const u = new URL(req.url, "http://127.0.0.1");
-    if (u.searchParams.get("key") !== key) {
+    const bearerOk = req.headers.authorization === `Bearer ${key}`;
+    const queryOk = u.searchParams.get("key") === key;
+    if (!bearerOk && !queryOk) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;

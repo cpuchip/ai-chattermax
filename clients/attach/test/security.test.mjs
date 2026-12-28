@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   CLAUDE_ALLOWED_TOOLS,
   CLAUDE_CHANNEL_NPM_ARGS,
@@ -653,4 +654,33 @@ test("attach claude defaults working rooms off (30/hr) and writes opt-in env (12
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("page ATTACH_CLIENT_REF matches clients/attach/README.md pinned SHA and exists in git history", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const readme = fs.readFileSync(path.join(repoRoot, "clients", "attach", "README.md"), "utf8");
+  const attachTs = fs.readFileSync(path.join(repoRoot, "frontend", "src", "lib", "attach.ts"), "utf8");
+
+  const pageMatch = attachTs.match(/export const ATTACH_CLIENT_REF\s*=\s*['"]([0-9a-f]{40})['"]/);
+  assert.ok(pageMatch, "frontend/src/lib/attach.ts must export 40-hex ATTACH_CLIENT_REF");
+  const pageSha = pageMatch[1];
+
+  const readmePins = [...readme.matchAll(/--ref\s+([0-9a-f]{40})\b/g)].map((m) => m[1]);
+  assert.ok(readmePins.length >= 2, "clients/attach/README.md must pin at least Mac/Linux and Windows commands");
+  for (const pin of readmePins) {
+    assert.equal(pin, pageSha, `README --ref ${pin} must equal page ATTACH_CLIENT_REF ${pageSha}`);
+  }
+  const urlPins = [...readme.matchAll(/raw\.githubusercontent\.com\/cpuchip\/ai-chattermax\/([0-9a-f]{40})\//g)].map((m) => m[1]);
+  assert.ok(urlPins.length >= 2);
+  for (const pin of urlPins) {
+    assert.equal(pin, pageSha, `README URL pin ${pin} must equal page ATTACH_CLIENT_REF ${pageSha}`);
+  }
+
+  const cat = spawnSync("git", ["cat-file", "-t", pageSha], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(cat.status, 0, `pinned commit ${pageSha} must exist in git history`);
+  assert.equal(cat.stdout.trim(), "commit");
 });

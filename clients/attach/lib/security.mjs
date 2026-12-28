@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const KEY_RE = /cmk_[A-Za-z0-9_-]{8,}/g;
+const KEY_RE = /(?:cmk|cmp)_[A-Za-z0-9_-]{8,}/g;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 export const MIN_NODE_MAJOR = 22;
