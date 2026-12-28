@@ -17,14 +17,18 @@ export class AuthRefusedError extends Error {
 
 /**
  * Fetches persona metadata and granted rooms using Authorization: Bearer <key>.
- * Never follows redirects.
+ * Never follows redirects. Aborts after timeoutMs (default 15 s) so callers never hang.
  */
-export async function discoverRooms({ baseUrl, key }) {
+export async function discoverRooms({ baseUrl, key, timeoutMs = 15_000 }) {
   const { baseUrl: cleanBase } = validateServerUrl(baseUrl);
   const cleanKey = validateKeyFormat(key);
-  const res = await safeFetch(`${cleanBase}/api/persona/rooms`, {
+  const fetchOptions = {
     headers: { Authorization: `Bearer ${cleanKey}` },
-  });
+  };
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    fetchOptions.signal = AbortSignal.timeout(timeoutMs);
+  }
+  const res = await safeFetch(`${cleanBase}/api/persona/rooms`, fetchOptions);
   if (res.status === 401 || res.status === 403) {
     throw new AuthRefusedError(`server rejected persona key (HTTP ${res.status})`, res.status);
   }
@@ -59,7 +63,11 @@ export function openGatewaySocket(wsUrl, cleanKey, WS = WebSocket) {
 export async function probeConnection({ baseUrl, key, timeoutMs = 15_000 }) {
   const { baseUrl: cleanBase, wsUrl } = validateServerUrl(baseUrl);
   const cleanKey = validateKeyFormat(key);
-  const { persona, rooms, alreadyConnected } = await discoverRooms({ baseUrl: cleanBase, key: cleanKey });
+  const { persona, rooms, alreadyConnected } = await discoverRooms({
+    baseUrl: cleanBase,
+    key: cleanKey,
+    timeoutMs,
+  });
 
   const session = await new Promise((resolve, reject) => {
     let settled = false;

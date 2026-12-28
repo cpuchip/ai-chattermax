@@ -277,18 +277,83 @@ export function checkBinaryInstalled(bin) {
   return !res.error && res.status === 0;
 }
 
+function cleanDisplay(value, maxLen = 512, fallback = "unknown") {
+  return sanitizeTerminalLabel(value, maxLen, fallback);
+}
+
+/**
+ * Lists any files or subdirectories inside <agentDir>/.claude without following
+ * symlinks. Claude Code loads settings.json, settings.local.json, commands,
+ * skills, and agents from .claude/ under --setting-sources project.
+ */
+export function inspectClaudeDirEntries(agentDir, { platform = process.platform, maxEntries = 50, maxDepth = 4 } = {}) {
+  const claudeRoot = path.join(agentDir, ".claude");
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(claudeRoot);
+  } catch {
+    return [];
+  }
+  if (isLinkOrJunction(claudeRoot, rootStat, { platform })) {
+    return [".claude"];
+  }
+  if (!rootStat.isDirectory()) {
+    return [".claude"];
+  }
+  const found = [];
+  const walk = (absDir, relPrefix, depth) => {
+    if (found.length >= maxEntries) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      found.push(cleanDisplay(relPrefix, 128, ".claude"));
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (found.length >= maxEntries) break;
+      const full = path.join(absDir, ent.name);
+      const rel = `${relPrefix}/${ent.name}`;
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        found.push(cleanDisplay(rel, 128, ".claude"));
+        continue;
+      }
+      if (isLinkOrJunction(full, st, { platform }) || !st.isDirectory() || depth >= maxDepth) {
+        found.push(cleanDisplay(rel, 128, ".claude"));
+      } else {
+        const before = found.length;
+        walk(full, rel, depth + 1);
+        if (found.length === before && found.length < maxEntries) {
+          found.push(cleanDisplay(`${rel}/`, 128, ".claude/"));
+        }
+      }
+    }
+  };
+  walk(claudeRoot, ".claude", 0);
+  return found;
+}
+
+function formatClaudeSettingsList(files) {
+  if (files.length <= 8) return files.join(", ");
+  return `${files.slice(0, 8).join(", ")} (+${files.length - 8} more)`;
+}
+
 /**
  * Returns any existing config/instruction files in agentDir that Claude Code would
  * read under --setting-sources project or that attach would overwrite.
  */
-export function inspectExistingAgentDir(agentDir) {
-  const found = [];
+export function inspectExistingAgentDir(agentDir, { platform = process.platform } = {}) {
+  const found = new Set(inspectClaudeDirEntries(agentDir, { platform }));
   for (const rel of EXISTING_DIR_WATCH_FILES) {
     if (fs.existsSync(path.join(agentDir, ...rel.split("/")))) {
-      found.push(rel);
+      found.add(rel);
     }
   }
-  return found;
+  return [...found];
 }
 
 export function parseAttachArgs(argv) {
@@ -446,7 +511,7 @@ function usageText() {
     "  --key-prompt                Paste a pre-minted persona key instead of using the one-button connect flow",
     "  --details                   Print the full technical settings summary before starting",
     "  --run                       Start the agent right after setup succeeds",
-    "  --yes                       Skip the pre-flight confirmation prompt (never skips the 'Is that you?' check)",
+    "  --yes                       Skip the pre-flight confirmation prompt, and renew when exactly one clean folder exists (still asks when multiple folders exist, when a folder has .claude/ settings, and never skips 'Is that you?')",
     "  -h, --help                  Show this help",
     "",
     "Note: Never pass a persona key as a command-line argument.",
@@ -901,6 +966,41 @@ function isKeyRefused401(err) {
   return /\bHTTP 401\b|invalid persona key/i.test(String(err.message || ""));
 }
 
+const SERVER_AGENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function serverSidecarPathForKey(keyFile) {
+  return String(keyFile).replace(/\.key$/i, ".server");
+}
+
+function parsePriorAgentIds(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return { present: false, valid: true, ids: "" };
+  const parts = trimmed.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0 || !parts.every((id) => SERVER_AGENT_ID_RE.test(id))) {
+    return { present: true, valid: false, ids: "" };
+  }
+  return { present: true, valid: true, ids: parts.join(",") };
+}
+
+function inspectStartScriptCapabilities(scriptText) {
+  const text = String(scriptText || "");
+  if (!text.trim() || !/\bclaude(?:\.cmd|\.exe)?\b/i.test(text)) {
+    return { givesFolderTools: false, scriptHear: null };
+  }
+  // Empty --tools= (or --tools "" / '') turns built-in tools off. Anything else
+  // leaves folder tools available in Claude Code.
+  const disablesTools =
+    /(?:^|\s)--tools=(?=\s|$|["']{2}(?:\s|$))/.test(text) ||
+    /(?:^|\s)--tools\s+""(?=\s|$)/.test(text) ||
+    /(?:^|\s)--tools\s+''(?=\s|$)/.test(text);
+  const givesFolderTools = !disablesTools;
+  const hasChannelFlag = /--dangerously-load-development-channels\b/.test(text);
+  return {
+    givesFolderTools,
+    scriptHear: hasChannelFlag ? "channel" : "inbox",
+  };
+}
+
 function parsePriorEnvChoices(env, startScriptPath) {
   const rawHear = String(env?.CHATTERMAX_HEAR || "").trim().toLowerCase();
   const hear = rawHear === "inbox" ? "inbox" : "channel";
@@ -910,16 +1010,14 @@ function parsePriorEnvChoices(env, startScriptPath) {
     : null;
   const workingRooms = String(env?.CHATTERMAX_WORK_ENABLED || "").trim() === "1";
   const allowAgentMessages = String(env?.CHATTERMAX_ALLOW_AGENT_MESSAGES || "").trim() === "1";
-  const allowAgentIds = String(env?.CHATTERMAX_ALLOW_AGENT_IDS || "").trim() || "";
+  const agentIdsInfo = parsePriorAgentIds(env?.CHATTERMAX_ALLOW_AGENT_IDS);
 
   let hadFolderTools = false;
   try {
     const st = fs.lstatSync(startScriptPath);
     if (st.isFile() && !st.isSymbolicLink()) {
       const text = fs.readFileSync(startScriptPath, "utf8");
-      if (text.includes("--strict-mcp-config") && !/(?:^|\s)--tools=(?:\s|$)/.test(text)) {
-        hadFolderTools = true;
-      }
+      hadFolderTools = inspectStartScriptCapabilities(text).givesFolderTools;
     }
   } catch {
     // start script missing or unreadable
@@ -930,7 +1028,9 @@ function parsePriorEnvChoices(env, startScriptPath) {
     maxTurnsPerHour,
     workingRooms,
     allowAgentMessages,
-    allowAgentIds,
+    allowAgentIdsPresent: agentIdsInfo.present,
+    allowAgentIdsValid: agentIdsInfo.valid,
+    allowAgentIds: agentIdsInfo.ids,
     hadFolderTools,
   };
 }
@@ -954,22 +1054,35 @@ function computeRenewChoices(opts, prior) {
 
   const dropped = [];
   if (prior.workingRooms && !workingRooms) {
-    dropped.push({ label: "working rooms", flag: "--working-rooms" });
+    dropped.push({ key: "workingRooms", label: "working rooms", flag: "--working-rooms" });
   }
   if (prior.allowAgentMessages && !allowAgentMessages) {
-    dropped.push({ label: "agent messages", flag: "--allow-agent-messages" });
+    dropped.push({ key: "allowAgentMessages", label: "agent messages", flag: "--allow-agent-messages" });
   }
-  if (prior.allowAgentIds && !allowAgentIds) {
-    dropped.push({ label: `specific agent IDs (${prior.allowAgentIds})`, flag: `--allow-agent-ids ${prior.allowAgentIds}` });
+  if (prior.allowAgentIdsPresent && !allowAgentIds) {
+    if (prior.allowAgentIdsValid) {
+      dropped.push({
+        key: "allowAgentIds",
+        label: `specific agent IDs (${prior.allowAgentIds})`,
+        flag: `--allow-agent-ids ${prior.allowAgentIds}`,
+      });
+    } else {
+      dropped.push({
+        key: "allowAgentIds",
+        label: "had specific agent IDs (not readable)",
+        flag: null,
+      });
+    }
   }
   if (prior.maxTurnsPerHour !== null && prior.maxTurnsPerHour > effectiveMaxTurns && !opts.maxTurnsPerHourSet) {
     dropped.push({
+      key: "maxTurns",
       label: `higher turn ceiling (${prior.maxTurnsPerHour}/hr, now ${effectiveMaxTurns}/hr)`,
       flag: `--max-turns-per-hour ${prior.maxTurnsPerHour}`,
     });
   }
   if (prior.hadFolderTools && !allowFolderTools) {
-    dropped.push({ label: "folder tools", flag: "--allow-folder-tools" });
+    dropped.push({ key: "folderTools", label: "folder tools", flag: "--allow-folder-tools" });
   }
 
   return {
@@ -984,24 +1097,40 @@ function computeRenewChoices(opts, prior) {
 }
 
 function formatPriorSummary(prior, computed) {
-  const parts = [`hear=${computed.hearMode}`, `limit=${computed.effectiveMaxTurns}/hr`];
-  if (computed.workingRooms) parts.push("working rooms=on");
-  if (computed.allowAgentMessages) parts.push("agent messages=all");
-  if (computed.allowAgentIds) parts.push(`agent IDs=${computed.allowAgentIds}`);
-  if (computed.allowFolderTools) parts.push("folder tools=on");
+  const otherHear = computed.hearMode === "inbox" ? "channel" : "inbox";
+  const parts = [
+    `Hears the chat through: ${computed.hearMode} (change with --hear ${otherHear}).`,
+    `Up to ${computed.effectiveMaxTurns} turns an hour.`,
+  ];
+  if (computed.workingRooms) parts.push("Working rooms: on.");
+  if (computed.allowAgentMessages) parts.push("Answers other agents: all.");
+  if (computed.allowAgentIds) parts.push(`Answers specific agent IDs: ${cleanDisplay(computed.allowAgentIds, 256)}.`);
+  if (computed.allowFolderTools) parts.push("Folder tools: on.");
   if (computed.dropped.length > 0) {
-    parts.push(
-      `not carried over without flag: ${computed.dropped.map((d) => `${d.label} (${d.flag})`).join(", ")}`,
-    );
+    const droppedText = computed.dropped
+      .map((d) => (d.flag ? `${d.label} (re-enable with ${d.flag})` : d.label))
+      .join(", ");
+    parts.push(`Not carried over without a flag: ${droppedText}.`);
   }
-  return parts.join("; ");
+  return parts.join(" ");
+}
+
+function matchesOutsideKeyStem(stem, hostSlug, platform) {
+  const isWin = platform === "win32";
+  const normStem = isWin ? stem.toLowerCase() : stem;
+  const prefix = `${hostSlug.toLowerCase()}-`;
+  if (!normStem.startsWith(prefix)) return false;
+  const rest = normStem.slice(prefix.length);
+  const m = /^([a-z0-9]+(?:-[a-z0-9]+)*)-([a-z0-9]{8})$/.exec(rest);
+  if (!m) return false;
+  return m[1].length <= 48;
 }
 
 /**
  * Inspects one existing agent folder as a candidate for renewal on baseUrl.
  * Treats chattermax.mcp.json as untrusted: never trusts command/args, checks
- * symlinks, enforces key/state containment inside dataHome, probes the server
- * for the live name/id, and verifies exact host/slug/id path match.
+ * symlinks, enforces key/state filename and .server sidecar BEFORE reading the
+ * key or probing the server, then verifies exact host/slug/id path match.
  */
 export async function inspectRenewCandidate({
   dir,
@@ -1011,25 +1140,28 @@ export async function inspectRenewCandidate({
   agentsRoot,
   platform = process.platform,
   probe = probeConnection,
+  timeoutMs = 15_000,
   strict = false,
 }) {
+  const safeDir = cleanDisplay(dir);
   const fail = (reason, extra = {}) => {
-    if (strict) throw new Error(reason);
-    return { match: true, ok: false, dir, reason, ...extra };
+    const cleanReason = cleanDisplay(reason, 512, "invalid folder");
+    if (strict) throw new Error(cleanReason);
+    return { match: true, ok: false, dir, reason: cleanReason, ...extra };
   };
 
   let dirStat;
   try {
     dirStat = fs.lstatSync(dir);
   } catch (err) {
-    if (strict) throw new Error(`agent folder not found: ${dir}`);
+    if (strict) throw new Error(`agent folder not found: ${safeDir}`);
     return { match: false };
   }
   if (isLinkOrJunction(dir, dirStat, { platform })) {
-    return fail(`refusing symbolic link or junction folder: ${dir}`);
+    return fail(`refusing symbolic link or junction folder: ${safeDir}`);
   }
   if (!dirStat.isDirectory()) {
-    if (strict) throw new Error(`agent folder path is not a directory: ${dir}`);
+    if (strict) throw new Error(`agent folder path is not a directory: ${safeDir}`);
     return { match: false };
   }
 
@@ -1038,25 +1170,25 @@ export async function inspectRenewCandidate({
   try {
     mcpStat = fs.lstatSync(mcpPath);
   } catch {
-    if (strict) throw new Error(`missing ${CLAUDE_MCP_CONFIG_FILE} in ${dir}`);
+    if (strict) throw new Error(`missing ${CLAUDE_MCP_CONFIG_FILE} in ${safeDir}`);
     return { match: false };
   }
   if (isLinkOrJunction(mcpPath, mcpStat, { platform })) {
-    return fail(`refusing symbolic link config file: ${mcpPath}`);
+    return fail(`refusing symbolic link config file: ${cleanDisplay(mcpPath)}`);
   }
   if (!mcpStat.isFile()) {
-    return fail(`${CLAUDE_MCP_CONFIG_FILE} is not a regular file in ${dir}`);
+    return fail(`${CLAUDE_MCP_CONFIG_FILE} is not a regular file in ${safeDir}`);
   }
 
   let mcpDoc;
   try {
     mcpDoc = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
   } catch {
-    return fail(`could not parse ${CLAUDE_MCP_CONFIG_FILE} in ${dir}`);
+    return fail(`could not parse ${CLAUDE_MCP_CONFIG_FILE} in ${safeDir}`);
   }
   const env = mcpDoc?.mcpServers?.chattermax?.env;
   if (!env || typeof env !== "object") {
-    if (strict) throw new Error(`${CLAUDE_MCP_CONFIG_FILE} in ${dir} has no chattermax env block`);
+    if (strict) throw new Error(`${CLAUDE_MCP_CONFIG_FILE} in ${safeDir} has no chattermax env block`);
     return { match: false };
   }
 
@@ -1064,56 +1196,120 @@ export async function inspectRenewCandidate({
   try {
     entryUrl = validateServerUrl(env.CHATTERMAX_URL).baseUrl;
   } catch {
-    if (strict) throw new Error(`${CLAUDE_MCP_CONFIG_FILE} in ${dir} has an invalid CHATTERMAX_URL`);
+    if (strict) throw new Error(`${CLAUDE_MCP_CONFIG_FILE} in ${safeDir} has an invalid CHATTERMAX_URL`);
     return { match: false };
   }
   if (entryUrl !== baseUrl) {
     if (strict) {
-      throw new Error(`folder ${dir} belongs to ${entryUrl}, not ${baseUrl}`);
+      throw new Error(`folder ${safeDir} belongs to ${cleanDisplay(entryUrl, 256)}, not ${cleanDisplay(baseUrl, 256)}`);
     }
     return { match: false };
   }
 
-  // Validate keyFile and stateDir lie strictly inside our own keys/ and state/ folders before reading.
+  // Validate keyFile, stateDir, exact filename shape, and optional .server sidecar
+  // BEFORE reading the key file or contacting the server.
   const keysRoot = realpathOrResolve(path.join(dataHome, "keys"), platform);
   const stateRoot = realpathOrResolve(path.join(dataHome, "state"), platform);
+  const hostSlug = safeSlug(hostname, "server");
+  const realDir = fs.realpathSync(dir);
+  const realAgentsRoot = realpathOrResolve(agentsRoot, platform);
+  const isDirectlyInAgentsRoot = sameResolvedPath(path.dirname(realDir), realAgentsRoot, platform);
 
   const rawKeyFile = String(env.CHATTERMAX_KEY_FILE || "").trim();
   if (!rawKeyFile) {
-    return fail(`missing CHATTERMAX_KEY_FILE in ${mcpPath}`);
+    return fail(`missing CHATTERMAX_KEY_FILE in ${cleanDisplay(mcpPath)}`);
   }
   let keyStat;
   try {
     keyStat = fs.lstatSync(rawKeyFile);
   } catch {
-    return fail(`key file listed in ${mcpPath} does not exist (${rawKeyFile})`);
+    return fail(`key file listed in ${cleanDisplay(mcpPath)} does not exist (${cleanDisplay(rawKeyFile)})`);
   }
   if (isLinkOrJunction(rawKeyFile, keyStat, { platform })) {
-    return fail(`key path is a symbolic link or junction (${rawKeyFile})`);
+    return fail(`key path is a symbolic link or junction (${cleanDisplay(rawKeyFile)})`);
   }
   if (!keyStat.isFile()) {
-    return fail(`key path is not a regular file (${rawKeyFile})`);
+    return fail(`key path is not a regular file (${cleanDisplay(rawKeyFile)})`);
   }
   const realKeyFile = fs.realpathSync(rawKeyFile);
-  if (!isPathStrictlyInside(realKeyFile, keysRoot, platform)) {
-    return fail(`key path points outside our keys folder (${keysRoot})`);
+  if (!sameResolvedPath(path.dirname(realKeyFile), keysRoot, platform)) {
+    return fail(`key path points outside our keys folder (${cleanDisplay(keysRoot)})`);
   }
 
   const rawStateDir = String(env.CHATTERMAX_STATE_DIR || "").trim();
   if (!rawStateDir) {
-    return fail(`missing CHATTERMAX_STATE_DIR in ${mcpPath}`);
+    return fail(`missing CHATTERMAX_STATE_DIR in ${cleanDisplay(mcpPath)}`);
   }
   try {
     const stStat = fs.lstatSync(rawStateDir);
     if (isLinkOrJunction(rawStateDir, stStat, { platform })) {
-      return fail(`state path is a symbolic link or junction (${rawStateDir})`);
+      return fail(`state path is a symbolic link or junction (${cleanDisplay(rawStateDir)})`);
     }
   } catch (err) {
-    if (err?.code !== "ENOENT") return fail(`could not inspect state path (${rawStateDir})`);
+    if (err?.code !== "ENOENT") return fail(`could not inspect state path (${cleanDisplay(rawStateDir)})`);
   }
   const resolvedStateDir = realpathOrResolve(rawStateDir, platform);
-  if (!isPathStrictlyInside(resolvedStateDir, stateRoot, platform)) {
-    return fail(`state path points outside our state folder (${stateRoot})`);
+  if (!sameResolvedPath(path.dirname(resolvedStateDir), stateRoot, platform)) {
+    return fail(`state path points outside our state folder (${cleanDisplay(stateRoot)})`);
+  }
+
+  const keyFileName = path.basename(realKeyFile);
+  const stateBaseName = path.basename(resolvedStateDir);
+  if (!/\.key$/i.test(keyFileName)) {
+    return fail(`key file name in ${safeDir} does not match expected .key format`);
+  }
+  const keyStem = keyFileName.slice(0, -4);
+
+  if (isDirectlyInAgentsRoot) {
+    const folderBase = path.basename(realDir);
+    const expectedPreKeyFile = path.join(keysRoot, `${hostSlug}-${folderBase}.key`);
+    const expectedPreStateDir = path.join(stateRoot, `${hostSlug}-${folderBase}`);
+    if (!sameResolvedPath(realKeyFile, expectedPreKeyFile, platform)) {
+      return fail(`key file name in ${safeDir} does not match this folder and host (${cleanDisplay(hostname, 128)})`);
+    }
+    if (!sameResolvedPath(resolvedStateDir, expectedPreStateDir, platform)) {
+      return fail(`state folder name in ${safeDir} does not match this folder and host (${cleanDisplay(hostname, 128)})`);
+    }
+  } else {
+    const sameStem = platform === "win32"
+      ? keyStem.toLowerCase() === stateBaseName.toLowerCase()
+      : keyStem === stateBaseName;
+    if (!sameStem) {
+      return fail(`key file name and state folder name in ${safeDir} do not match each other`);
+    }
+    if (!matchesOutsideKeyStem(keyStem, hostSlug, platform)) {
+      return fail(`key file name in ${safeDir} does not match expected format for ${cleanDisplay(hostname, 128)}`);
+    }
+  }
+
+  // Check <same name>.server beside the key BEFORE reading the key or probing.
+  const serverFile = serverSidecarPathForKey(realKeyFile);
+  let srvStat = null;
+  try {
+    srvStat = fs.lstatSync(serverFile);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      return fail(`could not inspect server record beside key for ${safeDir}`);
+    }
+  }
+  if (srvStat) {
+    if (isLinkOrJunction(serverFile, srvStat, { platform })) {
+      return fail(`server record beside key is a symbolic link or junction (${cleanDisplay(serverFile)})`);
+    }
+    if (!srvStat.isFile()) {
+      return fail(`server record beside key is not a regular file (${cleanDisplay(serverFile)})`);
+    }
+    let recordedUrl;
+    try {
+      recordedUrl = validateServerUrl(fs.readFileSync(serverFile, "utf8").trim()).baseUrl;
+    } catch {
+      return fail(`server record beside key for ${safeDir} is not a valid server URL`);
+    }
+    if (recordedUrl !== baseUrl) {
+      return fail(
+        `key for ${safeDir} belongs to another chat (${cleanDisplay(recordedUrl, 256)}), not ${cleanDisplay(baseUrl, 256)}`,
+      );
+    }
   }
 
   // Read and validate key format, then probe the live server.
@@ -1121,22 +1317,22 @@ export async function inspectRenewCandidate({
   try {
     key = validateKeyFormat(fs.readFileSync(realKeyFile, "utf8").trim());
   } catch {
-    return fail(`saved key file in ${dir} is not a valid persona key`);
+    return fail(`saved key file in ${safeDir} is not a valid persona key`);
   }
 
   let probed;
   try {
-    probed = await probe({ baseUrl, key });
+    probed = await probe({ baseUrl, key, timeoutMs });
   } catch (err) {
     if (isKeyRefused401(err)) {
       return fail(
-        `saved key for ${dir} was refused by ${hostname} (401); that agent appears to be removed`,
+        `saved key for ${safeDir} was refused by ${cleanDisplay(hostname, 128)} (401); that agent appears to be removed`,
         { auth401: true },
       );
     }
-    // Network error or server error must stop rather than silently creating a second agent.
+    // Network error, timeout, or server error must stop rather than silently creating a second agent.
     throw new Error(
-      `could not reach ${hostname} to check existing agent in ${dir} (${redactSecrets(err?.message || "network error")}); stopping so no second agent is created`,
+      `could not reach ${cleanDisplay(hostname, 128)} to check existing agent in ${safeDir} (${cleanDisplay(redactSecrets(err?.message || "network error"), 200)}); stopping so no second agent is created. To make a new agent anyway, add --new-agent.`,
     );
   }
 
@@ -1145,22 +1341,19 @@ export async function inspectRenewCandidate({
   const personaSlug = safeSlug(probed.persona?.slug || personaName, "agent");
   const idTag = derivePersonaIdTag(probed, key);
   const identitySlug = `${personaSlug}-${idTag}`;
-  const hostSlug = safeSlug(hostname, "server");
   const expectedKeyFile = path.join(keysRoot, `${hostSlug}-${identitySlug}.key`);
   const expectedStateDir = path.join(stateRoot, `${hostSlug}-${identitySlug}`);
 
   if (!sameResolvedPath(realKeyFile, expectedKeyFile, platform)) {
     return fail(
-      `key path in ${dir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
+      `key path in ${safeDir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
     );
   }
   if (!sameResolvedPath(resolvedStateDir, expectedStateDir, platform)) {
     return fail(
-      `state path in ${dir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
+      `state path in ${safeDir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
     );
   }
-  const realDir = fs.realpathSync(dir);
-  const realAgentsRoot = realpathOrResolve(agentsRoot, platform);
   if (isPathStrictlyInside(realDir, realAgentsRoot, platform)) {
     const folderBase = path.basename(realDir);
     const sameFolder = platform === "win32"
@@ -1168,13 +1361,14 @@ export async function inspectRenewCandidate({
       : folderBase === identitySlug;
     if (!sameFolder) {
       return fail(
-        `folder "${folderBase}" does not match server persona "${personaName}" (${identitySlug}); refusing to renew`,
+        `folder "${cleanDisplay(folderBase, 128)}" does not match server persona "${personaName}" (${identitySlug}); refusing to renew`,
       );
     }
   }
 
   const startScriptName = platform === "win32" ? "start.cmd" : "start.sh";
   const prior = parsePriorEnvChoices(env, path.join(realDir, startScriptName));
+  const claudeSettingsFiles = inspectClaudeDirEntries(realDir, { platform });
 
   return {
     match: true,
@@ -1189,6 +1383,7 @@ export async function inspectRenewCandidate({
     idTag,
     identitySlug,
     prior,
+    claudeSettingsFiles,
   };
 }
 
@@ -1199,6 +1394,7 @@ export async function scanExistingAgentsForServer({
   dataHome,
   platform = process.platform,
   probe = probeConnection,
+  timeoutMs = 15_000,
 }) {
   const candidates = [];
   const skipped = [];
@@ -1219,6 +1415,7 @@ export async function scanExistingAgentsForServer({
       agentsRoot,
       platform,
       probe,
+      timeoutMs,
       strict: false,
     });
     if (!res.match) continue;
@@ -1233,7 +1430,7 @@ export async function scanExistingAgentsForServer({
 
 export async function promptRenewChoice(
   candidates,
-  { promptText, input = process.stdin, output = process.stderr } = {},
+  { promptText, defaultNo = false, input = process.stdin, output = process.stderr } = {},
 ) {
   if (!input.isTTY) return { action: "cancel" };
   const rl = readline.createInterface({ input, output, terminal: true });
@@ -1252,6 +1449,14 @@ export async function promptRenewChoice(
     rl.once("close", () => finish({ action: "cancel" }));
     rl.question(promptText, (answer) => {
       const norm = String(answer || "").trim().toLowerCase();
+      if (candidates.length === 1 && defaultNo) {
+        if (norm === "y" || norm === "yes") {
+          finish({ action: "renew", candidate: candidates[0] });
+          return;
+        }
+        finish({ action: "cancel" });
+        return;
+      }
       if (norm === "n" || norm === "no") {
         finish({ action: "new" });
         return;
@@ -1290,7 +1495,9 @@ export async function runAttach(opts, {
   confirmReplaceKey = (keyPath) =>
     promptYesNo(`A different key already exists at ${keyPath}. Replace it? [y/N] `),
   confirmRenew = null,
+  confirmRenewSettings = (_files, promptText) => promptYesNo(promptText),
   probe = probeConnection,
+  probeTimeoutMs = 15_000,
   fetchFn = safeFetch,
   sleep = defaultSleep,
   pollIntervalMs = 2000,
@@ -1344,9 +1551,16 @@ export async function runAttach(opts, {
   const useKeyPrompt = Boolean(opts.keyPrompt) || typeof readKey === "function";
   let renewCandidate = null;
   let scannedCandidates = [];
+  let non401Skipped = [];
+
+  const warnClaudeSettings = (files) => {
+    const filesText = formatClaudeSettingsList(files);
+    return `This folder has Claude settings of its own (${filesText}). They can run programs when Claude starts. Renewing keeps them.`;
+  };
 
   if (opts.renew) {
-    renewCandidate = await inspectRenewCandidate({
+    output.write("Looking for agents you already have ...\n");
+    const candidate = await inspectRenewCandidate({
       dir: path.resolve(opts.renew),
       baseUrl,
       hostname,
@@ -1354,9 +1568,30 @@ export async function runAttach(opts, {
       agentsRoot,
       platform,
       probe,
+      timeoutMs: probeTimeoutMs,
       strict: true,
     });
+    if (candidate.claudeSettingsFiles.length > 0) {
+      const warning = warnClaudeSettings(candidate.claudeSettingsFiles);
+      output.write(`${warning}\n`);
+      if (!opts.allowExistingDir) {
+        if (!isTTY) {
+          throw new Error(
+            `Cannot renew ${cleanDisplay(candidate.dir)} without a terminal: ${warning} Run interactively to confirm or pass --allow-existing-dir.`,
+          );
+        }
+        const ok = await confirmRenewSettings(
+          candidate.claudeSettingsFiles,
+          `Renew ${candidate.personaName} (${candidate.identitySlug}) and keep these settings? [y/N] `,
+        );
+        if (!ok) {
+          throw new Error("cancelled before making any changes");
+        }
+      }
+    }
+    renewCandidate = candidate;
   } else if (!opts.dir && !useKeyPrompt && !opts.newAgent) {
+    output.write("Looking for agents you already have ...\n");
     const scanned = await scanExistingAgentsForServer({
       agentsRoot,
       baseUrl,
@@ -1364,31 +1599,45 @@ export async function runAttach(opts, {
       dataHome,
       platform,
       probe,
+      timeoutMs: probeTimeoutMs,
     });
     for (const sk of scanned.skipped) {
-      output.write(`Note: skipping ${sk.dir}: ${sk.reason}\n`);
+      output.write(`Note: skipping ${cleanDisplay(sk.dir)}: ${cleanDisplay(sk.reason)}\n`);
     }
+    non401Skipped = scanned.skipped.filter((sk) => !sk.auth401);
     scannedCandidates = scanned.candidates;
     if (scannedCandidates.length === 1) {
       const c = scannedCandidates[0];
       const preview = computeRenewChoices(opts, c.prior);
-      if (!isTTY) {
+      const hasClaudeSettings = c.claudeSettingsFiles.length > 0;
+      const needsSettingsConfirm = hasClaudeSettings && !opts.allowExistingDir;
+      if (hasClaudeSettings) {
+        output.write(`${warnClaudeSettings(c.claudeSettingsFiles)}\n`);
+      }
+      if (needsSettingsConfirm && !isTTY) {
+        throw new Error(
+          `Cannot renew ${cleanDisplay(c.dir)} without a terminal: ${warnClaudeSettings(c.claudeSettingsFiles)} Run interactively to confirm, pass --allow-existing-dir to keep them, or pass --new-agent.`,
+        );
+      }
+      if (!needsSettingsConfirm && (!isTTY || opts.yes)) {
         output.write(
-          `Renewing existing ${c.personaName} (${c.identitySlug}) in ${c.dir} (pass --new-agent to make a new one).\n`,
+          `Renewing existing ${c.personaName} (${c.identitySlug}) in ${cleanDisplay(c.dir)} (pass --new-agent to make a new one).\n`,
         );
         renewCandidate = c;
       } else {
         output.write([
           "",
-          `Existing agent found for ${hostname}: ${c.personaName} (${c.identitySlug})`,
-          `  Folder:   ${c.dir}`,
+          `Existing agent found for ${cleanDisplay(hostname, 128)}: ${c.personaName} (${c.identitySlug})`,
+          `  Folder:   ${cleanDisplay(c.dir)}`,
           `  Settings: ${formatPriorSummary(c.prior, preview)}`,
           "",
         ].join("\n"));
-        const promptText = `You already have ${c.personaName} (${c.identitySlug}) here (${c.dir}). Renew it? [Y/n] `;
+        const promptText = needsSettingsConfirm
+          ? `Renew ${c.personaName} (${c.identitySlug}) in ${cleanDisplay(c.dir)} anyway? [y/N] `
+          : `You already have ${c.personaName} (${c.identitySlug}) here (${cleanDisplay(c.dir)}). Renew it? [Y/n] `;
         const choice = confirmRenew
-          ? await confirmRenew(scannedCandidates, promptText)
-          : await promptRenewChoice(scannedCandidates, { promptText });
+          ? await confirmRenew(scannedCandidates, promptText, { defaultNo: needsSettingsConfirm })
+          : await promptRenewChoice(scannedCandidates, { promptText, defaultNo: needsSettingsConfirm });
         if (!choice || choice.action === "cancel") {
           throw new Error("cancelled before making any changes");
         }
@@ -1397,27 +1646,46 @@ export async function runAttach(opts, {
         }
       }
     } else if (scannedCandidates.length > 1) {
-      const listLines = ["", `You already have ${scannedCandidates.length} agents for ${hostname} here:`];
+      const listLines = ["", `You already have ${scannedCandidates.length} agents for ${cleanDisplay(hostname, 128)} here:`];
       scannedCandidates.forEach((c, idx) => {
         const preview = computeRenewChoices(opts, c.prior);
-        listLines.push(`  ${idx + 1}. ${c.personaName} (${c.identitySlug}) - ${c.dir} [${formatPriorSummary(c.prior, preview)}]`);
+        const settingsNote = c.claudeSettingsFiles.length > 0
+          ? ` (has Claude settings of its own: ${formatClaudeSettingsList(c.claudeSettingsFiles)})`
+          : "";
+        listLines.push(
+          `  ${idx + 1}. ${c.personaName} (${c.identitySlug}) - ${cleanDisplay(c.dir)}${settingsNote} [${formatPriorSummary(c.prior, preview)}]`,
+        );
       });
       listLines.push("");
       output.write(listLines.join("\n"));
       if (!isTTY) {
         throw new Error(
-          `found ${scannedCandidates.length} existing agents for ${hostname}; pass --renew <folder> to renew one or --new-agent to make a new one`,
+          `found ${scannedCandidates.length} existing agents for ${cleanDisplay(hostname, 128)}; pass --renew <folder> to renew one or --new-agent to make a new one`,
         );
       }
       const promptText = `Renew which one? [1-${scannedCandidates.length} / n for new] `;
       const choice = confirmRenew
-        ? await confirmRenew(scannedCandidates, promptText)
-        : await promptRenewChoice(scannedCandidates, { promptText });
+        ? await confirmRenew(scannedCandidates, promptText, { defaultNo: false })
+        : await promptRenewChoice(scannedCandidates, { promptText, defaultNo: false });
       if (!choice || choice.action === "cancel") {
         throw new Error("cancelled before making any changes");
       }
       if (choice.action === "renew") {
-        renewCandidate = choice.candidate;
+        const picked = choice.candidate;
+        if (picked.claudeSettingsFiles.length > 0) {
+          const warning = warnClaudeSettings(picked.claudeSettingsFiles);
+          output.write(`${warning}\n`);
+          if (!opts.allowExistingDir) {
+            const ok = await confirmRenewSettings(
+              picked.claudeSettingsFiles,
+              `Renew ${picked.personaName} (${picked.identitySlug}) and keep these settings? [y/N] `,
+            );
+            if (!ok) {
+              throw new Error("cancelled before making any changes");
+            }
+          }
+        }
+        renewCandidate = picked;
       }
     }
   }
@@ -1501,6 +1769,10 @@ export async function runAttach(opts, {
     output.write(summaryLines.join("\n"));
   }
 
+  if (!renewCandidate && non401Skipped.length > 0) {
+    output.write("Going on makes a NEW agent beside it.\n");
+  }
+
   if (!renewCandidate && !opts.yes && isTTY) {
     const ok = await confirmPlan();
     if (!ok) {
@@ -1578,7 +1850,7 @@ export async function runAttach(opts, {
     }
 
     // Warn and ask before using a folder that already has project Claude config or chattermax.mcp.json.
-    const existingFiles = inspectExistingAgentDir(agentDir);
+    const existingFiles = inspectExistingAgentDir(agentDir, { platform });
     if (existingFiles.length > 0 && !opts.allowExistingDir) {
       output.write([
         "",
@@ -1620,8 +1892,11 @@ export async function runAttach(opts, {
 
   // Refuse to write into a symlinked/junctioned folder or over any symlinked managed file.
   assertRealDirAndFiles(agentDir, [CLAUDE_MCP_CONFIG_FILE, CLAUDE_SETTINGS_FILE, startScriptName, "CLAUDE.md"], { platform });
+  const serverFile = serverSidecarPathForKey(keyFile);
+  assertRealDirAndFiles(path.dirname(keyFile), [path.basename(keyFile), path.basename(serverFile)], { platform });
 
   const permResult = writeSecretFile(keyFile, key);
+  writeSecretFile(serverFile, baseUrl);
   ensurePrivateDir(stateDir);
   fs.mkdirSync(agentDir, { recursive: true });
 
@@ -1735,6 +2010,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   const startScriptPath = path.join(agentDir, startScriptName);
   let startScriptKeptExisting = false;
   let startScriptUpdated = false;
+  let keptStartScriptInfo = null;
   let writeStartScript = true;
   const scriptBin = binInfo.bin || "claude";
   if (fs.existsSync(startScriptPath)) {
@@ -1744,6 +2020,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
       startScriptUpdated = true;
     } else {
       startScriptKeptExisting = true;
+      keptStartScriptInfo = inspectStartScriptCapabilities(existingScript);
       writeStartScript = false;
     }
   }
@@ -1762,6 +2039,29 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
     }
   }
 
+  const keptWithFolderTools = Boolean(startScriptKeptExisting && !allowFolderTools && keptStartScriptInfo?.givesFolderTools);
+  const keptHearMismatch = Boolean(
+    startScriptKeptExisting && keptStartScriptInfo?.scriptHear && keptStartScriptInfo.scriptHear !== hearMode,
+  );
+  const effectiveDropped = keptWithFolderTools
+    ? droppedChoices.filter((d) => d.key !== "folderTools")
+    : droppedChoices;
+
+  let startFileLine;
+  if (keptWithFolderTools) {
+    startFileLine =
+      "  Start file:   Your own start file was left alone and still gives folder tools. Use the start line below, or delete that file and renew again.";
+  } else if (keptHearMismatch) {
+    startFileLine =
+      `  Start file:   Your own ${startScriptName} was left alone and still uses ${keptStartScriptInfo.scriptHear} mode (this renew configured ${hearMode} mode). Use the start line below, or delete that file and renew again.`;
+  } else if (startScriptKeptExisting) {
+    startFileLine = `  Start file:   left existing ${startScriptName} untouched (make sure it matches ${hearMode} mode).`;
+  } else if (startScriptUpdated) {
+    startFileLine = `  Start file:   Updated ${startScriptName} for ${hearMode} mode (${cleanDisplay(startScriptPath)}).`;
+  } else {
+    startFileLine = `  To start it again later: ${cleanDisplay(startScriptPath)}`;
+  }
+
   const lines = [
     "",
     !binPresent
@@ -1769,17 +2069,19 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
       : renewCandidate
         ? `Renewed ${personaName} (${identitySlug}).`
         : "Setup complete.",
-    `  Agent folder: ${agentDir}`,
-    startScriptKeptExisting
-      ? `  Start file:   left existing ${startScriptName} untouched (make sure it matches ${hearMode} mode).`
-      : startScriptUpdated
-        ? `  Start file:   Updated ${startScriptName} for ${hearMode} mode (${startScriptPath}).`
-        : `  To start it again later: ${startScriptPath}`,
+    `  Agent folder: ${cleanDisplay(agentDir)}`,
+    startFileLine,
   ];
-  if (droppedChoices.length > 0) {
+  if (keptWithFolderTools && keptHearMismatch) {
     lines.push(
-      `  Changed:      renewed without ${droppedChoices.map((d) => `${d.label} (re-enable with ${d.flag})`).join("; ")}.`,
+      `  Hear mode:    Your own ${startScriptName} still uses ${keptStartScriptInfo.scriptHear} mode (this renew configured ${hearMode} mode).`,
     );
+  }
+  if (effectiveDropped.length > 0) {
+    const formattedDropped = effectiveDropped
+      .map((d) => (d.flag ? `${d.label} (re-enable with ${d.flag})` : d.label))
+      .join("; ");
+    lines.push(`  Changed:      renewed without ${formattedDropped}.`);
   }
   if (!renewCandidate && scannedCandidates.length > 0) {
     const dup = scannedCandidates.find(
@@ -1787,15 +2089,15 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
     );
     if (dup) {
       lines.push(
-        `  Duplicate:    another "${personaName}" already exists on ${hostname} (${dup.dir}). Use @${personaSlug} to reach this new agent (you can remove the old one in Settings -> Personas).`,
+        `  Duplicate:    another "${personaName}" already exists on ${cleanDisplay(hostname, 128)} (${cleanDisplay(dup.dir)}). Use @${personaSlug} to reach this new agent (you can remove the old one in Settings -> Personas).`,
       );
     }
   }
   if (opts.details) {
     lines.push(
-      `  Config file:  ${configPath} (contains no raw key; .mcp.json untouched)`,
-      `  Settings:     ${settingsPath} (account tools disabled for this session)`,
-      `  Key file:     ${keyFile} (verified user-only)`,
+      `  Config file:  ${cleanDisplay(configPath)} (contains no raw key; .mcp.json untouched)`,
+      `  Settings:     ${cleanDisplay(settingsPath)} (account tools disabled for this session)`,
+      `  Key file:     ${cleanDisplay(keyFile)} (verified user-only)`,
     );
   }
   if (!binPresent) {
@@ -1803,11 +2105,14 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   } else if (!binInfo.canDirectRun) {
     lines.push(`  Claude CLI:   found (installed through npm), start it with the line below.`);
   }
+  const trustLine = renewCandidate
+    ? "  1. Claude may ask whether you trust this folder. It's the folder this agent already had."
+    : '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.';
   if (hearMode === "inbox") {
     lines.push(
       "",
       "When Claude starts:",
-      '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
+      trustLine,
       "  2. No channel warning is shown. Right after Claude opens, the connector sends one startup check and waits for chattermax_status; if nothing comes back within a minute, the chat tells you.",
       "",
     );
@@ -1815,7 +2120,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
     lines.push(
       "",
       "When Claude starts:",
-      '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
+      trustLine,
       '  2. Claude now warns about "development channels". Take that seriously: it means a program that isn\'t on Claude\'s own list of approved channels. This one is this chat\'s own connector, its code is open for anyone to read. If you\'re fine with that, press Enter. If you\'re not sure, choose Exit; nothing breaks.',
       "",
     );

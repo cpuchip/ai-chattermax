@@ -23,7 +23,9 @@ const DAY_MS = 86_400_000;
 // Unicode bidirectional override/isolate controls, quotes, and framing punctuation.
 const UNSAFE_FIELD_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>'"]/g;
 // Terminal display labels preserve plain ASCII apostrophes (e.g. "Alice's Server")
-// while stripping control chars, line breaks, bidi overrides, brackets, and double quotes.
+// while stripping ANSI escape sequences, control chars, line breaks, bidi overrides,
+// brackets, and double quotes.
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 const UNSAFE_TERMINAL_LABEL_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>"]/g;
 
 /**
@@ -32,6 +34,7 @@ const UNSAFE_TERMINAL_LABEL_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u
  */
 export function sanitizeField(value, maxLen = 64, fallback = "unknown") {
   const cleaned = String(value ?? "")
+    .replace(ANSI_ESCAPE_RE, " ")
     .replace(UNSAFE_FIELD_RE, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -41,11 +44,12 @@ export function sanitizeField(value, maxLen = 64, fallback = "unknown") {
 
 /**
  * Sanitizes a human-facing label printed to the terminal (such as a server or
- * person name), keeping apostrophes intact while stripping all control, bidi,
- * and bracket characters.
+ * person name), keeping apostrophes intact while stripping all ANSI escapes,
+ * control, bidi, and bracket characters.
  */
 export function sanitizeTerminalLabel(value, maxLen = 64, fallback = "unknown") {
   const cleaned = String(value ?? "")
+    .replace(ANSI_ESCAPE_RE, " ")
     .replace(UNSAFE_TERMINAL_LABEL_RE, " ")
     .replace(/\s+/g, " ")
     .trim()
