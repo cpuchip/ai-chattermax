@@ -3,7 +3,7 @@
 
 // Single source of truth for the pinned client commit SHA handed out by the
 // Connect an agent page (verified in tests to match clients/attach/README.md).
-export const ATTACH_CLIENT_REF = 'fdfb7621c4b416729f3f08e4f7a9563cba3a6c9f'
+export const ATTACH_CLIENT_REF = '5267fc0dd7dff37d0a6473ce730114cb8bce9820'
 
 export type AttachPlatform = 'windows' | 'mac' | 'linux'
 
