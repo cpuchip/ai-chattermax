@@ -23,6 +23,7 @@ describe('BridgeView', () => {
     expect(panel.text()).toContain("The video can't be put together")
     expect(panel.text()).toContain('Waiting for')
     expect(panel.find('a').attributes('rel')).toContain('noopener')
+    expect(panel.find('a').text()).toContain('github.com')
     await w.trigger('keydown', { key: 'Escape' })
     expect(w.find('.cm-bridge-panel h2').text()).toBe('Roadblocks')
     await w.trigger('keydown', { key: 'Escape' })
@@ -54,6 +55,40 @@ describe('BridgeView', () => {
     const w = await show()
     expect(w.text()).not.toMatch(/working/i)
     expect(row(w, 'erin').text()).toContain('1 card')
+  })
+
+  it('opens your chair first, then the card, and steps back through both', async () => {
+    const w = await show()
+    const h2 = () => w.find('.cm-bridge-panel h2').text()
+    await row(w, "captain's chairs").trigger('click')
+    expect(w.findAll('.cm-bridge-row').map((r) => r.text())).toEqual(['You1 card', 'dave1 card'])
+    await row(w, 'You').trigger('click')
+    expect(h2()).toBe('Your chair')
+    await row(w, 'final light').trigger('click')
+    expect(w.find('.cm-bridge-panel dl').text()).toContain('You')
+    for (const back of ['Your chair', "The captain's chairs", '1 roadblock, 2 questions']) {
+      await w.trigger('keydown', { key: 'Escape' })
+      expect(h2()).toBe(back)
+    }
+  })
+
+  it("says nothing waits for you only when it can read the list", async () => {
+    const mine = async (status: string) => {
+      const w = await show({ as_of: AS_OF, status, me: 'bob', items: [] })
+      await row(w, "captain's chairs").trigger('click')
+      await row(w, 'You').trigger('click')
+      return w.find('.cm-bridge-panel').text()
+    }
+    expect(await mine('ok')).toContain('Nothing waits for you')
+    expect(await mine('unknown')).not.toContain('Nothing waits for you')
+  })
+
+  it('counts what does not fit in the picture', async () => {
+    const items = Array.from({ length: 10 }, (_, n) => ({ id: n, title: 'Task ' + n, level: 'none', owner: 'p' + n }))
+    const w = await show({ as_of: AS_OF, status: 'ok', items })
+    expect(w.find('.board.none .cm-bridge-more').text()).toBe('+7 more')
+    expect(w.findAll('.cm-bridge-who')).toHaveLength(8)
+    expect(w.findAll('.cm-bridge-name').some((n) => n.text() === '+2 more')).toBe(true)
   })
 
   it('shows card text as text, never as markup', async () => {

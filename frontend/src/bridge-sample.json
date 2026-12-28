@@ -1,6 +1,7 @@
 {
   "as_of": "2026-12-28T03:00:00Z",
   "status": "ok",
+  "me": "bob",
   "items": [
     { "id": 42, "title": "Pick the final light for scene 3", "level": "roadblock", "stopped": "The video can't be put together until the light is picked.", "text": "Three versions are ready to look at: morning, noon and dusk. Pick one, or say what is missing.", "owner": "alice", "waiting_on": "bob", "link": "https://github.com/example/repo/issues/42", "updated_at": "2026-12-28T02:41:10Z" },
     { "id": 38, "title": "Is the second verse too long?", "level": "needs_answer", "text": "It runs 40 seconds. We could cut two lines, or let the picture carry it.", "owner": "carol", "waiting_on": "dave", "link": "https://github.com/example/repo/issues/38", "updated_at": "2026-12-28T01:12:00Z" },
