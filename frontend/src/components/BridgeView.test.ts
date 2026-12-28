@@ -83,6 +83,11 @@ describe('BridgeView', () => {
     expect(await mine('unknown')).not.toContain('Nothing waits for you')
   })
 
+  it('says the cards are made up only when they are', async () => {
+    expect((await show()).text()).toContain('Made-up sample cards')
+    expect((await show({ as_of: AS_OF, status: 'ok', items: [] })).text()).not.toContain('Made-up')
+  })
+
   it('counts what does not fit in the picture', async () => {
     const items = Array.from({ length: 10 }, (_, n) => ({ id: n, title: 'Task ' + n, level: 'none', owner: 'p' + n }))
     const w = await show({ as_of: AS_OF, status: 'ok', items })

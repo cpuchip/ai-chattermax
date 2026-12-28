@@ -22,6 +22,8 @@ export interface BridgeList {
   status: BridgeStatus
   /** Who is looking, by the same name as in waitingOn, or '' if we don't know. */
   me: string
+  /** True only for the made-up cards, so the page can say so. */
+  sample: boolean
   items: BridgeItem[]
 }
 
@@ -59,7 +61,7 @@ function parseItem(raw: unknown): BridgeItem | null {
   }
 }
 
-export const UNREADABLE: BridgeList = { asOf: '', status: 'unknown', me: '', items: [] }
+export const UNREADABLE: BridgeList = { asOf: '', status: 'unknown', me: '', sample: false, items: [] }
 
 /** Anything we can't fully read makes the whole list 'unknown', never 'ok'. */
 export function parseBridge(raw: unknown): BridgeList {
@@ -71,7 +73,7 @@ export function parseBridge(raw: unknown): BridgeList {
   const items = parsed.filter((i): i is BridgeItem => i !== null)
   const readable = rows !== null && items.length === parsed.length && asOf !== ''
   const status = readable && (r.status === 'ok' || r.status === 'stale') ? r.status : 'unknown'
-  return { asOf, status, me: str(r.me), items }
+  return { asOf, status, me: str(r.me), sample: r.sample === true, items }
 }
 
 /** Calm only when we can read the list, it is current, and nobody is needed. */

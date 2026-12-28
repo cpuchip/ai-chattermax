@@ -164,7 +164,7 @@ onBeforeUnmount(() => sizes?.disconnect())
   <section class="cm-main cm-bridge" @keydown.esc="back">
     <header class="cm-roomhead">
       <span class="h">✦ Bridge</span>
-      <span class="topic">Made-up sample cards</span>
+      <span v-if="list?.sample" class="topic">Made-up sample cards</span>
     </header>
 
     <div class="cm-bridge-grid">
