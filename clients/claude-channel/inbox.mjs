@@ -18,6 +18,7 @@ const MAX_DELIVERED_IDS = 500;
 const MAX_DEFERRED_PER_CHANNEL = 500;
 export const CATCHUP_LOOKBACK = 50;
 const FAKE_REPLY_RE = /^\s*\[(?:replying to|verified reply)\b/im;
+const LINE_BREAK_RE = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/g;
 
 export function isAddressedTo(frame, myId) {
   if (!frame || !myId) return false;
@@ -62,7 +63,7 @@ function formatQuietLine(m) {
 
 function formatBodyWithReply(m, markContinuations = false) {
   const rawBody = redactSecrets(String(m?.body ?? ""));
-  const body = markContinuations ? rawBody.replace(/\r?\n/g, "\n  | ") : rawBody;
+  const body = markContinuations ? rawBody.replace(LINE_BREAK_RE, "\n  | ") : rawBody;
   if (m?.replyTo && m.replyTo.quote) {
     const rNum = Number.isInteger(m.replyTo.num) && m.replyTo.num > 0 ? `#${m.replyTo.num} ` : "";
     const safeReplySender = sanitizeField(m.replyTo.sender, 64, "unknown");
@@ -83,7 +84,7 @@ function formatWakingFullLine(m) {
   const safeSender = sanitizeField(m.sender, 64, "unknown");
   const safeKind = isHumanSender(m.senderKind) ? "human" : "persona";
   const body = formatBodyWithReply(m, false);
-  const indented = body.replace(/\r?\n/g, "\n    | ");
+  const indented = body.replace(LINE_BREAK_RE, "\n    | ");
   return `  - ${num}${safeSender} (${safeKind}):\n    | ${indented}${formatAttSuffix(m)}`;
 }
 
@@ -109,7 +110,8 @@ function attachReplyMeta(meta, m) {
     if (m.replyTo.senderKind) {
       meta.reply_to_sender_kind = isHumanSender(m.replyTo.senderKind) ? "human" : "persona";
     }
-    if (m.replyTo.quote) meta.reply_to_quote = sanitizeQuote(m.replyTo.quote);
+    // Never place the quoted person's free text outside the random-nonce frame;
+    // the verified quote is already rendered inside `content`.
   }
 }
 
@@ -163,6 +165,8 @@ export function createAgentInbox({ maxQuiet = 50, maxCatchUpLines = 50, gate = n
   const deliveredIds = new Map();
   /** @type {Set<string>} channels that have persisted/recorded deliveredIds */
   const hasDeliveredIdSet = new Set();
+  /** @type {Set<string>} channels that have completed initial baseline (even if empty) */
+  const knownChannels = new Set();
   /** @type {Map<string, string>} channel -> latest delivered/baseline message ID */
   const lastSeenId = new Map();
   /** @type {Map<string, number>} channel -> highest #num already delivered (or baseline) */
@@ -188,6 +192,7 @@ export function createAgentInbox({ maxQuiet = 50, maxCatchUpLines = 50, gate = n
 
   function advanceDelivered(channel, msgId, msgNum = 0) {
     if (!channel) return;
+    knownChannels.add(channel);
     if (msgId) {
       recordDeliveredId(channel, msgId);
       lastSeenId.set(channel, msgId);
@@ -232,7 +237,13 @@ export function createAgentInbox({ maxQuiet = 50, maxCatchUpLines = 50, gate = n
     return false;
   }
 
+  function isKnownChannel(channel) {
+    return Boolean(channel && knownChannels.has(channel));
+  }
+
   function recordBaseline(channel, messages) {
+    if (!channel) return;
+    knownChannels.add(channel);
     for (const m of messages || []) {
       if (m?.id) advanceDelivered(channel, m.id, Number(m.num) || 0);
     }
@@ -240,17 +251,29 @@ export function createAgentInbox({ maxQuiet = 50, maxCatchUpLines = 50, gate = n
 
   function loadState(stateObj) {
     if (!stateObj || typeof stateObj !== "object") return;
+    if (Array.isArray(stateObj.knownChannels)) {
+      for (const ch of stateObj.knownChannels) {
+        if (typeof ch === "string" && ch) knownChannels.add(ch);
+      }
+    }
     const nums = stateObj.lastDeliveredNum || stateObj.lastSeenNum || {};
     for (const [ch, n] of Object.entries(nums)) {
-      if (Number.isInteger(n) && n > (lastDeliveredNum.get(ch) || 0)) lastDeliveredNum.set(ch, n);
+      if (Number.isInteger(n) && n >= 0) {
+        knownChannels.add(ch);
+        if (n > (lastDeliveredNum.get(ch) || 0)) lastDeliveredNum.set(ch, n);
+      }
     }
     const ids = stateObj.lastSeenId || {};
     for (const [ch, id] of Object.entries(ids)) {
-      if (typeof id === "string" && id && !lastSeenId.has(ch)) lastSeenId.set(ch, id);
+      if (typeof id === "string" && id) {
+        knownChannels.add(ch);
+        if (!lastSeenId.has(ch)) lastSeenId.set(ch, id);
+      }
     }
     const del = stateObj.deliveredIds || {};
     for (const [ch, arr] of Object.entries(del)) {
       if (!Array.isArray(arr)) continue;
+      knownChannels.add(ch);
       hasDeliveredIdSet.add(ch);
       for (const id of arr) {
         if (typeof id === "string" && id) recordDeliveredId(ch, id);
@@ -264,6 +287,7 @@ export function createAgentInbox({ maxQuiet = 50, maxCatchUpLines = 50, gate = n
       delObj[ch] = [...set];
     }
     return {
+      knownChannels: [...knownChannels],
       lastDeliveredNum: Object.fromEntries(lastDeliveredNum),
       lastSeenNum: Object.fromEntries(lastDeliveredNum),
       lastSeenId: Object.fromEntries(lastSeenId),
@@ -691,12 +715,44 @@ export function createAgentInbox({ maxQuiet = 50, maxCatchUpLines = 50, gate = n
     ];
   }
 
+  /**
+   * First-time subscription to a private DM with no saved state:
+   * record everything up to and including the agent's own last message as
+   * baseline, and deliver everything after it as ONE waking catch-up turn
+   * so the very first private message to an agent is never dropped.
+   */
+  function catchUpFirstDM(
+    channel,
+    messages,
+    { myId, respondPolicy = "mentioned", roomLabel = "", personaName = "" } = {},
+  ) {
+    if (!channel) return [];
+    knownChannels.add(channel);
+    const sorted = sortMessagesChronologically(
+      (messages || []).filter((m) => m && m.id).map((m) => normalizeStoredMsg(m, { channelKind: "dm" })),
+    );
+    let lastSelfIdx = -1;
+    if (myId) {
+      for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i].senderId === myId) lastSelfIdx = i;
+      }
+    }
+    if (lastSelfIdx >= 0) {
+      recordBaseline(channel, sorted.slice(0, lastSelfIdx + 1));
+    }
+    const waiting = lastSelfIdx >= 0 ? sorted.slice(lastSelfIdx + 1) : sorted;
+    if (!waiting.length) return [];
+    return catchUp(channel, "dm", waiting, { myId, respondPolicy, roomLabel, personaName });
+  }
+
   return {
     handleMessage,
     flushDeferred,
     catchUp,
+    catchUpFirstDM,
     markSelf,
     recordBaseline,
+    isKnownChannel,
     loadState,
     exportState,
     quietMessages,

@@ -261,7 +261,9 @@ async function discoverRooms() {
     // began, ignore the stale snapshot entry until the next poll confirms it.
     if ((unsubscribedAt.get(room.id) || 0) > seqBeforeRooms) continue;
     nextRoomIds.add(room.id);
-    rooms.set(room.id, { ...room, kind: "room" });
+    const safeSlug = sanitizeField(room.slug, 64, room.id);
+    const safeName = sanitizeField(room.name, 64, safeSlug);
+    rooms.set(room.id, { ...room, slug: safeSlug, name: safeName, kind: "room" });
   }
   for (const [id, info] of [...rooms.entries()]) {
     if (info.kind === "room" && !nextRoomIds.has(id)) {
@@ -279,7 +281,8 @@ async function discoverRooms() {
       for (const dm of dj.dms || []) {
         if ((unsubscribedAt.get(dm.id) || 0) > seqBeforeDms) continue;
         nextDmIds.add(dm.id);
-        rooms.set(dm.id, { id: dm.id, slug: `dm:${dm.otherName || dm.id}`, name: dm.otherName || dm.id, kind: "dm" });
+        const safeOther = sanitizeField(dm.otherName, 64, dm.id);
+        rooms.set(dm.id, { id: dm.id, slug: `dm:${safeOther}`, name: safeOther, kind: "dm" });
       }
       for (const [id, info] of [...rooms.entries()]) {
         if (info.kind === "dm" && !nextDmIds.has(id)) {
@@ -404,6 +407,15 @@ function subscribeAll() {
         skipSubscribeFrame: true,
       });
       ws.send(JSON.stringify({ type: "history", channel: id, afterId, limit: 200 }));
+    } else if (inbox.isKnownChannel(id)) {
+      // Previously baselined empty room/DM: catch up everything written since
+      // (including #1 from the initial subscribe frame plus afterNum: 1 pages).
+      joinedBefore.add(id);
+      startCatchUp(id, {
+        includeMsg1: true,
+        skipSubscribeFrame: true,
+      });
+      ws.send(JSON.stringify({ type: "history", channel: id, afterNum: 1, limit: 200 }));
     }
   }
 }
@@ -555,11 +567,41 @@ function handleFrame(f) {
         return;
       }
       if (!joinedBefore.has(f.channel) && !f.afterId && !f.afterNum) {
-        // Initial subscribe backlog on a brand-new state: record baseline without waking.
-        inbox.recordBaseline(f.channel, msgs);
+        const room = rooms.get(f.channel);
+        const roomLabel = room ? room.slug || room.name : f.channel;
+        const isDm = f.channelKind === "dm" || room?.kind === "dm";
         joinedBefore.add(f.channel);
-        saveStateFile();
-        return;
+        if (isDm && !inbox.isKnownChannel(f.channel)) {
+          // Brand-new DM with no saved cursor: deliver everything after the
+          // agent's own last message as one turn instead of swallowing it.
+          const wakes = inbox.catchUpFirstDM(f.channel, msgs, {
+            myId: me?.id || "",
+            respondPolicy,
+            roomLabel,
+            personaName: me?.name || "",
+          });
+          saveStateFile();
+          if (wakes.length) {
+            clearDeferredTimer(f.channel);
+            for (const w of wakes) {
+              deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind });
+            }
+          } else {
+            const decision = inbox.getLastGateDecision(f.channel);
+            if (decision && !decision.allowed && inbox.deferredMessages(f.channel).length > 0) {
+              logGateDenial(roomLabel, decision);
+              scheduleDeferredFlush(f.channel, decision);
+            }
+          }
+          return;
+        }
+        if (!inbox.isKnownChannel(f.channel)) {
+          // Initial subscribe backlog on a brand-new room: record baseline
+          // (including knownChannels for empty rooms) without waking.
+          inbox.recordBaseline(f.channel, msgs);
+          saveStateFile();
+          return;
+        }
       }
       // Fallback for un-cursored reconnect snapshots (e.g. older server).
       const room = rooms.get(f.channel);
@@ -925,7 +967,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       const room = roomByRef(args.room);
       if (!room) {
         return text(
-          `unknown room "${args.room}" (granted: ${[...rooms.values()].map((r) => r.slug || r.name).join(", ") || "(none)"})`,
+          `unknown room "${sanitizeField(args.room, 64, "")}" (granted: ${[...rooms.values()].map((r) => r.slug || r.name).join(", ") || "(none)"})`,
           true,
         );
       }
@@ -990,7 +1032,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
     if (name === "chattermax_react") {
       const room = roomByRef(args.room);
-      if (!room) return text(`unknown room "${args.room}"`, true);
+      if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
       let msgId = String(args.message_id || "").trim();
       const numMatch = msgId.match(/^#?(\d+)$/);
       if (numMatch) {
@@ -1012,13 +1054,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         (r) => `#${r.slug || r.name}${subscribed.has(r.id) ? "" : " (not yet subscribed)"}`,
       );
       return text(
-        `persona: ${j.persona?.displayName || me.name} (respondPolicy: ${j.persona?.respondPolicy || "?"})\n` +
+        `persona: ${sanitizeField(j.persona?.displayName || me.name, 64, "persona")} (respondPolicy: ${sanitizeField(j.persona?.respondPolicy, 32, "?")})\n` +
           (lines.length ? lines.join("\n") : "(no rooms granted)"),
       );
     }
     if (name === "chattermax_recent") {
       const room = roomByRef(args.room);
-      if (!room) return text(`unknown room "${args.room}"`, true);
+      if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
       const msgs = await requestHistory(room.id, Number(args.limit) || 20);
       if (!msgs) return text("history did not return in time", true);
       if (!msgs.length) return text("(no messages)");
@@ -1072,7 +1114,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (name === "chattermax_file_send") {
       if (!filesEnabled) return text("file attachments are disabled on this server", true);
       const room = roomByRef(args.room);
-      if (!room) return text(`unknown room "${args.room}"`, true);
+      if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
       const up = await uploadOutboxFile(BASE, KEY, room.id, OUTBOX_DIR, args.name);
       const ids = (up.attachments || []).map((a) => a.id);
       const caption = typeof args.caption === "string" ? args.caption : "";
