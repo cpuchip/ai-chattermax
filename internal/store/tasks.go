@@ -538,7 +538,7 @@ func guardPersonDecisionTx(ctx context.Context, tx pgx.Tx, t rawTask, actor Task
 	}
 
 	// 3. A person's goal, "a person decides" criterion (even after redaction),
-	//    or any standing yes / hand-back by a person on that goal version.
+	//    or any check (pass or hand-back, superseded or not) by a person on that goal version.
 	if mut == taskMutGoalSet || mut == taskMutGoalRedact {
 		gv := t.goalVersion
 		if mut == taskMutGoalRedact {
@@ -568,7 +568,7 @@ func guardPersonDecisionTx(ctx context.Context, tx pgx.Tx, t rawTask, actor Task
 					SELECT 1 FROM task_checks
 					WHERE task_id = $1 AND goal_version = $2
 					  AND checker_kind = 'user'
-					  AND ((verdict = 'passed' AND superseded_at IS NULL) OR verdict = 'handed_back')
+					  AND verdict IN ('passed', 'handed_back')
 				)`, t.id, gv).Scan(&personChecked); perr != nil {
 				return perr
 			}

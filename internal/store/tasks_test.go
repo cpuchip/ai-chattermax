@@ -1676,5 +1676,88 @@ func TestTasksPersonGoalProtectionRoomStopWakesRedactAndSameOwner(t *testing.T) 
 		if peopleAgentWakes != 0 {
 			t.Fatalf("people room agent actions should queue 0 wakes, got %d", peopleAgentWakes)
 		}
+
+		// 11. Once a person passes a rule on a goal version, superseding that check
+		//     (by an agent hand-back or by a new hand-in) must still block agents from
+		//     changing or redacting that goal version.
+		for _, tc := range []struct {
+			name      string
+			supersede func(tk TaskView) error
+		}{
+			{
+				name: "agent_handback",
+				supersede: func(tk TaskView) error {
+					_, err := st.CheckTask(ctx, pErin, tk.ID, TaskCheckInput{
+						Rev:           tk.Rev,
+						GoalVersion:   tk.GoalVersion,
+						HandinVersion: tk.HandinVersion,
+						Verdict:       "handed_back",
+						Note:          "try again",
+					})
+					return err
+				},
+			},
+			{
+				name: "builder_rehandin",
+				supersede: func(tk TaskView) error {
+					_, err := st.SubmitTaskHandin(ctx, pCora, tk.ID, TaskHandinInput{
+						Answers: []TaskHandinAnswerInput{
+							{Criterion: "r0", Answer: "a2", Evidence: "e2"},
+							{Criterion: "r1", Answer: "b2", Evidence: "e2"},
+						},
+					})
+					return err
+				},
+			},
+		} {
+			tkSup, err := st.CreateTask(ctx, pErin, CreateTaskInput{
+				RoomID: room.ID,
+				Title:  "Superseded person pass " + tc.name,
+				Goal: &TaskGoalInput{
+					Outcome: "Two rules",
+					Criteria: []TaskCriterionInput{
+						{Name: "r0", Text: "It is green"},
+						{Name: "r1", Text: "It fits"},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.PromiseTask(ctx, pCora, tkSup.ID, "Mine"); err != nil {
+				t.Fatal(err)
+			}
+			tkSup, err = st.SubmitTaskHandin(ctx, pCora, tkSup.ID, TaskHandinInput{
+				Answers: []TaskHandinAnswerInput{
+					{Criterion: "r0", Answer: "a", Evidence: "e"},
+					{Criterion: "r1", Answer: "b", Evidence: "e"},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tkSup, err = st.CheckTask(ctx, uBob, tkSup.ID, TaskCheckInput{
+				Rev:           tkSup.Rev,
+				GoalVersion:   tkSup.GoalVersion,
+				HandinVersion: tkSup.HandinVersion,
+				Verdict:       "passed",
+				Criteria:      []string{"r0"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.supersede(tkSup); err != nil {
+				t.Fatalf("%s supersede: %v", tc.name, err)
+			}
+			if _, err := st.SetTaskGoal(ctx, pErin, tkSup.ID, TaskGoalInput{
+				Outcome:  "Easier",
+				Criteria: []TaskCriterionInput{{Name: "other", Text: "Something easier"}},
+			}); !errors.Is(err, ErrTaskForbidden) {
+				t.Fatalf("%s: agent SetTaskGoal after superseded person pass: got %v want ErrTaskForbidden", tc.name, err)
+			}
+			if _, err := st.RedactTaskGoal(ctx, pErin, tkSup.ID, 1, "wipe"); !errors.Is(err, ErrTaskForbidden) {
+				t.Fatalf("%s: agent RedactTaskGoal after superseded person pass: got %v want ErrTaskForbidden", tc.name, err)
+			}
+		}
 	})
 }
