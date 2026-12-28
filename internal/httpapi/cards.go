@@ -29,11 +29,13 @@ func (a *API) SetCardUserResolver(fn func(*http.Request) (store.User, bool)) {
 }
 
 func (a *API) personaFromCardReq(w http.ResponseWriter, r *http.Request) (store.Persona, bool) {
-	key := r.URL.Query().Get("key")
-	if key == "" {
-		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	// New routes accept the persona key strictly via Authorization header, never ?key=.
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(authHdr, "Bearer ") {
+		writeErr(w, http.StatusUnauthorized, "missing persona key header")
+		return store.Persona{}, false
 	}
-	key = strings.TrimSpace(key)
+	key := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
 	if key == "" {
 		writeErr(w, http.StatusUnauthorized, "missing persona key")
 		return store.Persona{}, false
@@ -198,6 +200,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Text         string              `json:"text"`
 		Choices      []string                         `json:"choices"`
 		ChoicePieces map[string]store.CardChoicePiece `json:"choicePieces"`
+		WaitingOn    []string                         `json:"waitingOn"`
 		WaitingOnIDs []string                         `json:"waitingOnIds"`
 		Level        string              `json:"level"`
 		Stopped      string              `json:"stopped"`
@@ -213,6 +216,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Text:         in.Text,
 		Choices:      in.Choices,
 		ChoicePieces: in.ChoicePieces,
+		WaitingOn:    in.WaitingOn,
 		WaitingOnIDs: in.WaitingOnIDs,
 		Level:        in.Level,
 		Stopped:      in.Stopped,

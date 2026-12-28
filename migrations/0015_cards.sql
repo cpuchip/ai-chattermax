@@ -2,35 +2,12 @@
 -- Numbered 0015 so it stays clear of 0013 (T624 part 2) and 0014 (T642);
 -- migrations are tracked by filename so order is safe either way.
 
--- Allow server-authored system messages (used for card wake notices so a wake
--- message is never forged in a human's or persona's name).
+-- Allow server-authored system messages while keeping the original
+-- "exactly one sender" CHECK constraint intact so older binaries (Release 8)
+-- still read rooms containing card wake notices without NULL scan errors.
 ALTER TABLE messages
   ADD COLUMN IF NOT EXISTS sender_system boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS system_target_persona_id uuid REFERENCES personas(id) ON DELETE SET NULL;
-
-DO $$
-DECLARE
-  con_name text;
-BEGIN
-  FOR con_name IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON t.oid = c.conrelid
-    WHERE t.relname = 'messages'
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%num_nonnulls(sender_user_id, sender_persona_id)%'
-  LOOP
-    EXECUTE format('ALTER TABLE messages DROP CONSTRAINT %I', con_name);
-  END LOOP;
-END $$;
-
-DO $$ BEGIN
-  ALTER TABLE messages ADD CONSTRAINT messages_sender_chk CHECK (
-    (sender_system = false AND num_nonnulls(sender_user_id, sender_persona_id) = 1)
-    OR
-    (sender_system = true AND sender_user_id IS NULL AND sender_persona_id IS NULL)
-  );
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS cards (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -58,7 +35,8 @@ CREATE TABLE IF NOT EXISTS cards (
   created_by_kind    text NOT NULL CHECK (created_by_kind IN ('persona')),
   created_by_id      uuid NOT NULL,
   created_at         timestamptz NOT NULL DEFAULT now(),
-  updated_at         timestamptz NOT NULL DEFAULT now()
+  updated_at         timestamptz NOT NULL DEFAULT now(),
+  persona_updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS ix_cards_room_created

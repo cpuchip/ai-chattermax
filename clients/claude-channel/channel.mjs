@@ -932,7 +932,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
       description:
         "Create a question card with 1 to 3 buttons in a granted room. " +
         '"Later" is always added by the chat UI and cannot be used as a label. ' +
-        "Every asked userId must be able to read the room. " +
+        "Pass waiting_on as display names of people in that room (the server matches uniquely and lists valid names on refusal). " +
         CARD_DISCLAIMER,
       inputSchema: {
         type: "object",
@@ -941,11 +941,12 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
           title: { type: "string", description: "Short plain-text title" },
           text: { type: "string", description: "Standalone explanation (line breaks kept)" },
           choices: { type: "array", items: { type: "string" }, description: "1 to 3 button labels" },
-          waiting_on_ids: { type: "array", items: { type: "string" }, description: "User IDs asked to tap" },
+          waiting_on: { type: "array", items: { type: "string" }, description: "Display names of people asked to tap" },
+          waiting_on_ids: { type: "array", items: { type: "string" }, description: "Optional user IDs (use waiting_on names by default)" },
           level: { type: "string", description: "roadblock | needs_answer | none (default needs_answer)" },
           stopped: { type: "string", description: "Optional short line describing what is blocked" },
         },
-        required: ["room", "title", "choices", "waiting_on_ids"],
+        required: ["room", "title", "choices"],
       },
     },
     {
@@ -1229,7 +1230,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         title: args.title,
         text: args.text || "",
         choices: args.choices,
-        waitingOnIds: args.waiting_on_ids,
+        waitingOn: args.waiting_on || [],
+        waitingOnIds: args.waiting_on_ids || [],
         level: args.level || "needs_answer",
         stopped: args.stopped || "",
       });

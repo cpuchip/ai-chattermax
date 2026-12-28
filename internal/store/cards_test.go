@@ -171,25 +171,30 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatalf("after both taps: state=%s answers=%d pending=%v err=%v", hvNow.State, len(hvNow.Answers), hvNow.PendingUntil, err)
 	}
 
-	// Condition 4: agent STILL sees open with ZERO answers during the 60 s undo window!
+	// Condition 4: agent STILL sees open with ZERO answers AND unchanged updatedAt during the 60 s undo window!
 	pvNow, err := st.GetCardForPersona(ctx, p.ID, hv.ID)
 	if err != nil || pvNow.State != "open" || len(pvNow.Answers) != 0 || pvNow.PendingUntil != nil {
 		t.Fatalf("persona leak during undo window: %+v err=%v", pvNow, err)
 	}
+	if !pvNow.UpdatedAt.Equal(hv.UpdatedAt) {
+		t.Fatalf("persona updatedAt moved during tap: before=%v after=%v", hv.UpdatedAt, pvNow.UpdatedAt)
+	}
 
-	// lepton #3: edit or withdraw during the minute gets ErrCardAnswering (exact sentence).
+	// lepton #3: edit or withdraw during the running minute gets ErrCardAnswering (exact sentence).
 	if _, _, err := st.UpdateCard(ctx, p.ID, hv.ID, UpdateCardInput{Withdraw: true}); !errors.Is(err, ErrCardAnswering) {
 		t.Fatalf("withdraw during minute: got %v want ErrCardAnswering", err)
 	}
 
 	// lepton #2: BOTH Alice and Bob can undo inside the minute; when Alice undoes,
-	// Bob's answer stays (agent still sees open/no answers, edit still refused).
+	// Bob's answer stays (agent still sees open/no answers, edit still refused),
+	// while withdrawing a half-answered OPEN card IS allowed (lepton T646 #2b).
 	hvAfterUndo1, err := st.UndoCardAnswer(ctx, alice.ID, hv.ID)
 	if err != nil || hvAfterUndo1.State != "open" || len(hvAfterUndo1.Answers) != 1 || hvAfterUndo1.PendingUntil != nil {
 		t.Fatalf("after first undo: %+v err=%v", hvAfterUndo1, err)
 	}
-	if _, _, err := st.UpdateCard(ctx, p.ID, hv.ID, UpdateCardInput{Withdraw: true}); !errors.Is(err, ErrCardAnswering) {
-		t.Fatalf("withdraw with 1 partial answer: got %v want ErrCardAnswering", err)
+	editTitleBlocked := "Try edit with 1 answer"
+	if _, _, err := st.UpdateCard(ctx, p.ID, hv.ID, UpdateCardInput{Title: &editTitleBlocked}); !errors.Is(err, ErrCardAnswering) {
+		t.Fatalf("edit with 1 partial answer: got %v want ErrCardAnswering", err)
 	}
 	// When Bob also undoes (0 answers left), card CAN be edited again (lepton #3)!
 	if _, err := st.UndoCardAnswer(ctx, bob.ID, hv.ID); err != nil {
@@ -330,5 +335,72 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 	// Drain c2's wake so repeat test runs against the same DB start clean.
 	if _, err := st.RunCardWakePass(ctx, c2Ans.PendingUntil.Add(time.Second)); err != nil {
 		t.Fatal(err)
+	}
+
+	// lepton T646 #3: waiting_on by display names (exact unique match + plain refusal with valid names).
+	p2, err := st.CreatePersona(ctx, sv.ID, alice.ID, uniq("agent-n"), "AgentN", "", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantPersonaRoom(ctx, p2.ID, privRoom.ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MintPersonaKey(ctx, p2.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateCard(ctx, p2, CreateCardInput{
+		RoomID: privRoom.ID, Title: "Bad name", Choices: []string{"Ok"}, WaitingOn: []string{"NoSuchPerson"},
+	}); !errors.Is(err, ErrCardBadInput) {
+		t.Fatalf("unknown waitingOn name: got %v want ErrCardBadInput", err)
+	}
+	// Re-add Bob for name lookup + half-answered tests.
+	if err := st.AddRoomMember(ctx, privRoom.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	byName, _, err := st.CreateCard(ctx, p2, CreateCardInput{
+		RoomID: privRoom.ID, Title: "Ask by name", Choices: []string{"Yes", "No"}, WaitingOn: []string{"alice", "bob"},
+	})
+	if err != nil || len(byName.WaitingOnIDs) != 2 {
+		t.Fatalf("create by waitingOn names: %+v err=%v", byName, err)
+	}
+	// Half-answered open card: Alice taps, then agent withdraws cleanly (lepton #2b),
+	// keeping Alice's answer visible to humans while hiding it from the agent.
+	if _, err := st.AnswerCard(ctx, alice.ID, byName.ID, 1, "Yes", "keep visible"); err != nil {
+		t.Fatal(err)
+	}
+	wHuman, wPersona, err := st.UpdateCard(ctx, p2.ID, byName.ID, UpdateCardInput{Withdraw: true})
+	if err != nil || wHuman.State != "withdrawn" || len(wHuman.Answers) != 1 || len(wPersona.Answers) != 0 {
+		t.Fatalf("withdraw half-answered: h=%+v p=%+v err=%v", wHuman, wPersona, err)
+	}
+
+	// Half-answered card where the second person leaves: 5 s pass settles automatically (lepton #2a)!
+	twoCard, _, err := st.CreateCard(ctx, p2, CreateCardInput{
+		RoomID: privRoom.ID, Title: "Two then leave", Choices: []string{"Yes"}, WaitingOn: []string{"Alice", "Bob"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AnswerCard(ctx, alice.ID, twoCard.ID, 1, "Yes", "still here"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, privRoom.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	// First pass settles it into state='answered', pending_until = now + 60s.
+	if _, err := st.RunCardWakePass(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	twoSettled, err := st.GetCardForUser(ctx, alice.ID, twoCard.ID)
+	if err != nil || twoSettled.State != "answered" || twoSettled.PendingUntil == nil {
+		t.Fatalf("5s pass did not settle card after second waiter left: %+v err=%v", twoSettled, err)
+	}
+	// Second pass after 61 s wakes P2 cleanly!
+	twoWakes, err := st.RunCardWakePass(ctx, twoSettled.PendingUntil.Add(time.Second))
+	if err != nil || len(twoWakes) != 1 || twoWakes[0].PersonaID != p2.ID {
+		t.Fatalf("expected wake for p2 after departed waiter: %+v err=%v", twoWakes, err)
+	}
+	// Invalid UUID returns ErrCardNotFound (not DB error).
+	if _, err := st.GetCardForPersona(ctx, p2.ID, "nonsense"); !errors.Is(err, ErrCardNotFound) {
+		t.Fatalf("invalid UUID get: got %v want ErrCardNotFound", err)
 	}
 }

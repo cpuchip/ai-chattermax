@@ -164,4 +164,22 @@ func TestCardHTTPAuthCSRFAndPendingLock(t *testing.T) {
 	if staleRec.Code != http.StatusConflict || !strings.Contains(staleRec.Body.String(), "Stale test v2") {
 		t.Fatalf("stale rev response: got %d %s", staleRec.Code, staleRec.Body.String())
 	}
+
+	// 7. lepton T646 #4: ?key= in query string MUST be refused (401) on new agent routes.
+	qReq := httptest.NewRequest("GET", "https://chat.example.test/api/persona/cards?key="+pKey, nil)
+	qRec := httptest.NewRecorder()
+	api.PersonaListCardsHandler(qRec, qReq)
+	if qRec.Code != http.StatusUnauthorized {
+		t.Fatalf("query ?key= on /api/persona/cards: got %d want 401", qRec.Code)
+	}
+
+	// 8. Invalid card id returns 404 (not 500).
+	badReq := httptest.NewRequest("GET", "https://chat.example.test/api/persona/cards/nonsense", nil)
+	badReq.SetPathValue("id", "nonsense")
+	badReq.Header.Set("Authorization", "Bearer "+pKey)
+	badRec := httptest.NewRecorder()
+	api.PersonaGetCardHandler(badRec, badReq)
+	if badRec.Code != http.StatusNotFound {
+		t.Fatalf("invalid card id: got %d want 404 (%s)", badRec.Code, badRec.Body.String())
+	}
 }

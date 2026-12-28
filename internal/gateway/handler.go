@@ -661,10 +661,14 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 	}
 	cast, _ := h.store.RoomCast(ctx, channel)
 	for i := range msgs {
-		// Server-authored card wake notices address their exact target persona ID
-		// directly, even if the persona's slug changes later (lepton #5).
-		if msgs[i].SenderKind == "system" && msgs[i].SystemTargetPersonaID != "" {
-			msgs[i].Addressed = []string{msgs[i].SystemTargetPersonaID}
+		// Server-authored card wake notices address only their exact target
+		// persona ID (never parse @names out of the title/body, even if deleted).
+		if msgs[i].SenderKind == "system" {
+			if msgs[i].SystemTargetPersonaID != "" {
+				msgs[i].Addressed = []string{msgs[i].SystemTargetPersonaID}
+			} else {
+				msgs[i].Addressed = nil
+			}
 			continue
 		}
 		msgs[i].Addressed = mergeReplyPersona(store.MentionedPersonaIDs(msgs[i].Body, msgs[i].SenderID, personas, cast), msgs[i], personas)
