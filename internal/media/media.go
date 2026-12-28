@@ -223,6 +223,9 @@ func cleaningBytes(raw []byte, mime string, pixels int64, cm color.Model) int64 
 			pos++
 			continue
 		}
+		if m == 0 || m >= 0xD0 && m <= 0xD9 {
+			break // no length behind these: the decoder reads on elsewhere than this loop would
+		}
 		seg := raw[pos+4:]
 		if m >= 0xC0 && m <= 0xC2 && len(seg) >= 6 && len(seg) >= 6+3*int(seg[5]) {
 			if m != 0xC2 {

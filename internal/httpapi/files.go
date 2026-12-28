@@ -79,7 +79,13 @@ type FileHandlers struct {
 	userFromReq func(*http.Request) (store.User, bool)
 	limits      FileLimits
 	broadcaster AttachmentBroadcaster
+	slots       chan struct{} // uploads being cleaned and stored; the others wait on disk
+	slotWait    time.Duration
 }
+
+// A file is read into memory only by an upload that holds a slot, so many large
+// photos at the same moment can't add up beyond the container's memory limit.
+const uploadSlots = 3
 
 // NewFileHandlers builds the attachment HTTP handlers.
 func NewFileHandlers(db FileDB, fs filestore.Store, userFromReq func(*http.Request) (store.User, bool), limits FileLimits) *FileHandlers {
@@ -88,7 +94,24 @@ func NewFileHandlers(db FileDB, fs filestore.Store, userFromReq func(*http.Reque
 		fs:          fs,
 		userFromReq: userFromReq,
 		limits:      limits.withDefaults(),
+		slots:       make(chan struct{}, uploadSlots),
+		slotWait:    time.Minute,
 	}
+}
+
+const busyText = "Many files are arriving right now. Please try again in a minute."
+
+// takeSlot waits for a free slot; false means none came free in time.
+func (fh *FileHandlers) takeSlot(ctx context.Context) (func(), bool) {
+	t := time.NewTimer(fh.slotWait)
+	defer t.Stop()
+	select {
+	case fh.slots <- struct{}{}:
+		return func() { <-fh.slots }, true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return nil, false
 }
 
 // SetBroadcaster attaches the gateway hub for live attachment.removed events.
@@ -240,7 +263,7 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 
 	maxTotal := fh.limits.MaxFileBytes*int64(fh.limits.MaxFilesPerUpload) + 1024*1024
 	r.Body = http.MaxBytesReader(w, r.Body, maxTotal)
-	if err := r.ParseMultipartForm(4 * 1024 * 1024); err != nil {
+	if err := r.ParseMultipartForm(64 * 1024); err != nil {
 		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Upload too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
 		return
 	}
@@ -264,6 +287,13 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
 		return
 	}
+
+	release, ok := fh.takeSlot(r.Context())
+	if !ok {
+		writeErr(w, http.StatusServiceUnavailable, busyText)
+		return
+	}
+	defer release()
 
 	type createdObj struct {
 		id       string
@@ -324,6 +354,10 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		res, err := media.Process(r.Context(), hdr.Filename, raw)
 		if err != nil {
 			rollback()
+			if errors.Is(err, context.DeadlineExceeded) {
+				writeErr(w, http.StatusServiceUnavailable, busyText)
+				return
+			}
 			status := http.StatusBadRequest
 			if errors.Is(err, media.ErrImageTooLarge) {
 				status = http.StatusRequestEntityTooLarge

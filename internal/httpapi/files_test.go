@@ -454,3 +454,37 @@ func TestPendingUploadHiddenFromOtherMembers(t *testing.T) {
 		t.Fatalf("uploader reading own pending upload: got %d want 200", rec.Code)
 	}
 }
+
+// An upload waits for a slot before it reads a file into memory, and says so
+// in a plain sentence when none comes free.
+func TestUploadWaitsForSlot(t *testing.T) {
+	db := newFakeFileDB()
+	fs, err := filestore.NewDisk(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("NewDisk: %v", err)
+	}
+	fh := NewFileHandlers(db, fs, func(*http.Request) (store.User, bool) { return db.users["u1"], true }, FileLimits{})
+	fh.slotWait = 50 * time.Millisecond
+	mux := http.NewServeMux()
+	fh.Register(mux)
+	send := func() *httptest.ResponseRecorder {
+		body, ct := multipartUpload(t, "files", "a.txt", []byte("hello"))
+		req := httptest.NewRequest(http.MethodPost, "/api/rooms/r1/files", body)
+		req.Header.Set("Content-Type", ct)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	for range uploadSlots {
+		fh.slots <- struct{}{}
+	}
+	if rec := send(); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "try again") {
+		t.Fatalf("all slots taken: got %d %s", rec.Code, rec.Body)
+	}
+	<-fh.slots
+	for range uploadSlots + 2 { // each gives its slot back
+		if rec := send(); rec.Code != http.StatusCreated {
+			t.Fatalf("a slot is free: got %d %s", rec.Code, rec.Body)
+		}
+	}
+}

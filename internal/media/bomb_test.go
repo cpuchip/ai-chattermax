@@ -130,3 +130,18 @@ func TestCleaningBytesByKind(t *testing.T) {
 		}
 	}
 }
+
+// A marker without a length must not shift the reading of the header: the
+// decoder skips it and finds another picture than the estimate was made for.
+func TestCleaningBytesFillerMarker(t *testing.T) {
+	small := []byte{0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0}
+	for _, m := range []byte{0x00, 0xD0, 0xD7} {
+		// Read as a length, the next marker (FF E1) points at the small header.
+		b := append(bytes.Clone([]byte{0xFF, 0xD8, 0xFF, m, 0xFF, 0xE1, 0xFF, 0xFD}), make([]byte, 65531)...)
+		copy(b[4+0xFFE1:], small)
+		b = append(b, 0xFF, 0xC2, 0, 20, 8, 0x13, 0x7E, 0x13, 0x7E, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0)
+		if got := cleaningBytes(b, "image/jpeg", 4990*4990, color.CMYKModel); got <= MaxDecodedBytes {
+			t.Errorf("marker %#x: %d MB estimated for a picture that needs far more", m, got/1_000_000)
+		}
+	}
+}
