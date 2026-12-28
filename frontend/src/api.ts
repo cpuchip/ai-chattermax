@@ -76,8 +76,17 @@ export interface CustomEmojiListResponse {
   canManage: boolean
   emojis: CustomEmoji[]
 }
+export interface PictureSpotRef {
+  noteId: string
+  attachmentId: string
+  attachmentName?: string
+  spotNum: number
+  xPct: number
+  yPct: number
+  region: string
+}
 export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string }
-export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; replyTo?: ReplyQuote; reactions?: Reaction[]; attachments?: Attachment[] }
+export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; replyTo?: ReplyQuote; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef }
 export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string; status?: string; statusNote?: string; statusSince?: string; statusExpiresAt?: number }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
 export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string }

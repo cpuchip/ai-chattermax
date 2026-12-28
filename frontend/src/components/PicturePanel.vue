@@ -13,16 +13,18 @@ const draftSpot = ref<{ xPct: number; yPct: number } | null>(null)
 const draftBody = ref('')
 const posting = ref(false)
 const postError = ref('')
-const selectedNoteId = ref('')
+const selectedNoteId = ref(pic.value?.selectNoteId || '')
 const noteInputRef = ref<HTMLTextAreaElement | null>(null)
 
 watch(
-  () => pic.value?.attachment.id,
-  () => {
-    draftSpot.value = null
-    draftBody.value = ''
-    postError.value = ''
-    selectedNoteId.value = ''
+  () => [pic.value?.attachment.id, pic.value?.selectNoteId] as const,
+  ([attId, sel], [prevAttId]) => {
+    if (attId !== prevAttId) {
+      draftSpot.value = null
+      draftBody.value = ''
+      postError.value = ''
+    }
+    selectedNoteId.value = sel || ''
   },
 )
 
@@ -132,12 +134,12 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
       <div class="cm-pic-head-acts">
         <a
           v-if="!removed && pic.attachment.url"
-          class="cm-btn xs"
+          class="cm-pic-quiet"
           :href="pic.attachment.url"
           :download="pic.attachment.name || 'picture'"
           rel="noopener noreferrer"
         >Save</a>
-        <button type="button" class="cm-btn xs" aria-label="Close picture" @click="actions.closePicture()">✕</button>
+        <button type="button" class="cm-pic-quiet cm-pic-close" aria-label="Close picture" @click="actions.closePicture()">✕</button>
       </div>
     </header>
 
@@ -187,7 +189,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
           />
           <div v-if="postError" class="cm-pic-err" role="alert">{{ postError }}</div>
           <div class="cm-pic-form-acts">
-            <button type="button" class="cm-btn xs" :disabled="posting" @click="cancelDraft">Cancel</button>
+            <button type="button" class="cm-pic-quiet" :disabled="posting" @click="cancelDraft">Cancel</button>
             <button type="submit" class="cm-send cm-pic-submit" :disabled="posting || !draftBody.trim()">
               {{ posting ? 'Posting…' : 'Post note' }}
             </button>
@@ -275,6 +277,35 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   align-items: center;
   gap: 6px;
   flex: none;
+}
+.cm-pic-quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--ship-text-muted, #cbd5e1);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.cm-pic-quiet:hover:not(:disabled) {
+  border-color: rgba(212, 168, 83, 0.55);
+  color: var(--ship-text, #f8fafc);
+  background: rgba(30, 41, 59, 0.75);
+}
+.cm-pic-quiet:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cm-pic-close {
+  width: 32px;
+  padding: 0;
 }
 .cm-pic-body {
   flex: 1 1 auto;

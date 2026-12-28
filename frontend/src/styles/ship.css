@@ -2013,6 +2013,26 @@ input, textarea, select { font-family: inherit; }
     display: none;
   }
 }
+.cm-spot-tag {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 168, 83, 0.42);
+  background: rgba(212, 168, 83, 0.12);
+  color: var(--ship-gold-light, #f0c96b);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cm-spot-tag:hover {
+  background: rgba(212, 168, 83, 0.22);
+  border-color: rgba(240, 201, 107, 0.72);
+}
 .cm-version-bar {
   grid-column: 1 / -1;
   display: flex; align-items: center; justify-content: center; gap: 6px;

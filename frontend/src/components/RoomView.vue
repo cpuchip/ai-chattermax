@@ -1196,6 +1196,15 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
               <span class="cm-quote-who">↩ {{ m.replyTo.sender }}<template v-if="m.replyTo.num"> #{{ m.replyTo.num }}</template></span>
               <span class="cm-quote-txt">{{ m.replyTo.quote }}</span>
             </button>
+            <button
+              v-if="m.pictureSpot && !dm"
+              type="button"
+              class="cm-spot-tag"
+              :title="`Open picture at spot ${m.pictureSpot.spotNum} (${m.pictureSpot.region})`"
+              @click="actions.openPictureByAttachmentId(activeCh, m.pictureSpot.attachmentId, m.pictureSpot.noteId)"
+            >
+              on the picture, spot {{ m.pictureSpot.spotNum }}
+            </button>
             <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
               <template v-for="(tok, gi) in jumboEmojis(m.body)" :key="gi">
                 <span v-if="tok.kind === 'custom' && tok.custom && failedJumboUrls[customEmojiUrl(tok.custom, useStillEmoji)]">:{{ tok.custom.name }}:</span>

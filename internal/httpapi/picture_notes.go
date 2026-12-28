@@ -11,10 +11,12 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
-// PictureNoteBroadcaster pushes live spot-pin notes and their paired reply messages.
+// PictureNoteBroadcaster pushes live spot-pin notes, their paired reply messages,
+// and human mention notifications.
 type PictureNoteBroadcaster interface {
 	BroadcastPictureNote(roomID, attachmentID string, note store.PictureNote)
 	BroadcastRoomMessage(roomID string, msg store.Message, addressed []string)
+	SendNotification(userID string, n store.Notification)
 }
 
 // SetPictureNoteBroadcaster attaches the live gateway hub for picture note events.
@@ -100,6 +102,24 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		msg.Addressed = addressed
 		a.pictureNoteBroadcaster.BroadcastRoomMessage(roomID, msg, addressed)
 		a.pictureNoteBroadcaster.BroadcastPictureNote(roomID, attID, note)
+	}
+	if members, merr := a.store.MembersForRoom(r.Context(), roomID); merr == nil {
+		for _, uid := range store.MentionedUserIDs(msg.Body, msg.SenderID, members) {
+			nid, createdAt, nerr := a.store.CreateMentionNotification(r.Context(), uid, msg.ID, roomID)
+			if nerr != nil {
+				continue
+			}
+			snippet := msg.Body
+			if len(snippet) > 120 {
+				snippet = snippet[:120]
+			}
+			if a.pictureNoteBroadcaster != nil {
+				a.pictureNoteBroadcaster.SendNotification(uid, store.Notification{
+					ID: nid, Kind: "mention", RoomID: roomID, MessageID: msg.ID,
+					From: msg.SenderName, Snippet: snippet, CreatedAt: createdAt,
+				})
+			}
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, map[string]any{

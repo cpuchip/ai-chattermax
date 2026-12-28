@@ -51,7 +51,7 @@ interface State {
   drafts: Record<string, string>
   pendingAttachments: Record<string, Attachment[]>
   expiredPictureNotice: Record<string, string>
-  activePicture: { roomId: string; messageId: string; sender: string; attachment: Attachment } | null
+  activePicture: { roomId: string; messageId: string; sender: string; attachment: Attachment; selectNoteId?: string } | null
   pictureNotes: Record<string, PictureNote[]>
   pendingComposerFocus: boolean
   giphy: GiphyConfig
@@ -583,7 +583,7 @@ export const actions = {
 
   // REM-3 — mention alerts + mood.
   unreadCount(): number { return state.notifications.filter((n) => !n.readAt).length },
-  openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false },
+  openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null },
   async openNotification(n: Notification) {
     if (!n.readAt) {
       n.readAt = new Date().toISOString()
@@ -610,7 +610,7 @@ export const actions = {
   toggleDrawer() { state.ui.drawer = !state.ui.drawer; if (state.ui.drawer) state.ui.rosterOpen = false },
   toggleRoster() { state.ui.rosterOpen = !state.ui.rosterOpen; if (state.ui.rosterOpen) state.ui.drawer = false },
   closeDrawers() { state.ui.drawer = false; state.ui.rosterOpen = false },
-  openSettings() { state.ui.view = 'settings'; state.ui.drawer = false },
+  openSettings() { state.ui.view = 'settings'; state.ui.drawer = false; state.activePicture = null },
   openBridge() {
     if (!state.bridgeEnabled) return
     state.ui.view = 'bridge'
@@ -619,15 +619,27 @@ export const actions = {
   },
   openChat() { state.ui.view = 'chat' },
 
-  async openPicture(roomId: string, messageId: string, sender: string, attachment: Attachment) {
+  async openPicture(roomId: string, messageId: string, sender: string, attachment: Attachment, selectNoteId?: string) {
     if (!roomId || !attachment?.id) return
-    state.activePicture = { roomId, messageId, sender, attachment: { ...attachment } }
+    state.activePicture = { roomId, messageId, sender, attachment: { ...attachment }, selectNoteId }
     try {
       const res = await api.listPictureNotes(roomId, attachment.id)
       state.pictureNotes[attachment.id] = res.notes ?? []
     } catch {
       if (!state.pictureNotes[attachment.id]) state.pictureNotes[attachment.id] = []
     }
+  },
+  openPictureByAttachmentId(roomId: string, attachmentId: string, selectNoteId?: string) {
+    if (!roomId || !attachmentId) return
+    const msgs = state.messages[roomId] ?? []
+    for (const m of msgs) {
+      const att = m.attachments?.find((a) => a.id === attachmentId)
+      if (att) {
+        void this.openPicture(roomId, m.id, m.sender, att, selectNoteId)
+        return
+      }
+    }
+    void this.openPicture(roomId, '', '', { id: attachmentId, kind: 'image', url: `/api/files/${attachmentId}` }, selectNoteId)
   },
   closePicture() {
     state.activePicture = null

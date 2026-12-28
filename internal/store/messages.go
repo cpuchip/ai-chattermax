@@ -123,6 +123,9 @@ func (s *Store) GetMessageByNum(ctx context.Context, num int64) (Message, error)
 	if err := s.attachAttachments(ctx, msgs); err != nil {
 		return Message{}, err
 	}
+	if err := s.attachPictureSpots(ctx, msgs); err != nil {
+		return Message{}, err
+	}
 	return msgs[0], nil
 }
 
@@ -183,6 +186,9 @@ func (s *Store) ListRoomMessages(ctx context.Context, roomID string, limit int) 
 	if err := s.attachAttachments(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachPictureSpots(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -231,6 +237,9 @@ func (s *Store) ListRoomMessagesAfter(ctx context.Context, roomID, afterID strin
 	if err := s.attachAttachments(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachPictureSpots(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -269,6 +278,9 @@ func (s *Store) ListRoomMessagesAfterNum(ctx context.Context, roomID string, aft
 		return nil, err
 	}
 	if err := s.attachAttachments(ctx, out); err != nil {
+		return nil, err
+	}
+	if err := s.attachPictureSpots(ctx, out); err != nil {
 		return nil, err
 	}
 	return out, nil

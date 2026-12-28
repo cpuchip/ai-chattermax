@@ -169,9 +169,10 @@ type Message struct {
 	SenderAvatar          string       `json:"senderAvatar,omitempty"`
 	Body                  string       `json:"body"`
 	CreatedAt             time.Time    `json:"ts"`
-	ReplyTo               *ReplyQuote  `json:"replyTo,omitempty"`
-	Reactions             []Reaction   `json:"reactions,omitempty"`
-	Attachments           []Attachment `json:"attachments,omitempty"`
-	Addressed             []string     `json:"addressed,omitempty"`
+	ReplyTo               *ReplyQuote     `json:"replyTo,omitempty"`
+	Reactions             []Reaction      `json:"reactions,omitempty"`
+	Attachments           []Attachment    `json:"attachments,omitempty"`
+	PictureSpot           *PictureSpotRef `json:"pictureSpot,omitempty"`
+	Addressed             []string        `json:"addressed,omitempty"`
 	SystemTargetPersonaID string       `json:"-"`
 }

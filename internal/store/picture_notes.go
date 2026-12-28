@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -16,6 +17,19 @@ var (
 )
 
 const maxPictureNoteRunes = 1000
+
+// PictureSpotRef is attached to a reply message that was created from a
+// spot-pin note on a channel picture so browsers render a clickable spot tag
+// and agents learn which picture and where "here" refers to.
+type PictureSpotRef struct {
+	NoteID         string  `json:"noteId"`
+	AttachmentID   string  `json:"attachmentId"`
+	AttachmentName string  `json:"attachmentName,omitempty"`
+	SpotNum        int     `json:"spotNum"`
+	XPct           float64 `json:"xPct"`
+	YPct           float64 `json:"yPct"`
+	Region         string  `json:"region"`
+}
 
 // PictureNote is a spot-pinned note attached to a channel image attachment and
 // backed by an ordinary reply message from that person in the same channel.
@@ -31,6 +45,35 @@ type PictureNote struct {
 	YPct         float64   `json:"yPct"`
 	Body         string    `json:"body"`
 	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// SpotRegionLabel maps (xPct, yPct) in [0, 100] to plain human-readable
+// location words (e.g. "left middle", "top right", "center").
+func SpotRegionLabel(xPct, yPct float64) string {
+	var horiz, vert string
+	switch {
+	case xPct < 33.34:
+		horiz = "left"
+	case xPct > 66.66:
+		horiz = "right"
+	default:
+		horiz = "center"
+	}
+	switch {
+	case yPct < 33.34:
+		vert = "top"
+	case yPct > 66.66:
+		vert = "bottom"
+	default:
+		vert = "middle"
+	}
+	if vert == "middle" && horiz == "center" {
+		return "center"
+	}
+	if vert == "middle" {
+		return horiz + " middle"
+	}
+	return vert + " " + horiz
 }
 
 // AllowedPictureNoteMIME allows only raster images (JPEG, PNG, GIF) — never SVG.
@@ -58,28 +101,71 @@ func ValidatePictureNoteInput(xPct, yPct float64, body string) error {
 	return nil
 }
 
-func (s *Store) lookupActivePictureAttachment(ctx context.Context, roomID, attachmentID string) (messageID string, err error) {
+func (s *Store) lookupActivePictureAttachment(ctx context.Context, roomID, attachmentID string) (messageID, attName string, err error) {
 	var kind, mime string
 	var msgID *string
 	err = s.pool.QueryRow(ctx, `
-		SELECT kind, mime, message_id::text
+		SELECT kind, mime, name, message_id::text
 		FROM message_attachments
 		WHERE id = $1 AND room_id = $2 AND removed_at IS NULL
-	`, attachmentID, roomID).Scan(&kind, &mime, &msgID)
+	`, attachmentID, roomID).Scan(&kind, &mime, &attName, &msgID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrPictureNoteNotFound
+		return "", "", ErrPictureNoteNotFound
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if kind != "image" || !AllowedPictureNoteMIME(mime) || msgID == nil || *msgID == "" {
-		return "", ErrPictureNoteNotFound
+		return "", "", ErrPictureNoteNotFound
 	}
-	return *msgID, nil
+	return *msgID, attName, nil
+}
+
+func (s *Store) attachPictureSpots(ctx context.Context, msgs []Message) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	ids := make([]string, len(msgs))
+	byID := make(map[string]int, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+		byID[m.ID] = i
+	}
+	rows, err := s.pool.Query(ctx, `
+		WITH numbered AS (
+			SELECT id, attachment_id, message_id, x_pct, y_pct,
+			       ROW_NUMBER() OVER (PARTITION BY attachment_id ORDER BY created_at ASC, id ASC) AS spot_num
+			FROM picture_notes
+			WHERE attachment_id IN (
+				SELECT DISTINCT attachment_id FROM picture_notes WHERE message_id = ANY($1::uuid[])
+			)
+		)
+		SELECT n.message_id::text, n.id::text, n.attachment_id::text, COALESCE(a.name, ''), n.spot_num, n.x_pct, n.y_pct
+		FROM numbered n
+		JOIN message_attachments a ON a.id = n.attachment_id
+		WHERE n.message_id = ANY($1::uuid[])
+	`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var msgID string
+		var ref PictureSpotRef
+		if err := rows.Scan(&msgID, &ref.NoteID, &ref.AttachmentID, &ref.AttachmentName, &ref.SpotNum, &ref.XPct, &ref.YPct); err != nil {
+			return err
+		}
+		ref.Region = SpotRegionLabel(ref.XPct, ref.YPct)
+		if idx, ok := byID[msgID]; ok {
+			cp := ref
+			msgs[idx].PictureSpot = &cp
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Store) listPictureNotes(ctx context.Context, roomID, attachmentID string) ([]PictureNote, error) {
-	if _, err := s.lookupActivePictureAttachment(ctx, roomID, attachmentID); err != nil {
+	if _, _, err := s.lookupActivePictureAttachment(ctx, roomID, attachmentID); err != nil {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
@@ -136,8 +222,9 @@ func (s *Store) ListPictureNotesForPersona(ctx context.Context, personaID, roomI
 	return s.listPictureNotes(ctx, roomID, attachmentID)
 }
 
-// CreatePictureNoteForUser creates an ordinary reply message authored by userID
-// replying to the picture's message and records its spot coordinates on attachmentID.
+// CreatePictureNoteForUser atomically creates an ordinary reply message authored
+// by userID replying to the picture's message and records its spot coordinates on
+// attachmentID inside a single DB transaction.
 func (s *Store) CreatePictureNoteForUser(
 	ctx context.Context,
 	userID, authorName, roomID, attachmentID string,
@@ -154,21 +241,51 @@ func (s *Store) CreatePictureNoteForUser(
 	if !ok {
 		return PictureNote{}, Message{}, ErrPictureNoteNotFound
 	}
-	attMsgID, err := s.lookupActivePictureAttachment(ctx, roomID, attachmentID)
+
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return PictureNote{}, Message{}, err
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var kind, mime, attName string
+	var attMsgID *string
+	err = tx.QueryRow(ctx, `
+		SELECT kind, mime, name, message_id::text
+		FROM message_attachments
+		WHERE id = $1 AND room_id = $2 AND removed_at IS NULL
+		FOR SHARE
+	`, attachmentID, roomID).Scan(&kind, &mime, &attName, &attMsgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PictureNote{}, Message{}, ErrPictureNoteNotFound
+	}
+	if err != nil {
+		return PictureNote{}, Message{}, err
+	}
+	if kind != "image" || !AllowedPictureNoteMIME(mime) || attMsgID == nil || *attMsgID == "" {
+		return PictureNote{}, Message{}, ErrPictureNoteNotFound
+	}
+
 	trimmed := strings.TrimSpace(body)
-	msg, err := s.InsertRoomUserMessageReply(ctx, roomID, userID, trimmed, &attMsgID)
+	msgQ := `
+		WITH ins AS (
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
+			VALUES ($1, $2, NULL, NULL, $3, $4)
+			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
+		)
+		SELECT ` + resolvedCols + `
+		FROM ins m ` + resolvedJoins
+	msg, err := scanMessage(tx.QueryRow(ctx, msgQ, roomID, userID, *attMsgID, trimmed))
 	if err != nil {
-		return PictureNote{}, Message{}, err
+		return PictureNote{}, Message{}, fmt.Errorf("insert picture note reply: %w", err)
 	}
+
 	name := strings.TrimSpace(authorName)
 	if name == "" {
 		name = msg.SenderName
 	}
 	var note PictureNote
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO picture_notes (room_id, attachment_id, message_id, author_id, author_name, x_pct, y_pct, body)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING id::text, room_id::text, attachment_id::text, message_id::text, author_id::text, author_name, x_pct, y_pct, body, created_at
@@ -179,6 +296,27 @@ func (s *Store) CreatePictureNoteForUser(
 	if err != nil {
 		return PictureNote{}, Message{}, err
 	}
+
+	var spotNum int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM picture_notes WHERE attachment_id = $1
+	`, attachmentID).Scan(&spotNum); err != nil {
+		return PictureNote{}, Message{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return PictureNote{}, Message{}, err
+	}
+
 	note.MessageNum = msg.Num
+	msg.PictureSpot = &PictureSpotRef{
+		NoteID:         note.ID,
+		AttachmentID:   note.AttachmentID,
+		AttachmentName: attName,
+		SpotNum:        spotNum,
+		XPct:           note.XPct,
+		YPct:           note.YPct,
+		Region:         SpotRegionLabel(note.XPct, note.YPct),
+	}
 	return note, msg, nil
 }

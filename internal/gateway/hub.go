@@ -284,6 +284,11 @@ func (h *Hub) BroadcastPictureNote(roomID, attachmentID string, note store.Pictu
 	}), nil)
 }
 
+// SendNotification delivers a live mention notification to userID's open sockets.
+func (h *Hub) SendNotification(userID string, n store.Notification) {
+	h.sendToUser(userID, marshal(notificationFrame{Type: "notification", Notification: n}))
+}
+
 // BroadcastCardChanged sends a room-scoped card.changed frame to subscribers of
 // roomID, delivering distinct human vs persona views so pending or partial
 // answers are never pushed to agent connections before the 60 s undo window

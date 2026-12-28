@@ -98,6 +98,16 @@ describe('PicturePanel T647 Slice 1', () => {
     expect(w.text()).toContain('File removed')
     expect(w.find('form.cm-pic-note-form').exists()).toBe(false)
 
+    // Opening Settings or Alerts closes the picture panel cleanly
+    actions.openSettings()
+    expect(state.activePicture).toBeNull()
+    state.activePicture = { roomId: 'r1', messageId: 'm1', sender: 'Bob', attachment: { id: 'att-1', kind: 'image', url: '/api/files/att-1' }, selectNoteId: 'n1' }
+    await nextTick()
+    expect(w.find('.cm-pic-pin.active').exists()).toBe(true)
+    expect(w.find('a.cm-pic-quiet').exists()).toBe(true)
+    actions.openAlerts()
+    expect(state.activePicture).toBeNull()
+
     w.unmount()
   })
 })

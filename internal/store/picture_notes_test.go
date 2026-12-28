@@ -36,3 +36,25 @@ func TestAllowedPictureNoteMIMEAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSpotRegionLabel(t *testing.T) {
+	cases := []struct {
+		x, y float64
+		want string
+	}{
+		{10, 10, "top left"},
+		{50, 10, "top center"},
+		{90, 10, "top right"},
+		{15, 50, "left middle"},
+		{50, 50, "center"},
+		{85, 50, "right middle"},
+		{20, 85, "bottom left"},
+		{50, 85, "bottom center"},
+		{80, 85, "bottom right"},
+	}
+	for _, tc := range cases {
+		if got := SpotRegionLabel(tc.x, tc.y); got != tc.want {
+			t.Fatalf("SpotRegionLabel(%v, %v) = %q, want %q", tc.x, tc.y, got, tc.want)
+		}
+	}
+}

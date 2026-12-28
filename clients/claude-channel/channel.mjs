@@ -46,6 +46,7 @@ import {
 import {
   fetchAttachment,
   formatAttachmentLines,
+  formatPictureSpotLine,
   uploadOutboxFile,
 } from "./files.mjs";
 import { formatMessageWithGifs } from "./giphy.mjs";
@@ -444,6 +445,8 @@ function subscribeAll() {
 
 function enrichMsg(m) {
   const attachmentLines = formatAttachmentLines(m.attachments);
+  const spotLine = formatPictureSpotLine(m.pictureSpot);
+  if (spotLine) attachmentLines.push(spotLine);
   const body = formatMessageWithGifs(m.body, m.attachments);
   return { ...m, body, attachmentLines };
 }
@@ -1228,6 +1231,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       const safeRoom = sanitizeField(room.slug || room.name || room.id, 64, "room");
       const records = msgs.map((m) => {
         const atts = formatAttachmentLines(m.attachments);
+        const spotLine = formatPictureSpotLine(m.pictureSpot);
+        if (spotLine) atts.push(spotLine);
         const bodyText = formatMessageWithGifs(m.body, m.attachments);
         const rec = {
           id: sanitizeField(m.id, 64, "0"),

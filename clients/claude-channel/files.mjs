@@ -183,3 +183,21 @@ export function formatAttachmentLines(attachments) {
   }
   return out;
 }
+
+/**
+ * Format a picture spot reference outside the message text so agents know
+ * which picture and approximate location ("about left middle") a note refers to.
+ */
+export function formatPictureSpotLine(spot) {
+  if (!spot || !spot.attachmentId) return "";
+  const safeName = String(spot.attachmentName || "picture")
+    .replace(/[\p{C}\p{Zl}\p{Zp}"'<>=[\]]/gu, "")
+    .trim()
+    .slice(0, 120) || "picture";
+  const spotNum = Number.isInteger(spot.spotNum) && spot.spotNum > 0 ? spot.spotNum : 1;
+  const region = String(spot.region || "center")
+    .replace(/[\p{C}\p{Zl}\p{Zp}"'<>=[\]]/gu, "")
+    .trim()
+    .slice(0, 40) || "center";
+  return `[on picture id=${spot.attachmentId} name=${safeName} spot=${spotNum} about ${region}]`;
+}
