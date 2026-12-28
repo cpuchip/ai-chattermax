@@ -575,4 +575,47 @@ describe('PicturePanel', () => {
       goSpy.mockRestore()
     }
   })
+
+  it('ignores bubbling lostpointercapture from the img during a touch drag while still clearing capture lost on the viewport itself', async () => {
+    setViewportSize(360, 780)
+    const w = mount(PicturePanel)
+    await nextTick()
+    const vp = w.find('.cm-pic-viewport')
+    const img = w.find('img.cm-pic-img')
+    ;(vp.element as HTMLElement).getBoundingClientRect = () => ({ left: 0, top: 96, width: 360, height: 684, right: 360, bottom: 780, x: 0, y: 96, toJSON() {} }) as DOMRect
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+
+    // Zoom in so panning is active
+    await w.find('button[aria-label="Zoom in"]').trigger('click')
+    await w.find('button[aria-label="Zoom in"]').trigger('click')
+    await nextTick()
+
+    // Start touch drag on the img; after >6px the browser transfers capture from img to viewport,
+    // firing a bubbling lostpointercapture on img which must NOT end the drag.
+    await img.trigger('pointerdown', { pointerId: 21, pointerType: 'touch', clientX: 220, clientY: 350 })
+    await img.trigger('pointermove', { pointerId: 21, pointerType: 'touch', clientX: 205, clientY: 350 })
+    const imgLost = new Event('lostpointercapture', { bubbles: true })
+    Object.defineProperty(imgLost, 'pointerId', { value: 21 })
+    img.element.dispatchEvent(imgLost)
+    await nextTick()
+    expect(vp.classes()).toContain('dragging')
+
+    // Continuing the finger drag by 100px must still pan the picture
+    await vp.trigger('pointermove', { pointerId: 21, pointerType: 'touch', clientX: 120, clientY: 350 })
+    await nextTick()
+    const styleAfterDrag = w.find('.cm-pic-stage').attributes('style') || ''
+    const panMatch = styleAfterDrag.match(/translate3d\(([-\d.]+)px/)
+    const panX = panMatch ? Number(panMatch[1]) : 0
+    expect(panX).toBeLessThanOrEqual(-80)
+
+    // Losing capture on the viewport itself DOES end the drag and clear the pointer
+    const vpLost = new Event('lostpointercapture', { bubbles: true })
+    Object.defineProperty(vpLost, 'pointerId', { value: 21 })
+    vp.element.dispatchEvent(vpLost)
+    await nextTick()
+    expect(vp.classes()).not.toContain('dragging')
+
+    w.unmount()
+  })
 })

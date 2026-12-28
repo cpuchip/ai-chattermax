@@ -1092,7 +1092,7 @@ onUnmounted(() => {
       @pointermove="onViewportPointerMove"
       @pointerup="onViewportPointerUp"
       @pointercancel="onViewportPointerCancel"
-      @lostpointercapture="onViewportPointerCancel"
+      @lostpointercapture.self="onViewportPointerCancel"
       @click="onBackdropClick"
     >
       <div v-if="removed" class="cm-pic-removed">
