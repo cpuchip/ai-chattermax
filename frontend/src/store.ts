@@ -28,6 +28,7 @@ interface State {
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
   dndCharacters: Record<string, DndCharacter[]> // room → campaign roster (DH-4 HP chips)
   dndCampaign: Record<string, string> // room → bound campaign name ('' = D&D off)
+  filesAvailable: boolean
   error: string
   ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' }
 }
@@ -55,6 +56,7 @@ export const state = reactive<State>({
   cast: {},
   dndCharacters: {},
   dndCampaign: {},
+  filesAvailable: true,
   error: '',
   ui: { drawer: false, rosterOpen: false, view: 'chat' },
 })
@@ -93,6 +95,17 @@ function ensureGateway() {
     // DH-4 room gating: /dnd enable|disable (op 'state') and archive/resume
     // all mean "re-check the room's campaign binding".
     onProgram: (ch) => { actions.loadDndRoster(ch) },
+    onAttachmentRemoved: (ch, messageId, attachmentId, removedAt) => {
+      const msg = state.messages[ch]?.find((m) => m.id === messageId)
+      const att = msg?.attachments?.find((a) => a.id === attachmentId)
+      if (!att) return
+      att.removedAt = removedAt
+      att.url = undefined
+      att.thumbUrl = undefined
+      att.name = undefined
+      att.mime = undefined
+      att.size = undefined
+    },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
       if (p) p.mood = who.mood
@@ -147,6 +160,7 @@ export const actions = {
     state.servers = await api.servers()
     try { state.notifications = await api.notifications() } catch { state.notifications = [] }
     try { state.commands = await api.commands() } catch { state.commands = [] }
+    this.checkFilesHealth()
     // Invite link: chat.ibeco.me/?join=<token> auto-joins that server.
     const joinTok = new URLSearchParams(location.search).get('join')
     if (joinTok) {
@@ -288,9 +302,38 @@ export const actions = {
     gateway?.sendReaction(ch, messageId, emoji, op)
   },
 
-  send(body: string) {
+  async checkFilesHealth() {
+    try {
+      const h = await api.filesHealth()
+      state.filesAvailable = !!h.available
+    } catch {
+      state.filesAvailable = false
+    }
+  },
+
+  async uploadFiles(files: File[]) {
+    const roomId = state.currentRoomId
+    if (!roomId || state.currentDMId) throw new Error('Files can only be shared in channels.')
+    try {
+      const res = await api.uploadFiles(roomId, files)
+      state.filesAvailable = true
+      return res
+    } catch (e: unknown) {
+      if (e instanceof Error && /not available|unreachable/i.test(e.message)) {
+        state.filesAvailable = false
+      }
+      throw e
+    }
+  },
+
+  async removeFile(id: string) {
+    await api.removeFile(id)
+  },
+
+  send(body: string, attachmentIds?: string[]) {
     const ch = state.currentDMId || state.currentRoomId
-    if (!ch || !body.trim() || !state.me) return
+    const hasAtts = !!(attachmentIds && attachmentIds.length)
+    if (!ch || (!body.trim() && !hasAtts) || !state.me) return
     // /char is a client command: it opens the sheet panel, posts nothing.
     const charCmd = body.trim().match(/^\/char(?:\s+(.+))?$/i)
     if (charCmd) {
@@ -298,15 +341,15 @@ export const actions = {
       return
     }
     // optimistic — the server broadcasts to everyone except us. Slash commands
-    // are the exception: the server transforms them (/roll → the result) and
-    // echoes the authoritative message back to us, so no optimistic copy.
-    if (!body.startsWith('/')) {
+    // and messages with attachments are the exception: the server echoes the
+    // authoritative message back with resolved URLs, so no optimistic copy.
+    if (!body.startsWith('/') && !hasAtts) {
       ;(state.messages[ch] ||= []).push({
         id: 'local-' + Date.now(), senderId: state.me.id,
         sender: state.me.displayName, senderKind: 'human', body, ts: new Date().toISOString(),
       })
     }
-    gateway?.send(ch, body)
+    gateway?.send(ch, body, attachmentIds)
   },
 
   async createServer(name: string) {

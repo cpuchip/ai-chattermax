@@ -13,7 +13,22 @@ export interface InitiativeEntry { id: string; name: string; modifier: number; r
 export interface InitiativeRound { id: string; roomId: string; round: number; currentEntryId?: string; starterId?: string; active: boolean; entries: InitiativeEntry[] | null }
 export interface PersonaKey { id: string; label?: string; createdAt: string; lastUsedAt?: string; revokedAt?: string }
 export interface Reaction { emoji: string; reactorId: string; reactor: string; reactorKind: string }
-export interface Message { id: string; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; reactions?: Reaction[] }
+export interface Attachment {
+  id: string
+  kind: 'image' | 'file' | 'gif'
+  name?: string
+  mime?: string
+  size?: number
+  url?: string
+  thumbUrl?: string
+  width?: number
+  height?: number
+  removedAt?: string
+  provider?: string
+  externalId?: string
+  title?: string
+}
+export interface Message { id: string; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; reactions?: Reaction[]; attachments?: Attachment[] }
 export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
 export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string }
@@ -98,6 +113,24 @@ export const api = {
     req<void>('POST', '/api/notifications/read', ids?.length ? { ids } : {}),
 
   messages: (roomId: string) => req<Message[]>('GET', `/api/rooms/${roomId}/messages`),
+
+  // Channel file attachments.
+  filesHealth: () => req<{ available: boolean }>('GET', '/api/files/health'),
+  async uploadFiles(roomId: string, files: File[]): Promise<{ attachments: Attachment[]; warnings?: string[] }> {
+    const fd = new FormData()
+    for (const f of files) fd.append('files', f)
+    const res = await fetch(`/api/rooms/${roomId}/files`, {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    if (!res.ok) {
+      const msg = await res.json().catch(() => ({ error: res.statusText }))
+      throw new Error(msg.error || `upload failed (${res.status})`)
+    }
+    return res.json()
+  },
+  removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
 
   // AXR3 — direct messages.
   listDMs: () => req<DMSummary[]>('GET', '/api/dms'),

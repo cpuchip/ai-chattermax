@@ -15,6 +15,7 @@ export interface GatewayHandlers {
   onInitiative?: (channel: string, round: InitiativeRound) => void
   onCast?: (channel: string, cast: SubPersona[]) => void
   onProgram?: (channel: string, op: string) => void
+  onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
   onStatus?: (connected: boolean) => void
 }
 
@@ -54,8 +55,10 @@ export class Gateway {
     this.rawSubscribe(channel)
   }
 
-  send(channel: string, body: string) {
-    this.rawSend({ type: 'message', channel, body })
+  send(channel: string, body: string, attachmentIds?: string[]) {
+    const frame: Record<string, unknown> = { type: 'message', channel, body }
+    if (attachmentIds && attachmentIds.length) frame.attachmentIds = attachmentIds
+    this.rawSend(frame)
   }
 
   sendReaction(channel: string, messageId: string, emoji: string, op: 'add' | 'remove') {
@@ -92,6 +95,11 @@ export class Gateway {
       case 'initiative': if (f.round) this.handlers.onInitiative?.(f.channel, f.round); break
       case 'cast': this.handlers.onCast?.(f.channel, f.cast ?? []); break
       case 'program': this.handlers.onProgram?.(f.channel, f.op); break
+      case 'attachment.removed':
+        if (f.messageId && f.attachmentId) {
+          this.handlers.onAttachmentRemoved?.(f.channel, f.messageId, f.attachmentId, f.removedAt ?? new Date().toISOString())
+        }
+        break
     }
   }
 }

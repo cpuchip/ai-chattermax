@@ -1487,3 +1487,91 @@ input, textarea, select { font-family: inherit; }
     animation-duration: 0.01ms !important;
   }
 }
+
+/* --- Channel File Attachments & Composer Upload UI ----------------------- */
+.cm-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+.cm-main.dragging { outline: 2px dashed var(--ship-gold); outline-offset: -4px; }
+.cm-attach-btn {
+  flex: none; min-width: 44px; min-height: 44px; border-radius: 10px;
+  border: 1px solid rgba(212, 168, 83, 0.5); background: var(--ship-navy-elev);
+  color: var(--ship-gold-bright); font-size: 22px; font-weight: 700; cursor: pointer;
+}
+.cm-attach-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.cm-att-banner {
+  margin: 0 12px 6px; padding: 8px 12px; border-radius: 10px; font-size: 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.cm-att-banner.warn { background: rgba(212, 168, 83, 0.16); border: 1px solid var(--ship-gold); color: var(--ship-gold-bright); }
+.cm-att-banner.err { background: rgba(185, 28, 28, 0.28); border: 1px solid var(--ship-danger); color: #fecaca; }
+.cm-att-x {
+  background: transparent; border: 0; color: inherit; cursor: pointer;
+  min-width: 32px; min-height: 32px; font-weight: 700;
+}
+.cm-att-pending {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 6px;
+}
+.cm-att-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 4px 8px; border-radius: 10px; font-size: 13px;
+  background: var(--ship-navy-elev); border: 1px solid var(--ship-border-subtle);
+  color: var(--ship-text-primary);
+}
+.cm-att-chip-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-att-mini { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.cm-att-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; max-width: 100%; }
+.cm-att-removed { font-style: italic; font-size: 13px; color: var(--ship-text-muted); }
+.cm-att-photo {
+  border-radius: 12px; overflow: hidden; max-width: 320px; width: 100%;
+  border: 1px solid var(--ship-border-subtle); background: var(--ship-navy-panel);
+}
+.cm-att-open { display: block; padding: 0; border: 0; background: transparent; cursor: zoom-in; width: 100%; }
+.cm-att-img { display: block; width: 100%; max-height: 260px; object-fit: cover; }
+.cm-att-cap {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px;
+  font-size: 12px; color: var(--ship-text-secondary);
+}
+.cm-att-ok {
+  margin-left: auto; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: rgba(56, 178, 172, 0.18); color: var(--ship-teal-light);
+}
+.cm-att-card {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; max-width: 360px; width: 100%;
+  border-radius: 12px 4px 12px 4px; background: var(--ship-navy-elev);
+  border: 1px solid var(--ship-border-subtle);
+}
+.cm-att-icon {
+  flex: none; width: 38px; height: 38px; border-radius: 8px; display: flex;
+  align-items: center; justify-content: center; font-size: 11px; font-weight: 800;
+  background: rgba(212, 168, 83, 0.18); color: var(--ship-gold-bright);
+}
+.cm-att-info { flex: 1; min-width: 0; }
+.cm-att-name { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-att-sub { font-size: 12px; color: var(--ship-text-muted); }
+.cm-att-save {
+  flex: none; min-height: 44px; padding: 0 12px; border-radius: 8px;
+  display: inline-flex; align-items: center; font-weight: 700; font-size: 13px;
+  background: var(--ship-gold); color: var(--ship-text-on-gold); text-decoration: none;
+}
+.cm-att-rm {
+  flex: none; min-height: 36px; padding: 0 8px; border-radius: 8px; cursor: pointer;
+  background: transparent; border: 1px solid rgba(248, 113, 113, 0.45);
+  color: var(--ship-danger); font-size: 12px; font-weight: 700;
+}
+.cm-lightbox {
+  position: fixed; inset: 0; z-index: 90; background: rgba(6, 12, 24, 0.9);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.cm-lightbox-inner {
+  position: relative; max-width: 96vw; max-height: 92vh;
+  display: flex; flex-direction: column; gap: 10px; align-items: center;
+}
+.cm-lightbox-inner img { max-width: 96vw; max-height: 80vh; border-radius: 10px; }
+.cm-lightbox-close {
+  position: absolute; top: -8px; right: -8px; min-width: 44px; min-height: 44px;
+  border-radius: 999px; border: 1px solid var(--ship-gold); background: var(--ship-navy-panel);
+  color: var(--ship-text-primary); font-size: 18px; cursor: pointer;
+}
+.cm-lightbox-bar {
+  display: flex; gap: 14px; align-items: center; font-size: 14px; color: var(--ship-text-secondary);
+}
+.cm-lightbox-bar a { color: var(--ship-gold-bright); font-weight: 700; }

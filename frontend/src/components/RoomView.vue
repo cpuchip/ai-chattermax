@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
+import type { Attachment } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
+import AttachmentList from './AttachmentList.vue'
 
 const { openDirect } = useScripturePanel()
 // Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
@@ -36,6 +38,11 @@ function initNext() { actions.send('/init next') }
 function initEnd() { if (confirm('End this initiative round?')) actions.send('/init end') }
 
 const isMine = (id: string) => state.me && id === state.me.id
+const isServerOwner = computed(() => {
+  const sv = actions.currentServer()
+  return !!(sv && state.me && sv.ownerUserId === state.me.id)
+})
+const canRemoveAtt = (senderId: string) => isMine(senderId) || isServerOwner.value
 const timeOf = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
 
@@ -85,10 +92,76 @@ const typingLabel = computed(() => {
   return `${n.length} people are typing…`
 })
 
+// Composer file attachments (pick, paste, drop, camera roll, multiple at once).
+const fileInput = ref<HTMLInputElement | null>(null)
+const pendingAtts = ref<Attachment[]>([])
+const uploading = ref(false)
+const uploadError = ref('')
+const uploadWarnings = ref<string[]>([])
+const dragging = ref(false)
+
+function openFilePicker() {
+  if (dm.value || !state.filesAvailable || uploading.value) return
+  fileInput.value?.click()
+}
+
+async function handleSelectedFiles(fileList: FileList | File[]) {
+  const files = Array.from(fileList)
+  if (!files.length || dm.value) return
+  uploadError.value = ''
+  uploading.value = true
+  try {
+    const res = await actions.uploadFiles(files)
+    pendingAtts.value.push(...res.attachments)
+    if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
+  } catch (e: unknown) {
+    uploadError.value = e instanceof Error ? e.message : 'Upload failed.'
+  } finally {
+    uploading.value = false
+    if (fileInput.value) fileInput.value.value = ''
+  }
+}
+
+function onFileChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  if (input.files?.length) handleSelectedFiles(input.files)
+}
+
+function onPaste(e: ClipboardEvent) {
+  if (dm.value || !e.clipboardData?.files?.length) return
+  e.preventDefault()
+  handleSelectedFiles(e.clipboardData.files)
+}
+
+function onDrop(e: DragEvent) {
+  dragging.value = false
+  if (dm.value || !e.dataTransfer?.files?.length) return
+  e.preventDefault()
+  handleSelectedFiles(e.dataTransfer.files)
+}
+
+function removePending(id: string) {
+  pendingAtts.value = pendingAtts.value.filter((a) => a.id !== id)
+  actions.removeFile(id).catch(() => { /* best effort */ })
+}
+
+async function removeSentAttachment(id: string) {
+  if (!confirm('Remove this file for everyone in the channel?')) return
+  try {
+    await actions.removeFile(id)
+  } catch (e: unknown) {
+    uploadError.value = e instanceof Error ? e.message : 'Could not remove file.'
+  }
+}
+
 function submit() {
-  if (!text.value.trim()) return
-  actions.send(text.value)
+  const ids = pendingAtts.value.map((a) => a.id)
+  if (!text.value.trim() && !ids.length) return
+  actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
+  pendingAtts.value = []
+  uploadWarnings.value = []
+  uploadError.value = ''
   acToken.value = null
 }
 
@@ -196,7 +269,10 @@ watch(() => messages.value.length, async () => {
 </script>
 
 <template>
-  <section class="cm-main">
+  <section class="cm-main" :class="{ dragging }"
+           @dragover.prevent="!dm && (dragging = true)"
+           @dragleave="dragging = false"
+           @drop="onDrop">
     <header class="cm-roomhead">
       <template v-if="dm">
         <span class="h">{{ dm.otherKind === 'persona' ? '◆' : '@' }} {{ dm.otherName }}</span>
@@ -233,7 +309,8 @@ watch(() => messages.value.length, async () => {
             <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
             <span class="cm-time">{{ timeOf(m.ts) }}</span>
           </div>
-          <div class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
+          <div v-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
+          <AttachmentList v-if="m.attachments?.length" :attachments="m.attachments" :can-remove="canRemoveAtt(m.senderId)" @remove="removeSentAttachment" />
           <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
             <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
                     :title="c.names.join(', ')" @click="actions.toggleReaction(m.id, c.emoji)">
@@ -254,6 +331,26 @@ watch(() => messages.value.length, async () => {
       <span v-if="typingLabel"><span class="cm-typing-dots"><i></i><i></i><i></i></span>{{ typingLabel }}</span>
     </div>
 
+    <div v-if="!dm && !state.filesAvailable" class="cm-att-banner warn">
+      Files aren&rsquo;t available right now. Messages still work.
+    </div>
+    <div v-if="uploadError" class="cm-att-banner err" role="alert">
+      <span>{{ uploadError }}</span>
+      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="uploadError = ''">✕</button>
+    </div>
+    <div v-for="(w, idx) in uploadWarnings" :key="idx" class="cm-att-banner warn">
+      <span>{{ w }}</span>
+      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="uploadWarnings.splice(idx, 1)">✕</button>
+    </div>
+    <div v-if="pendingAtts.length || uploading" class="cm-att-pending">
+      <span v-if="uploading" class="cm-att-chip">Uploading…</span>
+      <span v-for="a in pendingAtts" :key="a.id" class="cm-att-chip">
+        <img v-if="a.kind === 'image' && (a.thumbUrl || a.url)" :src="a.thumbUrl || a.url" class="cm-att-mini" alt="" />
+        <span class="cm-att-chip-name">{{ a.name }}</span>
+        <button type="button" class="cm-att-x" :aria-label="`Remove ${a.name}`" @click="removePending(a.id)">✕</button>
+      </span>
+    </div>
+
     <form class="cm-composer" @submit.prevent="submit">
       <div v-if="acItems.length" class="cm-ac">
         <button v-for="(it, i) in acItems" :key="it.key" type="button" class="cm-ac-item" :class="{ sel: i === acIndex }"
@@ -263,9 +360,14 @@ watch(() => messages.value.length, async () => {
           <span v-if="it.help" class="help">{{ it.help }}</span>
         </button>
       </div>
+      <input v-if="!dm" ref="fileInput" type="file" multiple class="cm-sr-only"
+             accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
+             @change="onFileChange" />
+      <button v-if="!dm" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
+              title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
-                @keydown="onKeydown" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
-      <button type="submit" class="cm-send">Send</button>
+                @keydown="onKeydown" @paste="onPaste" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
+      <button type="submit" class="cm-send" :disabled="uploading">Send</button>
     </form>
   </section>
 </template>
