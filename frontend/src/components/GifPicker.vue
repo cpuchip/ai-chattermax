@@ -156,7 +156,8 @@ onUnmounted(() => clearPending())
       <div class="cm-gif-head">
         <input
           v-model="query"
-          type="search"
+          type="text"
+          inputmode="search"
           class="cm-gif-search"
           placeholder="Search GIFs…"
           autocomplete="off"

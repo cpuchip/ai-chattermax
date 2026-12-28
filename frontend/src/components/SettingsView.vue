@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { state, actions } from '../store'
 import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig } from '../api'
 import GiphySettings from './GiphySettings.vue'
@@ -50,6 +50,7 @@ async function loadGiphy() {
   catch { giphyCfg.value = { enabled: false, apiKey: '', rating: 'g' } }
 }
 loadGiphy()
+watch(() => state.currentServerId, () => { void loadGiphy() })
 function onGiphyUpdated(cfg: { enabled: boolean; apiKey: string; rating: 'g' | 'pg' }) {
   giphyCfg.value = cfg
 }

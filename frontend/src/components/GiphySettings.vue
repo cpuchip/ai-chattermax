@@ -77,7 +77,7 @@ async function clearKey() {
         />
       </div>
       <label class="cm-label" style="margin-top:8px">Maximum rating</label>
-      <div class="cm-formrow">
+      <div class="cm-formrow cm-giphy-actions">
         <select v-model="rating" class="cm-field cm-giphy-rating" style="width:auto">
           <option value="g">G only (default)</option>
           <option value="pg">Allow PG</option>
@@ -102,5 +102,8 @@ async function clearKey() {
 .cm-giphy-tap {
   width: 20px;
   height: 20px;
+}
+.cm-giphy-actions {
+  flex-wrap: wrap;
 }
 </style>
