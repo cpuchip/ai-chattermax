@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -263,27 +264,32 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 
 	maxTotal := fh.limits.MaxFileBytes*int64(fh.limits.MaxFilesPerUpload) + 1024*1024
 	r.Body = http.MaxBytesReader(w, r.Body, maxTotal)
-	if err := r.ParseMultipartForm(64 * 1024); err != nil {
-		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Upload too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
+	files, dir, err := readUploadForm(r, fh.limits.MaxFileBytes, fh.limits.MaxFilesPerUpload)
+	if dir != "" {
+		defer os.RemoveAll(dir)
+	}
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		switch {
+		case errors.As(err, &tooBig):
+			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Upload too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
+		case errors.Is(err, errFormFileSize):
+			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
+		case errors.Is(err, errFormFiles):
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("Too many files at once (limit is %d).", fh.limits.MaxFilesPerUpload))
+		case errors.Is(err, errFormDisk):
+			log.Printf("files upload: %v", err)
+			writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")
+		default:
+			writeErr(w, http.StatusBadRequest, "could not read the upload")
+		}
 		return
 	}
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
-	}
-
-	headers := r.MultipartForm.File["files"]
-	if len(headers) == 0 {
-		headers = r.MultipartForm.File["file"]
-	}
-	if len(headers) == 0 {
+	if len(files) == 0 {
 		writeErr(w, http.StatusBadRequest, "no files provided")
 		return
 	}
-	if len(headers) > fh.limits.MaxFilesPerUpload {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("Too many files at once (limit is %d).", fh.limits.MaxFilesPerUpload))
-		return
-	}
-	if preUserCount+len(headers) > fh.limits.UserHourlyLimit {
+	if preUserCount+len(files) > fh.limits.UserHourlyLimit {
 		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
 		return
 	}
@@ -323,35 +329,18 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		ServerQuotaBytes: fh.limits.ServerQuotaBytes,
 	}
 
-	attachments := make([]store.Attachment, 0, len(headers))
+	attachments := make([]store.Attachment, 0, len(files))
 	warnings := make([]string, 0)
 
-	for _, hdr := range headers {
-		if hdr.Size > fh.limits.MaxFileBytes {
-			rollback()
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File too large (%s). Limit is %s per file.", formatBytes(hdr.Size), formatBytes(fh.limits.MaxFileBytes)))
-			return
-		}
-		f, err := hdr.Open()
+	for _, f := range files {
+		raw, err := os.ReadFile(f.path)
 		if err != nil {
 			rollback()
 			writeErr(w, http.StatusBadRequest, "could not read uploaded file")
-			return
-		}
-		raw, err := io.ReadAll(io.LimitReader(f, fh.limits.MaxFileBytes+1))
-		f.Close()
-		if err != nil {
-			rollback()
-			writeErr(w, http.StatusBadRequest, "could not read uploaded file")
-			return
-		}
-		if int64(len(raw)) > fh.limits.MaxFileBytes {
-			rollback()
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
 			return
 		}
 
-		res, err := media.Process(r.Context(), hdr.Filename, raw)
+		res, err := media.Process(r.Context(), f.name, raw)
 		if err != nil {
 			rollback()
 			if errors.Is(err, context.DeadlineExceeded) {
