@@ -50,6 +50,12 @@ describe('BridgeView', () => {
     expect(calm.text()).toContain('All calm')
   })
 
+  it('never claims an owner is working, only that a card is theirs', async () => {
+    const w = await show()
+    expect(w.text()).not.toMatch(/working/i)
+    expect(row(w, 'erin').text()).toContain('1 card')
+  })
+
   it('shows card text as text, never as markup', async () => {
     const w = await show({ as_of: AS_OF, status: 'ok', items: [{ id: 1, title: '<img src=x>', level: 'none', text: '<b>hi</b>' }] })
     await row(w, 'No rush').trigger('click')

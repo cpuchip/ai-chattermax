@@ -185,16 +185,16 @@ onBeforeUnmount(() => sizes?.disconnect())
 
         <template v-else>
           <h2 tabindex="-1">{{ crewName || place?.name || headline }}</h2>
-          <p class="cm-hint" :role="placeId || crewName ? undefined : 'status'">{{ crewName ? (crew.find((m) => m.name === crewName)?.handUp ? 'Hand up: waiting for someone.' : 'Working.') : place ? place.job : footnote }}</p>
+          <p class="cm-hint" :role="placeId || crewName ? undefined : 'status'">{{ crewName ? (crew.find((m) => m.name === crewName)?.handUp ? 'Hand up: waiting for someone.' : 'These cards are theirs.') : place ? place.job : footnote }}</p>
           <p v-if="placeId === 'screen'"><strong>{{ headline }}.</strong> {{ footnote }}</p>
 
           <template v-if="!placeId && !crewName">
             <button v-for="p in PLACES.filter((q) => q.id !== 'screen')" :key="p.id" type="button" class="cm-bridge-row" :class="[p.id, { some: at(p.id).length }]" @click="go({ place: p.id })">
               <strong>{{ p.name }}</strong><span>{{ count(at(p.id).length, 'card') }}</span>
             </button>
-            <h3 v-if="crew.length">Who's here</h3>
+            <h3 v-if="crew.length">Who has a card</h3>
             <button v-for="m in crew" :key="m.name" type="button" class="cm-bridge-row" @click="go({ crew: m.name })">
-              <strong>{{ m.name }}</strong><span>{{ m.handUp ? 'hand up' : 'working' }}</span>
+              <strong>{{ m.name }}</strong><span>{{ m.handUp ? 'hand up' : count(items.filter((i) => i.owner === m.name).length, 'card') }}</span>
             </button>
           </template>
           <template v-else>
