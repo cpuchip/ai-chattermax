@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { GifSendItem, InitiativeRound, Message, Notification, Participant, SubPersona } from './api'
+import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, SubPersona } from './api'
 
 export interface ServerNotice {
   code: string
@@ -25,6 +25,7 @@ export interface GatewayHandlers {
   onCast?: (channel: string, cast: SubPersona[]) => void
   onProgram?: (channel: string, op: string) => void
   onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
+  onPictureNote?: (channel: string, attachmentId: string, note: PictureNote) => void
   onCustomEmojiChanged?: (serverId: string) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
@@ -150,6 +151,11 @@ export class Gateway {
       case 'attachment.removed':
         if (f.messageId && f.attachmentId) {
           this.handlers.onAttachmentRemoved?.(f.channel, f.messageId, f.attachmentId, f.removedAt ?? new Date().toISOString())
+        }
+        break
+      case 'picture.note':
+        if (f.attachmentId && f.note) {
+          this.handlers.onPictureNote?.(f.channel, f.attachmentId, f.note)
         }
         break
       case 'emoji.changed':

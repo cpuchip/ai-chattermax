@@ -34,8 +34,9 @@ type API struct {
 	syncer           AccessSyncer
 	filesEnabled     bool
 	bridge           *bridge.Service
-	cardBroadcaster  CardBroadcaster
-	cardUserResolver func(*http.Request) (store.User, bool)
+	cardBroadcaster        CardBroadcaster
+	cardUserResolver       func(*http.Request) (store.User, bool)
+	pictureNoteBroadcaster PictureNoteBroadcaster
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
@@ -87,6 +88,8 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/rooms/{id}/messages", a.roomMessages)
 	mux.HandleFunc("GET /api/rooms/{id}/search", a.roomSearch)
 	mux.HandleFunc("GET /api/rooms/{id}/cards", a.listRoomCards)
+	mux.HandleFunc("GET /api/rooms/{id}/attachments/{attachmentId}/notes", a.listRoomPictureNotes)
+	mux.HandleFunc("POST /api/rooms/{id}/attachments/{attachmentId}/notes", a.createRoomPictureNote)
 	mux.HandleFunc("GET /api/cards/{id}", a.getCard)
 	mux.HandleFunc("GET /api/messages/by-num/{num}", a.messageByNum)
 	mux.HandleFunc("GET /api/commands", a.listCommands)

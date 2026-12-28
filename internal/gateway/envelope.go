@@ -191,6 +191,13 @@ type customEmojiChangedFrame struct {
 	ServerID string `json:"serverId"`
 }
 
+type pictureNoteFrame struct {
+	Type         string            `json:"type"` // "picture.note"
+	Channel      string            `json:"channel"`
+	AttachmentID string            `json:"attachmentId"`
+	Note         store.PictureNote `json:"note"`
+}
+
 type cardChangedFrame struct {
 	Type    string         `json:"type"` // "card.changed"
 	Channel string         `json:"channel"`

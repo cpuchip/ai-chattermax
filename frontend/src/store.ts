@@ -1,7 +1,7 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
-import { api, type Attachment, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
+import { api, type Attachment, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type PictureNote, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
 import { Gateway } from './gateway'
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
@@ -51,6 +51,8 @@ interface State {
   drafts: Record<string, string>
   pendingAttachments: Record<string, Attachment[]>
   expiredPictureNotice: Record<string, string>
+  activePicture: { roomId: string; messageId: string; sender: string; attachment: Attachment } | null
+  pictureNotes: Record<string, PictureNote[]>
   pendingComposerFocus: boolean
   giphy: GiphyConfig
   error: string
@@ -94,6 +96,8 @@ export const state = reactive<State>({
   drafts: {},
   pendingAttachments: {},
   expiredPictureNotice: {},
+  activePicture: null,
+  pictureNotes: {},
   pendingComposerFocus: false,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   error: '',
@@ -277,13 +281,22 @@ function ensureGateway() {
     onAttachmentRemoved: (ch, messageId, attachmentId, removedAt) => {
       const msg = state.messages[ch]?.find((m) => m.id === messageId)
       const att = msg?.attachments?.find((a) => a.id === attachmentId)
-      if (!att) return
-      att.removedAt = removedAt
-      att.url = undefined
-      att.thumbUrl = undefined
-      att.name = undefined
-      att.mime = undefined
-      att.size = undefined
+      if (att) {
+        att.removedAt = removedAt
+        att.url = undefined
+        att.thumbUrl = undefined
+        att.name = undefined
+        att.mime = undefined
+        att.size = undefined
+      }
+      if (state.activePicture?.attachment.id === attachmentId) {
+        state.activePicture.attachment.removedAt = removedAt
+        state.activePicture.attachment.url = undefined
+      }
+    },
+    onPictureNote: (_ch, attachmentId, note) => {
+      const list = (state.pictureNotes[attachmentId] ||= [])
+      if (!list.some((n) => n.id === note.id)) list.push(note)
     },
     onCustomEmojiChanged: (serverId) => {
       if (state.filesEnabled && serverId) {
@@ -439,6 +452,7 @@ export const actions = {
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.drafts = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
+    state.activePicture = null; state.pictureNotes = {}
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
     clearAllDeviceDrafts()
@@ -503,6 +517,7 @@ export const actions = {
   selectRoom(id: string) {
     state.currentRoomId = id
     state.currentDMId = ''
+    state.activePicture = null
     gateway?.subscribe(id) // idempotent server-side; ensures presence + history
     state.ui.view = 'chat'
     state.ui.drawer = false
@@ -525,6 +540,7 @@ export const actions = {
 
   selectDM(id: string) {
     state.currentDMId = id
+    state.activePicture = null
     gateway?.subscribe(id)
     state.ui.view = 'chat'
     state.ui.drawer = false
@@ -599,8 +615,33 @@ export const actions = {
     if (!state.bridgeEnabled) return
     state.ui.view = 'bridge'
     state.ui.drawer = false
+    state.activePicture = null
   },
   openChat() { state.ui.view = 'chat' },
+
+  async openPicture(roomId: string, messageId: string, sender: string, attachment: Attachment) {
+    if (!roomId || !attachment?.id) return
+    state.activePicture = { roomId, messageId, sender, attachment: { ...attachment } }
+    try {
+      const res = await api.listPictureNotes(roomId, attachment.id)
+      state.pictureNotes[attachment.id] = res.notes ?? []
+    } catch {
+      if (!state.pictureNotes[attachment.id]) state.pictureNotes[attachment.id] = []
+    }
+  },
+  closePicture() {
+    state.activePicture = null
+  },
+  async addPictureNote(roomId: string, attachmentId: string, xPct: number, yPct: number, body: string): Promise<PictureNote> {
+    const res = await api.createPictureNote(roomId, attachmentId, xPct, yPct, body)
+    const list = (state.pictureNotes[attachmentId] ||= [])
+    if (!list.some((n) => n.id === res.note.id)) list.push(res.note)
+    if (res.message) {
+      const msgs = (state.messages[roomId] ||= [])
+      if (!msgs.some((m) => m.id === res.message.id)) msgs.push(res.message)
+    }
+    return res.note
+  },
 
   openDraftInChat(starter: string, targetRoomId?: string): string {
     const room = (targetRoomId ? state.rooms.find((r) => r.id === targetRoomId) : undefined)

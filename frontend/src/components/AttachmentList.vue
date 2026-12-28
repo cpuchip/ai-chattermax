@@ -10,6 +10,7 @@ const props = withDefaults(defineProps<{
   giphyKey?: string
   giphyRating?: string
   tapToLoad?: boolean
+  interactiveOpen?: boolean
   resolvedGifs?: Record<string, ResolvedGif>
   apiBase?: string
   fetchImpl?: typeof fetch
@@ -22,7 +23,16 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'remove', id: string): void
   (e: 'media-load'): void
+  (e: 'open-picture', att: Attachment): void
 }>()
+
+function onPhotoClick(a: Attachment) {
+  if (props.interactiveOpen) {
+    emit('open-picture', a)
+    return
+  }
+  lightbox.value = a
+}
 
 const lightbox = ref<Attachment | null>(null)
 const batchResolved = ref<Record<string, ResolvedGif>>({})
@@ -97,7 +107,7 @@ function fileBadge(a: Attachment): string {
       </div>
 
       <div v-else-if="a.kind === 'image' && a.url" class="cm-att-photo">
-        <button type="button" class="cm-att-open" :aria-label="`Open ${a.name || 'image'}`" @click="lightbox = a">
+        <button type="button" class="cm-att-open" :aria-label="`Open ${a.name || 'image'}`" @click="onPhotoClick(a)">
           <img
             class="cm-att-img"
             :src="previewSrc(a)"

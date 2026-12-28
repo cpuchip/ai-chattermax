@@ -1230,9 +1230,11 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
               :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
               :giphy-rating="state.giphy.rating"
               :tap-to-load="tapToLoadGifs"
+              :interactive-open="!dm"
               :resolved-gifs="resolvedGifs"
               @remove="removeSentAttachment"
               @media-load="onMediaLoad"
+              @open-picture="(att) => actions.openPicture(state.currentRoomId, m.id, m.sender, att)"
             />
             <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
               <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"

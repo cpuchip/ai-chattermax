@@ -28,6 +28,19 @@ export interface Attachment {
   externalId?: string
   title?: string
 }
+export interface PictureNote {
+  id: string
+  roomId: string
+  attachmentId: string
+  messageId: string
+  messageNum?: number
+  authorId: string
+  authorName: string
+  xPct: number
+  yPct: number
+  body: string
+  createdAt: string
+}
 export interface GifSendItem {
   provider: 'giphy'
   externalId: string
@@ -179,6 +192,10 @@ export const api = {
     return res.json()
   },
   removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
+  listPictureNotes: (roomId: string, attachmentId: string) =>
+    req<{ notes: PictureNote[] }>('GET', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`),
+  createPictureNote: (roomId: string, attachmentId: string, xPct: number, yPct: number, body: string) =>
+    req<{ note: PictureNote; message: Message }>('POST', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`, { xPct, yPct, body }),
   // Verify a restored waiting attachment still exists on the server. Uses GET
   // (aborting immediately after headers for non-thumbnails) because the file
   // route streams the body on any 200 response.

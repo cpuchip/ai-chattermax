@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "cards-server-2026-12-29"
+const buildTag = "picture-notes-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -122,6 +122,7 @@ func main() {
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 	api.SetCardBroadcaster(hub)
+	api.SetPictureNoteBroadcaster(hub)
 	api.SetCardUserResolver(authService.UserFromRequest)
 
 	// Background card wake loop (T646 Slice 1): runs every 5 s, surviving
@@ -295,7 +296,8 @@ func main() {
 	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)            // persona-key auth
 	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)      // persona-key auth
 	root.HandleFunc("GET /api/persona/cards", api.PersonaListCardsHandler)              // persona-key auth
-	root.HandleFunc("GET /api/persona/cards/{id}", api.PersonaGetCardHandler)           // persona-key auth
+	root.HandleFunc("GET /api/persona/cards/{id}", api.PersonaGetCardHandler)                                         // persona-key auth
+	root.HandleFunc("GET /api/persona/rooms/{id}/attachments/{attachmentId}/notes", api.PersonaListPictureNotesHandler) // persona-key auth
 	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)               // cookie-only auth
 	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth

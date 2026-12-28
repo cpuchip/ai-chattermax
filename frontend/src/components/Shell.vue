@@ -9,6 +9,7 @@ import AlertsView from './AlertsView.vue'
 import BridgeView from './BridgeView.vue'
 import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
+import PicturePanel from './PicturePanel.vue'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
@@ -21,7 +22,7 @@ const reloadPage = () => window.location.reload()
 </script>
 
 <template>
-  <div class="cm-app" :class="{ 'has-update': state.updateAvailable }">
+  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activePicture }">
     <header class="cm-topbar">
       <button type="button" class="cm-iconbtn" @click="actions.toggleDrawer()" aria-label="Menu">☰</button>
 
@@ -83,6 +84,7 @@ const reloadPage = () => window.location.reload()
     </section>
 
     <RosterPanel />
+    <PicturePanel />
 
     <div class="cm-scrim" :class="{ show: state.ui.drawer || state.ui.rosterOpen }" @click="actions.closeDrawers()" />
 

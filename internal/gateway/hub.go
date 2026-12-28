@@ -273,6 +273,17 @@ func (h *Hub) BroadcastRoomMessage(roomID string, msg store.Message, addressed [
 	}), nil)
 }
 
+// BroadcastPictureNote fans a newly posted spot-pin note out to subscribers of
+// roomID so open picture panels update live.
+func (h *Hub) BroadcastPictureNote(roomID, attachmentID string, note store.PictureNote) {
+	h.broadcast(roomID, marshal(pictureNoteFrame{
+		Type:         "picture.note",
+		Channel:      roomID,
+		AttachmentID: attachmentID,
+		Note:         note,
+	}), nil)
+}
+
 // BroadcastCardChanged sends a room-scoped card.changed frame to subscribers of
 // roomID, delivering distinct human vs persona views so pending or partial
 // answers are never pushed to agent connections before the 60 s undo window
