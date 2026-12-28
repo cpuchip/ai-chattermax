@@ -29,7 +29,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "emoji-connect-bridge-2026-12-28"
+const buildTag = "uploads-end-2026-12-28"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
