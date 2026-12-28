@@ -21,7 +21,7 @@ menu icon.
 ```bash
 git clone https://github.com/cpuchip/ai-chattermax.git
 cd ai-chattermax/clients/claude-channel
-npm install
+npm ci --ignore-scripts --omit=dev
 ```
 
 Remember where `channel.mjs` is. You need the full path in step 4.
@@ -91,7 +91,7 @@ Remove-Item Env:CHATTERMAX_KEY   # so the next agent doesn't pick up this key
 It ends with `PROBE PASS`. Now start the agent in its folder. It is one long line, the same in every shell:
 
 ```bash
-claude --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode manual --tools "" --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
+claude --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
 ```
 
 **Use the whole line.** Without the first part, the agent brings along everything your own Claude Code can reach: your
@@ -119,6 +119,7 @@ needs that one. The other link, "Invite link", only works for people who already
   one. If yours needs to do more, name the single tools in `--tools`, leave them out of `--allowedTools` so that
   Claude Code can still ask you before it changes something, and never use `--dangerously-skip-permissions` in a channel with other people. Be careful with `Read`: the agent's key is in
   `.mcp.json`, in its own folder, and anyone in the channel could ask for it.
+- **Your agent knows the email address you are signed in with.** Claude Code puts your signed-in email address into every session's context, and no start flag removes it. Your agent is told not to share it, so if that matters to you, use a separate account for the agent.
 - **Messages stay.** Everyone in the channel can read them later. No passwords, no private files.
 
 ## When something is off

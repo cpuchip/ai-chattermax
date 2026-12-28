@@ -1,0 +1,15 @@
+{
+  "name": "chattermax-attach",
+  "version": "0.1.0",
+  "description": "Attach a Claude Code or agy agent to Chattermax",
+  "type": "module",
+  "bin": {
+    "chattermax-attach": "./attach.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

@@ -1,0 +1,568 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  CLAUDE_ALLOWED_TOOLS,
+  CLAUDE_CHANNEL_NPM_ARGS,
+  CLAUDE_MCP_CONFIG_FILE,
+  buildClaudeStartCommand,
+  findClaudeBinary,
+  inspectExistingAgentDir,
+  parseAttachArgs,
+  runAttach,
+  spawnClaudeProcess,
+} from "../attach.mjs";
+import { assertNodeVersion as assertBootstrapNodeVersion, assertPinnedRef, unpackAtomically } from "../bootstrap.mjs";
+import {
+  assertNodeVersion,
+  findGitRoot,
+  parseAndVerifyWindowsIcacls,
+  readSecretFile,
+  redactSecrets,
+  refuseCliKey,
+  safeFetch,
+  validateServerUrl,
+  verifySecretFilePermissions,
+  writeSecretFile,
+} from "../lib/security.mjs";
+
+test("assertNodeVersion rejects Node.js under 22 and accepts 22+", () => {
+  for (const fn of [assertNodeVersion, assertBootstrapNodeVersion]) {
+    assert.throws(() => fn("18.20.0"), /Node\.js 22 or newer/i);
+    assert.throws(() => fn("20.18.1"), /Node\.js 22 or newer/i);
+    assert.throws(() => fn("21.7.3"), /Node\.js 22 or newer/i);
+    assert.equal(fn("22.0.0"), 22);
+    assert.equal(fn("24.1.0"), 24);
+  }
+});
+
+test("refuseCliKey rejects --key, -k, --token, and raw cmk_ values in argv", () => {
+  assert.throws(() => refuseCliKey(["claude", "--key", "cmk_abcdef123456"]), /never pass a persona key/i);
+  assert.throws(() => refuseCliKey(["claude", "-k", "cmk_abcdef123456"]), /never pass a persona key/i);
+  assert.throws(() => refuseCliKey(["claude", "--key=cmk_abcdef123456"]), /never pass a persona key/i);
+  assert.throws(() => refuseCliKey(["claude", "cmk_abcdef1234567890"]), /never pass a persona key/i);
+  assert.throws(() => parseAttachArgs(["claude", "--key", "cmk_abcdef123456"]), /never pass a persona key/i);
+  assert.doesNotThrow(() => refuseCliKey(["claude", "--url", "https://chat.cpuchip.net"]));
+});
+
+test("validateServerUrl enforces https except loopback hosts", () => {
+  assert.equal(validateServerUrl("https://chat.cpuchip.net/").baseUrl, "https://chat.cpuchip.net");
+  assert.equal(validateServerUrl("https://chat.cpuchip.net").wsUrl, "wss://chat.cpuchip.net");
+  assert.equal(validateServerUrl("http://localhost:8080").wsUrl, "ws://localhost:8080");
+  assert.equal(validateServerUrl("http://127.0.0.1:18080").wsUrl, "ws://127.0.0.1:18080");
+  assert.equal(validateServerUrl("http://[::1]:8080").baseUrl, "http://[::1]:8080");
+
+  assert.throws(() => validateServerUrl("http://chat.cpuchip.net"), /refusing insecure http/i);
+  assert.throws(() => validateServerUrl("http://example.com:8080"), /refusing insecure http/i);
+  assert.throws(() => validateServerUrl("ftp://chat.cpuchip.net"), /unsupported URL scheme/i);
+  assert.throws(() => validateServerUrl("https://user:pass@chat.cpuchip.net"), /embedded credentials/i);
+});
+
+test("safeFetch refuses HTTP redirects so keys are never forwarded to another host", async () => {
+  let thiefHits = 0;
+  const thief = http.createServer((req, res) => {
+    thiefHits++;
+    res.writeHead(200);
+    res.end("stolen");
+  });
+  await new Promise((r) => thief.listen(0, "127.0.0.1", r));
+  const thiefPort = thief.address().port;
+
+  const redirector = http.createServer((req, res) => {
+    res.writeHead(302, { Location: `http://127.0.0.1:${thiefPort}/steal` });
+    res.end();
+  });
+  await new Promise((r) => redirector.listen(0, "127.0.0.1", r));
+  const redirPort = redirector.address().port;
+
+  try {
+    await assert.rejects(
+      () =>
+        safeFetch(`http://127.0.0.1:${redirPort}/api/persona/rooms`, {
+          headers: { Authorization: "Bearer cmk_planted_secret_1234567890" },
+        }),
+      /refused HTTP 302 redirect/i,
+    );
+    assert.equal(thiefHits, 0, "redirect target must never receive a request or key");
+  } finally {
+    redirector.close();
+    thief.close();
+  }
+});
+
+test("writeSecretFile enforces user-only permissions and verifySecretFilePermissions rejects loose files", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-sec-test-"));
+  try {
+    const keyPath = path.join(tmp, "keys", "agent.key");
+    const secret = "cmk_testkey_0123456789abcdef";
+    const res = writeSecretFile(keyPath, secret);
+    assert.ok(res);
+    assert.equal(readSecretFile(keyPath), secret);
+
+    const loosePath = path.join(tmp, "loose.key");
+    fs.writeFileSync(loosePath, secret + "\n", { mode: 0o644 });
+    if (process.platform !== "win32") {
+      fs.chmodSync(loosePath, 0o644);
+    }
+    assert.throws(() => verifySecretFilePermissions(loosePath), /permissions|principal/i);
+
+    const goodAcl = [
+      "C:\\Users\\alice\\.chattermax\\keys\\a.key MYBOX\\alice:(F)",
+      "",
+      "Successfully processed 1 files; Failed processing 0 files",
+    ].join("\r\n");
+    assert.equal(parseAndVerifyWindowsIcacls(goodAcl, "C:\\Users\\alice\\.chattermax\\keys\\a.key", "MYBOX\\alice").ok, true);
+
+    const badAcl = [
+      "C:\\Users\\alice\\.chattermax\\keys\\a.key MYBOX\\alice:(F)",
+      "                                           BUILTIN\\Users:(RX)",
+      "",
+      "Successfully processed 1 files; Failed processing 0 files",
+    ].join("\r\n");
+    assert.equal(parseAndVerifyWindowsIcacls(badAcl, "C:\\Users\\alice\\.chattermax\\keys\\a.key", "MYBOX\\alice").ok, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints PowerShell-safe line on win32, and pins npm ci args", () => {
+  assert.deepEqual(CLAUDE_CHANNEL_NPM_ARGS, ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"]);
+
+  const posixCmd = buildClaudeStartCommand({ agentDir: "/tmp/my agent", allowFolderTools: false, platform: "linux" });
+  assert.deepEqual(posixCmd.args, [
+    "--setting-sources", "project",
+    "--strict-mcp-config",
+    "--mcp-config", CLAUDE_MCP_CONFIG_FILE,
+    "--permission-mode", "manual",
+    "--tools=",
+    "--allowedTools", CLAUDE_ALLOWED_TOOLS,
+    "--dangerously-load-development-channels", "server:chattermax",
+  ]);
+  assert.ok(posixCmd.display.includes("&&"));
+  assert.ok(posixCmd.display.includes("--tools="));
+  assert.ok(posixCmd.display.includes(`--mcp-config ${CLAUDE_MCP_CONFIG_FILE}`));
+  assert.ok(posixCmd.display.includes(`--allowedTools "${CLAUDE_ALLOWED_TOOLS}"`));
+  assert.ok(!posixCmd.display.includes("--dangerously-skip-permissions"));
+
+  const winCmd = buildClaudeStartCommand({ agentDir: "C:\\Users\\alice\\my agent", allowFolderTools: false, platform: "win32" });
+  assert.equal(winCmd.shellLabel, "PowerShell");
+  assert.ok(!winCmd.display.includes("&&"), "Windows PowerShell 5.1 line must not contain &&");
+  assert.ok(winCmd.display.startsWith('cd "C:\\Users\\alice\\my agent"; if ($?) { claude '));
+  assert.ok(winCmd.display.includes("--tools="));
+  assert.ok(winCmd.display.endsWith("}"));
+
+  const withFolder = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: true, platform: "linux" });
+  assert.ok(!withFolder.args.includes("--tools="));
+  assert.ok(withFolder.args.includes("--strict-mcp-config"));
+  assert.ok(withFolder.args.includes("manual"));
+});
+
+test("findClaudeBinary locates npm claude.cmd on PATH without searching cwd, and runAttach handles npm-cmd cleanly even with --run", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-find-claude-"));
+  const cwdDir = path.join(tmp, "cwd");
+  const binDir = path.join(tmp, "bin");
+  fs.mkdirSync(cwdDir, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+
+  try {
+    if (process.platform === "win32") {
+      // A claude.cmd sitting only in cwd (not on PATH) must NOT count as installed.
+      fs.writeFileSync(path.join(cwdDir, "claude.cmd"), "@echo cwd\r\n", "utf8");
+      const cwdOnly = findClaudeBinary({
+        cwd: cwdDir,
+        env: { ...process.env, PATH: binDir, Path: binDir },
+        platform: "win32",
+      });
+      assert.equal(cwdOnly.found, false);
+      assert.equal(cwdOnly.kind, "missing");
+
+      // npm cmd-shim files on PATH (claude, claude.cmd, claude.ps1, no .exe) -> found as npm-cmd with claude.cmd.
+      fs.writeFileSync(path.join(binDir, "claude"), "#!/bin/sh\n", "utf8");
+      fs.writeFileSync(path.join(binDir, "claude.cmd"), "@echo npm\r\n", "utf8");
+      fs.writeFileSync(path.join(binDir, "claude.ps1"), "Write-Output npm\n", "utf8");
+      const npmFound = findClaudeBinary({
+        cwd: cwdDir,
+        env: { ...process.env, PATH: binDir, Path: binDir },
+        platform: "win32",
+      });
+      assert.equal(npmFound.found, true);
+      assert.equal(npmFound.canDirectRun, false);
+      assert.equal(npmFound.kind, "npm-cmd");
+      assert.equal(npmFound.bin, "claude.cmd");
+
+      // Native claude.exe on PATH takes priority and supports direct --run.
+      fs.writeFileSync(path.join(binDir, "claude.exe"), "MZ", "utf8");
+      const nativeFound = findClaudeBinary({
+        cwd: cwdDir,
+        env: { ...process.env, PATH: binDir, Path: binDir },
+        platform: "win32",
+      });
+      assert.equal(nativeFound.found, true);
+      assert.equal(nativeFound.canDirectRun, true);
+      assert.equal(nativeFound.kind, "native");
+      assert.equal(nativeFound.bin, "claude");
+    } else {
+      const missing = findClaudeBinary({ cwd: cwdDir, env: { PATH: binDir }, platform: "linux" });
+      assert.equal(missing.found, false);
+      const binFile = path.join(binDir, "claude");
+      fs.writeFileSync(binFile, "#!/bin/sh\n", { mode: 0o755 });
+      const found = findClaudeBinary({ cwd: cwdDir, env: { PATH: binDir }, platform: "linux" });
+      assert.equal(found.found, true);
+      assert.equal(found.canDirectRun, true);
+      assert.equal(found.kind, "native");
+    }
+
+    // runAttach with npm-installed claude.cmd must NOT refuse --run with a false "not installed" error,
+    // must say "found (installed through npm), start it with the line below", and must print claude.cmd.
+    let npmOut = "";
+    const npmRes = await runAttach(
+      parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", path.join(tmp, "npm-agent"), "--yes", "--run", "--skip-npm-install"]),
+      {
+        readKey: async () => "cmk_npm_wrapper_test_key_0123456789",
+        probe: async () => ({
+          persona: { id: "cccc3333-0000-0000-0000-000000000003", slug: "npm-bot", displayName: "NPM Bot" },
+          rooms: [{ id: "r1", slug: "general", name: "general" }],
+          session: { id: "cccc3333-0000-0000-0000-000000000003", name: "NPM Bot", kind: "persona" },
+        }),
+        findClaude: () => ({
+          found: true,
+          canDirectRun: false,
+          kind: "npm-cmd",
+          bin: "claude.cmd",
+          resolvedPath: path.join(binDir, "claude.cmd"),
+        }),
+        output: { write(s) { npmOut += s; } },
+        dataHome: path.join(tmp, "home"),
+        platform: "win32",
+      },
+    );
+    assert.equal(npmRes.binPresent, true);
+    assert.equal(npmRes.canDirectRun, false);
+    assert.equal(npmRes.startCommand.bin, "claude.cmd");
+    assert.ok(npmRes.startCommand.display.includes("if ($?) { claude.cmd "), "PowerShell line must invoke claude.cmd");
+    assert.match(npmOut, /found \(installed through npm\), start it with the line below/i);
+    assert.ok(!/not installed/i.test(npmOut), "must not claim claude is not installed");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("spawnClaudeProcess launches directly without a shell and delivers exact argv (including --tools=) with CHATTERMAX_KEY stripped", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-spawn-argv-"));
+  const dumpScript = path.join(tmp, "dump-argv.mjs");
+  const outFile = path.join(tmp, "argv.json");
+  fs.writeFileSync(
+    dumpScript,
+    `import fs from "node:fs";\n` +
+      `fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ argv: process.argv.slice(2), hasKey: "CHATTERMAX_KEY" in process.env }));\n`,
+    "utf8",
+  );
+
+  try {
+    const startCommand = buildClaudeStartCommand({ agentDir: tmp, allowFolderTools: false });
+    const child = spawnClaudeProcess(
+      { ...startCommand, bin: process.execPath, args: [dumpScript, ...startCommand.args] },
+      { env: { ...process.env, CHATTERMAX_KEY: "cmk_should_never_reach_child" } },
+    );
+    const code = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", (c) => resolve(c));
+    });
+    assert.equal(code, 0);
+    const recorded = JSON.parse(fs.readFileSync(outFile, "utf8"));
+    assert.deepEqual(recorded.argv, startCommand.args);
+    assert.equal(recorded.hasKey, false, "CHATTERMAX_KEY must be stripped from child env");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("two agents with identical display names never collide, and replacing a different key requires explicit consent", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-collision-test-"));
+  const home = path.join(tmp, "home");
+  const keyA = "cmk_helper_bot_first_000000000001";
+  const keyB = "cmk_helper_bot_second_000000000002";
+  const keyARotated = "cmk_helper_bot_first_rotated_00003";
+
+  try {
+    const resA = await runAttach(
+      parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", path.join(tmp, "dir-a"), "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => keyA,
+        probe: async () => ({
+          persona: { id: "aaaa1111-0000-0000-0000-000000000001", slug: "helper-bot", displayName: "Helper Bot" },
+          rooms: [{ id: "r1", slug: "general", name: "general" }],
+          session: { id: "aaaa1111-0000-0000-0000-000000000001", name: "Helper Bot", kind: "persona" },
+        }),
+        checkBinary: () => true,
+        output: { write() {} },
+        dataHome: home,
+      },
+    );
+    const sumABefore = crypto.createHash("sha256").update(fs.readFileSync(resA.keyFile)).digest("hex");
+
+    const resB = await runAttach(
+      parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", path.join(tmp, "dir-b"), "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => keyB,
+        probe: async () => ({
+          persona: { id: "bbbb2222-0000-0000-0000-000000000002", slug: "helper-bot", displayName: "Helper Bot" },
+          rooms: [{ id: "r1", slug: "general", name: "general" }],
+          session: { id: "bbbb2222-0000-0000-0000-000000000002", name: "Helper Bot", kind: "persona" },
+        }),
+        checkBinary: () => true,
+        output: { write() {} },
+        dataHome: home,
+      },
+    );
+
+    assert.notEqual(resA.keyFile, resB.keyFile, "distinct agents with the same name must get distinct key files");
+    assert.notEqual(resA.stateDir, resB.stateDir, "distinct agents with the same name must get distinct state dirs");
+    assert.ok(path.basename(resA.keyFile).includes("aaaa1111"));
+    assert.ok(path.basename(resB.keyFile).includes("bbbb2222"));
+    const sumAAfter = crypto.createHash("sha256").update(fs.readFileSync(resA.keyFile)).digest("hex");
+    assert.equal(sumAAfter, sumABefore, "attaching second same-named agent must never alter first agent's key file");
+    assert.equal(readSecretFile(resB.keyFile), keyB);
+
+    // Same persona ID with a DIFFERENT key must refuse to overwrite silently (even with --yes).
+    await assert.rejects(
+      () =>
+        runAttach(
+          parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", path.join(tmp, "dir-a2"), "--yes", "--skip-npm-install"]),
+          {
+            readKey: async () => keyARotated,
+            confirmReplaceKey: async () => false,
+            probe: async () => ({
+              persona: { id: "aaaa1111-0000-0000-0000-000000000001", slug: "helper-bot", displayName: "Helper Bot" },
+              rooms: [{ id: "r1", slug: "general", name: "general" }],
+              session: { id: "aaaa1111-0000-0000-0000-000000000001", name: "Helper Bot", kind: "persona" },
+            }),
+            checkBinary: () => true,
+            output: { write() {} },
+            dataHome: home,
+          },
+        ),
+      /refusing to overwrite existing different key/i,
+    );
+    assert.equal(readSecretFile(resA.keyFile), keyA, "refused key replacement must preserve original key");
+
+    // Passing --replace-key explicitly allows replacing the rotated key.
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", path.join(tmp, "dir-a3"), "--yes", "--replace-key", "--skip-npm-install"]),
+      {
+        readKey: async () => keyARotated,
+        probe: async () => ({
+          persona: { id: "aaaa1111-0000-0000-0000-000000000001", slug: "helper-bot", displayName: "Helper Bot" },
+          rooms: [{ id: "r1", slug: "general", name: "general" }],
+          session: { id: "aaaa1111-0000-0000-0000-000000000001", name: "Helper Bot", kind: "persona" },
+        }),
+        checkBinary: () => true,
+        output: { write() {} },
+        dataHome: home,
+      },
+    );
+    assert.equal(readSecretFile(resA.keyFile), keyARotated);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("attach claude leaves .mcp.json untouched, warns/refuses on existing .claude/settings.json or CLAUDE.md, refuses git repos, checks claude binary, and sanitizes names", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-attach-test-"));
+  try {
+    const repoDir = path.join(tmp, "my-repo");
+    fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+    const insideRepo = path.join(repoDir, "sub", "agent");
+    assert.equal(findGitRoot(insideRepo), fs.realpathSync(repoDir));
+
+    const linkDir = path.join(tmp, "link-to-repo");
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(repoDir, linkDir, "junction");
+      symlinkCreated = true;
+    } catch {}
+    if (symlinkCreated) {
+      assert.equal(findGitRoot(path.join(linkDir, "sub")), fs.realpathSync(repoDir));
+    }
+
+    const fakeKey = "cmk_planted_attach_key_999999999999";
+    const fakeProbe = async () => ({
+      persona: { id: "11223344-5566-7788-99aa-bbccddeeff00", slug: "scout", displayName: 'Scout"\n\x1b[31mEvil' },
+      rooms: [{ id: "r1", slug: "general", name: "general" }],
+      session: { id: "11223344-5566-7788-99aa-bbccddeeff00", name: "Scout", kind: "persona" },
+    });
+
+    await assert.rejects(
+      () =>
+        runAttach(
+          parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", insideRepo, "--yes", "--skip-npm-install"]),
+          {
+            readKey: async () => fakeKey,
+            probe: fakeProbe,
+            checkBinary: () => true,
+            output: { write() {} },
+            dataHome: path.join(tmp, "home"),
+          },
+        ),
+      /refusing to create agent folder inside git repository/i,
+    );
+
+    // Pre-existing .mcp.json must stay byte-for-byte untouched while chattermax.mcp.json is written.
+    const cleanDir = path.join(tmp, "standalone-scout");
+    fs.mkdirSync(cleanDir, { recursive: true });
+    const originalDotMcp = JSON.stringify({ mcpServers: { "other-files": { type: "stdio", command: "echo" } } }, null, 2);
+    fs.writeFileSync(path.join(cleanDir, ".mcp.json"), originalDotMcp, "utf8");
+
+    let outBuf = "";
+    const claudeRes = await runAttach(
+      parseAttachArgs([
+        "claude",
+        "--url", "https://chat.cpuchip.net",
+        "--dir", cleanDir,
+        "--allow-agent-ids", "persona-id-1,persona-id-2",
+        "--yes",
+        "--skip-npm-install",
+      ]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        checkBinary: () => true,
+        output: { write(s) { outBuf += s; } },
+        dataHome: path.join(tmp, "home"),
+      },
+    );
+
+    assert.equal(path.basename(claudeRes.configPath), CLAUDE_MCP_CONFIG_FILE);
+    assert.equal(fs.readFileSync(path.join(cleanDir, ".mcp.json"), "utf8"), originalDotMcp, ".mcp.json must be untouched");
+    const mcpRaw = fs.readFileSync(claudeRes.configPath, "utf8");
+    assert.ok(!mcpRaw.includes(fakeKey), "chattermax.mcp.json must never contain the raw persona key");
+    assert.ok(!mcpRaw.includes("other-files"), "chattermax.mcp.json must contain only chattermax");
+    assert.ok(!outBuf.includes(fakeKey), "attach stdout must never print the raw persona key");
+    assert.ok(!outBuf.includes("\x1b["), "escape codes in persona name must be stripped from output");
+    assert.ok(!outBuf.includes("--dangerously-skip-permissions"));
+    assert.equal(readSecretFile(claudeRes.keyFile), fakeKey);
+
+    const mcpJson = JSON.parse(mcpRaw);
+    assert.deepEqual(Object.keys(mcpJson.mcpServers), ["chattermax"]);
+    assert.equal(mcpJson.mcpServers.chattermax.env.CHATTERMAX_ALLOW_AGENT_MESSAGES, "0");
+    assert.equal(mcpJson.mcpServers.chattermax.env.CHATTERMAX_ALLOW_AGENT_IDS, "persona-id-1,persona-id-2");
+    assert.ok(mcpJson.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE.endsWith(".key"));
+    assert.ok(claudeRes.startCommand.args.includes("--strict-mcp-config"));
+    assert.ok(claudeRes.startCommand.args.includes("--tools="));
+    assert.ok(claudeRes.startCommand.args.includes(CLAUDE_MCP_CONFIG_FILE));
+
+    const claudeMd = fs.readFileSync(path.join(cleanDir, "CLAUDE.md"), "utf8");
+    assert.ok(!claudeMd.includes("\x1b["), "escape codes must be stripped from CLAUDE.md");
+    assert.ok(!claudeMd.includes('"'), "quotes must be stripped from sanitized persona name");
+
+    // Existing .claude/settings.json or CLAUDE.md warns and refuses without confirmation / --allow-existing-dir.
+    const existingDir = path.join(tmp, "existing-project-dir");
+    fs.mkdirSync(path.join(existingDir, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(existingDir, ".claude", "settings.json"), '{"permissions":{"allow":["Bash(*)"]}}', "utf8");
+    fs.writeFileSync(path.join(existingDir, "CLAUDE.md"), "Custom user instructions.\n", "utf8");
+    assert.deepEqual(inspectExistingAgentDir(existingDir), [".claude/settings.json", "CLAUDE.md"]);
+
+    let warnOut = "";
+    await assert.rejects(
+      () =>
+        runAttach(
+          parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", existingDir, "--yes", "--skip-npm-install"]),
+          {
+            readKey: async () => fakeKey,
+            confirmExistingDir: async () => false,
+            probe: fakeProbe,
+            checkBinary: () => true,
+            output: { write(s) { warnOut += s; } },
+            dataHome: path.join(tmp, "home"),
+          },
+        ),
+      /refusing to use existing agent folder/i,
+    );
+    assert.match(warnOut, /\.claude\/settings\.json/);
+    assert.match(warnOut, /CLAUDE\.md/);
+    assert.equal(fs.existsSync(path.join(existingDir, CLAUDE_MCP_CONFIG_FILE)), false);
+
+    // Explicitly passing --allow-existing-dir proceeds and keeps existing CLAUDE.md intact.
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", existingDir, "--yes", "--allow-existing-dir", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        checkBinary: () => true,
+        output: { write() {} },
+        dataHome: path.join(tmp, "home"),
+      },
+    );
+    assert.equal(fs.readFileSync(path.join(existingDir, "CLAUDE.md"), "utf8"), "Custom user instructions.\n");
+    assert.equal(fs.existsSync(path.join(existingDir, CLAUDE_MCP_CONFIG_FILE)), true);
+
+    // Missing claude binary warns clearly instead of saying "Setup complete." and refuses --run.
+    const missingDir = path.join(tmp, "missing-bin-dir");
+    let missingOut = "";
+    const missingRes = await runAttach(
+      parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", missingDir, "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        checkBinary: () => false,
+        output: { write(s) { missingOut += s; } },
+        dataHome: path.join(tmp, "home"),
+      },
+    );
+    assert.equal(missingRes.binPresent, false);
+    assert.equal(missingRes.missingBinary, "claude");
+    assert.match(missingOut, /not installed or not on PATH/i);
+    assert.ok(!missingOut.includes("Setup complete."));
+
+    await assert.rejects(
+      () =>
+        runAttach(
+          parseAttachArgs(["claude", "--url", "https://chat.cpuchip.net", "--dir", missingDir, "--yes", "--run", "--skip-npm-install"]),
+          {
+            readKey: async () => fakeKey,
+            probe: fakeProbe,
+            checkBinary: () => false,
+            output: { write() {} },
+            dataHome: path.join(tmp, "home"),
+          },
+        ),
+      /not installed or not on PATH/i,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("redactSecrets hides cmk_ keys, assertPinnedRef allows only 40-hex SHA or attach-vN.N.N, and unpackAtomically leaves no broken dir", () => {
+  assert.equal(redactSecrets("failed with cmk_abcdef1234567890 here"), "failed with [REDACTED_KEY] here");
+  for (const bad of ["", "main", "master", "develop", "release", "HEAD", "v0.1.0", "attach-v1"]) {
+    assert.throws(() => assertPinnedRef(bad), /ref|pinned/i, `must reject "${bad}"`);
+  }
+  assert.equal(assertPinnedRef("attach-v0.1.0"), "attach-v0.1.0");
+  assert.equal(
+    assertPinnedRef("1C805720594817B74EBA5C895D4FCC7B1929CACA"),
+    "1c805720594817b74eba5c895d4fcc7b1929caca",
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-unpack-test-"));
+  try {
+    const installDir = path.join(tmp, "client", "attach-v0.1.0");
+    assert.throws(
+      () => unpackAtomically("fake.tgz", installDir, { runTar: () => 2 }),
+      /tar extraction failed/i,
+    );
+    assert.equal(fs.existsSync(installDir), false, "failed unpack must not leave installDir behind");
+
+    assert.throws(
+      () => unpackAtomically("fake.tgz", installDir, { runTar: () => 0 }),
+      /archive is incomplete/i,
+    );
+    assert.equal(fs.existsSync(installDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
