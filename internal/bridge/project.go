@@ -120,7 +120,9 @@ func ProjectIssues(repo string, raw []RawIssue) []Item {
 			continue
 		}
 
-		rawBodyOverLimit := utf8.RuneCountInString(r.Body) > MaxTextRunes
+		// The sender caps issue bodies at MaxTextRunes (2,000), so a body of
+		// exactly MaxTextRunes counts as shortened as well as anything longer.
+		rawBodyOverLimit := utf8.RuneCountInString(r.Body) >= MaxTextRunes
 		cleanedBody := CleanPlainText(truncateRunes(r.Body, MaxTextRunes+1), MaxTextRunes+1, false)
 		var stopped, text string
 		var shortened bool

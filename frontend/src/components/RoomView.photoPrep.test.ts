@@ -7,6 +7,7 @@ import * as photoPrep from '../lib/photoPrep'
 describe('RoomView per-file upload, shrink label, and slow-upload retry', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    localStorage.clear()
     state.me = { id: 'u1', displayName: 'Alice' }
     state.servers = [{ id: 's1', slug: 's1', name: 'Ship', ownerUserId: 'u1' }]
     state.currentServerId = 's1'
@@ -14,6 +15,9 @@ describe('RoomView per-file upload, shrink label, and slow-upload retry', () => 
     state.currentRoomId = 'r1'
     state.currentDMId = ''
     state.messages = { r1: [] }
+    state.drafts = {}
+    state.pendingAttachments = {}
+    state.expiredPictureNotice = {}
     state.filesEnabled = true
     state.filesAvailable = true
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }

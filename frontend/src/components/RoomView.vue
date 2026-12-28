@@ -23,9 +23,64 @@ import {
 import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
 
 const { openDirect } = useScripturePanel()
-// Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
+const copyTimers = new WeakMap<HTMLButtonElement, number>()
+
+async function copyTextToClipboard(val: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(val)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (typeof document === 'undefined') return false
+  try {
+    const tmp = document.createElement('textarea')
+    tmp.value = val
+    tmp.setAttribute('readonly', '')
+    tmp.style.position = 'fixed'
+    tmp.style.opacity = '0'
+    document.body.appendChild(tmp)
+    tmp.select()
+    const ok = document.execCommand?.('copy') ?? false
+    tmp.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+// Intercept clicks on code-block Copy buttons and churchofjesuschrist.org links.
 function onBodyClick(e: MouseEvent) {
-  const a = (e.target as HTMLElement).closest('a.cjc-link') as HTMLAnchorElement | null
+  const target = e.target as HTMLElement | null
+  const copyBtn = target?.closest('button.cm-code-copy') as HTMLButtonElement | null
+  if (copyBtn) {
+    e.preventDefault()
+    const codeText = copyBtn.closest('.cm-codeblock')?.querySelector('pre > code')?.textContent ?? ''
+    void copyTextToClipboard(codeText).then((ok) => {
+      const prev = copyTimers.get(copyBtn)
+      if (prev !== undefined) window.clearTimeout(prev)
+      if (ok) {
+        copyBtn.textContent = 'Copied'
+        copyBtn.setAttribute('aria-label', 'Copied')
+        copyBtn.dataset.copied = 'true'
+      } else {
+        copyBtn.textContent = 'Copy failed'
+        copyBtn.setAttribute('aria-label', 'Copy failed')
+        delete copyBtn.dataset.copied
+      }
+      const tid = window.setTimeout(() => {
+        copyBtn.textContent = 'Copy'
+        copyBtn.setAttribute('aria-label', 'Copy code')
+        delete copyBtn.dataset.copied
+        copyTimers.delete(copyBtn)
+      }, ok ? 2000 : 2500)
+      copyTimers.set(copyBtn, tid)
+    })
+    return
+  }
+  const a = target?.closest('a.cjc-link') as HTMLAnchorElement | null
   if (!a) return
   e.preventDefault()
   openDirect({ reference: a.textContent?.trim() || 'Scripture', url: a.href })
@@ -40,9 +95,26 @@ watch(activeChannelId, (id) => {
 watch(text, (val) => {
   const id = activeChannelId.value
   if (!id) return
+  if ((state.drafts[id] ?? '') === val) return
   if (val) state.drafts[id] = val
   else delete state.drafts[id]
+  actions.persistChannelDraft(id)
 })
+watch(
+  () => (activeChannelId.value ? (state.drafts[activeChannelId.value] ?? '') : ''),
+  (storeVal) => {
+    if (storeVal === text.value) return
+    const el = taRef.value
+    const activelyTyping = Boolean(
+      el &&
+      document.activeElement === el &&
+      (typeof document.hasFocus !== 'function' || document.hasFocus()),
+    )
+    if (activelyTyping) return
+    text.value = storeVal
+    nextTick(resizeComposer)
+  },
+)
 function focusComposerAtEnd() {
   nextTick(() => {
     const el = taRef.value
@@ -379,10 +451,69 @@ function onViewportResize() {
   updateNarrowCol()
   resizeComposer()
 }
+function extractClipboardFiles(dt: DataTransfer | null): File[] {
+  if (!dt) return []
+  if (dt.files && dt.files.length > 0) return Array.from(dt.files)
+  const out: File[] = []
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile()
+        if (f) out.push(f)
+      }
+    }
+  }
+  return out
+}
+
+function isOtherEditableElement(node: EventTarget | null, composerEl: HTMLElement | null): boolean {
+  if (!node || !(node instanceof HTMLElement)) return false
+  if (composerEl && (node === composerEl || composerEl.contains(node))) return false
+  const tag = node.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (node.isContentEditable) return true
+  return Boolean(node.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'))
+}
+
+function onDocPaste(e: ClipboardEvent) {
+  if (state.ui.view !== 'chat' || !activeCh.value) return
+  const files = extractClipboardFiles(e.clipboardData)
+  if (!files.length) return
+  const composerEl = taRef.value
+  if (
+    isOtherEditableElement(e.target, composerEl) ||
+    isOtherEditableElement(document.activeElement, composerEl)
+  ) {
+    return
+  }
+  const inComposer = Boolean(composerEl && (e.target === composerEl || document.activeElement === composerEl))
+  const hasPlainText = Boolean(e.clipboardData?.getData?.('text/plain'))
+  if (!(inComposer && hasPlainText)) {
+    e.preventDefault()
+  }
+  if (dm.value) {
+    uploadError.value = 'Pictures only work in channels so far.'
+    return
+  }
+  if (!state.filesEnabled) {
+    uploadError.value = 'File uploads are turned off on this server.'
+    return
+  }
+  if (!state.filesAvailable) {
+    uploadError.value = "Files aren't available right now."
+    return
+  }
+  void handleSelectedFiles(files)
+  if (composerEl && document.activeElement !== composerEl) {
+    composerEl.focus({ preventScroll: true })
+  }
+}
+
 onMounted(() => {
   document.addEventListener('click', onDocClick)
   document.addEventListener('mousedown', onDocMousedown)
   document.addEventListener('keydown', onDocKeydown)
+  document.addEventListener('paste', onDocPaste)
   window.addEventListener('resize', onViewportResize)
   window.visualViewport?.addEventListener('resize', onViewportResize)
   if (typeof ResizeObserver !== 'undefined' && mainRef.value) {
@@ -407,6 +538,7 @@ onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('mousedown', onDocMousedown)
   document.removeEventListener('keydown', onDocKeydown)
+  document.removeEventListener('paste', onDocPaste)
   window.removeEventListener('resize', onViewportResize)
   window.visualViewport?.removeEventListener('resize', onViewportResize)
   mainRO?.disconnect()
@@ -452,31 +584,38 @@ interface FailedUpload {
 }
 
 const fileInput = ref<HTMLInputElement | null>(null)
-const pendingByRoom = ref<Record<string, Attachment[]>>({})
 const metaByRoom = ref<Record<string, Record<string, PendingMeta>>>({})
 const failedByRoom = ref<Record<string, FailedUpload[]>>({})
 const warningsByRoom = ref<Record<string, string[]>>({})
 const uploadingCountByRoom = ref<Record<string, number>>({})
+const verifyingSendByRoom = ref<Record<string, boolean>>({})
 const uploadErrorByRoom = ref<Record<string, string>>({})
 const dragging = ref(false)
 let failSeq = 0
 
 const activeRoomKey = computed(() => (dm.value ? '' : state.currentRoomId))
-const pendingAtts = computed(() => pendingByRoom.value[activeRoomKey.value] ?? [])
+const pendingAtts = computed(() => (activeRoomKey.value ? (state.pendingAttachments[activeRoomKey.value] ?? []) : []))
+const expiredNotice = computed(() => (activeRoomKey.value ? (state.expiredPictureNotice[activeRoomKey.value] ?? '') : ''))
+function dismissExpiredNotice() {
+  const key = activeRoomKey.value
+  if (key) delete state.expiredPictureNotice[key]
+}
 const pendingMeta = computed(() => metaByRoom.value[activeRoomKey.value] ?? {})
 const failedUploads = computed(() => failedByRoom.value[activeRoomKey.value] ?? [])
 const uploadWarnings = computed(() => warningsByRoom.value[activeRoomKey.value] ?? [])
 const uploading = computed(() => (uploadingCountByRoom.value[activeRoomKey.value] ?? 0) > 0)
+const verifyingSend = computed(() => Boolean(activeRoomKey.value && verifyingSendByRoom.value[activeRoomKey.value]))
 const uploadError = computed({
-  get: () => uploadErrorByRoom.value[activeRoomKey.value] ?? '',
+  get: () => uploadErrorByRoom.value[activeCh.value] ?? '',
   set: (val: string) => {
-    const key = activeRoomKey.value
+    const key = activeCh.value
+    if (!key) return
     uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [key]: val }
   },
 })
 
 function ensureRoomBuckets(roomId: string) {
-  if (!pendingByRoom.value[roomId]) pendingByRoom.value[roomId] = []
+  if (!state.pendingAttachments[roomId]) state.pendingAttachments[roomId] = []
   if (!metaByRoom.value[roomId]) metaByRoom.value[roomId] = {}
   if (!failedByRoom.value[roomId]) failedByRoom.value[roomId] = []
   if (!warningsByRoom.value[roomId]) warningsByRoom.value[roomId] = []
@@ -518,7 +657,7 @@ async function uploadSinglePrepared(item: PreparedPhoto, roomId: string) {
   ensureRoomBuckets(roomId)
   const res = await uploadWithRetry(item.file, roomId)
   for (const att of res.attachments) {
-    pendingByRoom.value[roomId].push(att)
+    state.pendingAttachments[roomId].push(att)
     metaByRoom.value[roomId][att.id] = {
       roomId,
       originalFile: item.shrunk ? item.originalFile : undefined,
@@ -528,6 +667,7 @@ async function uploadSinglePrepared(item: PreparedPhoto, roomId: string) {
       finalSize: item.finalSize,
     }
   }
+  actions.persistChannelDraft(roomId)
   if (res.warnings?.length) warningsByRoom.value[roomId].push(...res.warnings)
 }
 
@@ -538,6 +678,7 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
   if (!roomId) return
   ensureRoomBuckets(roomId)
   uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [roomId]: '' }
+  delete state.expiredPictureNotice[roomId]
   addRoomUploading(roomId, 1)
   try {
     // Upload each file in its own request pinned to the channel chosen when picking.
@@ -602,11 +743,12 @@ async function sendOriginalPending(attId: string) {
     const res = await actions.uploadFiles([orig], targetRoomId)
     if (res.attachments.length) {
       ensureRoomBuckets(targetRoomId)
-      pendingByRoom.value[targetRoomId] = pendingByRoom.value[targetRoomId].filter((a) => a.id !== attId)
+      state.pendingAttachments[targetRoomId] = state.pendingAttachments[targetRoomId].filter((a) => a.id !== attId)
       delete metaByRoom.value[targetRoomId][attId]
       for (const att of res.attachments) {
-        pendingByRoom.value[targetRoomId].push(att)
+        state.pendingAttachments[targetRoomId].push(att)
       }
+      actions.persistChannelDraft(targetRoomId)
       actions.removeFile(attId).catch(() => { /* best effort */ })
     }
     if (res.warnings?.length) warningsByRoom.value[targetRoomId].push(...res.warnings)
@@ -622,12 +764,6 @@ function onFileChange(e: Event) {
   if (input.files?.length) handleSelectedFiles(input.files)
 }
 
-function onPaste(e: ClipboardEvent) {
-  if (dm.value || !e.clipboardData?.files?.length) return
-  e.preventDefault()
-  handleSelectedFiles(e.clipboardData.files)
-}
-
 function onDrop(e: DragEvent) {
   dragging.value = false
   if (dm.value || !e.dataTransfer?.files?.length) return
@@ -637,8 +773,12 @@ function onDrop(e: DragEvent) {
 
 function removePending(id: string) {
   const roomId = activeRoomKey.value
-  pendingByRoom.value[roomId] = (pendingByRoom.value[roomId] ?? []).filter((a) => a.id !== id)
+  if (!roomId) return
+  const next = (state.pendingAttachments[roomId] ?? []).filter((a) => a.id !== id)
+  if (next.length) state.pendingAttachments[roomId] = next
+  else delete state.pendingAttachments[roomId]
   if (metaByRoom.value[roomId]) delete metaByRoom.value[roomId][id]
+  actions.persistChannelDraft(roomId)
   actions.removeFile(id).catch(() => { /* best effort */ })
 }
 
@@ -651,11 +791,13 @@ async function removeSentAttachment(id: string) {
   }
 }
 
-function submit() {
+function performSubmit(expectedCh?: string) {
   if (uploading.value) {
     uploadError.value = 'Wait for uploads to finish before sending.'
     return
   }
+  const ch = activeChannelId.value
+  if (expectedCh && ch !== expectedCh) return
   const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
@@ -665,13 +807,14 @@ function submit() {
   }
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
-  if (activeChannelId.value) delete state.drafts[activeChannelId.value]
+  if (ch) delete state.drafts[ch]
   if (roomId) {
-    pendingByRoom.value[roomId] = []
+    delete state.pendingAttachments[roomId]
     metaByRoom.value[roomId] = {}
     warningsByRoom.value[roomId] = []
     // Intentionally keep failedByRoom[roomId] so the user can retry failed photos.
   }
+  if (ch) actions.persistChannelDraft(ch)
   uploadError.value = ''
   acToken.value = null
   plusOpen.value = false
@@ -679,6 +822,30 @@ function submit() {
     resizeComposer()
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
   })
+}
+
+function submit() {
+  const ch = activeChannelId.value
+  const roomId = activeRoomKey.value
+  if (roomId && verifyingSendByRoom.value[roomId]) return
+  if (roomId && actions.hasInFlightVerification(roomId)) {
+    verifyingSendByRoom.value = { ...verifyingSendByRoom.value, [roomId]: true }
+    void actions.waitForPendingVerification(roomId).finally(() => {
+      verifyingSendByRoom.value = { ...verifyingSendByRoom.value, [roomId]: false }
+    }).then(() => {
+      if (state.expiredPictureNotice[roomId]) return
+      if (activeChannelId.value !== ch) {
+        uploadErrorByRoom.value = {
+          ...uploadErrorByRoom.value,
+          [ch]: 'Not sent yet, please tap Send again',
+        }
+        return
+      }
+      performSubmit(ch)
+    })
+    return
+  }
+  performSubmit(ch)
 }
 
 // Autocomplete (DH-1/D3): one popup, two triggers — "/" at the start of the
@@ -795,6 +962,7 @@ function lineCount(body: string): number {
   return body ? body.split('\n').length : 0
 }
 function toggleFold(id: string) {
+  if (!expanded[id]) nearBottom.value = false
   expanded[id] = !expanded[id]
 }
 
@@ -1040,6 +1208,10 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
     <div v-if="!dm && state.filesEnabled && !state.filesAvailable" class="cm-att-banner warn">
       Files aren&rsquo;t available right now. Messages still work.
     </div>
+    <div v-if="expiredNotice" class="cm-att-banner err" role="alert">
+      <span>{{ expiredNotice }}</span>
+      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="dismissExpiredNotice">✕</button>
+    </div>
     <div v-if="uploadError" class="cm-att-banner err" role="alert">
       <span>{{ uploadError }}</span>
       <button type="button" class="cm-att-x" aria-label="Dismiss" @click="uploadError = ''">✕</button>
@@ -1133,8 +1305,8 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         @closed="restoreSelection(true)"
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
-                @keydown="onKeydown" @paste="onPaste" @input="updateToken(); resizeComposer()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
-      <button type="submit" class="cm-send" :disabled="uploading">Send</button>
+                @keydown="onKeydown" @input="updateToken(); resizeComposer()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
+      <button type="submit" class="cm-send" :disabled="uploading || verifyingSend">{{ verifyingSend ? 'Checking…' : 'Send' }}</button>
     </form>
   </section>
 </template>

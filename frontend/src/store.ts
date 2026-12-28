@@ -1,10 +1,18 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
-import { api, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
+import { api, type Attachment, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
 import { Gateway } from './gateway'
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
+import {
+  clearAllDeviceDrafts,
+  EXPIRED_PICTURE_MESSAGE,
+  loadAllUserDrafts,
+  parseChannelDraftValue,
+  parseDraftKey,
+  saveChannelDraft,
+} from './lib/drafts'
 
 interface State {
   loading: boolean
@@ -40,6 +48,8 @@ interface State {
   filesAvailable: boolean
   bridgeEnabled: boolean
   drafts: Record<string, string>
+  pendingAttachments: Record<string, Attachment[]>
+  expiredPictureNotice: Record<string, string>
   pendingComposerFocus: boolean
   giphy: GiphyConfig
   error: string
@@ -80,6 +90,8 @@ export const state = reactive<State>({
   filesAvailable: false,
   bridgeEnabled: false,
   drafts: {},
+  pendingAttachments: {},
+  expiredPictureNotice: {},
   pendingComposerFocus: false,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   error: '',
@@ -90,6 +102,41 @@ let gateway: Gateway | null = null
 let sendErrorTimer: ReturnType<typeof setTimeout> | undefined
 let lastVersionCheckMs = 0
 let visibilityHooked = false
+let draftStorageHooked = false
+const verifiedAttachmentIds = new Set<string>()
+const pendingVerifications = new Map<string, Promise<void>>()
+
+function onDraftStorageEvent(e: StorageEvent) {
+  if (e.key === null) {
+    state.drafts = {}
+    state.pendingAttachments = {}
+    state.expiredPictureNotice = {}
+    verifiedAttachmentIds.clear()
+    return
+  }
+  if (!state.me) return
+  const parsedKey = parseDraftKey(e.key)
+  if (!parsedKey || parsedKey.userId !== state.me.id) return
+  const ch = parsedKey.channelId
+  const next = parseChannelDraftValue(e.newValue)
+  if (!next) {
+    delete state.drafts[ch]
+    delete state.pendingAttachments[ch]
+    delete state.expiredPictureNotice[ch]
+    return
+  }
+  if (next.text) state.drafts[ch] = next.text
+  else delete state.drafts[ch]
+  if (next.pending.length) state.pendingAttachments[ch] = next.pending
+  else delete state.pendingAttachments[ch]
+}
+
+function ensureDraftStorageSync() {
+  if (draftStorageHooked || typeof window === 'undefined') return
+  draftStorageHooked = true
+  window.addEventListener('storage', onDraftStorageEvent)
+}
+ensureDraftStorageSync()
 
 export function noteServerVersion(v?: string) {
   const clean = (v ?? '').trim()
@@ -240,6 +287,7 @@ function ensureGateway() {
 
 export const actions = {
   async init() {
+    ensureDraftStorageSync()
     state.loading = true
     try {
       const cfg = await api.config()
@@ -248,13 +296,98 @@ export const actions = {
       state.filesAvailable = !!cfg.filesEnabled
     } catch { /* ignore */ }
     void checkServerVersion()
+    let unauthenticated = false
     try {
       state.me = await api.me()
-    } catch {
+    } catch (e) {
       state.me = null
+      unauthenticated = (e as { status?: number } | null)?.status === 401
     }
-    if (state.me) await this.afterAuth()
+    if (state.me) {
+      await this.afterAuth()
+    } else if (unauthenticated) {
+      state.drafts = {}
+      state.pendingAttachments = {}
+      state.expiredPictureNotice = {}
+      verifiedAttachmentIds.clear()
+      pendingVerifications.clear()
+      clearAllDeviceDrafts()
+    }
     state.loading = false
+  },
+
+  hydrateDrafts() {
+    ensureDraftStorageSync()
+    verifiedAttachmentIds.clear()
+    pendingVerifications.clear()
+    state.expiredPictureNotice = {}
+    if (!state.me) {
+      state.drafts = {}
+      state.pendingAttachments = {}
+      return
+    }
+    const stored = loadAllUserDrafts(state.me.id)
+    state.drafts = stored.text
+    state.pendingAttachments = stored.pending
+    void this.verifyPendingAttachments()
+  },
+
+  persistChannelDraft(channelId: string) {
+    if (!state.me || !channelId) return
+    saveChannelDraft(
+      state.me.id,
+      channelId,
+      state.drafts[channelId] ?? '',
+      state.pendingAttachments[channelId] ?? [],
+    )
+  },
+
+  hasInFlightVerification(roomId: string): boolean {
+    return Boolean(roomId && pendingVerifications.has(roomId))
+  },
+
+  async waitForPendingVerification(roomId: string): Promise<void> {
+    const p = pendingVerifications.get(roomId)
+    if (p) await p
+  },
+
+  async verifyPendingAttachments(targetRoomId?: string): Promise<void> {
+    if (!state.me) return
+    const userId = state.me.id
+    const rooms = targetRoomId ? [targetRoomId] : Object.keys(state.pendingAttachments)
+    const tasks: Promise<void>[] = []
+    for (const roomId of rooms) {
+      if (!roomId || pendingVerifications.has(roomId)) continue
+      const list = [...(state.pendingAttachments[roomId] ?? [])]
+      const toCheck = list.filter((a) => !verifiedAttachmentIds.has(a.id))
+      if (!toCheck.length) continue
+      const p = (async () => {
+        const goneIds = new Set<string>()
+        for (const att of toCheck) {
+          const url = att.thumbUrl || att.url || `/api/files/${att.id}`
+          const status = await api.checkFileExists(url)
+          if (state.me?.id !== userId) return
+          if (status === 'ok') {
+            verifiedAttachmentIds.add(att.id)
+          } else if (status === 'gone') {
+            verifiedAttachmentIds.add(att.id)
+            goneIds.add(att.id)
+          }
+        }
+        if (state.me?.id !== userId || !goneIds.size) return
+        const current = state.pendingAttachments[roomId] ?? []
+        const remaining = current.filter((a) => !goneIds.has(a.id))
+        if (remaining.length) state.pendingAttachments[roomId] = remaining
+        else delete state.pendingAttachments[roomId]
+        this.persistChannelDraft(roomId)
+        state.expiredPictureNotice[roomId] = EXPIRED_PICTURE_MESSAGE
+      })().finally(() => {
+        if (pendingVerifications.get(roomId) === p) pendingVerifications.delete(roomId)
+      })
+      pendingVerifications.set(roomId, p)
+      tasks.push(p)
+    }
+    if (tasks.length) await Promise.all(tasks)
   },
 
   async login(name?: string) {
@@ -273,7 +406,10 @@ export const actions = {
     state.me = null
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
-    state.drafts = {}; state.pendingComposerFocus = false
+    state.drafts = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
+    verifiedAttachmentIds.clear()
+    pendingVerifications.clear()
+    clearAllDeviceDrafts()
     state.messages = {}; state.roster = {}
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
@@ -281,6 +417,7 @@ export const actions = {
 
   async afterAuth() {
     ensureGateway()
+    this.hydrateDrafts()
     state.servers = await api.servers()
     try { state.notifications = await api.notifications() } catch { state.notifications = [] }
     try { state.commands = await api.commands() } catch { state.commands = [] }
@@ -386,6 +523,10 @@ export const actions = {
     await api.deleteDM(id)
     state.dms = state.dms.filter((d) => d.id !== id)
     delete state.messages[id]
+    delete state.drafts[id]
+    delete state.pendingAttachments[id]
+    delete state.expiredPictureNotice[id]
+    this.persistChannelDraft(id)
     if (state.currentDMId === id) {
       state.currentDMId = ''
       if (state.rooms.length) this.selectRoom(state.rooms[0].id)
@@ -437,6 +578,7 @@ export const actions = {
       state.drafts[room.id] = existing
         ? (existing.endsWith('\n') ? `${existing}${starter}` : `${existing}\n${starter}`)
         : starter
+      this.persistChannelDraft(room.id)
     }
     this.selectRoom(room.id)
     state.pendingComposerFocus = true
