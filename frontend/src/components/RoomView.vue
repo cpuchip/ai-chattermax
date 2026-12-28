@@ -32,7 +32,17 @@ function onBodyClick(e: MouseEvent) {
 }
 
 const text = ref('')
+const mainRef = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLDivElement | null>(null)
+const gifPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
+const emojiPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
+const plusMenuRef = ref<HTMLElement | null>(null)
+const plusBtnRef = ref<HTMLButtonElement | null>(null)
+const plusOpen = ref(false)
+const narrowCol = ref(false)
+let savedSelStart: number | null = null
+let savedSelEnd: number | null = null
+let mainRO: ResizeObserver | null = null
 provide('emojiScrollRoot', scroller)
 const customEmojiMap = computed(() => customEmojiMapForServer(state.currentServerId))
 watch(
@@ -217,11 +227,134 @@ function chips(m: { reactions?: { emoji: string; reactorId: string; reactor: str
   }
   return [...by.values()]
 }
-function onDocClick(e: MouseEvent) {
-  if (!(e.target as HTMLElement).closest('.cm-reactwrap')) pickerFor.value = ''
+const canAttach = computed(() => !dm.value && state.filesEnabled)
+const canGif = computed(() => !dm.value && state.giphy.enabled && !!state.giphy.apiKey?.trim())
+
+function updateNarrowCol() {
+  const w = mainRef.value?.clientWidth ?? 0
+  narrowCol.value = w > 0 && w <= 560
+  if (!narrowCol.value) plusOpen.value = false
 }
-onMounted(() => document.addEventListener('click', onDocClick))
-onUnmounted(() => document.removeEventListener('click', onDocClick))
+
+function maxComposerHeight(): number {
+  const vh = window.visualViewport?.height || window.innerHeight || 640
+  return Math.max(96, Math.floor(vh * 0.4))
+}
+
+function resizeComposer() {
+  const el = taRef.value
+  if (!el) return
+  const wasAtBottom = stickToBottom.value
+  el.style.height = 'auto'
+  const cap = maxComposerHeight()
+  const natural = el.scrollHeight
+  if (natural > cap) {
+    el.style.height = `${cap}px`
+    el.style.overflowY = 'auto'
+  } else {
+    el.style.height = `${natural}px`
+    el.style.overflowY = 'hidden'
+  }
+  if (wasAtBottom) scrollBottom()
+}
+
+function saveSelection() {
+  const el = taRef.value
+  if (!el) return
+  savedSelStart = el.selectionStart
+  savedSelEnd = el.selectionEnd
+}
+
+function restoreSelection(focusInput = false) {
+  const el = taRef.value
+  if (!el) return
+  if (focusInput) el.focus({ preventScroll: true })
+  if (savedSelStart !== null && savedSelEnd !== null) {
+    const max = el.value.length
+    el.setSelectionRange(Math.min(savedSelStart, max), Math.min(savedSelEnd, max))
+  }
+}
+
+function togglePlusMenu() {
+  if (plusOpen.value) {
+    plusOpen.value = false
+    nextTick(() => restoreSelection(true))
+    return
+  }
+  saveSelection()
+  gifPickerRef.value?.close()
+  emojiPickerRef.value?.close()
+  plusOpen.value = true
+}
+
+function closePlusMenu(restoreFocus = false) {
+  if (!plusOpen.value) return
+  plusOpen.value = false
+  if (restoreFocus) nextTick(() => restoreSelection(true))
+}
+
+function pickMenuFile() {
+  plusOpen.value = false
+  openFilePicker()
+}
+
+function pickMenuGif() {
+  plusOpen.value = false
+  nextTick(() => gifPickerRef.value?.openPicker())
+}
+
+function pickMenuEmoji() {
+  plusOpen.value = false
+  nextTick(() => emojiPickerRef.value?.openPicker())
+}
+
+function onDocClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  if (!target?.closest('.cm-reactwrap')) pickerFor.value = ''
+}
+function onDocMousedown(e: MouseEvent) {
+  if (!plusOpen.value) return
+  const target = e.target as Node | null
+  if (!target) return
+  if (plusMenuRef.value?.contains(target) || plusBtnRef.value?.contains(target)) return
+  closePlusMenu(false)
+}
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && plusOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closePlusMenu(true)
+  }
+}
+function onViewportResize() {
+  updateNarrowCol()
+  resizeComposer()
+}
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  document.addEventListener('mousedown', onDocMousedown)
+  document.addEventListener('keydown', onDocKeydown)
+  window.addEventListener('resize', onViewportResize)
+  window.visualViewport?.addEventListener('resize', onViewportResize)
+  if (typeof ResizeObserver !== 'undefined' && mainRef.value) {
+    mainRO = new ResizeObserver(() => {
+      updateNarrowCol()
+      resizeComposer()
+    })
+    mainRO.observe(mainRef.value)
+  }
+  updateNarrowCol()
+  nextTick(resizeComposer)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('mousedown', onDocMousedown)
+  document.removeEventListener('keydown', onDocKeydown)
+  window.removeEventListener('resize', onViewportResize)
+  window.visualViewport?.removeEventListener('resize', onViewportResize)
+  mainRO?.disconnect()
+  mainRO = null
+})
 
 // "X is typing…" — a 1s tick makes expiry reactive; entries past their expiry
 // drop out (the persona-host refreshes every 3s while a turn runs).
@@ -480,7 +613,11 @@ function submit() {
   }
   uploadError.value = ''
   acToken.value = null
-  nextTick(scrollBottom)
+  plusOpen.value = false
+  nextTick(() => {
+    resizeComposer()
+    scrollBottom()
+  })
 }
 
 // Autocomplete (DH-1/D3): one popup, two triggers — "/" at the start of the
@@ -580,9 +717,15 @@ async function deleteDM() {
   if (!confirm(`Delete this conversation with ${dm.value.otherName}? Messages are removed for both of you.`)) return
   await actions.deleteDM(dm.value.id)
 }
+watch(text, () => {
+  nextTick(resizeComposer)
+})
+
 watch(activeCh, async () => {
   stickToBottom.value = true
+  plusOpen.value = false
   await nextTick()
+  resizeComposer()
   scrollBottom()
 }, { immediate: true })
 
@@ -605,7 +748,7 @@ watch(resolvedGifs, async () => {
 </script>
 
 <template>
-  <section class="cm-main" :class="{ dragging }"
+  <section ref="mainRef" class="cm-main" :class="{ dragging }"
            @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
@@ -752,25 +895,44 @@ watch(resolvedGifs, async () => {
       <input v-if="!dm && state.filesEnabled" ref="fileInput" type="file" multiple class="cm-sr-only"
              accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
              @change="onFileChange" />
-      <button v-if="!dm && state.filesEnabled" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
+      <button v-if="narrowCol" ref="plusBtnRef" type="button" class="cm-plus-btn"
+              aria-haspopup="menu" :aria-expanded="plusOpen"
+              title="Add photo, GIF, or emoji" aria-label="Add photo, GIF, or emoji"
+              @mousedown.prevent @click="togglePlusMenu">+</button>
+      <div v-if="plusOpen" ref="plusMenuRef" class="cm-plus-menu" role="menu" aria-label="Add to message">
+        <button v-if="canAttach && state.filesAvailable" type="button" class="cm-plus-item" role="menuitem"
+                :disabled="uploading" @click="pickMenuFile">
+          Photo or file
+        </button>
+        <button v-if="canGif" type="button" class="cm-plus-item" role="menuitem" @click="pickMenuGif">
+          GIF
+        </button>
+        <button type="button" class="cm-plus-item" role="menuitem" @click="pickMenuEmoji">
+          Emoji
+        </button>
+      </div>
+      <button v-if="canAttach" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
               title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
       <GifPicker
-        v-if="!dm && state.giphy.enabled && !!state.giphy.apiKey?.trim()"
-        :api-key="state.giphy.apiKey"
+        v-if="canGif"
+        ref="gifPickerRef"
+        :api-key="state.giphy.apiKey || ''"
         :rating="state.giphy.rating"
         :tap-to-load="tapToLoadGifs"
         @select="onGifSelect"
       />
       <EmojiPicker
+        ref="emojiPickerRef"
         placement="up"
         :server-id="dm ? '' : state.currentServerId"
         button-label="Insert emoji"
         button-title="Emoji"
         dialog-label="Insert emoji"
         @select="onEmojiSelect"
+        @closed="restoreSelection(true)"
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
-                @keydown="onKeydown" @paste="onPaste" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
+                @keydown="onKeydown" @paste="onPaste" @input="updateToken(); resizeComposer()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
       <button type="submit" class="cm-send" :disabled="uploading">Send</button>
     </form>
   </section>
