@@ -92,6 +92,9 @@ func Process(ctx context.Context, rawName string, raw []byte) (Result, error) {
 
 	// 2. Explicitly refuse ISO-BMFF (HEIC, HEIF, AVIF, MOV, MP4, M4A voice memos),
 	// TIFF/RAW, WebP (not decoded without external module), and unknown binary.
+	if isHEIC(raw) {
+		return Result{}, fmt.Errorf("%w: this photo format can't have its location removed here. On iPhone: Settings, Camera, Formats, Most Compatible to save photos as JPEG", ErrUnsupportedMedia)
+	}
 	if isISOBMFF(raw) || isTIFF(raw) || isWebP(raw) {
 		return Result{}, fmt.Errorf("%w: this photo, video, or audio format can't have its location removed here; please save or share photos as JPEG or PNG", ErrUnsupportedMedia)
 	}
@@ -535,6 +538,17 @@ func isWebP(b []byte) bool {
 }
 func isISOBMFF(b []byte) bool {
 	return len(b) >= 12 && bytes.Equal(b[4:8], []byte("ftyp"))
+}
+func isHEIC(b []byte) bool {
+	if !isISOBMFF(b) {
+		return false
+	}
+	switch string(b[8:12]) {
+	case "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1":
+		return true
+	default:
+		return false
+	}
 }
 func isTIFF(b []byte) bool {
 	return len(b) >= 4 && ((b[0] == 'I' && b[1] == 'I' && b[2] == 42 && b[3] == 0) ||

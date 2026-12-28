@@ -222,6 +222,9 @@ func TestRefusesHEICMovVoiceMemoEvenRenamedToBin(t *testing.T) {
 		if !errors.Is(err, ErrUnsupportedMedia) {
 			t.Errorf("%s: expected ErrUnsupportedMedia, got %v", tc.name, err)
 		}
+		if strings.HasPrefix(tc.name, "iphone.") && !strings.Contains(err.Error(), "Settings, Camera, Formats, Most Compatible") {
+			t.Errorf("%s: expected helpful iPhone setting hint, got %q", tc.name, err.Error())
+		}
 	}
 }
 
