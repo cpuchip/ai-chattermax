@@ -141,6 +141,7 @@ func main() {
 			log.Printf("file store enabled (disk dir=%s)", cfg.FileStoreDir)
 		}
 		api.SetFilesEnabled(true)
+		httpapi.RemoveLeftoverUploads()
 		fileHandlers = httpapi.NewFileHandlers(st, fstore, authService.UserFromRequest, httpapi.FileLimits{
 			MaxFileBytes:       cfg.FileMaxBytes,
 			UserQuotaBytes:     cfg.FileUserQuotaBytes,
