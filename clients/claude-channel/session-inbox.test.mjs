@@ -12,6 +12,7 @@ import {
   createSessionInbox,
   formatInboxBatch,
   normalizeHearMode,
+  postToInboxSocket,
   scrubInboxSecrets,
 } from "./session-inbox.mjs";
 
@@ -203,6 +204,10 @@ test("40 messages at once are paced to at most one post per pace window and deli
       assert.ok(joined.includes(`msg #${i},`), `missing msg #${i} in posted inbox text`);
     }
 
+    assert.ok(
+      await until(() => inbox.getPostedSummary().byChannel.r1?.lastNum === 40, 1000),
+      "posted summary lastNum should reach 40 once socket closes",
+    );
     const summary = inbox.getPostedSummary();
     assert.equal(summary.byChannel.r1.lastNum, 40);
     assert.equal(summary.byChannel.r1.label, "general");
@@ -411,4 +416,57 @@ test("missing address names channel way without fallback; secrets scrubbed witho
     assert.ok(!e.includes(secretToken), `error leaked token: ${e}`);
   }
   broken.stop();
+});
+
+test("postToInboxSocket settles promptly on timeout and ESTOPPED destroy when peer uses pauseOnConnect", { timeout: 10_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-inbox-pause-"));
+  const sockPath = makeTestSocketPath(tmp, "pause");
+  const held = [];
+  const srv = net.createServer({ pauseOnConnect: true }, (c) => {
+    held.push(c);
+    c.on("error", () => {});
+  });
+  await new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(sockPath, resolve);
+  });
+
+  try {
+    // 1. Timeout settles cleanly with ETIMEDOUT even if peer never reads or closes.
+    const t0 = Date.now();
+    const resTimeout = await postToInboxSocket({
+      socketPath: sockPath,
+      token: "",
+      content: "paused timeout check",
+      timeoutMs: 180,
+    });
+    assert.equal(resTimeout.ok, false);
+    assert.equal(resTimeout.code, "ETIMEDOUT");
+    assert.ok(Date.now() - t0 < 2000, "timeout must settle promptly without waiting for peer close");
+
+    // 2. Destroying active socket with ESTOPPED settles promptly with ESTOPPED.
+    const active = new Set();
+    const pStop = postToInboxSocket({
+      socketPath: sockPath,
+      token: "",
+      content: "paused stop check",
+      timeoutMs: 5000,
+      activeSockets: active,
+    });
+    assert.ok(await until(() => active.size === 1 && held.length >= 2, 2000), "second paused connection must be open");
+    for (const s of active) {
+      s.destroy(Object.assign(new Error("stopped"), { code: "ESTOPPED" }));
+    }
+    const resStop = await pStop;
+    assert.equal(resStop.ok, false);
+    assert.equal(resStop.code, "ESTOPPED");
+  } finally {
+    for (const c of held) { try { c.destroy(); } catch {} }
+    try { srv.closeAllConnections?.(); } catch {}
+    await new Promise((resolve) => srv.close(() => resolve()));
+    if (!sockPath.startsWith("\\\\.\\pipe\\")) {
+      try { fs.unlinkSync(sockPath); } catch {}
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

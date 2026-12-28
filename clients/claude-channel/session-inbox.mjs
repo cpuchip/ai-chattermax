@@ -234,6 +234,7 @@ export function postToInboxSocket({
     const timer = setTimeout(() => {
       errCode = errCode || "ETIMEDOUT";
       try { sock.destroy(); } catch {}
+      finish({ ok: false, code: errCode });
     }, Math.max(100, Number(timeoutMs) || DEFAULT_INBOX_SOCKET_TIMEOUT_MS));
     if (typeof timer.unref === "function") timer.unref();
 
@@ -254,6 +255,7 @@ export function postToInboxSocket({
       } catch (err) {
         errCode = errCode || sanitizeErrorCode(err);
         try { sock.destroy(); } catch {}
+        finish({ ok: false, code: errCode });
       }
     });
 
@@ -261,6 +263,7 @@ export function postToInboxSocket({
 
     sock.once("error", (err) => {
       errCode = errCode || sanitizeErrorCode(err);
+      finish({ ok: false, code: errCode });
     });
 
     sock.once("close", () => {
