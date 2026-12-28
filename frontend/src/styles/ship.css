@@ -639,6 +639,17 @@ input, textarea, select { font-family: inherit; }
   border-left: 3.5px solid var(--ship-teal);
   color: var(--ship-text-primary);
 }
+.cm-emoji-jumbo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  line-height: 1;
+}
+.cm-emoji-jumbo.mine {
+  justify-content: flex-end;
+}
 
 /* Markdown-rendered message bodies (.cm-md) */
 .cm-md { white-space: normal; }
@@ -1518,6 +1529,18 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-att-chip-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-att-mini { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.cm-att-tag {
+  font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+  background: rgba(56, 178, 172, 0.18); color: var(--ship-teal-light); white-space: nowrap;
+}
+.cm-att-orig, .cm-att-act {
+  min-height: 28px; padding: 0 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid rgba(212, 168, 83, 0.55); background: transparent;
+  color: var(--ship-gold-bright); font-size: 12px; font-weight: 700; white-space: nowrap;
+}
+.cm-att-orig:disabled, .cm-att-act:disabled { opacity: 0.5; cursor: not-allowed; }
+.cm-att-fail-text { flex: 1; min-width: 0; }
+.cm-att-fail-acts { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .cm-att-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; max-width: 100%; }
 .cm-att-removed { font-style: italic; font-size: 13px; color: var(--ship-text-muted); }
 .cm-att-photo {
@@ -1531,12 +1554,12 @@ input, textarea, select { font-family: inherit; }
   align-items: flex-end;
 }
 @media (max-width: 480px) {
-  .cm-composer { gap: 6px; padding: 8px 10px; }
-  .cm-input { min-width: 0; padding: 10px; }
-  .cm-send { min-width: 64px; padding: 0 12px; }
+  .cm-composer { flex-wrap: wrap; gap: 6px 8px; padding: 8px 10px; }
+  .cm-input { order: -1; flex: 1 0 100%; width: 100%; min-width: 0; padding: 10px 12px; }
+  .cm-send { margin-left: auto; min-width: 72px; padding: 0 16px; }
 }
 .cm-att-open { display: block; padding: 0; border: 0; background: transparent; cursor: zoom-in; width: 100%; }
-.cm-att-img { display: block; width: 100%; max-height: 260px; object-fit: cover; }
+.cm-att-img { display: block; width: 100%; height: auto; max-height: 260px; object-fit: cover; }
 .cm-att-cap {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px;
   font-size: 12px; color: var(--ship-text-secondary);

@@ -29,6 +29,7 @@ type FileLimits struct {
 	UserHourlyLimit    int
 	ServerQuotaBytes   int64
 	StrictOriginChecks bool
+	MaxUnfinishedBytes int64 // all uploads under way together, on the server's own disk
 }
 
 func (l FileLimits) withDefaults() FileLimits {
@@ -46,6 +47,9 @@ func (l FileLimits) withDefaults() FileLimits {
 	}
 	if l.ServerQuotaBytes <= 0 {
 		l.ServerQuotaBytes = 5 * 1024 * 1024 * 1024 // 5 GB
+	}
+	if l.MaxUnfinishedBytes <= 0 {
+		l.MaxUnfinishedBytes = 1024 * 1024 * 1024 // 1 GB
 	}
 	return l
 }
@@ -82,6 +86,8 @@ type FileHandlers struct {
 	broadcaster AttachmentBroadcaster
 	slots       chan struct{} // uploads being cleaned and stored; the others wait on disk
 	slotWait    time.Duration
+	running     *runningUploads
+	drainFor    time.Duration
 }
 
 // A file is read into memory only by an upload that holds a slot, so many large
@@ -90,13 +96,16 @@ const uploadSlots = 3
 
 // NewFileHandlers builds the attachment HTTP handlers.
 func NewFileHandlers(db FileDB, fs filestore.Store, userFromReq func(*http.Request) (store.User, bool), limits FileLimits) *FileHandlers {
+	limits = limits.withDefaults()
 	return &FileHandlers{
 		db:          db,
 		fs:          fs,
 		userFromReq: userFromReq,
-		limits:      limits.withDefaults(),
+		limits:      limits,
 		slots:       make(chan struct{}, uploadSlots),
 		slotWait:    time.Minute,
+		running:     &runningUploads{byCaller: map[string]int{}, maxBytes: limits.MaxUnfinishedBytes},
+		drainFor:    20 * time.Second,
 	}
 }
 
@@ -140,6 +149,14 @@ func (c fileCaller) ids() (uid, pid *string) {
 		pid = &c.persona.ID
 	}
 	return uid, pid
+}
+
+func (c fileCaller) key() string {
+	uid, pid := c.ids()
+	if uid != nil {
+		return "user:" + *uid
+	}
+	return "persona:" + *pid
 }
 
 func (c fileCaller) isUploader(att store.StoredAttachment) bool {
@@ -264,10 +281,16 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 
 	maxTotal := fh.limits.MaxFileBytes*int64(fh.limits.MaxFilesPerUpload) + 1024*1024
 	r.Body = http.MaxBytesReader(w, r.Body, maxTotal)
-	files, dir, err := readUploadForm(r, fh.limits.MaxFileBytes, fh.limits.MaxFilesPerUpload)
-	if dir != "" {
-		defer os.RemoveAll(dir)
+	end, ok := fh.running.begin(caller.key())
+	if !ok {
+		drain(w, r.Body, fh.drainFor)
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("You already have %d uploads running. Please try again when one of them is done.", maxRunningUploads))
+		return
 	}
+	defer end()
+	temp := &uploadTemp{all: fh.running}
+	defer temp.remove()
+	files, err := readUploadForm(r, temp, fh.limits.MaxFileBytes, fh.limits.MaxFilesPerUpload)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		switch {
@@ -277,6 +300,8 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
 		case errors.Is(err, errFormFiles):
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("Too many files at once (limit is %d).", fh.limits.MaxFilesPerUpload))
+		case errors.Is(err, errFormSpace):
+			writeErr(w, http.StatusServiceUnavailable, busyText)
 		case errors.Is(err, errFormDisk):
 			log.Printf("files upload: %v", err)
 			writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")

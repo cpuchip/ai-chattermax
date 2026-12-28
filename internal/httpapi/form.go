@@ -47,11 +47,11 @@ func (f *formReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// readUploadForm copies the files of an upload to a directory of its own and
-// keeps nothing else. ParseMultipartForm would hold up to 10 MB of text fields
-// per request in memory, for as long as the upload waits. The caller removes
-// dir, also after an error.
-func readUploadForm(r *http.Request, maxFile int64, maxFiles int) (files []formFile, dir string, err error) {
+// readUploadForm copies the files of an upload to temp and keeps nothing else.
+// ParseMultipartForm would hold up to 10 MB of text fields per request in
+// memory, for as long as the upload waits. After an error nothing is left in
+// temp; without one the caller removes it.
+func readUploadForm(r *http.Request, temp *uploadTemp, maxFile int64, maxFiles int) (files []formFile, err error) {
 	body := &formReader{r: r.Body}
 	r.Body = struct {
 		io.Reader
@@ -61,47 +61,48 @@ func readUploadForm(r *http.Request, maxFile int64, maxFiles int) (files []formF
 		// Read a refused upload to its end, as before (the caller has capped the
 		// body): a browser may drop an answer that comes while it is still sending.
 		if err != nil {
+			temp.remove()
 			_, _ = io.Copy(io.Discard, body.r)
 		}
 	}()
 	form, err := r.MultipartReader()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	dir, err = os.MkdirTemp("", "upload-")
+	temp.dir, err = os.MkdirTemp("", uploadDirPrefix)
 	if err != nil {
-		return nil, "", errors.Join(errFormDisk, err)
+		return nil, errors.Join(errFormDisk, err)
 	}
 	for {
 		part, err := form.NextPart()
 		if err == io.EOF {
-			return files, dir, nil
+			return files, nil
 		}
 		if err != nil {
-			return nil, dir, err
+			return nil, err
 		}
 		if n := part.FormName(); part.FileName() == "" || n != "files" && n != "file" {
 			if _, err := io.Copy(io.Discard, part); err != nil {
-				return nil, dir, err
+				return nil, err
 			}
 			continue
 		}
 		if len(files) == maxFiles {
-			return nil, dir, errFormFiles
+			return nil, errFormFiles
 		}
-		f := formFile{name: part.FileName(), path: filepath.Join(dir, strconv.Itoa(len(files)))}
+		f := formFile{name: part.FileName(), path: filepath.Join(temp.dir, strconv.Itoa(len(files)))}
 		body.inFile = true
-		f.size, err = saveFormFile(f.path, part, maxFile)
+		f.size, err = saveFormFile(temp, f.path, part, maxFile)
 		body.inFile = false
 		if err != nil {
-			return nil, dir, err
+			return nil, err
 		}
 		files = append(files, f)
 	}
 }
 
-func saveFormFile(path string, from io.Reader, maxFile int64) (int64, error) {
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+func saveFormFile(temp *uploadTemp, path string, from io.Reader, maxFile int64) (int64, error) {
+	out, err := temp.create(path)
 	if err != nil {
 		return 0, errors.Join(errFormDisk, err)
 	}
@@ -111,6 +112,8 @@ func saveFormFile(path string, from io.Reader, maxFile int64) (int64, error) {
 		err = cerr
 	}
 	switch {
+	case errors.Is(err, errFormSpace):
+		return 0, err
 	case src.err != nil:
 		return 0, src.err // the sender's side
 	case err != nil:

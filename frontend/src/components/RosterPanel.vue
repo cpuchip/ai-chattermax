@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { state, actions } from '../store'
 import { useCharacterPanel } from '../composables/useCharacterPanel'
+import { recordRecentEmoji } from '../lib/emoji'
+import EmojiPicker from './EmojiPicker.vue'
 
 const roster = computed(() => state.roster[state.currentRoomId] ?? [])
 const humans = computed(() => roster.value.filter((p) => p.kind === 'human'))
@@ -17,7 +19,20 @@ const isMe = (id: string) => state.me?.id === id
 
 // Mood (REM-3): pick an emoji status shown next to your name everywhere.
 const MOODS = ['😀', '🤔', '😎', '🔥', '😴', '🎲']
-function pickMood(m: string) { actions.setMood(state.me?.mood === m ? '' : m) }
+const customMood = computed(() => {
+  const m = state.me?.mood ?? ''
+  return m && !MOODS.includes(m) ? m : ''
+})
+function pickMood(m: string) {
+  if (state.me?.mood === m) {
+    actions.setMood('')
+  } else {
+    recordRecentEmoji(m)
+    actions.setMood(m)
+  }
+}
+function setMoodDirect(m: string) { actions.setMood(m) }
+function clearMood() { actions.setMood('') }
 
 // DH-4: HP chips — match roster/cast names against the room campaign's sheets.
 // A cast member matches by character NAME; a human by the sheet's PLAYER.
@@ -66,6 +81,22 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
       <div class="cm-moodpick">
         <button v-for="m in MOODS" :key="m" type="button" class="cm-mood-opt" :class="{ on: state.me?.mood === m }"
                 :aria-label="'Set mood ' + m" @click="pickMood(m)">{{ m }}</button>
+        <button v-if="customMood" type="button" class="cm-mood-opt on"
+                :aria-label="'Clear mood ' + customMood" :title="'Current mood: ' + customMood + ' (click to clear)'"
+                @click="clearMood">{{ customMood }}</button>
+        <EmojiPicker
+          placement="overlay"
+          button-label="More mood emojis"
+          button-title="Choose any emoji mood"
+          button-text="+"
+          button-class="cm-mood-opt"
+          dialog-label="Choose your mood"
+          :active-emoji="state.me?.mood || ''"
+          show-clear
+          clear-label="Clear mood"
+          @select="setMoodDirect"
+          @clear="clearMood"
+        />
       </div>
     </div>
   </aside>

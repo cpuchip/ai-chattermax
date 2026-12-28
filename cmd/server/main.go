@@ -29,7 +29,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "gifs-and-forms-2026-12-28"
+const buildTag = "photos-and-uploads-2026-12-28"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -141,6 +141,7 @@ func main() {
 			log.Printf("file store enabled (disk dir=%s)", cfg.FileStoreDir)
 		}
 		api.SetFilesEnabled(true)
+		httpapi.RemoveLeftoverUploads()
 		fileHandlers = httpapi.NewFileHandlers(st, fstore, authService.UserFromRequest, httpapi.FileLimits{
 			MaxFileBytes:       cfg.FileMaxBytes,
 			UserQuotaBytes:     cfg.FileUserQuotaBytes,

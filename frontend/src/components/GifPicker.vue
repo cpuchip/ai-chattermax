@@ -129,6 +129,14 @@ function choose(item: GifSearchResult) {
   close()
 }
 
+function onSearchEnter() {
+  if (debounceTimer !== undefined) {
+    window.clearTimeout(debounceTimer)
+    debounceTimer = undefined
+  }
+  void runSearch(query.value)
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && open.value) {
     e.stopPropagation()
@@ -162,6 +170,7 @@ onUnmounted(() => clearPending())
           placeholder="Search GIFs…"
           autocomplete="off"
           aria-label="Search GIFs"
+          @keydown.enter.prevent="onSearchEnter"
         />
         <button type="button" class="cm-gif-close" aria-label="Close GIF picker" @click="close">✕</button>
       </div>

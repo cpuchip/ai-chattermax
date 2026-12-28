@@ -1,12 +1,17 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { state, actions } from '../store'
 import type { Attachment } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
+import AnimatedEmoji from './AnimatedEmoji.vue'
 import AttachmentList from './AttachmentList.vue'
+import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
+import { insertAtCursor } from '../lib/emoji'
+import { parseEmojiOnlyMessage } from '../lib/animatedEmoji'
+import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
 
 const { openDirect } = useScripturePanel()
 // Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
@@ -19,9 +24,29 @@ function onBodyClick(e: MouseEvent) {
 
 const text = ref('')
 const scroller = ref<HTMLDivElement | null>(null)
+provide('emojiScrollRoot', scroller)
+function jumboEmojis(body: string | undefined): string[] | null {
+  return body ? parseEmojiOnlyMessage(body) : null
+}
+const stickToBottom = ref(true)
 const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
-const messages = computed(() => state.messages[state.currentDMId || state.currentRoomId] ?? [])
+const activeCh = computed(() => state.currentDMId || state.currentRoomId)
+const messages = computed(() => state.messages[activeCh.value] ?? [])
+
+function scrollBottom() {
+  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+}
+
+function onScroll() {
+  const el = scroller.value
+  if (!el) return
+  stickToBottom.value = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 80
+}
+
+function onMediaLoad() {
+  if (stickToBottom.value) scrollBottom()
+}
 const placeholder = computed(() => dm.value ? `Message ${dm.value.otherName}` : `Message #${room.value?.name ?? ''}`)
 
 // Initiative strip (DH-1/D8): visible while a round runs in this room.
@@ -78,7 +103,18 @@ watch(
 watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value = {} })
 watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
 function onGifSelect(gif: GifSelection) {
+  stickToBottom.value = true
   actions.send('', undefined, [gif])
+  nextTick(scrollBottom)
+}
+function onEmojiSelect(emoji: string) {
+  const el = taRef.value
+  const { text: next, cursor } = insertAtCursor(text.value, emoji, el?.selectionStart, el?.selectionEnd)
+  text.value = next
+  nextTick(() => {
+    el?.setSelectionRange(cursor, cursor)
+    el?.focus()
+  })
 }
 const timeOf = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
@@ -130,32 +166,186 @@ const typingLabel = computed(() => {
 })
 
 // Composer file attachments (pick, paste, drop, camera roll, multiple at once).
+// State is scoped per roomId so switching channels mid-upload never moves a
+// photo into another channel or mixes pending/failed attachments across rooms.
+interface PendingMeta {
+  roomId: string
+  originalFile?: File
+  shrunk: boolean
+  convertedFromHeic: boolean
+  originalSize: number
+  finalSize: number
+}
+interface FailedUpload {
+  id: string
+  roomId: string
+  prepared: PreparedPhoto
+  message: string
+}
+
 const fileInput = ref<HTMLInputElement | null>(null)
-const pendingAtts = ref<Attachment[]>([])
-const uploading = ref(false)
-const uploadError = ref('')
-const uploadWarnings = ref<string[]>([])
+const pendingByRoom = ref<Record<string, Attachment[]>>({})
+const metaByRoom = ref<Record<string, Record<string, PendingMeta>>>({})
+const failedByRoom = ref<Record<string, FailedUpload[]>>({})
+const warningsByRoom = ref<Record<string, string[]>>({})
+const uploadingCountByRoom = ref<Record<string, number>>({})
+const uploadErrorByRoom = ref<Record<string, string>>({})
 const dragging = ref(false)
+let failSeq = 0
+
+const activeRoomKey = computed(() => (dm.value ? '' : state.currentRoomId))
+const pendingAtts = computed(() => pendingByRoom.value[activeRoomKey.value] ?? [])
+const pendingMeta = computed(() => metaByRoom.value[activeRoomKey.value] ?? {})
+const failedUploads = computed(() => failedByRoom.value[activeRoomKey.value] ?? [])
+const uploadWarnings = computed(() => warningsByRoom.value[activeRoomKey.value] ?? [])
+const uploading = computed(() => (uploadingCountByRoom.value[activeRoomKey.value] ?? 0) > 0)
+const uploadError = computed({
+  get: () => uploadErrorByRoom.value[activeRoomKey.value] ?? '',
+  set: (val: string) => {
+    const key = activeRoomKey.value
+    uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [key]: val }
+  },
+})
+
+function ensureRoomBuckets(roomId: string) {
+  if (!pendingByRoom.value[roomId]) pendingByRoom.value[roomId] = []
+  if (!metaByRoom.value[roomId]) metaByRoom.value[roomId] = {}
+  if (!failedByRoom.value[roomId]) failedByRoom.value[roomId] = []
+  if (!warningsByRoom.value[roomId]) warningsByRoom.value[roomId] = []
+}
+
+function addRoomUploading(roomId: string, delta: number) {
+  const next = Math.max(0, (uploadingCountByRoom.value[roomId] ?? 0) + delta)
+  uploadingCountByRoom.value = { ...uploadingCountByRoom.value, [roomId]: next }
+}
 
 function openFilePicker() {
   if (dm.value || !state.filesEnabled || !state.filesAvailable || uploading.value) return
   fileInput.value?.click()
 }
 
+const MAX_429_RETRIES = 3
+const RETRY_429_DELAY_MS = 2000
+
+async function uploadWithRetry(file: File, roomId: string) {
+  let attempt = 0
+  while (true) {
+    try {
+      return await actions.uploadFiles([file], roomId)
+    } catch (e: unknown) {
+      const status = (e as { status?: number } | null)?.status
+      const message = e instanceof Error ? e.message : ''
+      // Only retry the concurrent running-upload 429, never the hourly quota 429.
+      if (status === 429 && message.startsWith('You already have') && attempt < MAX_429_RETRIES) {
+        attempt++
+        await new Promise((r) => window.setTimeout(r, RETRY_429_DELAY_MS))
+        continue
+      }
+      throw e
+    }
+  }
+}
+
+async function uploadSinglePrepared(item: PreparedPhoto, roomId: string) {
+  ensureRoomBuckets(roomId)
+  const res = await uploadWithRetry(item.file, roomId)
+  for (const att of res.attachments) {
+    pendingByRoom.value[roomId].push(att)
+    metaByRoom.value[roomId][att.id] = {
+      roomId,
+      originalFile: item.shrunk ? item.originalFile : undefined,
+      shrunk: item.shrunk,
+      convertedFromHeic: item.convertedFromHeic,
+      originalSize: item.originalSize,
+      finalSize: item.finalSize,
+    }
+  }
+  if (res.warnings?.length) warningsByRoom.value[roomId].push(...res.warnings)
+}
+
 async function handleSelectedFiles(fileList: FileList | File[]) {
   const files = Array.from(fileList)
   if (!files.length || dm.value || !state.filesEnabled) return
-  uploadError.value = ''
-  uploading.value = true
+  const roomId = state.currentRoomId
+  if (!roomId) return
+  ensureRoomBuckets(roomId)
+  uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [roomId]: '' }
+  addRoomUploading(roomId, 1)
   try {
-    const res = await actions.uploadFiles(files)
-    pendingAtts.value.push(...res.attachments)
-    if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
-  } catch (e: unknown) {
-    uploadError.value = e instanceof Error ? e.message : 'Upload failed.'
+    // Upload each file in its own request pinned to the channel chosen when picking.
+    for (const rawFile of files) {
+      const item = await preparePhotoForUpload(rawFile)
+      try {
+        await uploadSinglePrepared(item, roomId)
+      } catch (e: unknown) {
+        failedByRoom.value[roomId].push({
+          id: `fail-${++failSeq}`,
+          roomId,
+          prepared: item,
+          message: uploadErrorMessage(e),
+        })
+      }
+    }
   } finally {
-    uploading.value = false
+    addRoomUploading(roomId, -1)
     if (fileInput.value) fileInput.value.value = ''
+  }
+}
+
+async function retryFailedUpload(failId: string) {
+  const roomId = activeRoomKey.value
+  const list = failedByRoom.value[roomId] ?? []
+  const idx = list.findIndex((f) => f.id === failId)
+  if (idx < 0 || uploading.value) return
+  const entry = list[idx]
+  const targetRoomId = entry.roomId
+  addRoomUploading(targetRoomId, 1)
+  try {
+    await uploadSinglePrepared(entry.prepared, targetRoomId)
+    failedByRoom.value[targetRoomId] = (failedByRoom.value[targetRoomId] ?? []).filter((f) => f.id !== failId)
+  } catch (e: unknown) {
+    const cur = failedByRoom.value[targetRoomId] ?? []
+    const curIdx = cur.findIndex((f) => f.id === failId)
+    if (curIdx >= 0) cur[curIdx] = { ...entry, message: uploadErrorMessage(e) }
+  } finally {
+    addRoomUploading(targetRoomId, -1)
+  }
+}
+
+function dismissFailedUpload(failId: string) {
+  const roomId = activeRoomKey.value
+  failedByRoom.value[roomId] = (failedByRoom.value[roomId] ?? []).filter((f) => f.id !== failId)
+}
+
+function dismissWarning(idx: number) {
+  const roomId = activeRoomKey.value
+  warningsByRoom.value[roomId]?.splice(idx, 1)
+}
+
+async function sendOriginalPending(attId: string) {
+  const roomId = activeRoomKey.value
+  const meta = metaByRoom.value[roomId]?.[attId]
+  if (!meta?.originalFile || uploading.value) return
+  const targetRoomId = meta.roomId
+  const orig = meta.originalFile
+  addRoomUploading(targetRoomId, 1)
+  uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: '' }
+  try {
+    const res = await actions.uploadFiles([orig], targetRoomId)
+    if (res.attachments.length) {
+      ensureRoomBuckets(targetRoomId)
+      pendingByRoom.value[targetRoomId] = pendingByRoom.value[targetRoomId].filter((a) => a.id !== attId)
+      delete metaByRoom.value[targetRoomId][attId]
+      for (const att of res.attachments) {
+        pendingByRoom.value[targetRoomId].push(att)
+      }
+      actions.removeFile(attId).catch(() => { /* best effort */ })
+    }
+    if (res.warnings?.length) warningsByRoom.value[targetRoomId].push(...res.warnings)
+  } catch (e: unknown) {
+    uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: uploadErrorMessage(e) }
+  } finally {
+    addRoomUploading(targetRoomId, -1)
   }
 }
 
@@ -178,7 +368,9 @@ function onDrop(e: DragEvent) {
 }
 
 function removePending(id: string) {
-  pendingAtts.value = pendingAtts.value.filter((a) => a.id !== id)
+  const roomId = activeRoomKey.value
+  pendingByRoom.value[roomId] = (pendingByRoom.value[roomId] ?? []).filter((a) => a.id !== id)
+  if (metaByRoom.value[roomId]) delete metaByRoom.value[roomId][id]
   actions.removeFile(id).catch(() => { /* best effort */ })
 }
 
@@ -192,14 +384,25 @@ async function removeSentAttachment(id: string) {
 }
 
 function submit() {
+  if (uploading.value) {
+    uploadError.value = 'Wait for uploads to finish before sending.'
+    return
+  }
+  const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
+  stickToBottom.value = true
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
-  pendingAtts.value = []
-  uploadWarnings.value = []
+  if (roomId) {
+    pendingByRoom.value[roomId] = []
+    metaByRoom.value[roomId] = {}
+    warningsByRoom.value[roomId] = []
+    // Intentionally keep failedByRoom[roomId] so the user can retry failed photos.
+  }
   uploadError.value = ''
   acToken.value = null
+  nextTick(scrollBottom)
 }
 
 // Autocomplete (DH-1/D3): one popup, two triggers — "/" at the start of the
@@ -299,9 +502,27 @@ async function deleteDM() {
   if (!confirm(`Delete this conversation with ${dm.value.otherName}? Messages are removed for both of you.`)) return
   await actions.deleteDM(dm.value.id)
 }
-watch(() => messages.value.length, async () => {
+watch(activeCh, async () => {
+  stickToBottom.value = true
   await nextTick()
-  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  scrollBottom()
+}, { immediate: true })
+
+watch(() => messages.value.length, async () => {
+  const list = messages.value
+  const newest = list.length > 0 ? list[list.length - 1] : null
+  const isOwnNew = Boolean(newest && isMine(newest.senderId))
+  if (stickToBottom.value || isOwnNew) {
+    stickToBottom.value = true
+    await nextTick()
+    scrollBottom()
+  }
+})
+
+watch(resolvedGifs, async () => {
+  if (!stickToBottom.value) return
+  await nextTick()
+  scrollBottom()
 })
 </script>
 
@@ -334,7 +555,7 @@ watch(() => messages.value.length, async () => {
       </span>
     </div>
 
-    <div ref="scroller" class="cm-msgs">
+    <div ref="scroller" class="cm-msgs" @scroll="onScroll">
       <p v-if="!messages.length" class="cm-empty">No transmissions yet. Say hello.</p>
       <div v-for="m in messages" :key="m.id" class="cm-msg" :class="{ mine: isMine(m.senderId) }">
         <div class="cm-ava" :class="{ persona: m.senderKind === 'persona' }">
@@ -346,7 +567,16 @@ watch(() => messages.value.length, async () => {
             <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
             <span class="cm-time">{{ timeOf(m.ts) }}</span>
           </div>
-          <div v-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
+          <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
+            <AnimatedEmoji
+              v-for="(g, gi) in jumboEmojis(m.body)"
+              :key="gi"
+              :emoji="g"
+              :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+              :lazy-animate="true"
+            />
+          </div>
+          <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
           <AttachmentList
             v-if="m.attachments?.length"
             :attachments="m.attachments"
@@ -356,6 +586,7 @@ watch(() => messages.value.length, async () => {
             :tap-to-load="tapToLoadGifs"
             :resolved-gifs="resolvedGifs"
             @remove="removeSentAttachment"
+            @media-load="onMediaLoad"
           />
           <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
             <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
@@ -386,13 +617,33 @@ watch(() => messages.value.length, async () => {
     </div>
     <div v-for="(w, idx) in uploadWarnings" :key="idx" class="cm-att-banner warn">
       <span>{{ w }}</span>
-      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="uploadWarnings.splice(idx, 1)">✕</button>
+      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="dismissWarning(idx)">✕</button>
+    </div>
+    <div v-for="f in failedUploads" :key="f.id" class="cm-att-banner err" role="alert">
+      <span class="cm-att-fail-text"><strong>{{ f.prepared.file.name }}:</strong> {{ f.message }}</span>
+      <span class="cm-att-fail-acts">
+        <button type="button" class="cm-att-act" :disabled="uploading" @click="retryFailedUpload(f.id)">Try again</button>
+        <button type="button" class="cm-att-x" :aria-label="`Dismiss ${f.prepared.file.name}`" @click="dismissFailedUpload(f.id)">✕</button>
+      </span>
     </div>
     <div v-if="pendingAtts.length || uploading" class="cm-att-pending">
       <span v-if="uploading" class="cm-att-chip">Uploading…</span>
       <span v-for="a in pendingAtts" :key="a.id" class="cm-att-chip">
         <img v-if="a.kind === 'image' && (a.thumbUrl || a.url)" :src="a.thumbUrl || a.url" class="cm-att-mini" alt="" />
         <span class="cm-att-chip-name">{{ a.name }}</span>
+        <span v-if="pendingMeta[a.id]?.shrunk" class="cm-att-tag" :title="`${formatShortBytes(pendingMeta[a.id].originalSize)} to ${formatShortBytes(pendingMeta[a.id].finalSize)}`">
+          sent smaller
+        </span>
+        <button
+          v-if="pendingMeta[a.id]?.shrunk && pendingMeta[a.id]?.originalFile"
+          type="button"
+          class="cm-att-orig"
+          :disabled="uploading"
+          @click="sendOriginalPending(a.id)"
+        >
+          Send original
+        </button>
+        <span v-else-if="pendingMeta[a.id]?.convertedFromHeic" class="cm-att-tag">JPEG</span>
         <button type="button" class="cm-att-x" :aria-label="`Remove ${a.name}`" @click="removePending(a.id)">✕</button>
       </span>
     </div>
@@ -417,6 +668,13 @@ watch(() => messages.value.length, async () => {
         :rating="state.giphy.rating"
         :tap-to-load="tapToLoadGifs"
         @select="onGifSelect"
+      />
+      <EmojiPicker
+        placement="up"
+        button-label="Insert emoji"
+        button-title="Emoji"
+        dialog-label="Insert emoji"
+        @select="onEmojiSelect"
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
                 @keydown="onKeydown" @paste="onPaste" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />

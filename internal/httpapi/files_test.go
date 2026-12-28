@@ -156,13 +156,14 @@ func (f *fakeFileDB) AttachmentUsageTotals(_ context.Context, uid, pid *string, 
 	var ub, sb int64
 	var uc int
 	for _, a := range f.atts {
+		size := a.Size
 		if a.RemovedAt != nil {
-			continue
+			size = 0 // the space is free again, the hour still counts it
 		}
-		sb += a.Size
+		sb += size
 		if (uid != nil && a.UploaderUserID != nil && *uid == *a.UploaderUserID) ||
 			(pid != nil && a.UploaderPersonaID != nil && *pid == *a.UploaderPersonaID) {
-			ub += a.Size
+			ub += size
 			uc++
 		}
 	}

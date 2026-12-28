@@ -328,9 +328,11 @@ export const actions = {
     }
   },
 
-  async uploadFiles(files: File[]) {
-    const roomId = state.currentRoomId
-    if (!roomId || state.currentDMId) throw new Error('Files can only be shared in channels.')
+  async uploadFiles(files: File[], targetRoomId?: string) {
+    const roomId = targetRoomId || state.currentRoomId
+    if (!roomId || (!targetRoomId && state.currentDMId)) {
+      throw new Error('Files can only be shared in channels.')
+    }
     try {
       const res = await api.uploadFiles(roomId, files)
       state.filesAvailable = true
