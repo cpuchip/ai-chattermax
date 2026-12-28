@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, reactive, computed } from 'vue'
 import { state, actions } from '../store'
-import { api, type Room, type PersonaKey, type Persona, type ServerInvite } from '../api'
+import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig } from '../api'
+import GiphySettings from './GiphySettings.vue'
 
 const inviteLink = computed(() =>
   state.currentServerToken ? `${location.origin}/?join=${state.currentServerToken}` : '')
@@ -40,6 +41,17 @@ async function cancelOneUseInvite(id: string) {
   if (!state.currentServerId) return
   try { await api.revokeInvite(state.currentServerId, id); await loadOpenInvites() }
   catch (e) { inviteErr.value = e instanceof Error ? e.message : String(e) }
+}
+
+const giphyCfg = ref<GiphyConfig>({ enabled: false, apiKey: '', rating: 'g' })
+async function loadGiphy() {
+  if (!state.currentServerId) { giphyCfg.value = { enabled: false, apiKey: '', rating: 'g' }; return }
+  try { giphyCfg.value = await api.giphyConfig(state.currentServerId) }
+  catch { giphyCfg.value = { enabled: false, apiKey: '', rating: 'g' } }
+}
+loadGiphy()
+function onGiphyUpdated(cfg: { enabled: boolean; apiKey: string; rating: 'g' | 'pg' }) {
+  giphyCfg.value = cfg
 }
 
 const newName = ref('')
@@ -184,6 +196,15 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <span class="on" /><span style="flex:1">{{ m.displayName }}</span><span class="pmeta">{{ m.role }}</span>
         </div>
       </div>
+
+      <div class="cm-sec">GIFs (GIPHY)</div>
+      <GiphySettings
+        :server-id="state.currentServerId"
+        :is-owner="isOwner"
+        :initial-key="giphyCfg.apiKey || ''"
+        :initial-rating="giphyCfg.rating || 'g'"
+        @updated="onGiphyUpdated"
+      />
 
       <div class="cm-sec">D&D Campaign</div>
       <div class="cm-card">
