@@ -15,6 +15,9 @@ func TestFileStoreDefaultsOffAndRejectsHalfConfigured(t *testing.T) {
 	if cfg.FileServerQuotaBytes != 5*1024*1024*1024 {
 		t.Fatalf("expected 5 GB default server quota, got %d", cfg.FileServerQuotaBytes)
 	}
+	if cfg.FileStoreMinFreeMB != 20480 {
+		t.Fatalf("expected 20480 MB (20 GB) default min free space, got %d", cfg.FileStoreMinFreeMB)
+	}
 	if err := cfg.ValidateFileStore(); err != nil {
 		t.Fatalf("ValidateFileStore when off: %v", err)
 	}

@@ -96,7 +96,7 @@ func Load() Config {
 		DNDAPIKey:                os.Getenv("DND_API_KEY"),
 		FileStoreMode:            strings.ToLower(strings.TrimSpace(os.Getenv("FILE_STORE_MODE"))),
 		FileStoreDir:             strings.TrimSpace(os.Getenv("FILE_STORE_DIR")),
-		FileStoreMinFreeMB:       envInt64("FILE_STORE_MIN_FREE_MB", 512),
+		FileStoreMinFreeMB:       envInt64("FILE_STORE_MIN_FREE_MB", 20480),
 		FileMaxBytes:             envInt64("FILE_MAX_BYTES", 10*1024*1024),
 		FileUserQuotaBytes:       envInt64("FILE_USER_QUOTA_BYTES", 100*1024*1024),
 		FileUserHourlyLimit:      int(envInt64("FILE_USER_HOURLY_LIMIT", 20)),
