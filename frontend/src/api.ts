@@ -4,7 +4,8 @@ export interface User { id: string; displayName: string; avatarUrl?: string; moo
 export interface Server { id: string; slug: string; name: string; ownerUserId: string; joinToken?: string }
 export interface ServerInvite { id: string; serverId: string; createdBy: string; expiresAt: string; createdAt: string }
 export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
-export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string; roomKind?: 'people' | 'working'; workingUntil?: string; workingPaused?: boolean }
+export interface RoomStop { userId: string; name: string; stoppedAt: string }
+export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string; roomKind?: 'people' | 'working'; workingUntil?: string; workingPaused?: boolean; workingPausedOrphan?: boolean; workRev?: number; stops?: RoomStop[] }
 export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[] }
 export interface TurnCounts {
   serverRepliesHour: number

@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, SubPersona } from './api'
+import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, RoomStop, SubPersona } from './api'
 
 export interface ServerNotice {
   code: string
@@ -32,7 +32,7 @@ export interface GatewayHandlers {
   onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
   onPictureNote?: (channel: string, attachmentId: string, note: PictureNote) => void
   onCustomEmojiChanged?: (serverId: string) => void
-  onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean) => void
+  onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number) => void
   onPersonaPaused?: (personaId: string, paused: boolean) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
@@ -223,7 +223,9 @@ export class Gateway {
       case 'room.updated':
         if (f.channel) {
           const kind = f.roomKind === 'working' ? 'working' : 'people'
-          this.handlers.onRoomUpdated?.(f.channel, kind, typeof f.workingUntil === 'string' ? f.workingUntil : undefined, Boolean(f.workingPaused))
+          const stops = Array.isArray(f.stops) ? (f.stops as RoomStop[]) : undefined
+          const rev = typeof f.workRev === 'number' ? f.workRev : undefined
+          this.handlers.onRoomUpdated?.(f.channel, kind, typeof f.workingUntil === 'string' ? f.workingUntil : undefined, Boolean(f.workingPaused), stops, Boolean(f.workingPausedOrphan), rev)
         }
         break
       case 'persona.paused':

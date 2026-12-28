@@ -24,6 +24,15 @@ const workRoom = ref(state.currentRoomId || state.rooms[0]?.id || '')
 const workHours = ref<2 | 4 | 8>(8)
 const workMsg = ref('')
 const selectedWorkRoom = computed(() => state.rooms.find((r) => r.id === workRoom.value))
+const selectedWorkMyStop = computed(() => !!(state.me && (selectedWorkRoom.value?.stops ?? []).some((s) => s.userId === state.me!.id)))
+const selectedWorkCanLiftOrphan = computed(() => !!(selectedWorkRoom.value?.workingPaused && !selectedWorkMyStop.value && !(selectedWorkRoom.value?.stops?.length) && isAdmin.value))
+const selectedWorkNextPaused = computed(() => !(selectedWorkMyStop.value || selectedWorkCanLiftOrphan.value))
+const selectedWorkStopLabel = computed(() => {
+  if (selectedWorkMyStop.value) return 'Lift my stop'
+  if (selectedWorkCanLiftOrphan.value) return 'Resume agents'
+  if (selectedWorkRoom.value?.workingPaused) return 'Stop too'
+  return 'Stop agents'
+})
 async function updateWorkRoom(patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean }) {
   if (!workRoom.value) return
   workMsg.value = ''
@@ -265,9 +274,9 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
               <button class="cm-btn sm alt" @click="updateWorkRoom({ extendHours: 4 })">+4h</button>
               <button
                 class="cm-btn sm"
-                :class="selectedWorkRoom?.workingPaused ? '' : 'danger'"
-                @click="updateWorkRoom({ workingPaused: !selectedWorkRoom?.workingPaused })"
-              >{{ selectedWorkRoom?.workingPaused ? 'Resume agents' : 'Stop agents' }}</button>
+                :class="selectedWorkNextPaused ? 'danger' : ''"
+                @click="updateWorkRoom({ workingPaused: selectedWorkNextPaused })"
+              >{{ selectedWorkStopLabel }}</button>
               <button class="cm-btn sm alt" @click="updateWorkRoom({ roomKind: 'people' })">Switch to People</button>
             </template>
           </div>

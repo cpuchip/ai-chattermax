@@ -242,12 +242,19 @@ func (h *Hub) BroadcastRoomUpdated(room store.Room) {
 	if room.WorkingUntil != nil {
 		until = room.WorkingUntil.UTC().Format(time.RFC3339)
 	}
+	stops := room.Stops
+	if stops == nil {
+		stops = []store.RoomStop{}
+	}
 	h.broadcast(room.ID, marshal(roomUpdatedFrame{
-		Type:          "room.updated",
-		Channel:       room.ID,
-		RoomKind:      kind,
-		WorkingUntil:  until,
-		WorkingPaused: room.WorkingPaused,
+		Type:                "room.updated",
+		Channel:             room.ID,
+		RoomKind:            kind,
+		WorkingUntil:        until,
+		WorkingPaused:       room.WorkingPaused,
+		WorkingPausedOrphan: room.WorkingPausedOrphan,
+		WorkRev:             room.WorkRev,
+		Stops:               stops,
 	}), nil)
 }
 

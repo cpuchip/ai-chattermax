@@ -741,11 +741,23 @@ func (a *API) roomSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateRoomWork switches a room between 'people' and 'working', sets/extends
-// its expiry, or toggles the server-enforced STOP flag (workingPaused).
-// Restricted to server owners and admins; posts one server-authored room line
-// and broadcasts room.updated.
+// its expiry, or toggles the caller's own server-enforced STOP.
+// Any signed-in person who can see the room may set or lift their own stop;
+// never an agent. Room mode and timer fields stay restricted to owners/admins.
 func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
-	u, _ := auth.UserFrom(r.Context())
+	if !allowedMutationOrigin(a.authMode, r) {
+		writeErr(w, 403, "origin not allowed")
+		return
+	}
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" || strings.TrimSpace(r.URL.Query().Get("key")) != "" {
+		writeErr(w, 403, "only a signed-in person can stop or resume agents")
+		return
+	}
+	u, ok := auth.UserFrom(r.Context())
+	if !ok || u.ID == "" {
+		writeErr(w, 401, "sign in required")
+		return
+	}
 	roomID := r.PathValue("id")
 	room, err := a.store.GetRoom(r.Context(), roomID)
 	if err != nil {
@@ -760,10 +772,7 @@ func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if role != "owner" && role != "admin" {
-		writeErr(w, 403, "only owners/admins can change working-room settings")
-		return
-	}
+	isAdmin := role == "owner" || role == "admin"
 
 	var in struct {
 		RoomKind      *string `json:"roomKind"`
@@ -776,34 +785,96 @@ func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now().UTC()
-	prev, updated, err := a.store.UpdateRoomWork(r.Context(), roomID, store.RoomWorkPatch{
-		RoomKind:      in.RoomKind,
-		DurationHours: in.DurationHours,
-		ExtendHours:   in.ExtendHours,
-		WorkingUntil:  in.WorkingUntil,
-		WorkingPaused: in.WorkingPaused,
-	}, now)
-	if errors.Is(err, store.ErrRoomWorkInvalid) {
-		msg := strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": ")
-		writeErr(w, 400, msg)
-		return
-	}
-	if err != nil {
-		writeErr(w, 500, "could not update room")
+	stopOnly := in.RoomKind == nil && in.DurationHours == nil && in.ExtendHours == nil && in.WorkingUntil == nil && in.WorkingPaused != nil
+	if !stopOnly && !isAdmin {
+		writeErr(w, 403, "only owners/admins can change working-room settings")
 		return
 	}
 
-	notice := formatRoomWorkNotice(u.DisplayName, prev, updated, in.ExtendHours)
+	var (
+		prev    store.Room
+		updated store.Room
+		changed bool
+	)
+	if stopOnly {
+		prev, updated, changed, err = a.store.SetRoomStopByUser(r.Context(), roomID, u.ID, *in.WorkingPaused, isAdmin)
+		if errors.Is(err, store.ErrStopNotOwner) {
+			msg := strings.TrimPrefix(err.Error(), store.ErrStopNotOwner.Error()+": ")
+			writeErr(w, 403, msg)
+			return
+		}
+		if err != nil {
+			writeErr(w, 500, "could not update room")
+			return
+		}
+	} else {
+		now := time.Now().UTC()
+		prev, updated, err = a.store.UpdateRoomWork(r.Context(), roomID, store.RoomWorkPatch{
+			ActorUserID:   u.ID,
+			RoomKind:      in.RoomKind,
+			DurationHours: in.DurationHours,
+			ExtendHours:   in.ExtendHours,
+			WorkingUntil:  in.WorkingUntil,
+			WorkingPaused: in.WorkingPaused,
+		}, now)
+		if errors.Is(err, store.ErrStopNotOwner) {
+			msg := strings.TrimPrefix(err.Error(), store.ErrStopNotOwner.Error()+": ")
+			writeErr(w, 403, msg)
+			return
+		}
+		if errors.Is(err, store.ErrRoomWorkInvalid) {
+			msg := strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": ")
+			writeErr(w, 400, msg)
+			return
+		}
+		if err != nil {
+			writeErr(w, 500, "could not update room")
+			return
+		}
+		changed = true
+	}
+
+	var notice string
+	if stopOnly {
+		if changed {
+			notice = formatRoomStopNotice(u.DisplayName, *in.WorkingPaused, prev, updated)
+		}
+	} else {
+		notice = formatRoomWorkNotice(u.DisplayName, prev, updated, in.ExtendHours)
+	}
 	if notice != "" {
 		if sysMsg, serr := a.store.InsertRoomSystemNotice(r.Context(), roomID, u.ID, notice); serr == nil && a.syncer != nil {
 			a.syncer.BroadcastSystemMessage(roomID, sysMsg)
 		}
 	}
-	if a.syncer != nil {
-		a.syncer.BroadcastRoomUpdated(updated)
+	if changed && a.syncer != nil {
+		fresh := updated
+		if rfresh, ferr := a.store.GetRoom(r.Context(), roomID); ferr == nil {
+			fresh = rfresh
+		}
+		a.syncer.BroadcastRoomUpdated(fresh)
 	}
 	writeJSON(w, 200, updated)
+}
+
+func formatRoomStopNotice(actor string, stopped bool, prev, next store.Room) string {
+	who := strings.TrimSpace(actor)
+	if who == "" {
+		who = "Someone"
+	}
+	if stopped {
+		if prev.WorkingPaused {
+			return fmt.Sprintf("%s also stopped agents in this room.", who)
+		}
+		return fmt.Sprintf("Agents stopped in this room by %s.", who)
+	}
+	if next.WorkingPaused && len(next.Stops) > 0 {
+		return fmt.Sprintf("%s lifted their stop (still stopped by %s).", who, store.StopHolderNames(next.Stops))
+	}
+	if next.WorkingPaused && next.WorkingPausedOrphan {
+		return fmt.Sprintf("%s lifted their stop (still stopped until an owner or admin resumes).", who)
+	}
+	return fmt.Sprintf("Agents resumed in this room by %s.", who)
 }
 
 func formatRoomWorkNotice(actor string, prev, next store.Room, extendHours *int) string {

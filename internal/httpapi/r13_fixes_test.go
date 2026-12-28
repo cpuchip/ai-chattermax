@@ -239,7 +239,7 @@ func TestRelease13Fixes(t *testing.T) {
 		t.Fatalf("enable working = %d", r.StatusCode)
 	}
 	for i := 0; i < 20; i++ {
-		if _, _, err := st.UpdateRoomWork(ctx, room.ID, store.RoomWorkPatch{WorkingPaused: ptrBool(false)}, time.Now().UTC()); err != nil {
+		if _, _, err := st.UpdateRoomWork(ctx, room.ID, store.RoomWorkPatch{ActorUserID: owner.ID, WorkingPaused: ptrBool(false)}, time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup

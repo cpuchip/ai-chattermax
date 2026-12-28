@@ -50,18 +50,28 @@ type Invite struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// RoomStop records one person's active stop on a room.
+type RoomStop struct {
+	UserID    string    `json:"userId"`
+	Name      string    `json:"name"`
+	StoppedAt time.Time `json:"stoppedAt"`
+}
+
 // Room is a channel.
 type Room struct {
-	ID            string     `json:"id"`
-	ServerID      string     `json:"serverId"`
-	Slug          string     `json:"slug"`
-	Name          string     `json:"name"`
-	Visibility    string     `json:"visibility"`
-	Topic         string     `json:"topic,omitempty"`
-	RoomKind      string     `json:"roomKind"`
-	WorkingUntil  *time.Time `json:"workingUntil,omitempty"`
-	WorkingPaused bool       `json:"workingPaused,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
+	ID                  string     `json:"id"`
+	ServerID            string     `json:"serverId"`
+	Slug                string     `json:"slug"`
+	Name                string     `json:"name"`
+	Visibility          string     `json:"visibility"`
+	Topic               string     `json:"topic,omitempty"`
+	RoomKind            string     `json:"roomKind"`
+	WorkingUntil        *time.Time `json:"workingUntil,omitempty"`
+	WorkingPaused       bool       `json:"workingPaused,omitempty"`
+	WorkingPausedOrphan bool       `json:"workingPausedOrphan,omitempty"`
+	WorkRev             int64      `json:"workRev,omitempty"`
+	Stops               []RoomStop `json:"stops,omitempty"`
+	CreatedAt           time.Time  `json:"createdAt"`
 }
 
 // Persona is an AI participant's social identity (the mind lives in the host).

@@ -251,11 +251,14 @@ type customEmojiChangedFrame struct {
 }
 
 type roomUpdatedFrame struct {
-	Type          string `json:"type"` // "room.updated"
-	Channel       string `json:"channel"`
-	RoomKind      string `json:"roomKind"`
-	WorkingUntil  string `json:"workingUntil,omitempty"`
-	WorkingPaused bool   `json:"workingPaused"`
+	Type                string           `json:"type"` // "room.updated"
+	Channel             string           `json:"channel"`
+	RoomKind            string           `json:"roomKind"`
+	WorkingUntil        string           `json:"workingUntil,omitempty"`
+	WorkingPaused       bool             `json:"workingPaused"`
+	WorkingPausedOrphan bool             `json:"workingPausedOrphan"`
+	WorkRev             int64            `json:"workRev"`
+	Stops               []store.RoomStop `json:"stops"`
 }
 
 type personaPausedFrame struct {

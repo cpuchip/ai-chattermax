@@ -537,13 +537,16 @@ function ensureGateway() {
         void loadCustomEmoji(serverId, true)
       }
     },
-    onRoomUpdated: (ch, roomKind, workingUntil, workingPaused) => {
+    onRoomUpdated: (ch, roomKind, workingUntil, workingPaused, stops, workingPausedOrphan, workRev) => {
       const r = state.rooms.find((x) => x.id === ch)
-      if (r) {
-        r.roomKind = roomKind
-        r.workingUntil = workingUntil
-        r.workingPaused = Boolean(workingPaused)
-      }
+      if (!r) return
+      if (typeof workRev === 'number' && typeof r.workRev === 'number' && workRev < r.workRev) return
+      r.roomKind = roomKind
+      r.workingUntil = workingUntil
+      r.workingPaused = Boolean(workingPaused)
+      r.workingPausedOrphan = Boolean(workingPausedOrphan)
+      if (typeof workRev === 'number') r.workRev = workRev
+      r.stops = stops ?? (workingPaused ? r.stops : [])
     },
     onPersonaPaused: (personaId, paused) => {
       const p = state.personas.find((x) => x.id === personaId)
@@ -1346,7 +1349,14 @@ export const actions = {
   ) {
     const updated = await api.updateRoomWork(roomId, patch)
     const idx = state.rooms.findIndex((r) => r.id === roomId)
-    if (idx >= 0) state.rooms.splice(idx, 1, updated)
+    if (idx >= 0) {
+      const curRev = state.rooms[idx].workRev
+      const nextRev = updated.workRev
+      if (typeof nextRev === 'number' && typeof curRev === 'number' && nextRev < curRev) {
+        return state.rooms[idx]
+      }
+      state.rooms.splice(idx, 1, updated)
+    }
     return updated
   },
 

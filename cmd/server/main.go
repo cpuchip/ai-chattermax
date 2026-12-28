@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "release-14-attach-connect-2026-12-29"
+const buildTag = "own-stops-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -126,6 +126,9 @@ func main() {
 		log.Printf("bridge enabled for server=%s repo=%s", cfg.BridgeServerID, cfg.BridgeRepo)
 	}
 	hub := gateway.NewHub()
+	if err := st.ReconcileRoomStops(ctx); err != nil {
+		log.Printf("reconcile room stops: %v", err)
+	}
 	api.SetAccessSyncer(hub)
 	api.SetAttachPresence(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)

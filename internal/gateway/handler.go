@@ -632,9 +632,29 @@ func (h *Handler) handleRoomResting(c *Client, f clientFrame, persona *store.Per
 }
 
 // ExpireWorkingRoomsOnce checks for expired working rooms, reverts them to
-// 'people', posts one server-authored room line for each, and broadcasts
+// 'people', prunes stops left behind by departed members (keeping the room
+// stopped), posts one server-authored room line for each, and broadcasts
 // room.updated + the room line. Returns the count of expired rooms.
 func ExpireWorkingRoomsOnce(ctx context.Context, st *store.Store, hub *Hub, now time.Time) int {
+	if departed, derr := st.PruneDepartedRoomStops(ctx); derr == nil {
+		for _, d := range departed {
+			if hub != nil {
+				hub.BroadcastRoomUpdated(d.Room)
+			}
+			who := strings.TrimSpace(d.Name)
+			if who == "" {
+				who = "Someone"
+			}
+			body := who + " is no longer in this room. Their stop is lifted."
+			if ownerID, err := st.RoomOwnerUserID(ctx, d.Room.ID); err == nil && ownerID != "" {
+				if msg, merr := st.InsertRoomSystemNotice(ctx, d.Room.ID, ownerID, body); merr == nil && hub != nil {
+					hub.BroadcastSystemMessage(d.Room.ID, msg)
+				}
+			}
+		}
+	} else {
+		log.Printf("prune departed room stops: %v", derr)
+	}
 	expired, err := st.ExpireWorkingRooms(ctx, now)
 	if err != nil {
 		log.Printf("expire working rooms: %v", err)

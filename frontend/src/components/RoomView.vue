@@ -493,6 +493,34 @@ const isRoomAdmin = computed(() => {
 })
 const isWorkingRoom = computed(() => !dm.value && room.value?.roomKind === 'working')
 const isWorkingStopped = computed(() => !dm.value && !!room.value?.workingPaused)
+const roomStops = computed(() => room.value?.stops ?? [])
+const myStop = computed(() => !!(state.me && roomStops.value.some((s) => s.userId === state.me!.id)))
+const canLiftOrphanStop = computed(() => isWorkingStopped.value && !myStop.value && roomStops.value.length === 0 && isRoomAdmin.value)
+const stopsOpen = ref(false)
+const stopChipLabel = computed(() => {
+  const list = roomStops.value
+  if (!list.length) return 'Stopped'
+  const first = list[0].name || 'someone'
+  if (list.length === 1) return `Stopped by ${first}`
+  if (list.length === 2) return `Stopped by ${first} and 1 other`
+  return `Stopped by ${first} and ${list.length - 1} others`
+})
+const stopChipTitle = computed(() => {
+  const list = roomStops.value
+  if (!list.length) return 'Agents are stopped in this room.'
+  if (list.length === 1) {
+    const first = list[0].name || 'someone'
+    return `Stopped by ${first}. Only ${first} can lift it.`
+  }
+  return `Stopped by ${list.map((s) => s.name || 'someone').join(', ')}. Tap to see times.`
+})
+const stopActionLabel = computed(() => {
+  if (myStop.value) return 'Lift my stop'
+  if (canLiftOrphanStop.value) return 'Resume agents'
+  if (isWorkingStopped.value) return 'Stop too'
+  return 'Stop agents'
+})
+const stopActionNextPaused = computed(() => !(myStop.value || canLiftOrphanStop.value))
 const workPanelOpen = computed({
   get: () => Boolean(state.ui.workPanelOpen),
   set: (v: boolean) => { state.ui.workPanelOpen = v },
@@ -1472,7 +1500,14 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
       </template>
       <template v-else>
         <span class="h">{{ room?.visibility === 'private' ? '🔒' : '#' }} {{ room?.name }}</span>
-        <span v-if="isWorkingStopped" class="cm-workchip stopped" title="Agents are stopped in this room">Stopped</span>
+        <button
+          v-if="isWorkingStopped"
+          type="button"
+          class="cm-workchip stopped"
+          :aria-expanded="stopsOpen"
+          :title="stopChipTitle"
+          @click="stopsOpen = !stopsOpen"
+        >{{ stopChipLabel }}</button>
         <span v-else-if="isWorkingRoom" class="cm-workchip" :title="room?.workingUntil ? 'Working room until ' + room.workingUntil : 'Working room'">
           Working<template v-if="room?.workingUntil"> · until {{ fmtUntil(room.workingUntil) }}</template>
         </span>
@@ -1480,14 +1515,14 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         <span v-if="room?.topic" class="topic">{{ room.topic }}</span>
         <span class="cm-roomhead-acts">
           <button
-            v-if="isRoomAdmin && (isWorkingRoom || isWorkingStopped)"
+            v-if="state.me && (isWorkingRoom || isWorkingStopped)"
             type="button"
             class="cm-btn xs cm-work-stop-btn"
-            :class="isWorkingStopped ? '' : 'danger'"
+            :class="stopActionNextPaused ? 'danger' : ''"
             :disabled="workBusy"
-            @click="setRoomWork({ workingPaused: !isWorkingStopped })"
+            @click="setRoomWork({ workingPaused: stopActionNextPaused })"
           >
-            {{ isWorkingStopped ? 'Resume agents' : 'Stop agents' }}
+            {{ stopActionLabel }}
           </button>
           <button type="button" class="cm-btn xs alt cm-work-usage-btn" :aria-expanded="workPanelOpen" @click="toggleWorkPanel">
             {{ workPanelOpen ? 'Close' : (isRoomAdmin ? 'Work & Usage' : 'Usage') }}
@@ -1506,6 +1541,22 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         </span>
       </template>
     </header>
+
+    <div v-if="!dm && isWorkingStopped && (stopsOpen || !myStop)" class="cm-stop-bar" role="status">
+      <div v-if="stopsOpen" class="cm-stops-pop">
+        <div v-if="roomStops.length === 1" class="cm-stop-detail">
+          Stopped by <strong>{{ roomStops[0].name }}</strong> ({{ fmtUntil(roomStops[0].stoppedAt) }}). Only {{ roomStops[0].name }} can lift it.
+        </div>
+        <template v-else-if="roomStops.length > 1">
+          <div v-for="s in roomStops" :key="s.userId" class="cm-stop-detail">
+            Stopped by <strong>{{ s.name }}</strong> · {{ fmtUntil(s.stoppedAt) }}
+          </div>
+          <div class="cm-stop-note">Each person can only lift their own stop.</div>
+        </template>
+        <div v-else class="cm-stop-detail">Stopped until an owner or admin resumes agents.</div>
+      </div>
+      <div v-if="!myStop" class="cm-stop-note">You can still write here, and ask an agent by name.</div>
+    </div>
 
     <div v-if="workPanelOpen && !dm && room" class="cm-work-drawer" role="region" aria-label="Working room controls and usage">
       <div v-if="isRoomAdmin" class="cm-work-controls">
@@ -1537,10 +1588,10 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
               <button
                 type="button"
                 class="cm-btn xs"
-                :class="isWorkingStopped ? '' : 'danger'"
+                :class="stopActionNextPaused ? 'danger' : ''"
                 :disabled="workBusy"
-                @click="setRoomWork({ workingPaused: !isWorkingStopped })"
-              >{{ isWorkingStopped ? 'Resume agents' : 'Stop agents' }}</button>
+                @click="setRoomWork({ workingPaused: stopActionNextPaused })"
+              >{{ stopActionLabel }}</button>
             </template>
           </div>
         </div>
