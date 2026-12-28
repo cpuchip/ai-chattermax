@@ -156,6 +156,7 @@ func main() {
 			ServerQuotaBytes:   cfg.FileServerQuotaBytes,
 			StrictOriginChecks: cfg.AuthMode == "google",
 		}, fileHandlers.Slots())
+		emojiHandlers.SetBroadcaster(hub)
 
 		// Sweep unattached pending uploads older than 1 hour every 10 minutes.
 		go func() {

@@ -25,6 +25,7 @@ const (
 
 // CustomEmojiNameRe is the single canonical shortcode pattern shared across backend and frontend.
 var CustomEmojiNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,30}[a-z0-9]$`)
+var customEmojiHasLetterRe = regexp.MustCompile(`[a-z]`)
 
 // reservedEmojiNames prevents custom emoji from shadowing common built-in shortcodes.
 var reservedEmojiNames = map[string]struct{}{
@@ -35,10 +36,11 @@ var reservedEmojiNames = map[string]struct{}{
 	"ok": {}, "check": {}, "warning": {}, "sparkles": {},
 }
 
-// ValidateCustomEmojiName checks shortcode syntax and blocks reserved names.
+// ValidateCustomEmojiName checks shortcode syntax, requires at least one letter,
+// and blocks reserved names.
 func ValidateCustomEmojiName(name string) error {
-	if !CustomEmojiNameRe.MatchString(name) {
-		return fmt.Errorf("emoji name must be 2 to 32 lowercase letters, numbers, underscores, or hyphens, starting and ending with a letter or number")
+	if !CustomEmojiNameRe.MatchString(name) || !customEmojiHasLetterRe.MatchString(name) {
+		return fmt.Errorf("emoji name must be 2 to 32 lowercase letters, numbers, underscores, or hyphens, including at least one letter, starting and ending with a letter or number")
 	}
 	if _, reserved := reservedEmojiNames[name]; reserved {
 		return fmt.Errorf("the name :%s: is reserved for a standard emoji", name)
@@ -113,13 +115,15 @@ func processCustomEmojiGIF(ctx context.Context, raw []byte) (CustomEmojiResult, 
 	var stillMIME string
 	if animated {
 		first, derr := gif.Decode(bytes.NewReader(clean))
-		if derr == nil {
-			var buf bytes.Buffer
-			if perr := png.Encode(&buf, first); perr == nil {
-				stillData = buf.Bytes()
-				stillMIME = "image/png"
-			}
+		if derr != nil {
+			return CustomEmojiResult{}, fmt.Errorf("%w: could not decode first frame of animated GIF", ErrUnsupportedMedia)
 		}
+		var buf bytes.Buffer
+		if perr := png.Encode(&buf, first); perr != nil {
+			return CustomEmojiResult{}, fmt.Errorf("%w: could not create still picture for animated GIF", ErrUnsupportedMedia)
+		}
+		stillData = buf.Bytes()
+		stillMIME = "image/png"
 	}
 	return CustomEmojiResult{
 		MIME:      "image/gif",

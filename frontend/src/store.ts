@@ -4,6 +4,7 @@ import { reactive } from 'vue'
 import { api, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
 import { Gateway } from './gateway'
 import { useCharacterPanel } from './composables/useCharacterPanel'
+import { loadCustomEmoji } from './lib/customEmoji'
 
 interface State {
   loading: boolean
@@ -69,8 +70,15 @@ let gateway: Gateway | null = null
 
 function ensureGateway() {
   if (gateway) return
+  let hadConnected = false
   gateway = new Gateway({
-    onStatus: (c) => { state.connected = c },
+    onStatus: (c) => {
+      state.connected = c
+      if (c && hadConnected && state.filesEnabled && state.currentServerId) {
+        void loadCustomEmoji(state.currentServerId, true)
+      }
+      if (c) hadConnected = true
+    },
     onHistory: (ch, msgs) => { state.messages[ch] = msgs },
     onMessage: (ch, msg) => {
       (state.messages[ch] ||= []).push(msg)
@@ -109,6 +117,11 @@ function ensureGateway() {
       att.name = undefined
       att.mime = undefined
       att.size = undefined
+    },
+    onCustomEmojiChanged: (serverId) => {
+      if (state.filesEnabled && serverId) {
+        void loadCustomEmoji(serverId, true)
+      }
     },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)

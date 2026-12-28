@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/filestore"
 	"github.com/cpuchip/ai-chattermax/internal/media"
@@ -28,6 +29,12 @@ type CustomEmojiDB interface {
 	InsertCustomEmoji(ctx context.Context, in store.CustomEmojiInsertInput, limits store.CustomEmojiLimits) (store.CustomEmoji, error)
 	MarkCustomEmojiRemoved(ctx context.Context, serverID, emojiID string) (store.CustomEmoji, error)
 	ClearCustomEmojiStorageKeys(ctx context.Context, emojiID string) error
+	ListServerMembers(ctx context.Context, serverID string) ([]store.Member, error)
+}
+
+// CustomEmojiBroadcaster notifies live server members when custom emoji change.
+type CustomEmojiBroadcaster interface {
+	BroadcastCustomEmojiChanged(serverID string, userIDs []string)
 }
 
 // CustomEmojiLimits configures custom emoji upload caps.
@@ -45,6 +52,8 @@ type CustomEmojiHandlers struct {
 	userFromReq func(*http.Request) (store.User, bool)
 	limits      CustomEmojiLimits
 	slots       chan struct{}
+	slotWait    time.Duration
+	broadcaster CustomEmojiBroadcaster
 }
 
 // NewCustomEmojiHandlers constructs custom emoji HTTP handlers sharing the
@@ -68,7 +77,62 @@ func NewCustomEmojiHandlers(db CustomEmojiDB, fs filestore.Store, userFromReq fu
 		userFromReq: userFromReq,
 		limits:      limits,
 		slots:       slots,
+		slotWait:    time.Minute,
 	}
+}
+
+// SetBroadcaster attaches the gateway hub for live emoji.changed events.
+func (h *CustomEmojiHandlers) SetBroadcaster(b CustomEmojiBroadcaster) { h.broadcaster = b }
+
+func (h *CustomEmojiHandlers) takeSlot(ctx context.Context) (func(), bool) {
+	t := time.NewTimer(h.slotWait)
+	defer t.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return func() { <-h.slots }, true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return nil, false
+}
+
+func (h *CustomEmojiHandlers) deleteBlobQuiet(parent context.Context, key string) error {
+	if key == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+	defer cancel()
+	return h.fs.Delete(ctx, key)
+}
+
+func (h *CustomEmojiHandlers) notifyChanged(parent context.Context, serverID string) {
+	if h.broadcaster == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	defer cancel()
+	members, err := h.db.ListServerMembers(ctx, serverID)
+	if err != nil {
+		log.Printf("custom emoji notify members %s: %v", serverID, err)
+		return
+	}
+	ids := make([]string, 0, len(members))
+	for _, m := range members {
+		ids = append(ids, m.UserID)
+	}
+	h.broadcaster.BroadcastCustomEmojiChanged(serverID, ids)
+}
+
+func userMediaError(err error) string {
+	msg := err.Error()
+	for _, prefix := range []string{
+		media.ErrImageTooLarge.Error() + ": ",
+		media.ErrUnsupportedMedia.Error() + ": ",
+		media.ErrCustomEmojiTooBig.Error() + ": ",
+	} {
+		msg = strings.TrimPrefix(msg, prefix)
+	}
+	return msg
 }
 
 // Register attaches custom emoji routes to the root mux.
@@ -284,30 +348,31 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Share the 3-slot cleaning semaphore with normal file uploads.
-	select {
-	case h.slots <- struct{}{}:
-		defer func() { <-h.slots }()
-	case <-r.Context().Done():
-		return
-	default:
+	// Share the 3-slot cleaning semaphore with normal file uploads and wait
+	// up to slotWait rather than refusing immediately under brief bursts.
+	releaseSlot, ok := h.takeSlot(r.Context())
+	if !ok {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": busyText})
 		return
 	}
+	defer releaseSlot()
 
 	cleaned, err := media.ProcessCustomEmoji(r.Context(), raw)
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, media.ErrCustomEmojiTooBig) {
+		if errors.Is(err, media.ErrCustomEmojiTooBig) || errors.Is(err, media.ErrImageTooLarge) {
 			code = http.StatusRequestEntityTooLarge
 		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		writeJSON(w, code, map[string]string{"error": userMediaError(err)})
 		return
 	}
 
 	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
-	stem := "custom-emoji/" + serverID + "/" + hex.EncodeToString(rnd[:])
+	stem := "custom-emoji-" + serverID + "-" + hex.EncodeToString(rnd[:])
 	mainKey := stem + cleaned.Ext
 	stillKey := ""
 
@@ -321,7 +386,7 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		stillKey = stem + "-still.png"
 		if err := h.fs.Put(r.Context(), stillKey, bytes.NewReader(cleaned.StillData), int64(len(cleaned.StillData)), cleaned.StillMIME); err != nil {
 			log.Printf("custom emoji put still: %v", err)
-			_ = h.fs.Delete(r.Context(), mainKey)
+			_ = h.deleteBlobQuiet(r.Context(), mainKey)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not save emoji right now."})
 			return
 		}
@@ -331,7 +396,7 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		ServerID:   serverID,
 		Name:       name,
 		MIME:       cleaned.MIME,
-		SizeBytes:  len(cleaned.Data),
+		SizeBytes:  len(cleaned.Data) + len(cleaned.StillData),
 		Width:      cleaned.Width,
 		Height:     cleaned.Height,
 		Animated:   cleaned.Animated,
@@ -344,9 +409,9 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		ServerQuotaBytes: h.limits.ServerQuotaBytes,
 	})
 	if err != nil {
-		_ = h.fs.Delete(r.Context(), mainKey)
+		_ = h.deleteBlobQuiet(r.Context(), mainKey)
 		if stillKey != "" {
-			_ = h.fs.Delete(r.Context(), stillKey)
+			_ = h.deleteBlobQuiet(r.Context(), stillKey)
 		}
 		switch {
 		case errors.Is(err, store.ErrCustomEmojiNameTaken):
@@ -363,6 +428,7 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	h.notifyChanged(r.Context(), serverID)
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -402,13 +468,13 @@ func (h *CustomEmojiHandlers) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	allDeleted := true
 	if marked.StorageKey != "" {
-		if derr := h.fs.Delete(r.Context(), marked.StorageKey); derr != nil && !errors.Is(derr, filestore.ErrNotFound) {
+		if derr := h.deleteBlobQuiet(r.Context(), marked.StorageKey); derr != nil && !errors.Is(derr, filestore.ErrNotFound) {
 			log.Printf("custom emoji delete main %s: %v", marked.StorageKey, derr)
 			allDeleted = false
 		}
 	}
 	if marked.StillKey != "" {
-		if derr := h.fs.Delete(r.Context(), marked.StillKey); derr != nil && !errors.Is(derr, filestore.ErrNotFound) {
+		if derr := h.deleteBlobQuiet(r.Context(), marked.StillKey); derr != nil && !errors.Is(derr, filestore.ErrNotFound) {
 			log.Printf("custom emoji delete still %s: %v", marked.StillKey, derr)
 			allDeleted = false
 		}
@@ -416,6 +482,7 @@ func (h *CustomEmojiHandlers) remove(w http.ResponseWriter, r *http.Request) {
 	if allDeleted {
 		_ = h.db.ClearCustomEmojiStorageKeys(r.Context(), marked.ID)
 	}
+	h.notifyChanged(r.Context(), serverID)
 	writeJSON(w, http.StatusOK, map[string]string{"id": marked.ID, "name": marked.Name})
 }
 

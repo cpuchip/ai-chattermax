@@ -48,7 +48,7 @@ func TestValidateCustomEmojiName(t *testing.T) {
 			t.Errorf("expected %q valid, got %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"a", "-bad", "bad-", "Bad", "has space", "a:b", strings.Repeat("a", 33), "fox", "rocket"} {
+	for _, bad := range []string{"a", "30", "1234", "12-34", "-bad", "bad-", "Bad", "has space", "a:b", strings.Repeat("a", 33), "fox", "rocket"} {
 		if err := ValidateCustomEmojiName(bad); err == nil {
 			t.Errorf("expected %q rejected", bad)
 		}
@@ -97,5 +97,34 @@ func TestProcessCustomEmoji(t *testing.T) {
 	}
 	if _, err := ProcessCustomEmoji(ctx, makeTestGIF(32, 32, 61)); !errors.Is(err, ErrImageTooLarge) {
 		t.Fatalf("expected 61-frame GIF refused, got %v", err)
+	}
+
+	// Animated GIF whose header/blocks pass block cleaning but first frame cannot decode must be refused
+	goodAnim := makeTestGIF(32, 32, 2)
+	corruptAnim := append([]byte(nil), goodAnim...)
+	pos := 13
+	if corruptAnim[10]&0x80 != 0 {
+		pos += 3 * (1 << ((corruptAnim[10] & 0x07) + 1))
+	}
+	for pos < len(corruptAnim) && corruptAnim[pos] == 0x21 {
+		pos += 2 // introducer + label
+		for pos < len(corruptAnim) && corruptAnim[pos] != 0 {
+			pos += 1 + int(corruptAnim[pos])
+		}
+		pos++ // block terminator
+	}
+	if pos >= len(corruptAnim) || corruptAnim[pos] != 0x2c || pos+10 >= len(corruptAnim) {
+		t.Fatalf("could not locate first GIF image descriptor at pos=%d", pos)
+	}
+	lzwPos := pos + 10
+	if corruptAnim[pos+9]&0x80 != 0 {
+		lzwPos += 3 * (1 << ((corruptAnim[pos+9] & 0x07) + 1))
+	}
+	if lzwPos >= len(corruptAnim) {
+		t.Fatalf("could not locate LZW byte at pos=%d", lzwPos)
+	}
+	corruptAnim[lzwPos] = 99 // impossible LZW min code size (> 8)
+	if _, err := ProcessCustomEmoji(ctx, corruptAnim); err == nil {
+		t.Fatalf("expected animated GIF with undecodable first frame to be refused")
 	}
 }

@@ -173,6 +173,21 @@ func (h *Hub) BroadcastAttachmentRemoved(roomID, messageID, attachmentID string,
 	}), nil)
 }
 
+// BroadcastCustomEmojiChanged notifies every connected client belonging to a
+// member of serverID so open pages refresh the custom emoji list immediately.
+func (h *Hub) BroadcastCustomEmojiChanged(serverID string, userIDs []string) {
+	if len(userIDs) == 0 {
+		return
+	}
+	payload := marshal(customEmojiChangedFrame{
+		Type:     "emoji.changed",
+		ServerID: serverID,
+	})
+	for _, uid := range userIDs {
+		h.sendToUser(uid, payload)
+	}
+}
+
 // subscribe adds a client to a channel. Returns false if it was already subscribed.
 func (h *Hub) subscribe(c *Client, channel string) bool {
 	h.mu.Lock()

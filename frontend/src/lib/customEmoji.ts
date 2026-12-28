@@ -8,14 +8,28 @@ import { parseEmojiOnlyMessage } from './animatedEmoji'
 import { isGifFile, isHeicFile, isJpegFile, isPngFile, toJpegFilename } from './photoPrep'
 
 // Single canonical pattern shared with internal/media/custom_emoji.go.
-export const CUSTOM_EMOJI_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,30}[a-z0-9]$/
+// Requires at least one lowercase ASCII letter so timestamps like 10:30:45 cannot collide.
+export const CUSTOM_EMOJI_NAME_RE = /^(?=.*[a-z])[a-z0-9][a-z0-9_-]{0,30}[a-z0-9]$/
 export const CUSTOM_EMOJI_MAX_BYTES = 256 * 1024
 export const CUSTOM_EMOJI_MAX_DIM = 256
 
 const SHORTCODE_SCAN_RE = /:([a-z0-9][a-z0-9_-]{0,30}[a-z0-9]):/g
 const SAFE_EMOJI_URL_RE = /^\/api\/servers\/[0-9a-f-]+\/emoji\/[0-9a-f-]+\/file(\?still=1)?$/i
+const ALNUM_RE = /[a-zA-Z0-9]/
+
+function hasValidShortcodeBounds(text: string, start: number, end: number): boolean {
+  if (start > 0 && ALNUM_RE.test(text[start - 1])) return false
+  if (end < text.length && ALNUM_RE.test(text[end])) return false
+  return true
+}
+
+function toPngFilename(name: string): string {
+  const base = name.replace(/\.[^.]+$/, '') || 'emoji'
+  return `${base}.png`
+}
 
 export const customEmojiByServer = ref<Record<string, CustomEmoji[]>>({})
+export const customEmojiVersion = ref(0)
 const loadedServers = new Set<string>()
 const inflight = new Map<string, Promise<CustomEmoji[]>>()
 
@@ -35,12 +49,14 @@ export function customEmojiMapForServer(serverId: string): Map<string, CustomEmo
 export function setCustomEmojiCache(serverId: string, list: CustomEmoji[]): void {
   customEmojiByServer.value = { ...customEmojiByServer.value, [serverId]: list }
   loadedServers.add(serverId)
+  customEmojiVersion.value++
 }
 
 export function resetCustomEmojiCache(): void {
   customEmojiByServer.value = {}
   loadedServers.clear()
   inflight.clear()
+  customEmojiVersion.value++
 }
 
 export async function loadCustomEmoji(serverId: string, force = false): Promise<CustomEmoji[]> {
@@ -96,6 +112,9 @@ export function parseStandaloneMixedEmoji(
   SHORTCODE_SCAN_RE.lastIndex = 0
   let m: RegExpExecArray | null
   while ((m = SHORTCODE_SCAN_RE.exec(trimmed)) !== null) {
+    if (!hasValidShortcodeBounds(trimmed, m.index, SHORTCODE_SCAN_RE.lastIndex)) {
+      return null
+    }
     const before = trimmed.slice(last, m.index).trim()
     if (before) {
       const uni = parseEmojiOnlyMessage(before, maxCount - tokens.length)
@@ -150,6 +169,7 @@ export function applyCustomEmojiToHTML(
     let changed = false
     const frag = document.createDocumentFragment()
     while ((m = SHORTCODE_SCAN_RE.exec(text)) !== null) {
+      if (!hasValidShortcodeBounds(text, m.index, SHORTCODE_SCAN_RE.lastIndex)) continue
       const entry = map.get(m[1])
       if (!entry) continue
       const url = customEmojiUrl(entry, still)
@@ -228,6 +248,31 @@ export async function prepareCustomEmojiFile(file: File): Promise<{ file: File }
     const sx = Math.floor((w - side) / 2)
     const sy = Math.floor((h - side) / 2)
     const outSide = Math.min(side, CUSTOM_EMOJI_MAX_DIM)
+
+    // Preserve alpha transparency for PNGs by keeping PNG encoding and stepping
+    // down dimensions only when needed to stay under 256 KB.
+    if (isPngFile(file)) {
+      const dims = [...new Set([outSide, 192, 160, 128, 96, 64].filter((d) => d <= outSide))]
+      for (const dim of dims) {
+        const canvas = document.createElement('canvas')
+        canvas.width = dim
+        canvas.height = dim
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return { file }
+        ctx.clearRect(0, 0, dim, dim)
+        draw(ctx, sx, sy, side, side, dim, dim)
+        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'))
+        if (blob && blob.size <= CUSTOM_EMOJI_MAX_BYTES) {
+          return {
+            file: new File([blob], toPngFilename(file.name), {
+              type: 'image/png',
+              lastModified: file.lastModified,
+            }),
+          }
+        }
+      }
+      return { error: 'This PNG is too big for a custom emoji (max 256 KB).' }
+    }
 
     const canvas = document.createElement('canvas')
     canvas.width = outSide

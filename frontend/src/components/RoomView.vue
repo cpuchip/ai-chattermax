@@ -15,8 +15,10 @@ import {
   applyCustomEmojiToHTML,
   customEmojiMapForServer,
   customEmojiUrl,
+  customEmojiVersion,
   loadCustomEmoji,
   parseStandaloneMixedEmoji,
+  type StandaloneEmojiToken,
 } from '../lib/customEmoji'
 import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
 
@@ -40,18 +42,69 @@ watch(
   },
   { immediate: true },
 )
+// Memoize parsed jumbo tokens and rendered message HTML across keystrokes so
+// typing in the composer does not re-parse every visible message.
+const MAX_RENDER_CACHE = 500
+let renderedHtmlCache = new Map<string, string>()
+let jumboCache = new Map<string, StandaloneEmojiToken[] | null>()
+let renderCacheEpoch = ''
+
+function syncRenderCaches() {
+  const epoch = `${state.currentServerId}|${customEmojiVersion.value}|${useStillEmoji.value ? 1 : 0}`
+  if (epoch !== renderCacheEpoch) {
+    renderCacheEpoch = epoch
+    renderedHtmlCache = new Map()
+    jumboCache = new Map()
+  }
+}
+
 function jumboEmojis(body: string | undefined) {
   if (!body) return null
+  syncRenderCaches()
+  if (jumboCache.has(body)) return jumboCache.get(body) ?? null
+  let parsed: StandaloneEmojiToken[] | null
   if (customEmojiMap.value.size > 0) {
-    return parseStandaloneMixedEmoji(body, customEmojiMap.value)
+    parsed = parseStandaloneMixedEmoji(body, customEmojiMap.value)
+  } else {
+    const uni = parseEmojiOnlyMessage(body)
+    parsed = uni ? uni.map((g) => ({ kind: 'unicode' as const, value: g, custom: undefined })) : null
   }
-  const uni = parseEmojiOnlyMessage(body)
-  return uni ? uni.map((g) => ({ kind: 'unicode' as const, value: g, custom: undefined })) : null
+  if (jumboCache.size >= MAX_RENDER_CACHE) jumboCache.clear()
+  jumboCache.set(body, parsed)
+  return parsed
 }
+
 function renderMessageBody(body: string): string {
+  syncRenderCaches()
+  const cached = renderedHtmlCache.get(body)
+  if (cached !== undefined) return cached
   const html = renderMarkdown(body)
-  if (customEmojiMap.value.size === 0) return html
-  return applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
+  const out = customEmojiMap.value.size === 0
+    ? html
+    : applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
+  if (renderedHtmlCache.size >= MAX_RENDER_CACHE) renderedHtmlCache.clear()
+  renderedHtmlCache.set(body, out)
+  return out
+}
+
+const failedJumboUrls = ref<Record<string, boolean>>({})
+watch(customEmojiVersion, () => { failedJumboUrls.value = {} })
+
+// Fall back cleanly to plain :name: text if a custom emoji image fails to load
+// (e.g. removed between list fetch and render).
+function onEmojiImgError(ev: Event) {
+  const target = ev.target
+  if (!(target instanceof HTMLImageElement)) return
+  if (target.classList.contains('cm-custom-emoji-jumbo')) {
+    const src = target.getAttribute('src') || ''
+    if (src) failedJumboUrls.value = { ...failedJumboUrls.value, [src]: true }
+    return
+  }
+  if (!target.classList.contains('cm-custom-emoji-inline')) return
+  const label = target.alt || ''
+  if (label && target.parentNode) {
+    target.parentNode.replaceChild(document.createTextNode(label), target)
+  }
 }
 const stickToBottom = ref(true)
 const dm = computed(() => actions.currentDM())
@@ -580,7 +633,7 @@ watch(resolvedGifs, async () => {
       </span>
     </div>
 
-    <div ref="scroller" class="cm-msgs" @scroll="onScroll">
+    <div ref="scroller" class="cm-msgs" @scroll="onScroll" @error.capture="onEmojiImgError">
       <p v-if="!messages.length" class="cm-empty">No transmissions yet. Say hello.</p>
       <div v-for="m in messages" :key="m.id" class="cm-msg" :class="{ mine: isMine(m.senderId) }">
         <div class="cm-ava" :class="{ persona: m.senderKind === 'persona' }">
@@ -594,8 +647,9 @@ watch(resolvedGifs, async () => {
           </div>
           <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
             <template v-for="(tok, gi) in jumboEmojis(m.body)" :key="gi">
+              <span v-if="tok.kind === 'custom' && tok.custom && failedJumboUrls[customEmojiUrl(tok.custom, useStillEmoji)]">:{{ tok.custom.name }}:</span>
               <img
-                v-if="tok.kind === 'custom' && tok.custom"
+                v-else-if="tok.kind === 'custom' && tok.custom"
                 :src="customEmojiUrl(tok.custom, useStillEmoji)"
                 :alt="`:${tok.custom.name}:`"
                 :title="`:${tok.custom.name}:`"

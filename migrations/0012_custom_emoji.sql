@@ -8,7 +8,7 @@ ALTER TABLE servers
 CREATE TABLE IF NOT EXISTS custom_emoji (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   server_id    uuid NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
-  name         text NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9_-]{0,30}[a-z0-9]$'),
+  name         text NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9_-]{0,30}[a-z0-9]$' AND name ~ '[a-z]'),
   mime         text NOT NULL,
   size_bytes   integer NOT NULL CHECK (size_bytes > 0),
   width        integer NOT NULL CHECK (width > 0),

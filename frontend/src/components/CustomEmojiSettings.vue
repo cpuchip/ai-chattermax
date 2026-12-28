@@ -79,7 +79,7 @@ async function addEmoji() {
   msg.value = ''
   err.value = ''
   if (!nameValid.value) {
-    err.value = 'Name must be 2 to 32 lowercase letters, numbers, underscores, or hyphens.'
+    err.value = 'Name must be 2 to 32 lowercase letters, numbers, underscores, or hyphens, including at least one letter.'
     return
   }
   if (!pickedFile.value) {

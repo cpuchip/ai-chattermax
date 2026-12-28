@@ -27,9 +27,11 @@ const FOX: CustomEmoji = {
 describe('customEmoji helpers', () => {
   beforeEach(() => resetCustomEmojiCache())
 
-  it('matches backend shortcode regex strictly', () => {
+  it('matches backend shortcode regex strictly and requires at least one letter', () => {
     expect(CUSTOM_EMOJI_NAME_RE.test('yay-fox')).toBe(true)
     expect(CUSTOM_EMOJI_NAME_RE.test('a1')).toBe(true)
+    expect(CUSTOM_EMOJI_NAME_RE.test('30')).toBe(false)
+    expect(CUSTOM_EMOJI_NAME_RE.test('12-34')).toBe(false)
     expect(CUSTOM_EMOJI_NAME_RE.test('-bad')).toBe(false)
     expect(CUSTOM_EMOJI_NAME_RE.test('bad-')).toBe(false)
     expect(CUSTOM_EMOJI_NAME_RE.test('Bad')).toBe(false)
@@ -52,6 +54,13 @@ describe('customEmoji helpers', () => {
     const xss = applyCustomEmojiToHTML('<p>&lt;script&gt;alert(1)&lt;/script&gt; :yay-fox:</p>', map, false)
     expect(xss).not.toContain('<script>')
     expect(xss).toContain('&lt;script&gt;')
+
+    // No letter or digit directly before opening colon or after closing colon
+    const bounded = applyCustomEmojiToHTML('<p>10:yay-fox:45 a:yay-fox: :yay-fox:b (:yay-fox:)</p>', map, false)
+    expect((bounded.match(/class="cm-custom-emoji-inline"/g) ?? []).length).toBe(1)
+    expect(bounded).toContain('10:yay-fox:45')
+    expect(bounded).toContain('a:yay-fox:')
+    expect(bounded).toContain(':yay-fox:b')
   })
 
   it('handles 200 repeated :name: tokens with identical URL and lazy decoding', () => {
@@ -80,5 +89,44 @@ describe('customEmoji helpers', () => {
     const svg = new File(['<svg></svg>'], 'bad.svg', { type: 'image/svg+xml' })
     const svgRes = await prepareCustomEmojiFile(svg)
     expect('error' in svgRes).toBe(true)
+  })
+
+  it('keeps PNG encoding (preserving transparency) when resizing a large PNG', async () => {
+    const origBitmap = (globalThis as Record<string, unknown>).createImageBitmap
+    const origGetCtx = HTMLCanvasElement.prototype.getContext
+    const origToBlob = HTMLCanvasElement.prototype.toBlob
+    const seenTypes: string[] = []
+    ;(globalThis as Record<string, unknown>).createImageBitmap = async () => ({
+      width: 600,
+      height: 600,
+      close() {},
+    })
+    HTMLCanvasElement.prototype.getContext = function () {
+      return { clearRect() {}, drawImage() {} } as unknown as CanvasRenderingContext2D
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.toBlob = function (cb, type) {
+      seenTypes.push(type ?? '')
+      cb(new Blob([new Uint8Array(100)], { type: type ?? 'image/png' }))
+    }
+    try {
+      const bigPng = new File([new Uint8Array(2000)], 'sticker.png', { type: 'image/png' })
+      const res = await prepareCustomEmojiFile(bigPng)
+      expect('file' in res).toBe(true)
+      if ('file' in res) {
+        expect(res.file.type).toBe('image/png')
+        expect(res.file.name.endsWith('.png')).toBe(true)
+      }
+      expect(seenTypes).toEqual(['image/png'])
+    } finally {
+      ;(globalThis as Record<string, unknown>).createImageBitmap = origBitmap
+      HTMLCanvasElement.prototype.getContext = origGetCtx
+      HTMLCanvasElement.prototype.toBlob = origToBlob
+    }
+  })
+
+  it('rejects alphanumeric-bounded shortcodes in standalone jumbo parsing too', () => {
+    const map = new Map([['yay-fox', FOX]])
+    expect(parseStandaloneMixedEmoji('10:yay-fox:45', map)).toBeNull()
+    expect(parseStandaloneMixedEmoji('a:yay-fox:', map)).toBeNull()
   })
 })

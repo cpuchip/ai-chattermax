@@ -2,6 +2,20 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import RoomView from './RoomView.vue'
 import { state } from '../store'
+import { resetCustomEmojiCache, setCustomEmojiCache } from '../lib/customEmoji'
+
+const FOX_EMOJI = {
+  id: '11111111-1111-1111-1111-111111111111',
+  serverId: 's1',
+  name: 'yay-fox',
+  mime: 'image/png',
+  sizeBytes: 500,
+  width: 64,
+  height: 64,
+  animated: false,
+  createdAt: '2026-12-28T03:00:00Z',
+  url: '/api/servers/22222222-2222-2222-2222-222222222222/emoji/11111111-1111-1111-1111-111111111111/file',
+}
 
 describe('RoomView composer emoji picker', () => {
   beforeEach(() => {
@@ -35,5 +49,44 @@ describe('RoomView composer emoji picker', () => {
     await flushPromises()
     expect(w.find('button[aria-label="Insert emoji"]').exists()).toBe(true)
     vi.restoreAllMocks()
+  })
+
+  it('replaces broken inline and jumbo custom emoji images with text and reacts to live list updates', async () => {
+    resetCustomEmojiCache()
+    setCustomEmojiCache('s1', [FOX_EMOJI])
+    state.messages = {
+      r1: [
+        { id: 'm1', senderId: 'u2', sender: 'Bob', senderKind: 'human', body: 'hi :yay-fox:!', ts: '2026-12-28T03:00:00Z' },
+        { id: 'm2', senderId: 'u2', sender: 'Bob', senderKind: 'human', body: ':yay-fox:', ts: '2026-12-28T03:00:01Z' },
+      ],
+    }
+    const w = mount(RoomView)
+    await flushPromises()
+
+    const inlineImg = w.find('img.cm-custom-emoji-inline')
+    const jumboImg = w.find('img.cm-custom-emoji-jumbo')
+    expect(inlineImg.exists()).toBe(true)
+    expect(jumboImg.exists()).toBe(true)
+
+    inlineImg.element.dispatchEvent(new Event('error'))
+    jumboImg.element.dispatchEvent(new Event('error'))
+    await flushPromises()
+
+    expect(w.find('img.cm-custom-emoji-inline').exists()).toBe(false)
+    expect(w.find('img.cm-custom-emoji-jumbo').exists()).toBe(false)
+    expect(w.text()).toContain('hi :yay-fox:!')
+
+    // Live add of a new emoji turns text into an image immediately without reload
+    setCustomEmojiCache('s1', [{ ...FOX_EMOJI, name: 'fresh' }])
+    state.messages.r1.push({ id: 'm3', senderId: 'u2', sender: 'Bob', senderKind: 'human', body: 'look :fresh:', ts: '2026-12-28T03:00:02Z' })
+    await flushPromises()
+    expect(w.find('img.cm-custom-emoji-inline').exists()).toBe(true)
+
+    // Live removal turns it back into text
+    setCustomEmojiCache('s1', [])
+    await flushPromises()
+    expect(w.find('img.cm-custom-emoji-inline').exists()).toBe(false)
+    expect(w.text()).toContain('look :fresh:')
+    resetCustomEmojiCache()
   })
 })

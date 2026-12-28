@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -25,6 +26,7 @@ type memEmojiDB struct {
 	removedIDs []string
 	clearedIDs []string
 	failNext   error
+	onInsert   func()
 	nextSeq    int
 }
 
@@ -62,6 +64,11 @@ func (m *memEmojiDB) GetCustomEmoji(_ context.Context, sv, id string) (store.Cus
 	return e, nil
 }
 func (m *memEmojiDB) InsertCustomEmoji(_ context.Context, in store.CustomEmojiInsertInput, _ store.CustomEmojiLimits) (store.CustomEmoji, error) {
+	if m.onInsert != nil {
+		fn := m.onInsert
+		m.onInsert = nil
+		fn()
+	}
 	if m.failNext != nil {
 		err := m.failNext
 		m.failNext = nil
@@ -97,24 +104,61 @@ func (m *memEmojiDB) ClearCustomEmojiStorageKeys(_ context.Context, id string) e
 	m.clearedIDs = append(m.clearedIDs, id)
 	return nil
 }
+func (m *memEmojiDB) ListServerMembers(_ context.Context, sv string) ([]store.Member, error) {
+	out := []store.Member{}
+	prefix := sv + ":"
+	for k, role := range m.roles {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, store.Member{UserID: strings.TrimPrefix(k, prefix), Role: role})
+		}
+	}
+	return out, nil
+}
+
+type spyEmojiBroadcaster struct {
+	events []string
+	users  map[string]int
+}
+
+func (s *spyEmojiBroadcaster) BroadcastCustomEmojiChanged(serverID string, userIDs []string) {
+	s.events = append(s.events, serverID)
+	if s.users == nil {
+		s.users = map[string]int{}
+	}
+	for _, uid := range userIDs {
+		s.users[uid]++
+	}
+}
 
 type memFS struct {
 	data map[string][]byte
 }
 
 func (f *memFS) Put(_ context.Context, k string, r io.Reader, _ int64, _ string) error {
+	if err := filestore.ValidateKey(k); err != nil {
+		return err
+	}
 	b, _ := io.ReadAll(r)
 	f.data[k] = b
 	return nil
 }
 func (f *memFS) Get(_ context.Context, k string) (io.ReadCloser, error) {
+	if err := filestore.ValidateKey(k); err != nil {
+		return nil, err
+	}
 	b, ok := f.data[k]
 	if !ok {
 		return nil, filestore.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
-func (f *memFS) Delete(_ context.Context, k string) error {
+func (f *memFS) Delete(ctx context.Context, k string) error {
+	if err := filestore.ValidateKey(k); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	delete(f.data, k)
 	return nil
 }
@@ -158,6 +202,8 @@ func TestCustomEmojiPermissionsAndLifecycle(t *testing.T) {
 		}
 		return store.User{ID: curUser, DisplayName: curUser}, true
 	}, CustomEmojiLimits{}, nil)
+	spy := &spyEmojiBroadcaster{}
+	h.SetBroadcaster(spy)
 	mux := http.NewServeMux()
 	h.Register(mux)
 
@@ -232,5 +278,84 @@ func TestCustomEmojiPermissionsAndLifecycle(t *testing.T) {
 	}
 	if len(fs.data) != 0 {
 		t.Fatalf("orphan blob leaked after DB failure: %d", len(fs.data))
+	}
+
+	// Digit-only names must be refused (point 4)
+	rw = httptest.NewRecorder()
+	mux.ServeHTTP(rw, uploadEmojiReq("s1", "30", tinyPNG(32, 32)))
+	if rw.Code != http.StatusBadRequest {
+		t.Fatalf("digit-only name = %d, want 400", rw.Code)
+	}
+
+	// Error prefixes must be stripped in user-facing responses (point 10)
+	rw = httptest.NewRecorder()
+	mux.ServeHTTP(rw, uploadEmojiReq("s1", "too-big", tinyPNG(300, 100)))
+	if rw.Code != http.StatusRequestEntityTooLarge || strings.Contains(rw.Body.String(), "image dimensions exceed limit:") {
+		t.Fatalf("oversized error prefix leaked: code=%d body=%s", rw.Code, rw.Body.String())
+	}
+	rw = httptest.NewRecorder()
+	mux.ServeHTTP(rw, uploadEmojiReq("s1", "bad-svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)))
+	if rw.Code != http.StatusBadRequest || strings.Contains(rw.Body.String(), "unsupported file type:") {
+		t.Fatalf("unsupported error prefix leaked: code=%d body=%s", rw.Code, rw.Body.String())
+	}
+
+	// Animated GIF counts BOTH main bytes and still PNG bytes toward quota (point 8)
+	pal := color.Palette{color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}}
+	g := &gif.GIF{}
+	for i := 0; i < 2; i++ {
+		im := image.NewPaletted(image.Rect(0, 0, 16, 16), pal)
+		im.SetColorIndex(0, 0, uint8(i))
+		g.Image = append(g.Image, im)
+		g.Delay = append(g.Delay, 10)
+	}
+	var gbuf bytes.Buffer
+	_ = gif.EncodeAll(&gbuf, g)
+	rw = httptest.NewRecorder()
+	mux.ServeHTTP(rw, uploadEmojiReq("s1", "wave-gif", gbuf.Bytes()))
+	if rw.Code != http.StatusCreated {
+		t.Fatalf("gif upload = %d (%s), want 201", rw.Code, rw.Body.String())
+	}
+	for _, item := range db.items {
+		if item.Name == "wave-gif" {
+			mainLen := len(fs.data[item.StorageKey])
+			stillLen := len(fs.data[item.StillKey])
+			if stillLen == 0 || item.SizeBytes != mainLen+stillLen {
+				t.Fatalf("gif SizeBytes=%d, want main(%d)+still(%d)=%d", item.SizeBytes, mainLen, stillLen, mainLen+stillLen)
+			}
+		}
+	}
+
+	// Cleanup runs with non-canceled context if sender disconnects during DB insert (point 6)
+	ctx, cancel := context.WithCancel(context.Background())
+	db.onInsert = cancel
+	db.failNext = context.Canceled
+	req = uploadEmojiReq("s1", "cancel-me", tinyPNG(32, 32)).WithContext(ctx)
+	rw = httptest.NewRecorder()
+	mux.ServeHTTP(rw, req)
+	// Confirm no orphaned cancel-me blob remains
+	if len(fs.data) != 2 { // only wave-gif main + still
+		t.Fatalf("expected 2 blobs remaining after canceled insert, got %d", len(fs.data))
+	}
+
+	// Busy slot waits until freed instead of immediately returning 503 (point 9)
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	hWait := NewCustomEmojiHandlers(db, fs, func(_ *http.Request) (store.User, bool) {
+		return store.User{ID: "owner", DisplayName: "owner"}, true
+	}, CustomEmojiLimits{}, slots)
+	muxWait := http.NewServeMux()
+	hWait.Register(muxWait)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		<-slots
+	}()
+	rw = httptest.NewRecorder()
+	muxWait.ServeHTTP(rw, uploadEmojiReq("s1", "waited-ok", tinyPNG(32, 32)))
+	if rw.Code != http.StatusCreated {
+		t.Fatalf("expected upload to wait for slot and succeed (201), got %d (%s)", rw.Code, rw.Body.String())
+	}
+	// Broadcast fired for add and remove to server members (not outsiders)
+	if len(spy.events) < 3 || spy.users["outsider"] != 0 || spy.users["owner"] == 0 || spy.users["member"] == 0 {
+		t.Fatalf("unexpected broadcast events=%v users=%v", spy.events, spy.users)
 	}
 }

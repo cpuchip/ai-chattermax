@@ -134,6 +134,11 @@ type attachmentRemovedFrame struct {
 	RemovedAt    string `json:"removedAt"`
 }
 
+type customEmojiChangedFrame struct {
+	Type     string `json:"type"` // "emoji.changed"
+	ServerID string `json:"serverId"`
+}
+
 type errorFrame struct {
 	Type    string `json:"type"` // "error"
 	Message string `json:"message"`

@@ -16,6 +16,7 @@ export interface GatewayHandlers {
   onCast?: (channel: string, cast: SubPersona[]) => void
   onProgram?: (channel: string, op: string) => void
   onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
+  onCustomEmojiChanged?: (serverId: string) => void
   onStatus?: (connected: boolean) => void
 }
 
@@ -100,6 +101,9 @@ export class Gateway {
         if (f.messageId && f.attachmentId) {
           this.handlers.onAttachmentRemoved?.(f.channel, f.messageId, f.attachmentId, f.removedAt ?? new Date().toISOString())
         }
+        break
+      case 'emoji.changed':
+        if (f.serverId) this.handlers.onCustomEmojiChanged?.(f.serverId)
         break
     }
   }
