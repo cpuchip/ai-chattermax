@@ -30,13 +30,13 @@ and write, and asks for confirmation before touching disk.
 macOS / Linux:
 
 ```bash
-d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/efee63fe69d8b69bee2e380d509fa85b6fcd3f23/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref efee63fe69d8b69bee2e380d509fa85b6fcd3f23 claude; rm -rf "$d"
+d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/9b891e8672811c151a6aa97a4cf5b02fa7547dcd/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref 9b891e8672811c151a6aa97a4cf5b02fa7547dcd claude; rm -rf "$d"
 ```
 
 Windows PowerShell (5.1 and 7):
 
 ```powershell
-$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/efee63fe69d8b69bee2e380d509fa85b6fcd3f23/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref efee63fe69d8b69bee2e380d509fa85b6fcd3f23 claude; rm $f }
+$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/9b891e8672811c151a6aa97a4cf5b02fa7547dcd/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref 9b891e8672811c151a6aa97a4cf5b02fa7547dcd claude; rm $f }
 ```
 
 ## Safety defaults
