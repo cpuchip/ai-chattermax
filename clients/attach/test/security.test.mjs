@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 import {
   CLAUDE_ALLOWED_TOOLS,
   CLAUDE_CHANNEL_NPM_ARGS,
+  CLAUDE_FOLDER_TOOLS_POSIX,
+  CLAUDE_FOLDER_TOOLS_WIN,
+  CLAUDE_ISOLATION_SETTINGS,
   CLAUDE_MCP_CONFIG_FILE,
   CLAUDE_SETTINGS_FILE,
   buildClaudeStartCommand,
@@ -166,6 +169,8 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
 
   const withFolder = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: true, platform: "linux" });
   assert.ok(!withFolder.args.includes("--tools="));
+  assert.equal(withFolder.args[withFolder.args.indexOf("--tools") + 1], CLAUDE_FOLDER_TOOLS_POSIX);
+  assert.ok(withFolder.display.includes(`--tools "${CLAUDE_FOLDER_TOOLS_POSIX}"`), "--allow-folder-tools display must pass explicit --tools allowlist");
   assert.ok(withFolder.args.includes("--settings"));
   assert.ok(withFolder.args.includes(CLAUDE_SETTINGS_FILE));
   assert.ok(withFolder.display.includes(`--settings ${CLAUDE_SETTINGS_FILE}`));
@@ -173,6 +178,11 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   assert.ok(withFolder.args.includes("--no-chrome"), "--allow-folder-tools must still include --no-chrome");
   assert.ok(withFolder.display.includes("--no-chrome"), "--allow-folder-tools display must still include --no-chrome");
   assert.ok(withFolder.args.includes("manual"));
+
+  const withFolderWin = buildClaudeStartCommand({ agentDir: "C:\\Users\\alice\\agent", allowFolderTools: true, platform: "win32" });
+  assert.ok(!withFolderWin.args.includes("--tools="));
+  assert.equal(withFolderWin.args[withFolderWin.args.indexOf("--tools") + 1], CLAUDE_FOLDER_TOOLS_WIN);
+  assert.ok(withFolderWin.display.includes(`--tools "${CLAUDE_FOLDER_TOOLS_WIN}"`), "Windows --allow-folder-tools must quote explicit --tools list including PowerShell");
 
   // Way 2 (inbox): omits --dangerously-load-development-channels server:chattermax on both POSIX and Windows, keeps --settings and --no-chrome.
   const inboxPosix = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: false, platform: "linux", hear: "inbox" });
@@ -936,19 +946,30 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
     guide.includes("This agent can use the chat. It can't use your files, your shell or your browser."),
     "docs/bring-your-team.md must include the browser tools sentence",
   );
-  assert.ok(
-    guide.includes("enableArtifact") && guide.includes("disableClaudeAiConnectors"),
-    "docs/bring-your-team.md must explain disabling account tools when folder tools are enabled",
-  );
+
+  // Both guides must carry the complete chattermax.settings.json matching CLAUDE_ISOLATION_SETTINGS.
+  for (const rel of [path.join("clients", "claude-channel", "README.md"), path.join("docs", "bring-your-team.md")]) {
+    const md = fs.readFileSync(path.join(repoRoot, rel), "utf8");
+    const jsonBlocks = [...md.matchAll(/```json\r?\n([\s\S]*?)```/g)].map((m) => m[1]);
+    const parsedSettings = jsonBlocks
+      .map((raw) => { try { return JSON.parse(raw); } catch { return null; } })
+      .find((obj) => obj && obj.enableArtifact === false);
+    assert.ok(parsedSettings, `${rel} must include a complete chattermax.settings.json code block`);
+    assert.deepEqual(parsedSettings, CLAUDE_ISOLATION_SETTINGS, `${rel} chattermax.settings.json must match CLAUDE_ISOLATION_SETTINGS`);
+  }
 
   const attachReadme = fs.readFileSync(path.join(repoRoot, "clients", "attach", "README.md"), "utf8");
   assert.ok(
     attachReadme.includes(`--settings ${CLAUDE_SETTINGS_FILE}`),
     "clients/attach/README.md must include --settings chattermax.settings.json",
   );
+  assert.ok(
+    attachReadme.includes(CLAUDE_FOLDER_TOOLS_POSIX),
+    "clients/attach/README.md must document the explicit --allow-folder-tools allowlist",
+  );
 });
 
-test("attach writes chattermax.settings.json disabling account tools and upgrades previous --no-chrome start files (including --allow-folder-tools)", async () => {
+test("attach writes chattermax.settings.json disabling account tools, passes explicit --tools allowlist for --allow-folder-tools, and upgrades previous start files", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-attach-settings-"));
   try {
     const fakeProbe = async () => ({
@@ -958,7 +979,7 @@ test("attach writes chattermax.settings.json disabling account tools and upgrade
     });
     const fakeKey = "cmk_test_settings_isolation_12345678";
 
-    // Previous release start.sh WITH --no-chrome and --allow-folder-tools (no --settings) must upgrade cleanly.
+    // Previous release start.sh WITH --no-chrome and --allow-folder-tools (no --settings, no --tools) must upgrade cleanly.
     const dirPrevSh = path.join(tmp, "prev-folder-sh");
     fs.mkdirSync(dirPrevSh, { recursive: true });
     const prevFolderSh = [
@@ -992,17 +1013,19 @@ test("attach writes chattermax.settings.json disabling account tools and upgrade
     assert.equal("crossSessionInbound" in settings, false, "must not override user crossSessionInbound setting");
     assert.equal("syncClaudeAiSkills" in settings, false, "must not trash user synced skills");
     assert.equal("syncClaudeAiPlugins" in settings, false, "must not trash user synced plugins");
-    for (const tool of ["Artifact", "ListAgents", "SendMessage", "RemoteTrigger", "PushNotification", "SendToProject", "SendToProjectContext"]) {
+    for (const tool of ["Artifact", "ListAgents", "SendMessage", "RemoteTrigger", "PushNotification", "SavePlugin", "SendToProject", "SendToProjectContext", "Agent(isolation:remote)"]) {
       assert.ok(settings.permissions?.deny?.includes(tool), `chattermax.settings.json must deny ${tool}`);
     }
 
     const upgradedSh = fs.readFileSync(path.join(dirPrevSh, "start.sh"), "utf8");
     assert.ok(upgradedSh.includes(`--settings ${CLAUDE_SETTINGS_FILE}`), "previous --allow-folder-tools start.sh must upgrade to include --settings");
-    assert.ok(!upgradedSh.includes("--tools="), "--allow-folder-tools start.sh must still omit --tools=");
+    assert.ok(!upgradedSh.includes("--tools="), "--allow-folder-tools start.sh must not use empty --tools=");
+    assert.ok(upgradedSh.includes(`--tools "${CLAUDE_FOLDER_TOOLS_POSIX}"`), "--allow-folder-tools start.sh must include explicit --tools allowlist");
     assert.ok(detailsOut.includes(`--settings ${CLAUDE_SETTINGS_FILE}`), "--details output must include --settings");
+    assert.ok(detailsOut.includes(`--tools "${CLAUDE_FOLDER_TOOLS_POSIX}"`), "--details output must include explicit --tools allowlist");
     assert.ok(inspectExistingAgentDir(dirPrevSh).includes(CLAUDE_SETTINGS_FILE), "inspectExistingAgentDir must detect chattermax.settings.json");
 
-    // Previous release start.cmd WITH --no-chrome (no --settings) must upgrade cleanly on win32.
+    // Previous release start.cmd WITH --no-chrome (no --settings, no --tools) must upgrade cleanly on win32.
     const dirPrevCmd = path.join(tmp, "prev-folder-cmd");
     fs.mkdirSync(dirPrevCmd, { recursive: true });
     const prevFolderCmd = [
@@ -1025,6 +1048,7 @@ test("attach writes chattermax.settings.json disabling account tools and upgrade
     );
     const upgradedCmd = fs.readFileSync(path.join(dirPrevCmd, "start.cmd"), "utf8");
     assert.ok(upgradedCmd.includes(`--settings ${CLAUDE_SETTINGS_FILE}`), "previous start.cmd must upgrade to include --settings");
+    assert.ok(upgradedCmd.includes(`--tools "${CLAUDE_FOLDER_TOOLS_WIN}"`), "Windows --allow-folder-tools start.cmd must include explicit --tools allowlist with PowerShell");
     assert.ok(fs.existsSync(path.join(dirPrevCmd, CLAUDE_SETTINGS_FILE)), "chattermax.settings.json must be written on win32");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

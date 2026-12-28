@@ -79,15 +79,18 @@ Note: Claude Code's opening screen may briefly show `server:chattermax · no MCP
   Claude Code directly (`shell: false`) with
   `--setting-sources project --settings chattermax.settings.json --strict-mcp-config --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read,mcp__chattermax__chattermax_task_create,mcp__chattermax__chattermax_task_list,mcp__chattermax__chattermax_task_read,mcp__chattermax__chattermax_task_goal,mcp__chattermax__chattermax_task_promise,mcp__chattermax__chattermax_task_stuck,mcp__chattermax__chattermax_task_handin,mcp__chattermax__chattermax_task_check,mcp__chattermax__chattermax_task_link" --dangerously-load-development-channels server:chattermax`.
   Using `--tools=` works identically in PowerShell 5.1, PowerShell 7, cmd, bash,
-  zsh, and direct process launch. `chattermax.settings.json` turns off
-  account-level tools for the session (`enableArtifact: false`,
+  zsh, and direct process launch. `chattermax.settings.json` acts as a second
+  lock turning off account-level tools for the session (`enableArtifact: false`,
   `disableClaudeAiConnectors: true`, `disableRemoteControl: true`,
-  `agentPushNotifEnabled: false`, and deny rules for cross-session, cloud
-  trigger, push, and cross-project tools). It never inherits personal claude.ai
-  connectors, artifact publishing, or loosened permission defaults, ignores any
-  other servers in `.mcp.json`, never suggests skipping permissions, and exposes
-  only the chat tools by default (pass `--allow-folder-tools` if you want
-  built-in folder tools under manual prompts without browser or account tools).
+  `agentPushNotifEnabled: false`, and deny rules for `Artifact`, `ListAgents`,
+  `SendMessage`, `RemoteTrigger`, `PushNotification`, `SavePlugin`,
+  `SendToProject`, `SendToProjectContext`, and `Agent(isolation:remote)`). It
+  never inherits personal claude.ai connectors, artifact publishing, or loosened
+  permission defaults, ignores any other servers in `.mcp.json`, never suggests
+  skipping permissions, and exposes only the chat tools by default (pass
+  `--allow-folder-tools` if you want an explicit allowlist of built-in folder
+  tools under manual prompts: `--tools "Read,Edit,Write,Glob,Grep,Bash"`, plus
+  `PowerShell` on Windows, with no browser or account tools).
 - **Owner email in session context.** Your agent knows the email address you are
   signed in to Claude Code with, and no start flag removes it from the session
   context. It is told not to share it; if that matters to you, use a separate

@@ -76,12 +76,21 @@ export function countInstallPackages(lockPath = CLAUDE_CHANNEL_LOCK) {
 export const DEFAULT_SERVER_URL = "https://chat.cpuchip.net";
 export const CLAUDE_MCP_CONFIG_FILE = "chattermax.mcp.json";
 export const CLAUDE_SETTINGS_FILE = "chattermax.settings.json";
-// Per-session isolation settings passed via --settings chattermax.settings.json.
-// Disables account-level tools (built-in claude-artifacts publishing server,
-// claude.ai MCP connectors, Remote Control, mobile push notifications, cloud
-// scheduled triggers, cross-project messaging, and outbound cross-session
-// listing/messaging) without touching crossSessionInbound (needed by Way 2)
-// or syncClaudeAiSkills/syncClaudeAiPlugins (which can move user files to .trash/).
+// Explicit built-in tool allowlist for --allow-folder-tools so new Claude Code
+// tools never silently leak into folder agents. Windows includes PowerShell so
+// machines without Git Bash still have a working shell tool.
+export const CLAUDE_FOLDER_TOOLS_POSIX = "Read,Edit,Write,Glob,Grep,Bash";
+export const CLAUDE_FOLDER_TOOLS_WIN = "Read,Edit,Write,Glob,Grep,Bash,PowerShell";
+export function claudeFolderTools(platform = process.platform) {
+  return platform === "win32" ? CLAUDE_FOLDER_TOOLS_WIN : CLAUDE_FOLDER_TOOLS_POSIX;
+}
+// Per-session isolation settings passed via --settings chattermax.settings.json
+// as a second lock alongside --tools. Disables account-level tools (built-in
+// claude-artifacts publishing server, claude.ai MCP connectors, Remote Control,
+// mobile push notifications, cloud scheduled triggers, account plugin saves,
+// cross-project messaging, outbound cross-session listing/messaging, and remote
+// cloud subagents) without touching crossSessionInbound (needed by Way 2) or
+// syncClaudeAiSkills/syncClaudeAiPlugins (which can move user files to .trash/).
 export const CLAUDE_ISOLATION_SETTINGS = Object.freeze({
   enableArtifact: false,
   disableClaudeAiConnectors: true,
@@ -94,8 +103,10 @@ export const CLAUDE_ISOLATION_SETTINGS = Object.freeze({
       "SendMessage",
       "RemoteTrigger",
       "PushNotification",
+      "SavePlugin",
       "SendToProject",
       "SendToProjectContext",
+      "Agent(isolation:remote)",
     ]),
   }),
 });
@@ -140,7 +151,10 @@ export function buildClaudeStartCommand({
     "--permission-mode",
     "manual",
   ];
-  if (!allowFolderTools) {
+  const folderTools = claudeFolderTools(platform);
+  if (allowFolderTools) {
+    args.push("--tools", folderTools);
+  } else {
     args.push("--tools=");
   }
   args.push("--allowedTools", CLAUDE_ALLOWED_TOOLS);
@@ -148,8 +162,8 @@ export function buildClaudeStartCommand({
     args.push("--dangerously-load-development-channels", "server:chattermax");
   }
   // --tools= arrives intact in PowerShell 5.1, PowerShell 7, cmd, bash, zsh, and direct spawn.
-  // Quote the comma-separated --allowedTools list so PowerShell does not split commas.
-  const toolsPart = allowFolderTools ? "" : " --tools=";
+  // Quote comma-separated --tools / --allowedTools lists so PowerShell does not split commas.
+  const toolsPart = allowFolderTools ? ` --tools "${folderTools}"` : " --tools=";
   const channelPart = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
   const claudeLine =
     `${bin} --setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome ` +
@@ -836,7 +850,7 @@ export async function runAttach(opts, {
       `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
       `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
       `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
-      `  Safety:            isolated Claude Code (--setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
+      `  Safety:            isolated Claude Code (--setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${opts.allowFolderTools ? ` --tools "${claudeFolderTools(platform)}"` : " --tools="}); key stored outside agent folder`,
       "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
       `  Binary check:      ${binStatusLine}`,
       "  Admin rights:      none required",
@@ -1021,10 +1035,11 @@ function renderStartScript({
   hear,
   noChrome = true,
   settingsFile = CLAUDE_SETTINGS_FILE,
+  folderTools = claudeFolderTools(platform),
   allowedTools = CLAUDE_ALLOWED_TOOLS,
 }) {
   const isWin = platform === "win32";
-  const toolsFlag = allowFolderTools ? "" : " --tools=";
+  const toolsFlag = allowFolderTools ? (folderTools ? ` --tools "${folderTools}"` : "") : " --tools=";
   const settingsFlag = settingsFile ? ` --settings ${settingsFile}` : "";
   const chromeFlag = noChrome ? " --no-chrome" : "";
   const channelFlag = hear === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
@@ -1043,6 +1058,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   if (!actual) return false;
   const bins = platform === "win32" ? [...new Set([bin || "claude", "claude", "claude.cmd"])] : [...new Set([bin || "claude", "claude"])];
   const toolLists = [CLAUDE_ALLOWED_TOOLS, PREVIOUS_CLAUDE_ALLOWED_TOOLS];
+  const folderToolVariants = [claudeFolderTools(platform), null];
   for (const b of bins) {
     for (const allowedTools of toolLists) {
       for (const settingsFile of [CLAUDE_SETTINGS_FILE, null]) {
@@ -1050,8 +1066,11 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
           for (const hear of ["channel", "inbox"]) {
             for (const allowFolderTools of [false, true]) {
               if (hear === "inbox" && allowFolderTools) continue;
-              if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear, noChrome, settingsFile, allowedTools })) === actual) {
-                return true;
+              const variants = allowFolderTools ? folderToolVariants : [null];
+              for (const folderTools of variants) {
+                if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear, noChrome, settingsFile, folderTools, allowedTools })) === actual) {
+                  return true;
+                }
               }
             }
           }
