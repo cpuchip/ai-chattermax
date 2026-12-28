@@ -3,7 +3,7 @@
 // the boards hold the cards, the chairs show who is being waited for, the
 // characters show who owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { crewOf, isCalm, loadBridge, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
+import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, isCalm, loadBridge, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
 import { state } from '../store'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
@@ -127,6 +127,10 @@ function camera() {
     const m = (Math.max(...xs) - Math.min(...xs)) * 0.12
     ;[x0, y0, x1, y1] = [Math.min(...xs) - m, Math.min(...ys) - m, Math.max(...xs) + m, Math.max(...ys) + m]
   }
+  if (itemId.value) {
+    const sxs = SCREEN.quad.map((p) => p[0]), sys = SCREEN.quad.map((p) => p[1])
+    ;[x0, y0, x1, y1] = [Math.min(x0, ...sxs) - 30, Math.min(y0, ...sys) - 30, Math.max(x1, ...sxs) + 30, Math.max(y1, ...sys) + 30]
+  }
   const k = Math.min(w / (x1 - x0), h / (y1 - y0), 4)
   view.value = { scale: k, transform: `translate(${w / 2 - (k * (x0 + x1)) / 2}px, ${h / 2 - (k * (y0 + y1)) / 2}px) scale(${k})` }
 }
@@ -157,7 +161,6 @@ function back() {
 // A room left open must not keep saying what was true an hour ago. So it reads
 // again every minute while someone can see it, and at once when they come back.
 const EVERY = 60_000
-const PATIENCE = 20_000
 let reads = 0
 let activeController: AbortController | null = null
 async function read() {
@@ -171,7 +174,7 @@ async function read() {
     timer = setTimeout(() => {
       controller.abort()
       done(UNREADABLE)
-    }, PATIENCE)
+    }, BRIDGE_FETCH_TIMEOUT_MS)
   })
   const next = await Promise.race([loadBridge(controller.signal).catch(() => UNREADABLE), tooSlow])
   clearTimeout(timer)
