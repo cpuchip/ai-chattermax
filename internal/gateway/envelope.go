@@ -9,9 +9,10 @@ import (
 )
 
 // Client→server frame types: "subscribe", "message", "history", "typing",
-// "reaction", "mood". Server→client frame types: "ready", "message", "history",
-// "presence", "typing", "reaction", "mood", "cast", "program", "initiative",
-// "notification", "policy", "notice", "unsubscribed", "error".
+// "reaction", "mood", "status". Server→client frame types: "ready", "message",
+// "history", "presence", "typing", "reaction", "mood", "status", "cast",
+// "program", "initiative", "notification", "policy", "notice", "unsubscribed",
+// "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -33,6 +34,11 @@ type clientFrame struct {
 	Op        string `json:"op,omitempty"` // add | remove
 	// Mood field (type == "mood").
 	Mood string `json:"mood,omitempty"`
+	// Typing stop flag (type == "typing").
+	Stop bool `json:"stop,omitempty"`
+	// Persona status fields (type == "status", personas only).
+	State string `json:"state,omitempty"`
+	Note  string `json:"note,omitempty"`
 	// Echo (type == "message"): opt in to receiving your own message's
 	// broadcast frame — the authoritative server-assigned id/ts — instead of
 	// relying on optimistic rendering. Added for agent clients that need to
@@ -62,6 +68,8 @@ type Participant struct {
 	Avatar        string `json:"avatar,omitempty"`
 	Mood          string `json:"mood,omitempty"`          // emoji status (humans, REM-3)
 	RespondPolicy string `json:"respondPolicy,omitempty"` // personas: mentioned | all | judgment
+	Status        string `json:"status,omitempty"`        // personas: working | free | "" (unknown)
+	StatusNote    string `json:"statusNote,omitempty"`    // room-scoped plain note (humans only)
 }
 
 // Outbound frame shapes.
@@ -119,6 +127,15 @@ type typingFrame struct {
 	Type    string `json:"type"` // "typing"
 	Channel string `json:"channel"`
 	Who     string `json:"who"`
+	Stop    bool   `json:"stop,omitempty"`
+}
+
+type statusFrame struct {
+	Type    string `json:"type"` // "status"
+	Channel string `json:"channel"`
+	WhoID   string `json:"whoId"`
+	State   string `json:"state"`
+	Note    string `json:"note,omitempty"`
 }
 
 type notificationFrame struct {

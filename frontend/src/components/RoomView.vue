@@ -509,11 +509,15 @@ function onDocPaste(e: ClipboardEvent) {
   }
 }
 
+function onVisibilityChange() {
+  if (document.hidden) stopTypingNow()
+}
 onMounted(() => {
   document.addEventListener('click', onDocClick)
   document.addEventListener('mousedown', onDocMousedown)
   document.addEventListener('keydown', onDocKeydown)
   document.addEventListener('paste', onDocPaste)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('resize', onViewportResize)
   window.visualViewport?.addEventListener('resize', onViewportResize)
   if (typeof ResizeObserver !== 'undefined' && mainRef.value) {
@@ -532,6 +536,7 @@ watch(
   () => nextTick(attachLastRowObserver),
 )
 onUnmounted(() => {
+  stopTypingNow()
   lastMsgRO?.disconnect()
   lastMsgRO = null
   observedLastEl = null
@@ -539,11 +544,59 @@ onUnmounted(() => {
   document.removeEventListener('mousedown', onDocMousedown)
   document.removeEventListener('keydown', onDocKeydown)
   document.removeEventListener('paste', onDocPaste)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('resize', onViewportResize)
   window.visualViewport?.removeEventListener('resize', onViewportResize)
   mainRO?.disconnect()
   mainRO = null
 })
+
+// Human typing indicator: at most one frame every 3s while typing; clears
+// immediately on send, empty box, channel change, hidden tab, or 4s silence.
+const TYPING_INTERVAL_MS = 3000
+const TYPING_SILENCE_MS = 4000
+let lastTypingSentMs = 0
+let typingActiveCh = ''
+let typingSilenceTimer: ReturnType<typeof setTimeout> | undefined
+
+function stopTypingNow(channel?: string) {
+  if (typingSilenceTimer) {
+    clearTimeout(typingSilenceTimer)
+    typingSilenceTimer = undefined
+  }
+  const target = channel ?? typingActiveCh
+  if (!target || typingActiveCh !== target) {
+    if (!channel) {
+      typingActiveCh = ''
+      lastTypingSentMs = 0
+    }
+    return
+  }
+  typingActiveCh = ''
+  lastTypingSentMs = 0
+  actions.sendTyping(true, target)
+}
+
+function notifyTyping() {
+  const ch = activeCh.value
+  if (!ch || !state.me) return
+  const trimmed = text.value.trim()
+  if (!trimmed || trimmed.startsWith('/')) {
+    stopTypingNow()
+    return
+  }
+  if (typingSilenceTimer) clearTimeout(typingSilenceTimer)
+  typingSilenceTimer = setTimeout(() => stopTypingNow(), TYPING_SILENCE_MS)
+  const now = Date.now()
+  if (typingActiveCh !== ch || now - lastTypingSentMs >= TYPING_INTERVAL_MS) {
+    if (typingActiveCh && typingActiveCh !== ch) {
+      actions.sendTyping(true, typingActiveCh)
+    }
+    typingActiveCh = ch
+    lastTypingSentMs = now
+    actions.sendTyping(false, ch)
+  }
+}
 
 // "X is typing…" — a 1s tick makes expiry reactive; entries past their expiry
 // drop out (the persona-host refreshes every 3s while a turn runs).
@@ -806,6 +859,7 @@ function performSubmit(expectedCh?: string) {
     delete state.channelNotice[activeCh.value]
   }
   actions.send(text.value, ids.length ? ids : undefined)
+  stopTypingNow()
   text.value = ''
   if (ch) delete state.drafts[ch]
   if (roomId) {
@@ -998,6 +1052,9 @@ function jumpToNewest() {
 }
 
 watch(activeCh, async (ch, prevCh) => {
+  if (prevCh && prevCh !== ch) {
+    stopTypingNow(prevCh)
+  }
   if (prevCh && state.channelNotice[prevCh]) {
     delete state.channelNotice[prevCh]
   }
@@ -1305,7 +1362,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         @closed="restoreSelection(true)"
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
-                @keydown="onKeydown" @input="updateToken(); resizeComposer()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
+                @keydown="onKeydown" @input="updateToken(); resizeComposer(); notifyTyping()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend">{{ verifyingSend ? 'Checking…' : 'Send' }}</button>
     </form>
   </section>

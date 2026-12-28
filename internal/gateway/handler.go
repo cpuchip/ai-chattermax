@@ -173,8 +173,23 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 		case "typing":
 			if f.Channel != "" {
 				if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
-					h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name}), c)
+					if c.allowTyping(f.Channel, f.Stop, h.hub.now()) {
+						h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name, Stop: f.Stop}), c)
+					}
 				}
+			}
+		case "status":
+			if persona != nil && ValidPersonaStatus(f.State) {
+				noteCh := ""
+				note := ""
+				if f.Channel != "" && f.Note != "" {
+					if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
+						noteCh = f.Channel
+						note = CleanStatusNote(f.Note)
+					}
+				}
+				h.hub.setPersonaStatus(persona.ID, f.State, noteCh, note)
+				h.hub.broadcastPersonaStatus(persona.ID, f.State, noteCh, note)
 			}
 		case "reaction":
 			h.handleReaction(c, f, human, persona)
@@ -197,7 +212,7 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 	}
 	// History + roster snapshot to the new subscriber, then announce to others.
 	h.sendHistory(c, channel, kind, "", 0, historyOnJoin)
-	c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.roster(channel)}))
+	c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.rosterFor(channel, c.who.Kind)}))
 	// Active initiative round (DH-1/D8) — the panel survives reloads.
 	if kind == "room" {
 		if r, ok, _ := h.store.ActiveInitiative(context.Background(), channel); ok {

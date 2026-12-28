@@ -14,23 +14,27 @@ type Client struct {
 	send   chan []byte
 	who    Participant
 	keyID  string // persona_keys.id for persona connections; empty for humans
-	mu     sync.Mutex
-	closed bool
-	subs   map[string]bool // channels this client is subscribed to
+	mu         sync.Mutex
+	closed     bool
+	subs       map[string]bool      // channels this client is subscribed to
+	lastTyping map[string]time.Time // channel -> last typing frame timestamp
 }
 
 // Hub fans messages out to the clients subscribed to each channel.
 type Hub struct {
-	mu      sync.RWMutex
-	clients map[*Client]bool
-	subs    map[string]map[*Client]bool // channel -> subscribers
+	mu       sync.RWMutex
+	clients  map[*Client]bool
+	subs     map[string]map[*Client]bool // channel -> subscribers
+	statuses map[string]personaStatusRec // personaID -> explicit status
+	nowFn    func() time.Time
 }
 
 // NewHub builds an empty hub.
 func NewHub() *Hub {
 	return &Hub{
-		clients: make(map[*Client]bool),
-		subs:    make(map[string]map[*Client]bool),
+		clients:  make(map[*Client]bool),
+		subs:     make(map[string]map[*Client]bool),
+		statuses: make(map[string]personaStatusRec),
 	}
 }
 
@@ -57,6 +61,9 @@ func (h *Hub) unregister(c *Client) []string {
 		}
 	}
 	clear(c.subs)
+	if c.who.Kind == "persona" && !h.hasPersonaConnectionLocked(c.who.ID) {
+		delete(h.statuses, c.who.ID)
+	}
 	return chans
 }
 
@@ -95,6 +102,9 @@ func (h *Hub) disconnectMatching(match func(*Client) bool) {
 			}
 		}
 		clear(c.subs)
+		if c.who.Kind == "persona" && !h.hasPersonaConnectionLocked(c.who.ID) {
+			delete(h.statuses, c.who.ID)
+		}
 		dropped = append(dropped, disconnectedClient{client: c, chans: chans})
 	}
 	h.mu.Unlock()

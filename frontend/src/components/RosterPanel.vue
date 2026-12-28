@@ -19,26 +19,31 @@ const workingNames = computed(() => {
   return new Set(Object.entries(m).filter(([, exp]) => exp > nowTick.value).map(([who]) => who))
 })
 
-// All agents in this channel: connected ones plus granted-but-offline ones,
-// with clear status: working, reachable, or not connected.
+// All agents in this channel: connected ones plus granted-but-offline ones.
+// Honest status words: working, free, not here, or blank when unknown (never guessed).
 const agents = computed(() => {
-  const byId = new Map<string, { id: string; name: string; status: 'working' | 'reachable' | 'not connected' }>()
+  type AgentStatus = 'working' | 'free' | '' | 'not here'
+  const byId = new Map<string, { id: string; name: string; status: AgentStatus; note: string }>()
   for (const p of roster.value) {
     if (p.kind !== 'persona') continue
+    let status: AgentStatus = ''
+    if (p.status === 'working' || workingNames.value.has(p.name)) status = 'working'
+    else if (p.status === 'free') status = 'free'
     byId.set(p.id, {
       id: p.id,
       name: p.name,
-      status: workingNames.value.has(p.name) ? 'working' : 'reachable',
+      status,
+      note: p.statusNote?.trim() ?? '',
     })
   }
   for (const p of state.personas) {
     if (!p.roomIds?.includes(state.currentRoomId)) continue
     if (!byId.has(p.id)) {
-      byId.set(p.id, { id: p.id, name: p.displayName, status: 'not connected' })
+      byId.set(p.id, { id: p.id, name: p.displayName, status: 'not here', note: '' })
     }
   }
   return [...byId.values()].sort((a, b) => {
-    const rank = (s: string) => (s === 'working' ? 0 : s === 'reachable' ? 1 : 2)
+    const rank = (s: AgentStatus) => (s === 'working' ? 0 : s === 'free' ? 1 : s === '' ? 2 : 3)
     return rank(a.status) - rank(b.status) || a.name.localeCompare(b.name)
   })
 })
@@ -88,11 +93,12 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
       <template v-if="agents.length">
         <div class="cm-rgroup">Agents — {{ onlineAgentsCount }}/{{ agents.length }}</div>
         <template v-for="p in agents" :key="p.id">
-          <div class="cm-rrow" :class="{ offline: p.status === 'not connected' }">
-            <span class="ico" :class="p.status === 'not connected' ? 'off' : ''">◆</span>
+          <div class="cm-rrow" :class="{ offline: p.status === 'not here', 'has-note': !!(p.note && p.status !== 'not here') }">
+            <span class="ico" :class="p.status === 'not here' ? 'off' : ''">◆</span>
             <span class="cm-rname">{{ p.name }}</span>
-            <span class="cm-agent-state" :class="p.status === 'working' ? 'working' : p.status === 'reachable' ? 'reachable' : 'offline'">{{ p.status }}</span>
+            <span v-if="p.status" class="cm-agent-state" :class="p.status === 'working' ? 'working' : p.status === 'free' ? 'free' : 'offline'">{{ p.status }}</span>
             <button v-if="dmEnabled(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message agent" @click="actions.openDMWithPersona(p.id)">✉</button>
+            <div v-if="p.note && p.status !== 'not here'" class="cm-agent-note">{{ p.note }}</div>
           </div>
           <div v-for="sp in castOf(p.id)" :key="sp.id" class="cm-rrow cm-rcast" :title="'voiced by ' + p.name">
             <span class="ico">▹</span><span class="cm-rname">{{ sp.displayName }}</span>
@@ -157,7 +163,7 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
   border-radius: 999px;
   white-space: nowrap;
 }
-.cm-agent-state.reachable {
+.cm-agent-state.free {
   color: var(--ship-teal-light);
   background: rgba(56, 178, 172, 0.16);
   border: 1px solid rgba(56, 178, 172, 0.4);
@@ -171,6 +177,19 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
   color: var(--ship-text-muted);
   background: rgba(148, 163, 184, 0.12);
   border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.cm-rrow.has-note {
+  flex-wrap: wrap;
+}
+.cm-agent-note {
+  flex: 1 0 100%;
+  margin: 2px 0 2px 20px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ship-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cm-hpchip {
   margin-left: auto;

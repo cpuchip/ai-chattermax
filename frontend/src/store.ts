@@ -230,9 +230,21 @@ function ensureGateway() {
       // DH-4: command results that change sheets refresh the HP chips.
       if (/^(🩸|💚|⚔️|✨|📼|▶️)/u.test(msg.body)) actions.loadDndRoster(ch)
     },
-    // "<persona> is typing…" — refreshed every ~3s by the persona-host; we keep
-    // a short expiry so it clears on its own if the turn ends without a message.
-    onTyping: (ch, who) => { (state.typing[ch] ||= {})[who] = Date.now() + 6000 },
+    // "<who> is typing…" — refreshed every ~3s while active; stop=true clears
+    // immediately, and a 6s expiry clears on its own if a turn ends quietly.
+    onTyping: (ch, who, stop) => {
+      if (stop) {
+        if (state.typing[ch]) delete state.typing[ch][who]
+        return
+      }
+      ;(state.typing[ch] ||= {})[who] = Date.now() + 6000
+    },
+    onPersonaStatus: (ch, whoId, status, note) => {
+      const p = state.roster[ch]?.find((x) => x.id === whoId)
+      if (!p) return
+      p.status = status || undefined
+      p.statusNote = note || undefined
+    },
     onReaction: (ch, messageId, emoji, op, who) => {
       const msg = state.messages[ch]?.find((m) => m.id === messageId)
       if (!msg) return
@@ -552,6 +564,11 @@ export const actions = {
     if (!state.me) return
     state.me.mood = mood
     gateway?.sendMood(mood)
+  },
+  sendTyping(stop = false, channel?: string) {
+    const ch = channel ?? (state.currentDMId || state.currentRoomId)
+    if (!ch || !state.me) return
+    gateway?.sendTyping(ch, stop)
   },
 
   toggleDrawer() { state.ui.drawer = !state.ui.drawer; if (state.ui.drawer) state.ui.rosterOpen = false },
