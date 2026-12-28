@@ -17,11 +17,14 @@
  * - Paces posts to at most one post every 2 seconds (combining everything that
  *   arrived since the last post into one batch, each message keeping its #num).
  * - Guarantees consecutive identical texts never collide with inbox deduplication.
- * - Keeps failed batches and retries them with backoff, notifies chat if delivery
- *   stays broken, and commits delivery only after a successful socket post.
+ * - Keeps failed batches and retries them with backoff, notifies ONLY the
+ *   affected channel(s) without leaking other channels' names or numbers, posts
+ *   recovery when an outage ends, and commits delivery only after a good post.
  * - Runs a real startup check with a per-start random check word echoed back to
  *   chattermax_status, reporting failure if no matching call arrives within 60s.
- * - Supports draining pending queued items on room/persona stop into quiet lines.
+ * - Drains queued AND hanging in-flight items on room/persona stop into quiet
+ *   lines (keeping bundles that include a person's message at a room stop).
+ * - Applies live message edits and deletes to waiting/retrying items before post.
  * - Tracks both highest posted #number and any undelivered #numbers per channel.
  */
 import crypto from "node:crypto";
@@ -94,6 +97,27 @@ function prefixBodyLines(raw) {
   const s = String(raw ?? "");
   if (!s) return "| ";
   return "| " + s.replace(LINE_BREAK_RE, "\n| ");
+}
+
+function sanitizeQuoteText(raw) {
+  return redactSecrets(String(raw ?? ""))
+    .replace(/[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160)
+    .replace(/["<>]/g, "'");
+}
+
+/**
+ * Reports whether an inbox item (single message or catch-up/coalesce bundle)
+ * contains any waking message from a person or non-notice system wake.
+ */
+export function itemHasHumanOrSystem(item) {
+  const waking = item?.deliveryRecords?.waking;
+  if (Array.isArray(waking) && waking.length > 0) {
+    return waking.some((wm) => isHumanSender(wm?.senderKind) || (isSystemSender(wm?.senderKind) && !wm?.systemNotice));
+  }
+  return isHumanSender(item?.senderKind) || isSystemSender(item?.senderKind);
 }
 
 /**
@@ -273,6 +297,9 @@ export function createSessionInbox({
   onBatchDelivered = () => {},
   onDeliveryBroken = () => {},
   onDeliveryRecovered = () => {},
+  onStoppedItemsDropped = () => {},
+  isItemStopped = () => false,
+  rebuildItemFn = null,
   onStartupTimeout = () => {},
   postFn = null,
 } = {}) {
@@ -293,14 +320,15 @@ export function createSessionInbox({
   const queue = [];
   const postedByChannel = new Map(); // channelId -> { label, lastNum, count }
   const undeliveredByChannel = new Map(); // channelId -> { label, nums: Set<number> }
+  const brokenNotifiedChannels = new Set(); // channelIds that received an outage notice
 
   let stopped = false;
   let inFlight = false;
+  let inFlightBatch = null;
   let lastPostMs = -Infinity;
   let postSeq = 0;
   let postsSent = 0;
   let consecutiveFailures = 0;
-  let deliveryBrokenNotified = false;
   let flushTimer = null;
   let checkTimer = null;
   let retryTimer = null;
@@ -341,21 +369,27 @@ export function createSessionInbox({
     }
   }
 
+  function clearUndeliveredNums(channelId, nums) {
+    const ch = String(channelId || "").trim();
+    if (!ch) return;
+    const rec = undeliveredByChannel.get(ch);
+    if (!rec) return;
+    for (const n of nums) rec.nums.delete(n);
+    if (rec.nums.size === 0) undeliveredByChannel.delete(ch);
+  }
+
   function clearUndelivered(items) {
     for (const item of items) {
-      const ch = String(item?.channelId || "").trim();
-      if (!ch) continue;
-      const rec = undeliveredByChannel.get(ch);
-      if (!rec) continue;
-      for (const n of collectItemNums(item)) rec.nums.delete(n);
-      if (rec.nums.size === 0) undeliveredByChannel.delete(ch);
+      clearUndeliveredNums(item?.channelId, collectItemNums(item));
     }
   }
 
   function recordPostedItems(items) {
+    const touchedChannels = new Set();
     for (const item of items) {
       const ch = String(item?.channelId || "").trim();
       if (!ch) continue;
+      touchedChannels.add(ch);
       const label = sanitizeField(item?.roomLabel || ch, 64, ch);
       const nums = collectItemNums(item);
       const prev = postedByChannel.get(ch) || { label, lastNum: 0, count: 0 };
@@ -370,6 +404,15 @@ export function createSessionInbox({
       });
     }
     clearUndelivered(items);
+
+    const recovered = [];
+    for (const ch of touchedChannels) {
+      if (brokenNotifiedChannels.has(ch) && !undeliveredByChannel.has(ch)) {
+        brokenNotifiedChannels.delete(ch);
+        recovered.push(ch);
+      }
+    }
+    return recovered;
   }
 
   function scheduleFlush(overrideDelayMs = null) {
@@ -392,10 +435,78 @@ export function createSessionInbox({
     if (typeof flushTimer.unref === "function") flushTimer.unref();
   }
 
+  function splitItemOnRoomStop(item, rebuildFn) {
+    const rec = item?.deliveryRecords;
+    const waking = Array.isArray(rec?.waking) ? rec.waking : null;
+    if (!waking || waking.length <= 1) return null;
+    const keepWaking = [];
+    const dropAgents = [];
+    for (const wm of waking) {
+      if (isHumanSender(wm?.senderKind) || (isSystemSender(wm?.senderKind) && !wm?.systemNotice)) {
+        keepWaking.push(wm);
+      } else {
+        dropAgents.push(wm);
+      }
+    }
+    if (!keepWaking.length || !dropAgents.length) return null;
+    clearUndeliveredNums(
+      item.channelId,
+      dropAgents.map((m) => Number(m.num) || 0).filter((n) => n > 0),
+    );
+    rec.waking = keepWaking;
+    const keptItem = typeof rebuildFn === "function" ? rebuildFn(item) : item;
+    return {
+      keptItem,
+      droppedRecord: {
+        channelId: item.channelId,
+        deliveryRecords: { channel: rec.channel, quiet: [], waking: dropAgents },
+      },
+    };
+  }
+
+  function partitionStoppedBatch(items, rebuildFn) {
+    const kept = [];
+    const dropped = [];
+    for (const item of items) {
+      if (item?._deletedInFlight) {
+        clearUndelivered([item]);
+        continue;
+      }
+      const stopKind = isItemStopped(item);
+      if (stopKind === true || stopKind === "all") {
+        clearUndelivered([item]);
+        dropped.push(item);
+        continue;
+      }
+      if (stopKind === "room") {
+        if (!itemHasHumanOrSystem(item)) {
+          clearUndelivered([item]);
+          dropped.push(item);
+          continue;
+        }
+        const split = splitItemOnRoomStop(item, rebuildFn);
+        if (split) {
+          if (split.keptItem) kept.push(split.keptItem);
+          dropped.push(split.droppedRecord);
+          continue;
+        }
+      }
+      kept.push(item);
+    }
+    return { kept, dropped };
+  }
+
   async function flushNow() {
     if (stopped || !isAvailable || inFlight || queue.length === 0) return;
-    const batch = queue.splice(0, queue.length);
+    const rawBatch = queue.splice(0, queue.length);
+    const { kept: batch, dropped: preStopped } = partitionStoppedBatch(rawBatch, rebuildItemFn);
+    if (preStopped.length) {
+      try { onStoppedItemsDropped(preStopped); } catch {}
+    }
+    if (!batch.length) return;
+
     inFlight = true;
+    inFlightBatch = batch;
     lastPostMs = nowFn();
     postSeq += 1;
     const formatted = formatInboxBatch(batch, {
@@ -416,35 +527,53 @@ export function createSessionInbox({
       errCode = sanitizeErrorCode(err);
     }
 
+    const finishedBatch = inFlightBatch || batch;
+    inFlightBatch = null;
+
     if (ok) {
-      const wasBroken = deliveryBrokenNotified;
       consecutiveFailures = 0;
-      deliveryBrokenNotified = false;
       postsSent += 1;
-      recordPostedItems(batch);
-      try { onBatchDelivered(batch); } catch {}
-      if (wasBroken) {
-        try { onDeliveryRecovered(); } catch {}
+      const recovered = recordPostedItems(finishedBatch);
+      try { onBatchDelivered(finishedBatch); } catch {}
+      if (recovered.length) {
+        try { onDeliveryRecovered({ channelIds: recovered }); } catch {}
       }
     } else {
-      consecutiveFailures += 1;
-      markUndelivered(batch);
-      // Put failed batch back at the front so messages are NEVER dropped on a transient failure.
-      queue.unshift(...batch);
-      if (queue.length > MAX_QUEUED_ITEMS) {
-        // Keep the newest items while leaving older dropped #nums recorded in undeliveredByChannel.
-        queue.splice(0, queue.length - MAX_QUEUED_ITEMS);
+      // Re-evaluate stops (both room stop and agent pause) and deletes BEFORE putting a failed batch back into the queue!
+      const { kept: retryItems, dropped: stoppedNow } = partitionStoppedBatch(finishedBatch, rebuildItemFn);
+      if (stoppedNow.length) {
+        try { onStoppedItemsDropped(stoppedNow); } catch {}
       }
-      onPostError(`inbox post failed (${errCode}); retrying queued message(s)`);
-      if (consecutiveFailures >= failThreshold && !deliveryBrokenNotified) {
-        deliveryBrokenNotified = true;
-        try {
-          onDeliveryBroken({
-            code: errCode,
-            channels: [...new Set(batch.map((b) => b.channelId).filter(Boolean))],
-            summary: formatUndeliveredPart(),
-          });
-        } catch {}
+      if (retryItems.length > 0) {
+        consecutiveFailures += 1;
+        markUndelivered(retryItems);
+        queue.unshift(...retryItems);
+        if (queue.length > MAX_QUEUED_ITEMS) {
+          queue.splice(0, queue.length - MAX_QUEUED_ITEMS);
+        }
+        onPostError(`inbox post failed (${errCode}); retrying queued message(s)`);
+        if (consecutiveFailures >= failThreshold) {
+          const perChannel = [];
+          for (const [ch, rec] of undeliveredByChannel.entries()) {
+            if (!rec.nums.size || brokenNotifiedChannels.has(ch)) continue;
+            brokenNotifiedChannels.add(ch);
+            perChannel.push({
+              channelId: ch,
+              label: rec.label,
+              nums: [...rec.nums].sort((a, b) => a - b),
+            });
+          }
+          if (perChannel.length) {
+            try {
+              onDeliveryBroken({
+                code: errCode,
+                perChannel,
+                channels: perChannel.map((p) => p.channelId),
+                summary: formatUndeliveredPart(),
+              });
+            } catch {}
+          }
+        }
       }
     }
 
@@ -471,18 +600,32 @@ export function createSessionInbox({
   }
 
   /**
-   * Removes queued (not-yet-posted) items on a room or persona STOP.
-   * When includeHuman is false (room stop), drains only non-human, non-system-wake items.
-   * When includeHuman is true (persona pause), drains all items.
+   * Removes queued (not-yet-posted) items on a room or persona STOP, and aborts
+   * a hanging in-flight socket if every item in the in-flight batch is stopped.
+   * When includeHuman is false (room stop), keeps any item/bundle that includes
+   * a person's message or non-notice system wake.
    */
-  function drainPending({ channelId = "", includeHuman = false } = {}) {
+  function drainPending({ channelId = "", includeHuman = false, rebuildFn = rebuildItemFn } = {}) {
+    const matchesFullStop = (item) => {
+      const matchesChannel = !channelId || item?.channelId === channelId;
+      return matchesChannel && (includeHuman || !itemHasHumanOrSystem(item));
+    };
     const drained = [];
     const keep = [];
     for (const item of queue) {
       const matchesChannel = !channelId || item?.channelId === channelId;
-      const isHumanOrSystem = isHumanSender(item?.senderKind) || isSystemSender(item?.senderKind);
-      if (matchesChannel && (includeHuman || !isHumanOrSystem)) {
+      if (!matchesChannel) {
+        keep.push(item);
+        continue;
+      }
+      if (includeHuman || !itemHasHumanOrSystem(item)) {
         drained.push(item);
+        continue;
+      }
+      const split = splitItemOnRoomStop(item, rebuildFn);
+      if (split) {
+        if (split.keptItem) keep.push(split.keptItem);
+        drained.push(split.droppedRecord);
       } else {
         keep.push(item);
       }
@@ -494,7 +637,143 @@ export function createSessionInbox({
       clearTimeout(flushTimer);
       flushTimer = null;
     }
+    if (inFlight && Array.isArray(inFlightBatch) && inFlightBatch.length > 0 && inFlightBatch.every(matchesFullStop)) {
+      for (const sock of activeSockets) {
+        try { sock.destroy(); } catch {}
+      }
+    }
     return drained;
+  }
+
+  function patchListDeleted(list, channelId, msgId, rebuildFn) {
+    if (!Array.isArray(list) || !channelId || !msgId) return false;
+    let changed = false;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      if (!item || item.channelId !== channelId) continue;
+      const rec = item.deliveryRecords;
+      if (rec && rec.channel === channelId) {
+        let itemChanged = false;
+        const nextQuiet = (rec.quiet || []).filter((m) => m.id !== msgId);
+        if (nextQuiet.length !== (rec.quiet || []).length) itemChanged = true;
+        for (const m of nextQuiet) {
+          if (m.replyTo && m.replyTo.id === msgId) {
+            m.replyTo = { ...m.replyTo, quote: "", deleted: true };
+            itemChanged = true;
+          }
+        }
+        const removedWaking = (rec.waking || []).filter((m) => m.id === msgId);
+        const nextWaking = (rec.waking || []).filter((m) => m.id !== msgId);
+        if (removedWaking.length > 0) {
+          itemChanged = true;
+          clearUndeliveredNums(channelId, removedWaking.map((m) => Number(m.num) || 0).filter((n) => n > 0));
+        }
+        for (const m of nextWaking) {
+          if (m.replyTo && m.replyTo.id === msgId) {
+            m.replyTo = { ...m.replyTo, quote: "", deleted: true };
+            itemChanged = true;
+          }
+        }
+        if (!itemChanged) continue;
+        changed = true;
+        rec.quiet = nextQuiet;
+        rec.waking = nextWaking;
+        if (nextWaking.length === 0) {
+          clearUndelivered([item]);
+          item._deletedInFlight = true;
+          list.splice(i, 1);
+        } else if (typeof rebuildFn === "function") {
+          const rebuilt = rebuildFn(item);
+          if (rebuilt) list[i] = rebuilt;
+        }
+      } else if (item.msgId === msgId) {
+        clearUndelivered([item]);
+        item._deletedInFlight = true;
+        list.splice(i, 1);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function applyMessageDeleted(channelId, msgId, rebuildFn = null) {
+    let changed = patchListDeleted(queue, channelId, msgId, rebuildFn);
+    if (Array.isArray(inFlightBatch)) {
+      // Mark/update inFlightBatch so if the current post fails, the retry never sends deleted text.
+      const copy = [...inFlightBatch];
+      if (patchListDeleted(copy, channelId, msgId, rebuildFn)) {
+        inFlightBatch = copy;
+        changed = true;
+      }
+    }
+    if (queue.length === 0 && flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    return changed;
+  }
+
+  function patchListEdited(list, channelId, updatedMsg, rebuildFn) {
+    if (!Array.isArray(list) || !channelId || !updatedMsg?.id) return false;
+    let changed = false;
+    const patchArr = (arr) => {
+      let hit = false;
+      for (let j = 0; j < arr.length; j++) {
+        if (arr[j].id === updatedMsg.id) {
+          arr[j] = {
+            ...arr[j],
+            body: updatedMsg.body,
+            editedAt: updatedMsg.editedAt,
+            replyTo: updatedMsg.replyTo !== undefined ? updatedMsg.replyTo : arr[j].replyTo,
+            attachmentLines: Array.isArray(updatedMsg.attachmentLines)
+              ? [...updatedMsg.attachmentLines]
+              : arr[j].attachmentLines,
+          };
+          hit = true;
+        } else if (arr[j].replyTo && arr[j].replyTo.id === updatedMsg.id) {
+          arr[j] = {
+            ...arr[j],
+            replyTo: { ...arr[j].replyTo, quote: sanitizeQuoteText(updatedMsg.body) },
+          };
+          hit = true;
+        }
+      }
+      return hit;
+    };
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || item.channelId !== channelId) continue;
+      const rec = item.deliveryRecords;
+      if (rec && rec.channel === channelId) {
+        const qHit = patchArr(rec.quiet || []);
+        const wHit = patchArr(rec.waking || []);
+        if (qHit || wHit) {
+          changed = true;
+          if (typeof rebuildFn === "function") {
+            const rebuilt = rebuildFn(item);
+            if (rebuilt) list[i] = rebuilt;
+          }
+        }
+      } else if (item.msgId === updatedMsg.id) {
+        item.body = updatedMsg.body;
+        if (Array.isArray(updatedMsg.attachmentLines)) {
+          item.attachments = updatedMsg.attachmentLines.filter(Boolean).join("\n");
+        }
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function applyMessageEdited(channelId, updatedMsg, rebuildFn = null) {
+    let changed = patchListEdited(queue, channelId, updatedMsg, rebuildFn);
+    if (Array.isArray(inFlightBatch)) {
+      if (patchListEdited(inFlightBatch, channelId, updatedMsg, rebuildFn)) {
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   function startStartupCheck({ rooms = [] } = {}) {
@@ -659,6 +938,7 @@ export function createSessionInbox({
       retryTimer = null;
     }
     queue.length = 0;
+    inFlightBatch = null;
     for (const sock of activeSockets) {
       try { sock.destroy(); } catch {}
     }
@@ -670,6 +950,8 @@ export function createSessionInbox({
     setPersonaName,
     enqueue,
     drainPending,
+    applyMessageDeleted,
+    applyMessageEdited,
     startStartupCheck,
     ackStartupCheck,
     getCheckState,

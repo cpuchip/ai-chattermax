@@ -90,8 +90,10 @@ import {
 import {
   DEFAULT_INBOX_CHECK_MS,
   DEFAULT_INBOX_PACE_MS,
+  DEFAULT_INBOX_SOCKET_TIMEOUT_MS,
   MISSING_INBOX_ADDRESS_MESSAGE,
   createSessionInbox,
+  itemHasHumanOrSystem,
   normalizeHearMode,
 } from "./session-inbox.mjs";
 import { createStatusKeeper } from "./status.mjs";
@@ -125,6 +127,10 @@ const INBOX_PACE_MS = (() => {
 const INBOX_CHECK_MS = (() => {
   const n = Number(process.env.CHATTERMAX_INBOX_CHECK_MS);
   return Number.isFinite(n) && n >= 50 ? Math.floor(n) : DEFAULT_INBOX_CHECK_MS;
+})();
+const INBOX_SOCKET_TIMEOUT_MS = (() => {
+  const n = Number(process.env.CHATTERMAX_INBOX_SOCKET_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 100 ? Math.floor(n) : DEFAULT_INBOX_SOCKET_TIMEOUT_MS;
 })();
 
 function loadKey() {
@@ -254,7 +260,22 @@ const sessionInbox = HEAR_MODE === "inbox"
       token: RAW_INBOX_TOKEN,
       paceMs: INBOX_PACE_MS,
       checkTimeoutMs: INBOX_CHECK_MS,
+      socketTimeoutMs: INBOX_SOCKET_TIMEOUT_MS,
       onPostError: (msg) => log(msg),
+      isItemStopped: (item) => {
+        if (personaPaused) return "all";
+        const room = item?.channelId ? rooms.get(item.channelId) : null;
+        if (room?.workingPaused) return "room";
+        return false;
+      },
+      rebuildItemFn: (item) => rebuildQueuedInboxItem(item),
+      onStoppedItemsDropped: (dropped) => {
+        const count = inbox.demoteExternalToQuiet(dropped);
+        saveStateFile();
+        if (count > 0) {
+          log(`demoted ${count} in-flight inbox wake(s) to quiet lines on stop`);
+        }
+      },
       onBatchDelivered: (batch) => {
         for (const item of batch) {
           if (item?.deliveryRecords) {
@@ -263,24 +284,32 @@ const sessionInbox = HEAR_MODE === "inbox"
         }
         saveStateFile();
       },
-      onDeliveryBroken: ({ summary }) => {
-        const detail = summary ? ` (${summary})` : "";
-        log(`inbox delivery failed repeatedly${detail}; notifying chat`);
-        void notifyChatRoomStatus(
-          `I cannot reach my message inbox right now${detail}. Retrying automatically; if this keeps happening, reconnect with Way 1 (the channel way).`,
-        );
+      onDeliveryBroken: ({ perChannel = [] }) => {
+        log(`inbox delivery failed repeatedly on ${perChannel.length} channel(s); notifying affected channel(s) only`);
+        for (const entry of perChannel) {
+          const numText = entry.nums && entry.nums.length
+            ? ` (${entry.nums.slice(0, 10).map((n) => `#${n}`).join(", ")}${entry.nums.length > 10 ? ` +${entry.nums.length - 10} more` : ""})`
+            : "";
+          void notifySingleChannelStatus(
+            entry.channelId,
+            `I cannot reach my message inbox right now${numText}. Retrying automatically; if this keeps happening, reconnect with Way 1 (the channel way).`,
+          );
+        }
       },
-      onDeliveryRecovered: () => {
+      onDeliveryRecovered: ({ channelIds = [] }) => {
         log("inbox delivery recovered");
+        for (const chId of channelIds) {
+          void notifySingleChannelStatus(chId, "I can hear you again.");
+        }
       },
       onStartupTimeout: () => {
         const secs = Math.max(1, Math.round(INBOX_CHECK_MS / 1000));
         log(
           `This agent cannot hear the chat: no matching chattermax_status check arrived within ${secs} seconds. ` +
-            `Set crossSessionInbound in Claude Code settings so this session accepts inbox messages, or switch to Way 1 (the channel way).`,
+            `If your Claude Code settings contain crossSessionInbound with refuse or hold, remove that entry, or switch to Way 1 (the channel way).`,
         );
         void notifyChatCannotHear(
-          `I am connected, but I cannot hear messages right now (the startup check got no answer within ${secs} seconds). Check your Claude Code settings (set crossSessionInbound so this session accepts inbox messages), or reconnect with Way 1 (the channel way).`,
+          `I am connected, but I cannot hear messages right now (the startup check got no answer within ${secs} seconds). If your Claude Code settings contain crossSessionInbound with refuse or hold, remove that entry, or reconnect with Way 1 (the channel way).`,
         );
       },
     })
@@ -338,19 +367,25 @@ async function notifyChatCanHearNow() {
   }
 }
 
-async function notifyChatRoomStatus(messageText) {
-  if (stopping || !connected()) return;
-  const targets = [...rooms.values()].filter((r) => r.kind === "room");
-  const list = targets.length ? targets : [...rooms.values()];
+async function notifySingleChannelStatus(channelId, messageText) {
+  if (!channelId || stopping || !connected()) return;
   const safeText = sessionInbox ? sessionInbox.scrub(messageText) : redactSecrets(messageText);
-  for (const r of list) {
-    if (stopping || !connected()) break;
-    try {
-      await sendMessage(r.id, safeText);
-    } catch {
-      /* best effort */
-    }
+  try {
+    await sendMessage(channelId, safeText);
+  } catch {
+    /* best effort */
   }
+}
+
+function rebuildQueuedInboxItem(item) {
+  const room = item?.channelId ? rooms.get(item.channelId) : null;
+  const roomLabel = room ? room.slug || room.name : item?.roomLabel || item?.channelId || "";
+  return inbox.rebuildInboxItem(item, {
+    myId: me?.id || "",
+    roomLabel,
+    personaName: me?.name || "",
+    workingRoom: Boolean(item?.workingRoom),
+  });
 }
 
 function recordChannelPosted(channelId, roomLabel, res) {
@@ -1081,6 +1116,9 @@ function handleFrame(f) {
         if (idx >= 0) cu.msgs[idx] = { ...cu.msgs[idx], ...enriched, addressed: cu.msgs[idx].addressed };
       }
       inbox.applyMessageEdited(f.channel, enriched);
+      if (sessionInbox) {
+        sessionInbox.applyMessageEdited(f.channel, enriched, rebuildQueuedInboxItem);
+      }
       const room = rooms.get(f.channel);
       const roomLabel = room ? room.slug || room.name : f.channel;
       const notice = inbox.buildWorkingChangeNotice(f.channel, "edited", enriched, {
@@ -1110,6 +1148,12 @@ function handleFrame(f) {
         cu.msgs = cu.msgs.filter((x) => x.id !== msgId);
       }
       inbox.applyMessageDeleted(f.channel, msgId);
+      if (sessionInbox && msgId) {
+        if (sessionInbox.applyMessageDeleted(f.channel, msgId, rebuildQueuedInboxItem)) {
+          inbox.markDeletedInFlight(f.channel, msgId, Number(f.messageNum) || 0);
+          saveStateFile();
+        }
+      }
       const room = rooms.get(f.channel);
       const roomLabel = room ? room.slug || room.name : f.channel;
       const notice = inbox.buildWorkingChangeNotice(
@@ -1147,10 +1191,18 @@ function handleFrame(f) {
           if (upd.deletedAt) {
             if (pt) pt.deleted = true;
             inbox.applyMessageDeleted(f.channel, upd.id);
+            if (sessionInbox) {
+              if (sessionInbox.applyMessageDeleted(f.channel, upd.id, rebuildQueuedInboxItem)) {
+                inbox.markDeletedInFlight(f.channel, upd.id, Number(upd.num) || 0);
+              }
+            }
             if (cu) cu.msgs = cu.msgs.filter((x) => x.id !== upd.id);
           } else {
             if (pt) pt.msg = { ...pt.msg, ...upd };
             inbox.applyMessageEdited(f.channel, upd);
+            if (sessionInbox) {
+              sessionInbox.applyMessageEdited(f.channel, upd, rebuildQueuedInboxItem);
+            }
             if (cu) {
               const idx = cu.msgs.findIndex((x) => x.id === upd.id);
               if (idx >= 0) cu.msgs[idx] = { ...cu.msgs[idx], ...upd, addressed: cu.msgs[idx].addressed };

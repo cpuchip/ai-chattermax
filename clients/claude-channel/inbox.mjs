@@ -482,6 +482,49 @@ export function createAgentInbox({
     }
   }
 
+  function markDeletedInFlight(channel, msgId, msgNum = 0) {
+    if (!channel || !msgId) return;
+    clearInFlightId(channel, msgId);
+    advanceDelivered(channel, msgId, Number(msgNum) || 0);
+  }
+
+  /**
+   * Rebuilds an in-flight/queued session-inbox item after one of its messages
+   * was edited or deleted while waiting in the 2-second/retry queue.
+   * Returns null if no waking messages remain (caller drops the item).
+   */
+  function rebuildInboxItem(item, { myId = "", roomLabel = "", personaName = "", workingRoom = false } = {}) {
+    const rec = item?.deliveryRecords;
+    if (!rec || !rec.channel) return item;
+    const channel = rec.channel;
+    const waking = Array.isArray(rec.waking) ? rec.waking : [];
+    const quietList = Array.isArray(rec.quiet) ? rec.quiet : [];
+    if (!waking.length) return null;
+
+    let built;
+    if (waking.length === 1) {
+      const only = waking[0];
+      const addressed = isAddressedTo({ channelKind: only.channelKind, addressed: only.addressed }, myId);
+      built = buildSingleWake(channel, only, quietList, {
+        roomLabel: roomLabel || item.roomLabel || channel,
+        personaName,
+        addressed,
+        workingRoom: Boolean(item.workingRoom ?? workingRoom),
+      });
+    } else {
+      built = buildBundleWake(channel, waking, quietList, {
+        myId,
+        channelKind: waking[waking.length - 1].channelKind || "",
+        roomLabel: roomLabel || item.roomLabel || channel,
+        personaName,
+        workingRoom: Boolean(item.workingRoom ?? workingRoom),
+      });
+    }
+    const nextItem = built.inboxItem;
+    nextItem.deliveryRecords = { channel, quiet: quietList, waking };
+    return nextItem;
+  }
+
   function demoteExternalToQuiet(drainedItems) {
     let count = 0;
     for (const item of drainedItems || []) {
@@ -1567,6 +1610,8 @@ export function createAgentInbox({
     flushDeferred,
     demoteOnStop,
     commitDelivered,
+    markDeletedInFlight,
+    rebuildInboxItem,
     demoteExternalToQuiet,
     resetLoopState,
     catchUp,

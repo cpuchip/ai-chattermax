@@ -976,20 +976,51 @@ export async function runAttach(opts, {
     hear: hearMode,
   });
 
+function renderStartScript({ platform, bin, allowFolderTools, hear }) {
+  const isWin = platform === "win32";
+  const toolsFlag = allowFolderTools ? "" : " --tools=";
+  const channelFlag = hear === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
+  const claudeArgsLine =
+    `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
+    `--permission-mode manual${toolsFlag} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelFlag}`;
+  if (isWin) {
+    return ["@echo off", 'cd /d "%~dp0"', `${bin} ${claudeArgsLine}`, ""].join("\r\n");
+  }
+  return ["#!/usr/bin/env sh", 'cd "$(dirname "$0")"', `exec ${bin} ${claudeArgsLine}`, ""].join("\n");
+}
+
+function isExactGeneratedStartScript(existingScript, { platform, bin }) {
+  const norm = (s) => String(s || "").replace(/\r\n/g, "\n").trimEnd();
+  const actual = norm(existingScript);
+  if (!actual) return false;
+  const bins = platform === "win32" ? [...new Set([bin || "claude", "claude", "claude.cmd"])] : [...new Set([bin || "claude", "claude"])];
+  for (const b of bins) {
+    for (const hear of ["channel", "inbox"]) {
+      for (const allowFolderTools of [false, true]) {
+        if (hear === "inbox" && allowFolderTools) continue;
+        if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear })) === actual) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
   // Write a small next-day start script inside agentDir (never contains any key).
-  // Leave any user-authored start.cmd / start.sh untouched, but update our own
-  // generated start script when switching hear mode in the same folder.
+  // Leave any user-authored or hand-edited start.cmd / start.sh untouched; only
+  // update when the existing file is byte-for-byte one of our generated scripts.
   const isWin = platform === "win32";
   const startScriptName = isWin ? "start.cmd" : "start.sh";
   const startScriptPath = path.join(agentDir, startScriptName);
   let startScriptKeptExisting = false;
   let startScriptUpdated = false;
   let writeStartScript = true;
+  const scriptBin = binInfo.bin || "claude";
   if (fs.existsSync(startScriptPath)) {
     let existingScript = "";
     try { existingScript = fs.readFileSync(startScriptPath, "utf8"); } catch {}
-    const isOurs = existingScript.includes(`--mcp-config ${CLAUDE_MCP_CONFIG_FILE}`);
-    if (isOurs) {
+    if (isExactGeneratedStartScript(existingScript, { platform, bin: scriptBin })) {
       startScriptUpdated = true;
     } else {
       startScriptKeptExisting = true;
@@ -997,29 +1028,16 @@ export async function runAttach(opts, {
     }
   }
   if (writeStartScript) {
-    const toolsFlag = opts.allowFolderTools ? "" : " --tools=";
-    const channelFlag = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
-    const claudeArgsLine =
-      `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
-      `--permission-mode manual${toolsFlag} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelFlag}`;
+    const scriptContent = renderStartScript({
+      platform,
+      bin: scriptBin,
+      allowFolderTools: opts.allowFolderTools,
+      hear: hearMode,
+    });
     if (isWin) {
-      const cmdBin = binInfo.bin || "claude";
-      const cmdContent = [
-        "@echo off",
-        'cd /d "%~dp0"',
-        `${cmdBin} ${claudeArgsLine}`,
-        "",
-      ].join("\r\n");
-      fs.writeFileSync(startScriptPath, cmdContent, "utf8");
+      fs.writeFileSync(startScriptPath, scriptContent, "utf8");
     } else {
-      const shBin = binInfo.bin || "claude";
-      const shContent = [
-        "#!/usr/bin/env sh",
-        'cd "$(dirname "$0")"',
-        `exec ${shBin} ${claudeArgsLine}`,
-        "",
-      ].join("\n");
-      fs.writeFileSync(startScriptPath, shContent, { encoding: "utf8", mode: 0o755 });
+      fs.writeFileSync(startScriptPath, scriptContent, { encoding: "utf8", mode: 0o755 });
       try { fs.chmodSync(startScriptPath, 0o755); } catch {}
     }
   }
@@ -1029,7 +1047,7 @@ export async function runAttach(opts, {
     binPresent ? "Setup complete." : `Setup files written, but "${requiredBin}" is not installed or not on PATH.`,
     `  Agent folder: ${agentDir}`,
     startScriptKeptExisting
-      ? `  Start file:   left existing ${startScriptName} untouched.`
+      ? `  Start file:   left existing ${startScriptName} untouched (make sure it matches ${hearMode} mode).`
       : startScriptUpdated
         ? `  Start file:   Updated ${startScriptName} for ${hearMode} mode (${startScriptPath}).`
         : `  To start it again later: ${startScriptPath}`,
@@ -1062,7 +1080,7 @@ export async function runAttach(opts, {
       "",
     );
   }
-  if (!opts.run || !binInfo.canDirectRun) {
+  if (!opts.run || !binInfo.canDirectRun || startScriptKeptExisting) {
     const startHeader = startCommand.shellLabel
       ? `Start command (${startCommand.shellLabel}):`
       : "Start command:";

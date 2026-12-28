@@ -80,7 +80,7 @@ function decodeWsFrames(buf) {
   return { msgs, rest: buf.subarray(offset) };
 }
 
-function createMockGateway({ key, persona, rooms }) {
+function createMockGateway({ key, persona, rooms, dms = [] }) {
   const sockets = new Set();
   const posted = [];
   let seq = 100;
@@ -99,7 +99,7 @@ function createMockGateway({ key, persona, rooms }) {
     }
     if (u.pathname === "/api/persona/dms") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ dms: [] }));
+      res.end(JSON.stringify({ dms: dms || [] }));
       return;
     }
     res.writeHead(404);
@@ -631,7 +631,7 @@ test("inbox mode E2E: failed post retries without losing #10 or committing early
     assert.ok(await until(() => mock.posted.length > postedBeforeLate, 4000), "chat must receive cannot-hear warning");
     const warnBody = mock.posted[postedBeforeLate].body;
     assert.match(warnBody, /cannot hear/i);
-    assert.match(warnBody, /crossSessionInbound/i);
+    assert.match(warnBody, /crossSessionInbound with refuse or hold, remove that entry/i);
     assert.ok(!warnBody.includes(sockLate), "chat notice must never leak socket path");
     assert.ok(!warnBody.includes("tok_secret_late_12345"), "chat notice must never leak token");
 
@@ -825,6 +825,283 @@ test("channel mode ignores inbox socket (never both at once); inbox mode enforce
   } finally {
     await procLim.stop();
     await earLim.close();
+    await mock.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("inbox mode E2E: per-channel outage & recovery notices never leak other rooms; stop holds hanging in-flight post; deleted/edited messages updated during outage; person+agent bundle stays on room stop", { timeout: 25_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-inbox-r2-"));
+  const key = "cmk_inbox_r2_secret_0123456789";
+  const keyFile = path.join(tmp, "scout.key");
+  writeSecretFile(keyFile, key);
+
+  const wu = new Date(Date.now() + 3600_000).toISOString();
+  const mock = createMockGateway({
+    key,
+    persona: { id: "p-scout", slug: "scout", displayName: "Scout", respondPolicy: "mentioned" },
+    rooms: [
+      { id: "r1", slug: "general", name: "general", roomKind: "working", workingUntil: wu, workingPaused: false },
+      { id: "r2", slug: "surprise-party", name: "surprise-party", roomKind: "people", workingUntil: "", workingPaused: false },
+    ],
+    dms: [{ id: "dm-bob", otherName: "Bob" }],
+  });
+  const baseUrl = await mock.start();
+
+  // 1. Outage notice in #surprise-party must NEVER post to #general, and recovery notice posts "I can hear you again." ONLY in #surprise-party.
+  const sock1 = makeSocketPath(tmp, "outage");
+  let ear1 = startInboxSocket(sock1);
+  await ear1.listen();
+  const proc1 = spawnChannel({
+    ...process.env,
+    CHATTERMAX_URL: baseUrl,
+    CHATTERMAX_KEY_FILE: keyFile,
+    CHATTERMAX_STATE_DIR: path.join(tmp, "st-1"),
+    CHATTERMAX_HEAR: "inbox",
+    CHATTERMAX_INBOX_PACE_MS: "80",
+    CHATTERMAX_INBOX_CHECK_MS: "4000",
+    CLAUDE_CODE_MESSAGING_SOCKET: sock1,
+    CLAUDE_CODE_MESSAGING_TOKEN: "",
+  });
+  try {
+    await proc1.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
+    proc1.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    assert.ok(await until(() => ear1.posts.length >= 1, 4000));
+    const w1 = extractCheckWord(ear1.posts[0].lines[0]?.message?.content);
+    await proc1.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: w1 } });
+
+    await ear1.close();
+    const postedBefore = mock.posted.length;
+    mock.pushFrame({
+      type: "message",
+      channel: "r2",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "sp-50", num: 50, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout about the cake", ts: "2026-12-28T17:00:00Z" },
+    });
+    mock.pushFrame({
+      type: "message",
+      channel: "dm-bob",
+      channelKind: "dm",
+      addressed: ["p-scout"],
+      message: { id: "dm-51", num: 51, senderId: "u-b", sender: "Bob", senderKind: "human", body: "private note", ts: "2026-12-28T17:00:00Z" },
+    });
+
+    assert.ok(await until(() => mock.posted.slice(postedBefore).length >= 2, 4000), "both affected channels (r2 and dm-bob) must get their own outage notice");
+    await wait(250);
+    const outageMsgs = mock.posted.slice(postedBefore);
+    assert.ok(!outageMsgs.some((m) => m.channel === "r1"), `outage notice leaked to untouched #general: ${JSON.stringify(outageMsgs)}`);
+    const r2Notice = outageMsgs.find((m) => m.channel === "r2");
+    const dmNotice = outageMsgs.find((m) => m.channel === "dm-bob");
+    assert.ok(r2Notice && r2Notice.body.includes("#50") && !r2Notice.body.includes("Bob") && !r2Notice.body.includes("#51"), `r2 notice leaked DM info: ${r2Notice?.body}`);
+    assert.ok(dmNotice && dmNotice.body.includes("#51") && !dmNotice.body.includes("surprise-party") && !dmNotice.body.includes("#50"), `dm notice leaked room info: ${dmNotice?.body}`);
+
+    // Delete #80 and edit #81 while inbox is still down!
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "m80", num: 80, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout the code is swordfish", ts: "2026-12-28T17:00:01Z" },
+    });
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "m81", num: 81, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout meet at 3", ts: "2026-12-28T17:00:02Z" },
+    });
+    await wait(120);
+    mock.pushFrame({ type: "message.deleted", channel: "r1", messageId: "m80", messageNum: 80, changeSeq: 1 });
+    mock.pushFrame({
+      type: "message.edited",
+      channel: "r1",
+      changeSeq: 2,
+      message: { id: "m81", num: 81, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout meet at 5", ts: "2026-12-28T17:00:02Z" },
+    });
+    await wait(80);
+
+    // Restore inbox socket -> #50 and edited #81 arrive, deleted #80 and old #81 text NEVER arrive, and r2 gets "I can hear you again."
+    ear1 = startInboxSocket(sock1);
+    await ear1.listen();
+    assert.ok(
+      await until(() => ear1.posts.some((p) => (p.lines[0]?.message?.content || "").includes("meet at 5")), 4000),
+      "edited message #81 must arrive with new text",
+    );
+    const allInboxText = ear1.posts.map((p) => p.lines[0]?.message?.content || "").join("\n");
+    assert.ok(allInboxText.includes("about the cake"), "#50 must arrive after outage");
+    assert.ok(!allInboxText.includes("swordfish"), "deleted message #80 must NEVER arrive after outage");
+    assert.ok(!allInboxText.includes("meet at 3"), "old wording of edited message #81 must NEVER arrive");
+
+    assert.ok(
+      await until(() => mock.posted.slice(postedBefore).some((m) => m.channel === "r2" && /I can hear you again/i.test(m.body)), 3000),
+      "outage recovery must post 'I can hear you again.' in affected room",
+    );
+  } finally {
+    await proc1.stop();
+    await ear1.close();
+  }
+
+  // 2. Stop while a post is hanging in flight: must NEVER retry or deliver the agent message after room stop!
+  const sockHang = makeSocketPath(tmp, "hang");
+  let earHang = startInboxSocket(sockHang);
+  await earHang.listen();
+  const procHang = spawnChannel({
+    ...process.env,
+    CHATTERMAX_URL: baseUrl,
+    CHATTERMAX_KEY_FILE: keyFile,
+    CHATTERMAX_STATE_DIR: path.join(tmp, "st-hang"),
+    CHATTERMAX_HEAR: "inbox",
+    CHATTERMAX_WORK_ENABLED: "1",
+    CHATTERMAX_WORK_COALESCE_MS: "0",
+    CHATTERMAX_INBOX_PACE_MS: "80",
+    CHATTERMAX_INBOX_SOCKET_TIMEOUT_MS: "400",
+    CHATTERMAX_INBOX_CHECK_MS: "4000",
+    CLAUDE_CODE_MESSAGING_SOCKET: sockHang,
+    CLAUDE_CODE_MESSAGING_TOKEN: "",
+  });
+  let hangSrv = null;
+  const heldConns = [];
+  try {
+    await procHang.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
+    procHang.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    assert.ok(await until(() => earHang.posts.length >= 1, 4000));
+    const wh = extractCheckWord(earHang.posts[0].lines[0]?.message?.content);
+    await procHang.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: wh } });
+    await wait(120);
+    await earHang.close();
+
+    // Replace inbox socket with a hanging server that accepts and never responds.
+    hangSrv = net.createServer({ allowHalfOpen: true }, (c) => {
+      heldConns.push(c);
+      c.on("data", () => {});
+      c.on("error", () => {});
+    });
+    await new Promise((r) => hangSrv.listen(sockHang, r));
+
+    // Send an agent message in working room r1 -> post starts and hangs on hangSrv.
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "hang-70", num: 70, senderId: "p-other", sender: "Partner", senderKind: "persona", body: "@Scout start with src/b.js?", ts: "2026-12-28T17:01:00Z" },
+    });
+    assert.ok(await until(() => heldConns.length >= 1, 3000), "post must be hanging in flight");
+
+    // Stop the room while the post is hanging!
+    mock.pushFrame({ type: "room.updated", channel: "r1", roomKind: "working", workingPaused: true, workingUntil: wu });
+    await wait(550);
+    for (const c of heldConns) { try { c.destroy(); } catch {} }
+    await new Promise((r) => hangSrv.close(r));
+    hangSrv = null;
+    if (!sockHang.startsWith("\\\\.\\pipe\\")) { try { fs.unlinkSync(sockHang); } catch {} }
+
+    // Bring real inbox server back -> stopped agent message #70 must NEVER arrive!
+    earHang = startInboxSocket(sockHang);
+    await earHang.listen();
+    await wait(350);
+    const heardAfterStop = earHang.posts.some((p) => (p.lines[0]?.message?.content || "").includes("src/b.js"));
+    assert.equal(heardAfterStop, false, "hanging in-flight agent post must NOT be retried after room stop");
+
+    // Now test PERSONA PAUSE while a PERSON's message (#71) is hanging in flight!
+    await earHang.close();
+    heldConns.length = 0;
+    hangSrv = net.createServer({ allowHalfOpen: true }, (c) => {
+      heldConns.push(c);
+      c.on("data", () => {});
+      c.on("error", () => {});
+    });
+    await new Promise((r) => hangSrv.listen(sockHang, r));
+    mock.pushFrame({
+      type: "message",
+      channel: "r2",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "hang-71", num: 71, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout person msg while hanging", ts: "2026-12-28T17:01:10Z" },
+    });
+    assert.ok(await until(() => heldConns.length >= 1, 3000), "person post must be hanging in flight");
+    mock.pushFrame({ type: "persona.paused", personaId: "p-scout", paused: true });
+    await wait(550);
+    for (const c of heldConns) { try { c.destroy(); } catch {} }
+    await new Promise((r) => hangSrv.close(r));
+    hangSrv = null;
+    if (!sockHang.startsWith("\\\\.\\pipe\\")) { try { fs.unlinkSync(sockHang); } catch {} }
+
+    earHang = startInboxSocket(sockHang);
+    await earHang.listen();
+    await wait(350);
+    const heardPersonAfterPause = earHang.posts.some((p) => (p.lines[0]?.message?.content || "").includes("person msg while hanging"));
+    assert.equal(heardPersonAfterPause, false, "hanging in-flight person post must NOT be retried after persona pause");
+  } finally {
+    for (const c of heldConns) { try { c.destroy(); } catch {} }
+    if (hangSrv) await new Promise((r) => hangSrv.close(r));
+    await procHang.stop();
+    await earHang.close();
+  }
+
+  // 3. Catch-up/coalesced bundle containing BOTH a person and an agent (agent last): room stop must NOT drop the person's message!
+  const sockMix = makeSocketPath(tmp, "mix");
+  const earMix = startInboxSocket(sockMix);
+  await earMix.listen();
+  const procMix = spawnChannel({
+    ...process.env,
+    CHATTERMAX_URL: baseUrl,
+    CHATTERMAX_KEY_FILE: keyFile,
+    CHATTERMAX_STATE_DIR: path.join(tmp, "st-mix"),
+    CHATTERMAX_HEAR: "inbox",
+    CHATTERMAX_WORK_ENABLED: "1",
+    CHATTERMAX_WORK_COALESCE_MS: "250",
+    CHATTERMAX_INBOX_PACE_MS: "500",
+    CHATTERMAX_INBOX_CHECK_MS: "4000",
+    CLAUDE_CODE_MESSAGING_SOCKET: sockMix,
+    CLAUDE_CODE_MESSAGING_TOKEN: "",
+  });
+  try {
+    await procMix.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
+    procMix.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    assert.ok(await until(() => earMix.posts.length >= 1, 4000));
+    const wm = extractCheckWord(earMix.posts[0].lines[0]?.message?.content);
+    await procMix.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: wm } });
+    await wait(550);
+
+    // Opener posts immediately -> opens 500ms inbox pace window.
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "mx-60", num: 60, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout warm up", ts: "2026-12-28T17:02:00Z" },
+    });
+    assert.ok(await until(() => earMix.posts.some((p) => (p.lines[0]?.message?.content || "").includes("warm up")), 2000));
+
+    // Agent coalesces first, then person flushes a bundle [agent(#61), person(#62)] OR [person(#61), agent(#62)] where agent is last!
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "mx-62", num: 62, senderId: "p-other", sender: "Partner", senderKind: "persona", body: "@Scout take src/a.js?", ts: "2026-12-28T17:02:02Z" },
+    });
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "mx-61", num: 61, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout look at the login page", ts: "2026-12-28T17:02:01Z" },
+    });
+    await wait(60);
+    // Stop the room while the mixed bundle (whose last message #62 is the agent!) sits in the 500ms inbox queue.
+    mock.pushFrame({ type: "room.updated", channel: "r1", roomKind: "working", workingPaused: true, workingUntil: wu });
+    assert.ok(
+      await until(() => earMix.posts.some((p) => (p.lines[0]?.message?.content || "").includes("login page")), 2500),
+      "room stop must NOT drop a bundle that includes a person's message even when an agent's message is last",
+    );
+    const mixText = earMix.posts.map((p) => p.lines[0]?.message?.content || "").join("\n");
+    assert.ok(!mixText.includes("src/a.js"), "agent message inside the same mixed bundle must go quiet on room stop");
+  } finally {
+    await procMix.stop();
+    await earMix.close();
     await mock.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
