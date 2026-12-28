@@ -102,6 +102,7 @@ const headline = computed(() => {
 const footnote = computed(() => {
   const l = list.value
   if (!l) return ''
+  if (l.sample) return 'The cards and the people here are made up, so you can try the room.'
   if (l.status === 'unknown') return "So we can't tell how things stand. What you see may be missing something."
   const more = l.hasMore ? ' There are more cards than you see here.' : ''
   if (l.status === 'stale') return `This is the last list we had. It is ${age(l.asOf)} old.${more}`
@@ -193,7 +194,7 @@ onBeforeUnmount(() => {
   <section class="cm-main cm-bridge" @keydown.esc="back">
     <header class="cm-roomhead">
       <span class="h">✦ Bridge</span>
-      <span v-if="list?.sample" class="topic">Made-up sample cards</span>
+      <span v-if="list?.sample" class="topic">Made-up cards and people</span>
     </header>
 
     <div class="cm-bridge-grid">

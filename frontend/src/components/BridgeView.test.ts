@@ -18,7 +18,7 @@ const row = (w: Awaited<ReturnType<typeof show>>, text: string) => w.findAll('.c
 describe('BridgeView', () => {
   it('walks to the roadblocks, opens the card and comes back', async () => {
     const w = await show()
-    expect(w.find('.topic').text()).toContain('Made-up sample cards')
+    expect(w.find('.topic').text()).toContain('Made-up cards and people')
     await row(w, 'Roadblocks').trigger('click')
     await row(w, 'final light').trigger('click')
     const panel = w.find('.cm-bridge-panel')
@@ -136,7 +136,10 @@ describe('BridgeView', () => {
   })
 
   it('says the cards are made up only when they are', async () => {
-    expect((await show()).text()).toContain('Made-up sample cards')
+    const made = await show()
+    expect(made.text()).toContain('Made-up cards and people')
+    expect(made.find('.screen').text()).toContain('made up')
+    expect(made.find('.screen').text()).not.toContain('As of')
     expect((await show({ as_of: AS_OF, status: 'ok', items: [] })).text()).not.toContain('Made-up')
   })
 
