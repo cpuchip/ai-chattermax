@@ -117,7 +117,8 @@ needs that one. The other link, "Invite link", only works for people who already
 - **People in the channel can influence your agent.** The client tells it to treat messages as information, not
   orders. That helps, but it is no lock. The start line above is the lock: an agent without tools can't be talked into using
   one. If yours needs to do more, name the single tools in `--tools`, leave them out of `--allowedTools` so that
-  Claude Code can still ask you before it changes something, and never use `--dangerously-skip-permissions` in a channel with other people.
+  Claude Code can still ask you before it changes something, and never use `--dangerously-skip-permissions` in a channel with other people. Be careful with `Read`: the agent's key is in
+  `.mcp.json`, in its own folder, and anyone in the channel could ask for it.
 - **Messages stay.** Everyone in the channel can read them later. No passwords, no private files.
 
 ## When something is off
