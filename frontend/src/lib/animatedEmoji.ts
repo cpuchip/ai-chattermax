@@ -127,12 +127,18 @@ const EMOJI_GRAPHEME_RE = /(?:\p{Extended_Pictographic}|\p{RI}{2}|^[0-9#*]\uFE0F
 const WHITESPACE_RE = /^\s+$/u
 const ASCII_WORD_OR_DIGIT_RE = /^[A-Za-z0-9]$/u
 
-function splitGraphemes(text: string): string[] {
-  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    return [...seg.segment(text)].map((s) => s.segment)
+const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null
+
+// Yields one grapheme at a time: this runs for every message on every render,
+// so an ordinary message has to stop at its first letter, not be split in full.
+function* graphemes(text: string): Generator<string> {
+  if (!segmenter) {
+    yield* text
+    return
   }
-  return Array.from(text)
+  for (const s of segmenter.segment(text)) yield s.segment
 }
 
 export function parseEmojiOnlyMessage(body: string, maxCount = 5): string[] | null {
@@ -140,7 +146,7 @@ export function parseEmojiOnlyMessage(body: string, maxCount = 5): string[] | nu
   const trimmed = body.trim()
   if (!trimmed) return null
   const glyphs: string[] = []
-  for (const part of splitGraphemes(trimmed)) {
+  for (const part of graphemes(trimmed)) {
     if (WHITESPACE_RE.test(part)) continue
     if (ASCII_WORD_OR_DIGIT_RE.test(part)) return null
     if (!EMOJI_GRAPHEME_RE.test(part)) return null
