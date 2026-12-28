@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { isChurchUrl } from './churchUrl'
 
 // Chat message renderer. html:false escapes any raw HTML in messages (XSS-safe
 // with v-html); linkify auto-links bare URLs; breaks turns newlines into <br>.
@@ -13,7 +14,7 @@ const defaultLinkOpen = md.renderer.rules.link_open || renderToken
 
 md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   const href = tokens[idx].attrGet('href') || ''
-  if (/(^|\/\/)([\w.-]*\.)?churchofjesuschrist\.org\//i.test(href)) {
+  if (isChurchUrl(href)) {
     tokens[idx].attrSet('class', 'cjc-link')
   } else {
     tokens[idx].attrSet('target', '_blank')

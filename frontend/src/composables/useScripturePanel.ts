@@ -1,4 +1,5 @@
 import { reactive, readonly } from 'vue'
+import { isChurchUrl } from '../lib/churchUrl'
 
 // Borrowed from cpuchip.net. A movable, tabbed panel that iframes a passage from
 // churchofjesuschrist.org. Scripture text is never hosted here (copyright) — the
@@ -47,6 +48,7 @@ export function useScripturePanel() {
 
     /** Open a tab directly with a reference object. */
     openDirect(ref: ScriptureRef) {
+      if (!isChurchUrl(ref.url)) return // the panel frames this one site and nothing else
       openTab(ref)
     },
 
