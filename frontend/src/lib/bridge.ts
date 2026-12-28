@@ -66,6 +66,12 @@ function safeHttpsLink(raw: unknown): string {
 export const sameName = (a: string, b: string) =>
   a.trim() !== '' && b.trim() !== '' && a.trim().toLowerCase() === b.trim().toLowerCase()
 
+export const waiterNames = (raw: string): string[] =>
+  raw.split(',').map((s) => s.trim()).filter(Boolean)
+
+export const includesName = (rawList: string, target: string): boolean =>
+  target.trim() !== '' && waiterNames(rawList).some((w) => sameName(w, target))
+
 function parseItem(raw: unknown): BridgeItem | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
@@ -116,12 +122,12 @@ export function waitersOf(list: BridgeList): Waiter[] {
   const meKey = list.me.trim().toLowerCase()
   if (meKey) waiters.set(meKey, { name: list.me.trim(), me: true, count: 0 })
   for (const { waitingOn: rawName } of list.items) {
-    const name = rawName.trim()
-    if (!name) continue
-    const key = name.toLowerCase()
-    const w = waiters.get(key) ?? { name, me: false, count: 0 }
-    w.count++
-    waiters.set(key, w)
+    for (const name of waiterNames(rawName)) {
+      const key = name.toLowerCase()
+      const w = waiters.get(key) ?? { name, me: false, count: 0 }
+      w.count++
+      waiters.set(key, w)
+    }
   }
   return [...waiters.values()]
 }

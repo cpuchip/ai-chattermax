@@ -443,9 +443,13 @@ func (a *API) enrichBridgeItems(ctx context.Context, serverID, userID string, it
 	}
 	rplist := make([]roomPersonas, 0, len(ordered))
 	knownNames := map[string]bool{}
+	userMap := a.bridge.UserMapCopy()
+	lookupFailed := false
 	for _, rm := range ordered {
 		ps, perr := a.store.PersonasForRoom(ctx, rm.ID)
-		if perr == nil {
+		if perr != nil {
+			lookupFailed = true
+		} else {
 			rplist = append(rplist, roomPersonas{roomID: rm.ID, personas: ps})
 			for _, p := range ps {
 				if s := strings.ToLower(strings.TrimSpace(p.Slug)); s != "" {
@@ -456,67 +460,78 @@ func (a *API) enrichBridgeItems(ctx context.Context, serverID, userID string, it
 				}
 			}
 		}
-		if members, merr := a.store.MembersForRoom(ctx, rm.ID); merr == nil {
+		if members, merr := a.store.MembersForRoom(ctx, rm.ID); merr != nil {
+			lookupFailed = true
+		} else {
 			for _, m := range members {
 				if d := strings.ToLower(strings.TrimSpace(m.DisplayName)); d != "" {
 					knownNames[d] = true
+				}
+				if mapped, ok := userMap[m.UserID]; ok {
+					if mn := strings.ToLower(strings.TrimSpace(mapped)); mn != "" {
+						knownNames[mn] = true
+					}
 				}
 			}
 		}
 	}
 
-	matchUniquePersona := func(ownerRaw string, ps []store.Persona) (string, bool) {
+	resolveOwner := func(ownerRaw string) (string, string, bool) {
 		target := strings.ToLower(strings.TrimSpace(ownerRaw))
 		if target == "" {
-			return "", false
+			return "", "", false
 		}
-		// Exact slug match is always unique.
-		for _, p := range ps {
-			if strings.ToLower(strings.TrimSpace(p.Slug)) == target {
-				return p.Slug, true
+		// Pass 1: exact slug match across ALL visible rooms (prefers #general).
+		for _, rp := range rplist {
+			for _, p := range rp.personas {
+				if strings.ToLower(strings.TrimSpace(p.Slug)) == target {
+					return p.Slug, rp.roomID, true
+				}
 			}
 		}
-		// Display name (with or without spaces) must match exactly one persona.
+		// Pass 2: exact display name (with or without spaces) unique in a room across ALL rooms.
 		targetNoSpace := strings.ReplaceAll(target, " ", "")
-		var hits []string
-		for _, p := range ps {
-			dn := strings.ToLower(strings.TrimSpace(p.DisplayName))
-			if dn != "" && (dn == target || strings.ReplaceAll(dn, " ", "") == targetNoSpace) {
-				hits = append(hits, p.Slug)
+		for _, rp := range rplist {
+			var hits []string
+			for _, p := range rp.personas {
+				dn := strings.ToLower(strings.TrimSpace(p.DisplayName))
+				if dn != "" && (dn == target || strings.ReplaceAll(dn, " ", "") == targetNoSpace) {
+					hits = append(hits, p.Slug)
+				}
+			}
+			if len(hits) == 1 {
+				return hits[0], rp.roomID, true
+			}
+			if len(hits) > 1 {
+				return "", "", false
 			}
 		}
-		if len(hits) == 1 {
-			return hits[0], true
-		}
-		if len(hits) > 1 {
-			return "", false
-		}
-		// Unique first-word fallback matching store.ResolvePersonaMentions.
-		for _, p := range ps {
-			fields := strings.Fields(p.DisplayName)
-			if len(fields) > 0 && strings.ToLower(fields[0]) == target {
-				hits = append(hits, p.Slug)
+		// Pass 3: unique first-word fallback across ALL visible rooms.
+		for _, rp := range rplist {
+			var hits []string
+			for _, p := range rp.personas {
+				fields := strings.Fields(p.DisplayName)
+				if len(fields) > 0 && strings.ToLower(fields[0]) == target {
+					hits = append(hits, p.Slug)
+				}
+			}
+			if len(hits) == 1 {
+				return hits[0], rp.roomID, true
 			}
 		}
-		if len(hits) == 1 {
-			return hits[0], true
-		}
-		return "", false
+		return "", "", false
 	}
 
 	out := make([]bridge.Item, len(items))
 	copy(out, items)
 	for i := range out {
 		if out[i].Owner != nil {
-			for _, rp := range rplist {
-				if slug, ok := matchUniquePersona(*out[i].Owner, rp.personas); ok {
-					out[i].OwnerSlug = slug
-					out[i].OwnerRoomID = rp.roomID
-					break
-				}
+			if slug, roomID, ok := resolveOwner(*out[i].Owner); ok {
+				out[i].OwnerSlug = slug
+				out[i].OwnerRoomID = roomID
 			}
 		}
-		if out[i].WaitingOn != nil && strings.TrimSpace(*out[i].WaitingOn) != "" {
+		if !lookupFailed && out[i].WaitingOn != nil && strings.TrimSpace(*out[i].WaitingOn) != "" {
 			allKnown := true
 			for _, part := range strings.Split(*out[i].WaitingOn, ",") {
 				w := strings.ToLower(strings.TrimSpace(part))

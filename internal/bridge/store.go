@@ -184,6 +184,18 @@ func (s *Service) EnabledFor(serverID string) bool {
 	return s.Enabled() && serverID == s.serverID
 }
 
+// UserMapCopy returns a shallow copy of the configured userID -> Bridge name map.
+func (s *Service) UserMapCopy() map[string]string {
+	if s == nil || len(s.userMap) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(s.userMap))
+	for k, v := range s.userMap {
+		out[k] = v
+	}
+	return out
+}
+
 // SetClock overrides the wall clock for deterministic unit tests.
 func (s *Service) SetClock(fn func() time.Time) {
 	if fn != nil {

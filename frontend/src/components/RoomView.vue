@@ -795,6 +795,7 @@ function lineCount(body: string): number {
   return body ? body.split('\n').length : 0
 }
 function toggleFold(id: string) {
+  if (!expanded[id]) nearBottom.value = false
   expanded[id] = !expanded[id]
 }
 

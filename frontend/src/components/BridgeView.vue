@@ -3,7 +3,7 @@
 // the boards hold the cards, the chairs show who is being waited for, the
 // characters show who owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, isCalm, loadBridge, sameName, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
+import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, includesName, isCalm, loadBridge, sameName, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
 import { actions, state } from '../store'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
@@ -61,7 +61,7 @@ const waiters = computed(() => (list.value ? waitersOf(list.value) : []))
 const waiter = computed(() => waiters.value.find((w) => sameName(w.name, waiterName.value)))
 const shown = computed(() => {
   if (crewName.value) return items.value.filter((i) => i.owner === crewName.value)
-  if (waiterName.value) return items.value.filter((i) => sameName(i.waitingOn, waiterName.value))
+  if (waiterName.value) return items.value.filter((i) => includesName(i.waitingOn, waiterName.value))
   return placeId.value ? at(placeId.value) : []
 })
 const title = computed(() => {
@@ -110,7 +110,7 @@ const footnote = computed(() => {
   return `As of ${when(l.asOf)}${more && '.' + more}`
 })
 const site = (link: string) => new URL(link).host
-const waitsForMe = (i: BridgeItem) => sameName(i.waitingOn, list.value?.me ?? '')
+const waitsForMe = (i: BridgeItem) => includesName(i.waitingOn, list.value?.me ?? '')
 const canAnswerInChat = (i: BridgeItem) => Boolean(i.ownerSlug && i.ownerRoomId)
 function answerInChat(i: BridgeItem) {
   if (!canAnswerInChat(i)) return
