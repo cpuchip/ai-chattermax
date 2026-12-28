@@ -11,6 +11,8 @@ export const PHOTO_JPEG_QUALITY = 0.85
 export const PHOTO_SKIP_SHRINK_BYTES = 350 * 1024
 export const SLOW_UPLOAD_MESSAGE =
   'The connection was too slow for this file. Try it on wifi, or send it smaller.'
+export const BROKEN_UPLOAD_MESSAGE =
+  'The upload broke off. Try again, on wifi if you can.'
 
 export interface PreparedPhoto {
   file: File
@@ -84,12 +86,18 @@ export function uploadErrorMessage(err: unknown): string {
       return SLOW_UPLOAD_MESSAGE
     }
     const name = (err as { name?: string }).name
-    if (name === 'AbortError' || name === 'TimeoutError') {
+    if (name === 'TimeoutError') {
       return SLOW_UPLOAD_MESSAGE
     }
+    if (name === 'AbortError') {
+      return BROKEN_UPLOAD_MESSAGE
+    }
     const msg = (err as { message?: string }).message ?? ''
-    if (err instanceof TypeError || /failed to fetch|networkerror|load failed|timed out|timeout/i.test(msg)) {
+    if (/timed out|timeout/i.test(msg)) {
       return SLOW_UPLOAD_MESSAGE
+    }
+    if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg)) {
+      return BROKEN_UPLOAD_MESSAGE
     }
     if (msg.trim()) return msg
   }

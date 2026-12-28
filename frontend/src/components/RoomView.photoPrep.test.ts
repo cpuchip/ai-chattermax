@@ -94,13 +94,13 @@ describe('RoomView per-file upload, shrink label, and slow-upload retry', () => 
     await input.trigger('change')
     await flushPromises()
 
-    expect(uploadSpy).toHaveBeenLastCalledWith([smallCopy])
+    expect(uploadSpy).toHaveBeenLastCalledWith([smallCopy], 'r1')
     expect(w.find('.cm-att-tag').text()).toBe('sent smaller')
     expect(w.find('button.cm-att-orig').text()).toBe('Send original')
 
     await w.find('button.cm-att-orig').trigger('click')
     await flushPromises()
-    expect(uploadSpy).toHaveBeenLastCalledWith([bigOrig])
+    expect(uploadSpy).toHaveBeenLastCalledWith([bigOrig], 'r1')
     expect(removeSpy).toHaveBeenCalledWith('att-small')
     expect(w.find('.cm-att-tag').exists()).toBe(false)
     expect(w.find('button.cm-att-orig').exists()).toBe(false)
@@ -166,5 +166,72 @@ describe('RoomView per-file upload, shrink label, and slow-upload retry', () => 
 
     expect(uploadSpy).toHaveBeenCalledTimes(1)
     expect(w.text()).toContain('You can upload 20 files per hour.')
+  })
+
+  it('pins uploads to the channel where picked, isolates pending/failed per room, blocks Enter while uploading, keeps failed uploads on send, and omits HEIC from accept', async () => {
+    state.rooms = [
+      { id: 'r1', serverId: 's1', slug: 'alpha', name: 'alpha', visibility: 'public' },
+      { id: 'r2', serverId: 's1', slug: 'beta', name: 'beta', visibility: 'public' },
+    ]
+    const f1 = new File([new Uint8Array(100)], 'one.jpg', { type: 'image/jpeg' })
+    const f2 = new File([new Uint8Array(100)], 'two.jpg', { type: 'image/jpeg' })
+    vi.spyOn(photoPrep, 'preparePhotoForUpload').mockImplementation(async (f) => ({
+      file: f,
+      originalFile: f,
+      shrunk: false,
+      convertedFromHeic: false,
+      originalSize: f.size,
+      finalSize: f.size,
+    }))
+    let resolveFirst!: (val: { attachments: { id: string; kind: 'image'; name: string; mime: string; size: number }[] }) => void
+    const seenRooms: string[] = []
+    const uploadSpy = vi.spyOn(actions, 'uploadFiles').mockImplementation((files, roomId) => {
+      seenRooms.push(roomId ?? '')
+      if (files[0].name === 'one.jpg') {
+        return new Promise((r) => { resolveFirst = r })
+      }
+      return Promise.reject(Object.assign(new Error('offline'), { name: 'AbortError' }))
+    })
+    const sendSpy = vi.spyOn(actions, 'send').mockImplementation(() => {})
+
+    const w = mount(RoomView)
+    const accept = w.find('input[type="file"]').attributes('accept') ?? ''
+    expect(accept).not.toContain('heic')
+    expect(accept).not.toContain('heif')
+
+    await w.find('textarea.cm-input').setValue('alpha text')
+    const input = w.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [f1, f2], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+
+    // Enter while uploading does NOT send half the photos!
+    await w.find('textarea.cm-input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(w.text()).toContain('Wait for uploads to finish')
+
+    // Switch to room B before f2 starts -> f2 STILL uploads to r1, and B looks empty!
+    state.currentRoomId = 'r2'
+    await flushPromises()
+    expect(w.find('.cm-att-pending').exists()).toBe(false)
+    resolveFirst({ attachments: [{ id: 'a1', kind: 'image', name: 'one.jpg', mime: 'image/jpeg', size: 100 }] })
+    await flushPromises()
+    await flushPromises()
+    expect(uploadSpy).toHaveBeenCalledTimes(2)
+    expect(seenRooms).toEqual(['r1', 'r1'])
+
+    // Back in r1: one.jpg is pending AND two.jpg failed with broken message.
+    state.currentRoomId = 'r1'
+    await flushPromises()
+    expect(w.text()).toContain('one.jpg')
+    expect(w.text()).toContain(photoPrep.BROKEN_UPLOAD_MESSAGE)
+
+    // Sending text + one.jpg keeps failed two.jpg and its Try again button!
+    await w.find('textarea.cm-input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledWith('alpha text', ['a1'])
+    expect(w.find('button.cm-att-act').exists()).toBe(true)
+    expect(w.text()).toContain('two.jpg')
   })
 })

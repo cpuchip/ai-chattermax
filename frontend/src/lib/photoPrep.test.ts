@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
+  BROKEN_UPLOAD_MESSAGE,
   PHOTO_MAX_LONG_SIDE,
   SLOW_UPLOAD_MESSAGE,
   fitLongSide,
@@ -93,11 +94,12 @@ describe('photoPrep', () => {
     expect(fallback.file).toBe(heic)
   })
 
-  it('maps slow/timeout/network failures to the plain wifi/smaller message', () => {
+  it('distinguishes slow timeouts from broken/offline uploads', () => {
     expect(uploadErrorMessage(Object.assign(new Error('cutoff'), { status: 499 }))).toBe(SLOW_UPLOAD_MESSAGE)
     expect(uploadErrorMessage(Object.assign(new Error('timeout'), { status: 408 }))).toBe(SLOW_UPLOAD_MESSAGE)
     expect(uploadErrorMessage(Object.assign(new Error('gw'), { status: 504 }))).toBe(SLOW_UPLOAD_MESSAGE)
-    expect(uploadErrorMessage(new TypeError('Failed to fetch'))).toBe(SLOW_UPLOAD_MESSAGE)
+    expect(uploadErrorMessage(new TypeError('Failed to fetch'))).toBe(BROKEN_UPLOAD_MESSAGE)
+    expect(uploadErrorMessage(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(BROKEN_UPLOAD_MESSAGE)
     expect(uploadErrorMessage(new Error('File is too big (max 10 MB).'))).toBe('File is too big (max 10 MB).')
   })
 })

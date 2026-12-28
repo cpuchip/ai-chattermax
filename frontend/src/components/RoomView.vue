@@ -166,7 +166,10 @@ const typingLabel = computed(() => {
 })
 
 // Composer file attachments (pick, paste, drop, camera roll, multiple at once).
+// State is scoped per roomId so switching channels mid-upload never moves a
+// photo into another channel or mixes pending/failed attachments across rooms.
 interface PendingMeta {
+  roomId: string
   originalFile?: File
   shrunk: boolean
   convertedFromHeic: boolean
@@ -175,19 +178,46 @@ interface PendingMeta {
 }
 interface FailedUpload {
   id: string
+  roomId: string
   prepared: PreparedPhoto
   message: string
 }
 
 const fileInput = ref<HTMLInputElement | null>(null)
-const pendingAtts = ref<Attachment[]>([])
-const pendingMeta = ref<Record<string, PendingMeta>>({})
-const failedUploads = ref<FailedUpload[]>([])
-const uploading = ref(false)
-const uploadError = ref('')
-const uploadWarnings = ref<string[]>([])
+const pendingByRoom = ref<Record<string, Attachment[]>>({})
+const metaByRoom = ref<Record<string, Record<string, PendingMeta>>>({})
+const failedByRoom = ref<Record<string, FailedUpload[]>>({})
+const warningsByRoom = ref<Record<string, string[]>>({})
+const uploadingCountByRoom = ref<Record<string, number>>({})
+const uploadErrorByRoom = ref<Record<string, string>>({})
 const dragging = ref(false)
 let failSeq = 0
+
+const activeRoomKey = computed(() => (dm.value ? '' : state.currentRoomId))
+const pendingAtts = computed(() => pendingByRoom.value[activeRoomKey.value] ?? [])
+const pendingMeta = computed(() => metaByRoom.value[activeRoomKey.value] ?? {})
+const failedUploads = computed(() => failedByRoom.value[activeRoomKey.value] ?? [])
+const uploadWarnings = computed(() => warningsByRoom.value[activeRoomKey.value] ?? [])
+const uploading = computed(() => (uploadingCountByRoom.value[activeRoomKey.value] ?? 0) > 0)
+const uploadError = computed({
+  get: () => uploadErrorByRoom.value[activeRoomKey.value] ?? '',
+  set: (val: string) => {
+    const key = activeRoomKey.value
+    uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [key]: val }
+  },
+})
+
+function ensureRoomBuckets(roomId: string) {
+  if (!pendingByRoom.value[roomId]) pendingByRoom.value[roomId] = []
+  if (!metaByRoom.value[roomId]) metaByRoom.value[roomId] = {}
+  if (!failedByRoom.value[roomId]) failedByRoom.value[roomId] = []
+  if (!warningsByRoom.value[roomId]) warningsByRoom.value[roomId] = []
+}
+
+function addRoomUploading(roomId: string, delta: number) {
+  const next = Math.max(0, (uploadingCountByRoom.value[roomId] ?? 0) + delta)
+  uploadingCountByRoom.value = { ...uploadingCountByRoom.value, [roomId]: next }
+}
 
 function openFilePicker() {
   if (dm.value || !state.filesEnabled || !state.filesAvailable || uploading.value) return
@@ -197,11 +227,11 @@ function openFilePicker() {
 const MAX_429_RETRIES = 3
 const RETRY_429_DELAY_MS = 2000
 
-async function uploadWithRetry(file: File) {
+async function uploadWithRetry(file: File, roomId: string) {
   let attempt = 0
   while (true) {
     try {
-      return await actions.uploadFiles([file])
+      return await actions.uploadFiles([file], roomId)
     } catch (e: unknown) {
       const status = (e as { status?: number } | null)?.status
       const message = e instanceof Error ? e.message : ''
@@ -216,11 +246,13 @@ async function uploadWithRetry(file: File) {
   }
 }
 
-async function uploadSinglePrepared(item: PreparedPhoto) {
-  const res = await uploadWithRetry(item.file)
+async function uploadSinglePrepared(item: PreparedPhoto, roomId: string) {
+  ensureRoomBuckets(roomId)
+  const res = await uploadWithRetry(item.file, roomId)
   for (const att of res.attachments) {
-    pendingAtts.value.push(att)
-    pendingMeta.value[att.id] = {
+    pendingByRoom.value[roomId].push(att)
+    metaByRoom.value[roomId][att.id] = {
+      roomId,
       originalFile: item.shrunk ? item.originalFile : undefined,
       shrunk: item.shrunk,
       convertedFromHeic: item.convertedFromHeic,
@@ -228,75 +260,92 @@ async function uploadSinglePrepared(item: PreparedPhoto) {
       finalSize: item.finalSize,
     }
   }
-  if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
+  if (res.warnings?.length) warningsByRoom.value[roomId].push(...res.warnings)
 }
 
 async function handleSelectedFiles(fileList: FileList | File[]) {
   const files = Array.from(fileList)
   if (!files.length || dm.value || !state.filesEnabled) return
-  uploadError.value = ''
-  uploading.value = true
+  const roomId = state.currentRoomId
+  if (!roomId) return
+  ensureRoomBuckets(roomId)
+  uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [roomId]: '' }
+  addRoomUploading(roomId, 1)
   try {
-    // Upload each file in its own request so each gets its own timeout and one
-    // slow failure does not discard the others or the draft message.
+    // Upload each file in its own request pinned to the channel chosen when picking.
     for (const rawFile of files) {
       const item = await preparePhotoForUpload(rawFile)
       try {
-        await uploadSinglePrepared(item)
+        await uploadSinglePrepared(item, roomId)
       } catch (e: unknown) {
-        failedUploads.value.push({
+        failedByRoom.value[roomId].push({
           id: `fail-${++failSeq}`,
+          roomId,
           prepared: item,
           message: uploadErrorMessage(e),
         })
       }
     }
   } finally {
-    uploading.value = false
+    addRoomUploading(roomId, -1)
     if (fileInput.value) fileInput.value.value = ''
   }
 }
 
 async function retryFailedUpload(failId: string) {
-  const idx = failedUploads.value.findIndex((f) => f.id === failId)
+  const roomId = activeRoomKey.value
+  const list = failedByRoom.value[roomId] ?? []
+  const idx = list.findIndex((f) => f.id === failId)
   if (idx < 0 || uploading.value) return
-  const entry = failedUploads.value[idx]
-  uploading.value = true
+  const entry = list[idx]
+  const targetRoomId = entry.roomId
+  addRoomUploading(targetRoomId, 1)
   try {
-    await uploadSinglePrepared(entry.prepared)
-    failedUploads.value = failedUploads.value.filter((f) => f.id !== failId)
+    await uploadSinglePrepared(entry.prepared, targetRoomId)
+    failedByRoom.value[targetRoomId] = (failedByRoom.value[targetRoomId] ?? []).filter((f) => f.id !== failId)
   } catch (e: unknown) {
-    failedUploads.value[idx] = { ...entry, message: uploadErrorMessage(e) }
+    const cur = failedByRoom.value[targetRoomId] ?? []
+    const curIdx = cur.findIndex((f) => f.id === failId)
+    if (curIdx >= 0) cur[curIdx] = { ...entry, message: uploadErrorMessage(e) }
   } finally {
-    uploading.value = false
+    addRoomUploading(targetRoomId, -1)
   }
 }
 
 function dismissFailedUpload(failId: string) {
-  failedUploads.value = failedUploads.value.filter((f) => f.id !== failId)
+  const roomId = activeRoomKey.value
+  failedByRoom.value[roomId] = (failedByRoom.value[roomId] ?? []).filter((f) => f.id !== failId)
+}
+
+function dismissWarning(idx: number) {
+  const roomId = activeRoomKey.value
+  warningsByRoom.value[roomId]?.splice(idx, 1)
 }
 
 async function sendOriginalPending(attId: string) {
-  const meta = pendingMeta.value[attId]
+  const roomId = activeRoomKey.value
+  const meta = metaByRoom.value[roomId]?.[attId]
   if (!meta?.originalFile || uploading.value) return
+  const targetRoomId = meta.roomId
   const orig = meta.originalFile
-  uploading.value = true
-  uploadError.value = ''
+  addRoomUploading(targetRoomId, 1)
+  uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: '' }
   try {
-    const res = await actions.uploadFiles([orig])
+    const res = await actions.uploadFiles([orig], targetRoomId)
     if (res.attachments.length) {
-      pendingAtts.value = pendingAtts.value.filter((a) => a.id !== attId)
-      delete pendingMeta.value[attId]
+      ensureRoomBuckets(targetRoomId)
+      pendingByRoom.value[targetRoomId] = pendingByRoom.value[targetRoomId].filter((a) => a.id !== attId)
+      delete metaByRoom.value[targetRoomId][attId]
       for (const att of res.attachments) {
-        pendingAtts.value.push(att)
+        pendingByRoom.value[targetRoomId].push(att)
       }
       actions.removeFile(attId).catch(() => { /* best effort */ })
     }
-    if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
+    if (res.warnings?.length) warningsByRoom.value[targetRoomId].push(...res.warnings)
   } catch (e: unknown) {
-    uploadError.value = uploadErrorMessage(e)
+    uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: uploadErrorMessage(e) }
   } finally {
-    uploading.value = false
+    addRoomUploading(targetRoomId, -1)
   }
 }
 
@@ -319,8 +368,9 @@ function onDrop(e: DragEvent) {
 }
 
 function removePending(id: string) {
-  pendingAtts.value = pendingAtts.value.filter((a) => a.id !== id)
-  delete pendingMeta.value[id]
+  const roomId = activeRoomKey.value
+  pendingByRoom.value[roomId] = (pendingByRoom.value[roomId] ?? []).filter((a) => a.id !== id)
+  if (metaByRoom.value[roomId]) delete metaByRoom.value[roomId][id]
   actions.removeFile(id).catch(() => { /* best effort */ })
 }
 
@@ -334,15 +384,22 @@ async function removeSentAttachment(id: string) {
 }
 
 function submit() {
+  if (uploading.value) {
+    uploadError.value = 'Wait for uploads to finish before sending.'
+    return
+  }
+  const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
   stickToBottom.value = true
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
-  pendingAtts.value = []
-  pendingMeta.value = {}
-  failedUploads.value = []
-  uploadWarnings.value = []
+  if (roomId) {
+    pendingByRoom.value[roomId] = []
+    metaByRoom.value[roomId] = {}
+    warningsByRoom.value[roomId] = []
+    // Intentionally keep failedByRoom[roomId] so the user can retry failed photos.
+  }
   uploadError.value = ''
   acToken.value = null
   nextTick(scrollBottom)
@@ -560,7 +617,7 @@ watch(resolvedGifs, async () => {
     </div>
     <div v-for="(w, idx) in uploadWarnings" :key="idx" class="cm-att-banner warn">
       <span>{{ w }}</span>
-      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="uploadWarnings.splice(idx, 1)">✕</button>
+      <button type="button" class="cm-att-x" aria-label="Dismiss" @click="dismissWarning(idx)">✕</button>
     </div>
     <div v-for="f in failedUploads" :key="f.id" class="cm-att-banner err" role="alert">
       <span class="cm-att-fail-text"><strong>{{ f.prepared.file.name }}:</strong> {{ f.message }}</span>
@@ -601,7 +658,7 @@ watch(resolvedGifs, async () => {
         </button>
       </div>
       <input v-if="!dm && state.filesEnabled" ref="fileInput" type="file" multiple class="cm-sr-only"
-             accept="image/jpeg,image/png,image/gif,image/heic,image/heif,.heic,.heif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
+             accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
              @change="onFileChange" />
       <button v-if="!dm && state.filesEnabled" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
               title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
