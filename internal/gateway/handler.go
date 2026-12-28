@@ -222,6 +222,15 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			h.handleTurnAck(c, f, persona)
 		case "room.resting":
 			h.handleRoomResting(c, f, persona)
+		case "ping":
+			c.enqueue(marshal(struct {
+				Type string `json:"type"`
+			}{Type: "pong"}))
+			if f.Channel != "" {
+				if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
+					c.enqueue(marshal(presenceFrame{Type: "presence", Channel: f.Channel, Roster: h.hub.rosterFor(f.Channel, c.who.Kind)}))
+				}
+			}
 		}
 	}
 }
@@ -235,7 +244,10 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		return
 	}
 	if !h.hub.subscribe(c, channel) {
-		return // already subscribed
+		// Already subscribed: still send a fresh presence snapshot so a waking
+		// tab or re-subscribing client refreshes its live roster cleanly.
+		c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.rosterFor(channel, c.who.Kind)}))
+		return
 	}
 	// History + roster snapshot to the new subscriber, then announce to others.
 	h.sendHistory(c, channel, kind, "", 0, afterChangeSeq, historyOnJoin, threaded)

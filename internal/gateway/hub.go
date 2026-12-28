@@ -49,19 +49,29 @@ func (h *Hub) register(c *Client) {
 }
 
 // unregister removes a client from the hub and every channel, returning the
-// channels it had been subscribed to (so the caller can emit presence leaves).
+// channels where no other live socket of the same participant remains (so the
+// caller only emits presence leaves when the participant actually went offline).
 func (h *Hub) unregister(c *Client) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
 	var chans []string
 	for ch := range c.subs {
-		chans = append(chans, ch)
 		if set := h.subs[ch]; set != nil {
 			delete(set, c)
 			if len(set) == 0 {
 				delete(h.subs, ch)
 			}
+		}
+		stillHere := false
+		for other := range h.subs[ch] {
+			if other.who.ID == c.who.ID {
+				stillHere = true
+				break
+			}
+		}
+		if !stillHere {
+			chans = append(chans, ch)
 		}
 	}
 	clear(c.subs)

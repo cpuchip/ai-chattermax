@@ -1592,6 +1592,7 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-reply-bar-who { font-weight: 700; color: var(--ship-gold-light); }
 .cm-reply-bar-quote { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-msg.cm-flash { background: rgba(212, 168, 83, 0.14); border-radius: 10px; }
 .cm-msg.cm-flash .cm-bubble { box-shadow: 0 0 0 2px var(--ship-gold); }
 .cm-bubble.folded {
   max-height: 220px;

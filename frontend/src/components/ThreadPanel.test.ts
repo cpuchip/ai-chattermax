@@ -7,6 +7,7 @@ import { state, actions } from '../store'
 describe('ThreadPanel', () => {
   beforeEach(() => {
     state.me = { id: 'u1', displayName: 'Alice' }
+    state.connected = true
     state.currentRoomId = 'r1'
     state.currentDMId = ''
     state.rooms = [{ id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' }]

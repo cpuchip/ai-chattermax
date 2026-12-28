@@ -193,3 +193,24 @@ func TestBroadcastTaskChangedCapsBackAt20(t *testing.T) {
 		t.Fatal("subscriber did not receive task.changed frame")
 	}
 }
+
+func TestUnregisterSkipsLeaveWhenAnotherSocketRemains(t *testing.T) {
+	h := NewHub()
+	p1 := &Client{hub: h, send: make(chan []byte, 4), who: Participant{ID: "p1", Name: "Beacon", Kind: "persona"}, subs: make(map[string]bool)}
+	p2 := &Client{hub: h, send: make(chan []byte, 4), who: Participant{ID: "p1", Name: "Beacon", Kind: "persona"}, subs: make(map[string]bool)}
+	h.register(p1)
+	h.register(p2)
+	h.subscribe(p1, "r1")
+	h.subscribe(p2, "r1")
+
+	// Closing the older socket while the newer socket is still subscribed must NOT emit a leave for r1.
+	left := h.unregister(p1)
+	if len(left) != 0 {
+		t.Fatalf("expected 0 leave channels while second socket remains live, got %v", left)
+	}
+	// Closing the last remaining socket MUST emit leave for r1.
+	left2 := h.unregister(p2)
+	if len(left2) != 1 || left2[0] != "r1" {
+		t.Fatalf("expected leave for [r1] after final socket closes, got %v", left2)
+	}
+}

@@ -9,6 +9,7 @@ describe('RoomView human typing indicator', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-28T06:00:00Z'))
     state.me = { id: 'u-1', displayName: 'Alice' }
+    state.connected = true
     state.currentServerId = 's-1'
     state.currentRoomId = 'r-1'
     state.currentDMId = ''

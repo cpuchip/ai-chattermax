@@ -48,21 +48,38 @@ export class Gateway {
   private closedByUser = false
   private backoff = 500
   private nextRetryMs: number | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private livenessTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private handlers: GatewayHandlers) {}
 
+  private clearTimers() {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    if (this.livenessTimer !== null) {
+      clearTimeout(this.livenessTimer)
+      this.livenessTimer = null
+    }
+  }
+
   connect() {
     this.closedByUser = false
+    this.clearTimers()
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     const ws = new WebSocket(`${proto}://${location.host}/gateway`)
     this.ws = ws
     ws.onopen = () => {
+      if (this.ws !== ws) return
       this.backoff = 500
       this.nextRetryMs = null
       this.handlers.onStatus?.(true)
       for (const ch of this.subs) this.rawSubscribe(ch)
     }
     ws.onclose = () => {
+      if (this.ws !== ws) return
+      this.clearTimers()
       this.changeSyncPages.clear()
       this.handlers.onStatus?.(false)
       if (!this.closedByUser) {
@@ -70,16 +87,60 @@ export class Gateway {
         this.nextRetryMs = null
         this.backoff = Math.min(this.backoff * 2, 8000)
         const jitter = Math.floor(Math.random() * 1500)
-        setTimeout(() => this.connect(), baseDelay + jitter)
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
+          this.connect()
+        }, baseDelay + jitter)
       }
     }
-    ws.onmessage = (ev) => this.handle(ev.data)
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws) return
+      if (this.livenessTimer !== null) {
+        clearTimeout(this.livenessTimer)
+        this.livenessTimer = null
+      }
+      this.handle(ev.data)
+    }
   }
 
   close() {
     this.closedByUser = true
+    this.clearTimers()
     this.ws?.close()
     this.ws = null
+  }
+
+  /**
+   * Verifies that the WebSocket survived mobile sleep/network changes and
+   * refreshes the active channel's live presence roster. If no frame arrives
+   * within timeoutMs, closes the half-open socket so normal reconnect runs.
+   */
+  checkLiveness(activeChannel?: string, timeoutMs = 4000) {
+    if (this.closedByUser) return
+    const ws = this.ws
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
+      this.backoff = 500
+      this.nextRetryMs = null
+      this.connect()
+      return
+    }
+    if (ws.readyState !== WebSocket.OPEN) return
+    if (this.livenessTimer !== null) return
+    this.rawSend({ type: 'ping', channel: activeChannel || '' })
+    this.livenessTimer = setTimeout(() => {
+      this.livenessTimer = null
+      if (this.ws === ws && !this.closedByUser) {
+        // Detach and reconnect immediately: on a half-open mobile TCP socket
+        // ws.close() can stall waiting for a Close frame that never arrives.
+        this.ws = null
+        this.changeSyncPages.clear()
+        this.handlers.onStatus?.(false)
+        try { ws.close() } catch { /* ignore */ }
+        this.backoff = 500
+        this.nextRetryMs = null
+        this.connect()
+      }
+    }, timeoutMs)
   }
 
   subscribe(channel: string) {

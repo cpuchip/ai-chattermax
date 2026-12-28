@@ -30,7 +30,7 @@ export interface RoomUsage {
   totals: TurnCounts
   agents: PersonaTurnUsage[]
 }
-export interface Notification { id: string; kind: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; createdAt: string; readAt?: string }
+export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; createdAt: string; readAt?: string }
 export interface Command { name: string; args?: string; help?: string; group?: string }
 export interface SubPersona { id: string; personaId: string; personaName?: string; roomId: string; displayName: string }
 export interface InitiativeEntry { id: string; name: string; modifier: number; roll: number; total: number }

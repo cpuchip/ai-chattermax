@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
-import { state, actions } from '../store'
+import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import { api, type Attachment, type Message, type RoomUsage, type TaskView } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
@@ -465,6 +465,10 @@ async function saveEdit(m: typeof messages.value[number]) {
     editError.value = 'Message text cannot be empty.'
     return
   }
+  if (!state.connected) {
+    editError.value = OFFLINE_SEND_NOTICE
+    return
+  }
   editSaving.value = true
   editError.value = ''
   try {
@@ -689,6 +693,10 @@ watch(
 watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value = {} })
 watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
 function onGifSelect(gif: GifSelection) {
+  if (!state.connected) {
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
   nearBottom.value = true
   actions.send('', undefined, [gif])
   nextTick(() => {
@@ -1254,9 +1262,19 @@ function performSubmit(expectedCh?: string) {
   }
   const ch = activeChannelId.value
   if (expectedCh && ch !== expectedCh) return
+  if (taRef.value && taRef.value.value !== text.value) {
+    text.value = taRef.value.value
+  }
   const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
+  const isLocalCharCmd = /^\/char(?:\s+(.+))?$/i.test(text.value.trim()) && !ids.length
+  if (!state.connected && !isLocalCharCmd) {
+    if (ch) actions.persistChannelDraft(ch)
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
+  jumpedInRoom.value = false
   nearBottom.value = true
   if (activeCh.value && state.channelNotice[activeCh.value]) {
     delete state.channelNotice[activeCh.value]
@@ -1264,6 +1282,7 @@ function performSubmit(expectedCh?: string) {
   actions.send(text.value, ids.length ? ids : undefined)
   stopTypingNow()
   text.value = ''
+  if (taRef.value) taRef.value.value = ''
   if (ch) delete state.drafts[ch]
   if (roomId) {
     delete state.pendingAttachments[roomId]
@@ -1311,12 +1330,57 @@ function submit() {
 const taRef = ref<HTMLTextAreaElement | null>(null)
 const acIndex = ref(0)
 const acToken = ref<{ mode: 'cmd' | 'cmd-inline' | 'mention'; start: number; text: string } | null>(null)
+const isComposing = ref(false)
+// Guards against a browser firing a trailing compositionend right after
+// acComplete replaced the partial token while an IME composition was open.
+let completedWhileComposing: { value: string; caret: number; expiresAt: number } | null = null
+
+function onComposerInput(e: Event) {
+  const el = e.target as HTMLTextAreaElement | null
+  if (!el) return
+  const ie = e as InputEvent
+  if (ie.inputType !== 'insertCompositionText') {
+    completedWhileComposing = null
+  }
+  text.value = el.value
+  updateToken()
+  resizeComposer()
+  notifyTyping()
+}
+
+function onCompositionStart() {
+  isComposing.value = true
+  completedWhileComposing = null
+}
+
+function onCompositionEnd(e: CompositionEvent) {
+  isComposing.value = false
+  const el = e.target as HTMLTextAreaElement | null
+  if (!el) return
+  if (completedWhileComposing) {
+    const { value, caret, expiresAt } = completedWhileComposing
+    completedWhileComposing = null
+    if (Date.now() <= expiresAt && !el.value.startsWith(value)) {
+      el.value = value
+      el.setSelectionRange?.(caret, caret)
+      text.value = value
+      updateToken()
+      resizeComposer()
+      return
+    }
+  }
+  text.value = el.value
+  updateToken()
+  resizeComposer()
+}
 
 function updateToken() {
   const el = taRef.value
   if (!el) { acToken.value = null; return }
-  const pos = el.selectionStart ?? text.value.length
-  const upto = text.value.slice(0, pos)
+  // Read the live DOM value so mobile IME compositions update the popup on every letter.
+  const raw = el.value
+  const pos = el.selectionStart ?? raw.length
+  const upto = raw.slice(0, pos)
   if (/^\/[a-z0-9]*$/i.test(upto)) {
     acToken.value = { mode: 'cmd', start: 0, text: upto.slice(1) }
     acIndex.value = 0
@@ -1355,15 +1419,17 @@ const acItems = computed(() => {
   const ch = state.currentDMId || state.currentRoomId
   const meId = state.me?.id ?? ''
   const seen = new Set<string>()
+  const seenIds = new Set<string>()
   const people: { name: string; kind: string; hint: string }[] = []
   for (const p of state.roster[ch] ?? []) {
     if (meId && p.id === meId) continue
+    if (p.id) seenIds.add(p.id)
     if (!seen.has(p.name)) { seen.add(p.name); people.push({ name: p.name, kind: p.kind, hint: p.kind === 'persona' ? 'agent' : '' }) }
   }
   // Granted offline agents stay selectable in @ autocomplete (marked offline).
   if (!state.currentDMId && state.currentRoomId) {
     for (const p of state.personas) {
-      if (p.roomIds?.includes(state.currentRoomId) && !seen.has(p.displayName)) {
+      if (p.roomIds?.includes(state.currentRoomId) && !seenIds.has(p.id) && !seen.has(p.displayName)) {
         seen.add(p.displayName)
         people.push({ name: p.displayName, kind: 'persona', hint: 'agent · not connected' })
       }
@@ -1388,11 +1454,33 @@ function acComplete(i = acIndex.value) {
   const item = acItems.value[i]
   if (!tk || !item) return
   const el = taRef.value
-  const pos = el?.selectionStart ?? text.value.length
-  text.value = text.value.slice(0, tk.start) + item.insert + text.value.slice(pos)
-  acToken.value = null
+  const current = el ? el.value : text.value
+  const pos = el?.selectionStart ?? current.length
+  const nextVal = current.slice(0, tk.start) + item.insert + current.slice(pos)
   const np = tk.start + item.insert.length
-  nextTick(() => { el?.setSelectionRange(np, np); el?.focus() })
+  const wasComposing = isComposing.value
+  acToken.value = null
+  if (wasComposing) {
+    completedWhileComposing = { value: nextVal, caret: np, expiresAt: Date.now() + 250 }
+  } else {
+    completedWhileComposing = null
+  }
+  text.value = nextVal
+  if (el) {
+    // Write directly to the DOM textarea so an active mobile IME composition is
+    // replaced immediately, keeping focus (and the soft keyboard) on the input.
+    el.value = nextVal
+    el.setSelectionRange?.(np, np)
+    el.focus()
+  }
+  nextTick(() => {
+    if (el) {
+      if (el.value !== nextVal) el.value = nextVal
+      el.setSelectionRange?.(np, np)
+      el.focus()
+    }
+    resizeComposer()
+  })
 }
 
 // Enter sends; Shift+Enter inserts a newline. While the autocomplete popup is
@@ -1434,24 +1522,38 @@ function toggleFold(id: string) {
 
 // Smart scroll, unread divider, and "Jump to newest" pill.
 const nearBottom = ref(true)
+const jumpedInRoom = ref(false)
 const unreadBelow = ref(0)
 const firstUnreadId = ref('')
 
+function hasPendingHighlightFor(ch: string): boolean {
+  return Boolean(
+    state.highlightMessageId &&
+    (!state.highlightChannelId || state.highlightChannelId === ch),
+  )
+}
+
+async function tryScrollToHighlighted() {
+  const targetId = state.highlightMessageId
+  if (!targetId) return
+  if (state.highlightChannelId && state.highlightChannelId !== activeCh.value) return
+  nearBottom.value = false
+  jumpedInRoom.value = true
+  await nextTick()
+  const el = scroller.value?.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`) as HTMLElement | null
+  if (!el) return
+  el.scrollIntoView?.({ behavior: 'auto', block: 'center' })
+  el.classList.add('cm-flash')
+  setTimeout(() => el.classList.remove('cm-flash'), 1800)
+  state.highlightMessageId = ''
+  state.highlightChannelId = ''
+}
+
 watch(
-  () => state.highlightMessageId,
-  async (targetId) => {
+  () => [state.highlightMessageId, activeCh.value, messages.value.length, state.ui.view] as const,
+  ([targetId]) => {
     if (!targetId) return
-    if (state.viewingAround[activeCh.value]) {
-      nearBottom.value = false
-    }
-    await nextTick()
-    const el = scroller.value?.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`) as HTMLElement | null
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      el.classList.add('cm-flash')
-      setTimeout(() => el.classList.remove('cm-flash'), 1800)
-    }
-    state.highlightMessageId = ''
+    void tryScrollToHighlighted()
   },
   { immediate: true },
 )
@@ -1475,6 +1577,7 @@ function onScroll() {
   }
 }
 async function jumpToNewest() {
+  jumpedInRoom.value = false
   if (activeCh.value && state.viewingAround[activeCh.value]) {
     await actions.returnToLiveTail(activeCh.value, !!dm.value)
     await nextTick()
@@ -1495,7 +1598,9 @@ watch(activeCh, async (ch, prevCh) => {
   }
   unreadBelow.value = 0
   firstUnreadId.value = ''
-  nearBottom.value = !(ch && state.viewingAround[ch])
+  const jumpingHere = Boolean(ch && (state.viewingAround[ch] || hasPendingHighlightFor(ch)))
+  jumpedInRoom.value = jumpingHere
+  nearBottom.value = !jumpingHere
   plusOpen.value = false
   workPanelOpen.value = false
   roomUsage.value = null
@@ -1504,7 +1609,7 @@ watch(activeCh, async (ch, prevCh) => {
   sheetMsg.value = null
   makeTaskSource.value = null
   cancelEdit()
-  if (ch) {
+  if (ch && !jumpingHere) {
     try {
       const saved = localStorage.getItem(readKey(ch))
       const list = state.messages[ch] ?? []
@@ -1518,9 +1623,22 @@ watch(activeCh, async (ch, prevCh) => {
   }
   await nextTick()
   resizeComposer()
+  if (hasPendingHighlightFor(ch)) {
+    void tryScrollToHighlighted()
+    return
+  }
   if (scroller.value && nearBottom.value) scroller.value.scrollTop = scroller.value.scrollHeight
   if (ch && nearBottom.value) saveLastRead(ch)
 }, { immediate: true })
+
+watch(
+  () => state.connected,
+  (isConnected) => {
+    if (!isConnected) return
+    if (state.sendError === OFFLINE_SEND_NOTICE) state.sendError = ''
+    if (editError.value === OFFLINE_SEND_NOTICE) editError.value = ''
+  },
+)
 
 watch(
   () => [state.channelNotice[activeCh.value] ?? '', state.sendError, state.restarting && !state.connected],
@@ -1558,10 +1676,14 @@ watch(resolvedGifs, async () => {
 
 watch(() => messages.value.length, async (newLen, oldLen) => {
   if (activeCh.value && state.viewingAround[activeCh.value]) return
+  if (hasPendingHighlightFor(activeCh.value)) {
+    void tryScrollToHighlighted()
+    return
+  }
   const list = messages.value
   const newest = newLen > 0 ? list[newLen - 1] : null
   const isOwnNew = Boolean(newest && state.me && newest.senderId === state.me.id)
-  if (!oldLen || nearBottom.value || isOwnNew) {
+  if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {
     nearBottom.value = true
     await nextTick()
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
@@ -1835,10 +1957,11 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                 </button>
                 <div v-if="editingMsgId === item.message.id" class="cm-edit-box">
                   <textarea
-                    v-model="editDraft"
+                    :value="editDraft"
                     class="cm-edit-input"
                     rows="3"
                     aria-label="Edit message"
+                    @input="editDraft = ($event.target as HTMLTextAreaElement).value"
                     @keydown="onEditKeydown($event, item.message)"
                   />
                   <div class="cm-edit-hint">Edits don't notify or wake anyone.</div>
@@ -2092,8 +2215,8 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         @select="onEmojiSelect"
         @closed="restoreSelection(true)"
       />
-      <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
-                @keydown="onKeydown" @input="updateToken(); resizeComposer(); notifyTyping()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
+      <textarea ref="taRef" :value="text" class="cm-input" rows="1" :placeholder="placeholder"
+                @keydown="onKeydown" @input="onComposerInput" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend">{{ verifyingSend ? 'Checking…' : 'Send' }}</button>
     </form>
 

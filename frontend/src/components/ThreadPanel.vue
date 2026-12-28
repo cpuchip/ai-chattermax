@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { state, actions } from '../store'
+import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import type { Message } from '../api'
 import AttachmentList from './AttachmentList.vue'
 
@@ -58,6 +58,10 @@ async function saveEditReply(m: Message) {
     editError.value = 'Message cannot be empty.'
     return
   }
+  if (!state.connected) {
+    editError.value = OFFLINE_SEND_NOTICE
+    return
+  }
   editSaving.value = true
   editError.value = ''
   try {
@@ -95,8 +99,19 @@ async function deleteReply(m: Message) {
 }
 
 const draft = ref('')
+const replyError = ref('')
 const listRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
+
+watch(
+  () => state.connected,
+  (isConnected) => {
+    if (!isConnected) return
+    if (replyError.value === OFFLINE_SEND_NOTICE) replyError.value = ''
+    if (editError.value === OFFLINE_SEND_NOTICE) editError.value = ''
+    if (state.sendError === OFFLINE_SEND_NOTICE) state.sendError = ''
+  },
+)
 
 function timeOf(iso: string) {
   try {
@@ -110,33 +125,80 @@ function initial(name: string) {
   return (name || '?').slice(0, 1).toUpperCase()
 }
 
+const jumpedInThread = ref(false)
+
 function scrollToEnd() {
+  if (state.highlightThreadMessageId || jumpedInThread.value) return
   nextTick(() => {
+    if (state.highlightThreadMessageId || jumpedInThread.value) return
     const el = listRef.value
     if (el) el.scrollTop = el.scrollHeight
   })
+}
+
+async function tryScrollToHighlightedThreadMsg() {
+  const targetId = state.highlightThreadMessageId
+  if (!targetId || !active.value) return
+  jumpedInThread.value = true
+  await nextTick()
+  const container = listRef.value
+  if (!container) return
+  const el = (
+    container.querySelector(`[data-thread-msg-id="${CSS.escape(targetId)}"]`) ??
+    (targetId === active.value.rootId ? container.querySelector('.cm-thread-root') : null)
+  ) as HTMLElement | null
+  if (!el) return
+  el.scrollIntoView?.({ behavior: 'auto', block: 'center' })
+  el.classList.add('cm-flash')
+  setTimeout(() => el.classList.remove('cm-flash'), 1800)
+  state.highlightThreadMessageId = ''
 }
 
 watch(
   () => active.value?.rootId,
   () => {
     draft.value = ''
-    scrollToEnd()
-    nextTick(() => inputRef.value?.focus())
+    if (state.highlightThreadMessageId) {
+      jumpedInThread.value = true
+      void tryScrollToHighlightedThreadMsg()
+    } else {
+      jumpedInThread.value = false
+      scrollToEnd()
+      nextTick(() => inputRef.value?.focus())
+    }
   },
 )
 
 watch(
-  () => replies.value.length,
-  () => scrollToEnd(),
+  () => [state.highlightThreadMessageId, replies.value.length, state.threadLoading] as const,
+  ([targetId, newLen], prev) => {
+    const oldLen = prev?.[1] ?? 0
+    if (targetId) {
+      void tryScrollToHighlightedThreadMsg()
+    } else if (!jumpedInThread.value && newLen > oldLen) {
+      scrollToEnd()
+    }
+  },
+  { immediate: true },
 )
 
 function submitReply() {
   if (!active.value) return
+  if (inputRef.value && inputRef.value.value !== draft.value) {
+    draft.value = inputRef.value.value
+  }
   const text = draft.value.trim()
   if (!text) return
+  if (!state.connected) {
+    replyError.value = OFFLINE_SEND_NOTICE
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
+  replyError.value = ''
+  jumpedInThread.value = false
   actions.sendThreadReply(active.value.roomId, active.value.rootId, text)
   draft.value = ''
+  if (inputRef.value) inputRef.value.value = ''
   scrollToEnd()
 }
 
@@ -193,6 +255,11 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
       >✕</button>
     </header>
 
+    <div v-if="state.threadNotice" class="cm-thread-notice" role="alert">
+      <span>{{ state.threadNotice }}</span>
+      <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="state.threadNotice = ''">✕</button>
+    </div>
+
     <div ref="listRef" class="cm-thread-body">
       <div v-if="root" class="cm-thread-root">
         <div class="cm-thread-meta">
@@ -247,10 +314,11 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
         <div v-if="m.deletedAt" class="cm-thread-removed">Message deleted</div>
         <div v-else-if="editingId === m.id" class="cm-thread-edit">
           <textarea
-            v-model="editDraft"
+            :value="editDraft"
             class="cm-thread-edit-input"
             rows="2"
             aria-label="Edit reply"
+            @input="editDraft = ($event.target as HTMLTextAreaElement).value"
             @keydown="onEditKeydown($event, m)"
           />
           <div v-if="editError" class="cm-thread-edit-err" role="alert">{{ editError }}</div>
@@ -279,13 +347,15 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
     <form class="cm-thread-form" @submit.prevent="submitReply">
       <textarea
         ref="inputRef"
-        v-model="draft"
+        :value="draft"
         class="cm-thread-input"
         rows="2"
         maxlength="4000"
         placeholder="Reply in thread…"
+        @input="draft = ($event.target as HTMLTextAreaElement).value"
         @keydown="onKeydown"
       />
+      <div v-if="replyError" class="cm-thread-edit-err" role="alert">{{ replyError }}</div>
       <div class="cm-thread-form-acts">
         <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim()">Reply</button>
       </div>
@@ -358,6 +428,23 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.cm-thread-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(212, 168, 83, 0.14);
+  border-bottom: 1px solid rgba(212, 168, 83, 0.35);
+  color: var(--ship-ink, #e8edf5);
+  font-size: 13px;
+}
+.cm-thread-msg.cm-flash,
+.cm-thread-root.cm-flash {
+  box-shadow: 0 0 0 2px var(--ship-gold, #d4a853);
+  background: rgba(212, 168, 83, 0.14);
+  border-radius: 10px;
 }
 .cm-thread-root {
   padding: 10px 12px;

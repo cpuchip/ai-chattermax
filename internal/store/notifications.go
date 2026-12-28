@@ -12,6 +12,7 @@ import (
 type Notification struct {
 	ID           string     `json:"id"`
 	Kind         string     `json:"kind"`
+	ServerID     string     `json:"serverId,omitempty"`
 	RoomID       string     `json:"roomId"`
 	RoomName     string     `json:"roomName"`
 	MessageID    string     `json:"messageId"`
@@ -301,6 +302,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT n.id, n.kind,
+		       COALESCE(r.server_id::text,''),
 		       COALESCE(n.room_id::text,''), COALESCE(r.name,''),
 		       COALESCE(n.message_id::text,''),
 		       COALESCE(m.thread_root_id::text,''),
@@ -323,7 +325,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.Kind, &n.RoomID, &n.RoomName, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.CreatedAt, &n.ReadAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.CreatedAt, &n.ReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

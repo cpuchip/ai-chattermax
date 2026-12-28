@@ -8,6 +8,7 @@ describe('Message actions: edit, delete, pins, and message links', () => {
   beforeEach(() => {
     localStorage.clear()
     state.me = { id: 'u1', displayName: 'Alice' }
+    state.connected = true
     state.servers = [{ id: 's1', slug: 's1', name: 'Ship', ownerUserId: 'u1' }]
     state.currentServerId = 's1'
     state.rooms = [

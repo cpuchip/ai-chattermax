@@ -32,7 +32,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
           <span class="where" v-if="n.roomName"># {{ n.roomName }}</span>
           <span class="when">{{ timeOf(n.createdAt) }}</span>
         </span>
-        <span class="cm-alert-body">{{ n.snippet }}</span>
+        <span class="cm-alert-body" :class="{ deleted: !n.snippet && !!n.messageId }">{{ n.snippet || (n.messageId ? 'Message deleted' : '') }}</span>
       </button>
     </div>
   </section>

@@ -30,6 +30,7 @@ import {
   type DMSummary,
 } from './api'
 import { Gateway } from './gateway'
+export const OFFLINE_SEND_NOTICE = "No connection right now. Your text is still here, send it when you're back online."
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
 import {
@@ -86,6 +87,9 @@ interface State {
   pinsOpen: boolean
   viewingAround: Record<string, boolean>
   highlightMessageId: string
+  highlightChannelId: string
+  highlightThreadMessageId: string
+  threadNotice: string
   linkError: string
   activeThread: { roomId: string; rootId: string } | null
   threadRoots: Record<string, Message>
@@ -142,6 +146,9 @@ export const state = reactive<State>({
   pinsOpen: false,
   viewingAround: {},
   highlightMessageId: '',
+  highlightChannelId: '',
+  highlightThreadMessageId: '',
+  threadNotice: '',
   linkError: '',
   activeThread: null,
   threadRoots: {},
@@ -410,9 +417,19 @@ function ensureGateway() {
   if (gateway) return
   if (!visibilityHooked && typeof document !== 'undefined') {
     visibilityHooked = true
+    const wakeGateway = () => {
+      void checkServerVersion()
+      gateway?.checkLiveness(actions.activeChannelId())
+    }
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void checkServerVersion()
+      if (document.visibilityState === 'visible') wakeGateway()
     })
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', wakeGateway)
+      window.addEventListener('pageshow', (ev) => {
+        if ((ev as PageTransitionEvent).persisted) wakeGateway()
+      })
+    }
   }
   let hadConnected = false
   gateway = new Gateway({
@@ -424,6 +441,9 @@ function ensureGateway() {
       if (c) {
         state.restarting = false
         state.restartNote = ''
+        if (state.sendError === OFFLINE_SEND_NOTICE) {
+          state.sendError = ''
+        }
         if (hadConnected) {
           invalidateCustomEmojiCache()
           if (state.currentServerId) {
@@ -808,7 +828,7 @@ export const actions = {
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.drafts = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
     state.activePicture = null; state.pictureNotes = {}
-    state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.highlightMessageId = ''; state.linkError = ''
+    state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.highlightMessageId = ''; state.highlightChannelId = ''; state.highlightThreadMessageId = ''; state.threadNotice = ''; state.linkError = ''
     state.activeThread = null; state.threadRoots = {}; state.threadMessages = {}; state.threadLoading = false
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
@@ -912,6 +932,10 @@ export const actions = {
     state.activePicture = null
     state.pinsOpen = false
     state.viewingAround[id] = false
+    state.highlightMessageId = ''
+    state.highlightChannelId = ''
+    state.highlightThreadMessageId = ''
+    state.threadNotice = ''
     state.linkError = ''
     state.activeThread = null
     gateway?.subscribe(id) // idempotent server-side; ensures presence + history
@@ -1076,6 +1100,10 @@ export const actions = {
     state.activePicture = null
     state.pinsOpen = false
     state.viewingAround[id] = false
+    state.highlightMessageId = ''
+    state.highlightChannelId = ''
+    state.highlightThreadMessageId = ''
+    state.threadNotice = ''
     state.linkError = ''
     state.activeThread = null
     gateway?.subscribe(id)
@@ -1138,7 +1166,13 @@ export const actions = {
     state.linkError = ''
     try {
       const res = await api.roomMessagesAround(roomId, messageId)
+      const targetId = res.targetId || messageId
+      const targetMsg = (res.messages ?? []).find((m) => m.id === targetId)
       const targetServerId = res.room?.serverId || state.currentServerId
+      state.highlightChannelId = roomId
+      state.highlightMessageId = targetId
+      state.viewingAround[roomId] = res.hasNewer
+      state.messages[roomId] = res.messages ?? []
       if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
         await this.selectServer(targetServerId, roomId)
       } else {
@@ -1151,14 +1185,22 @@ export const actions = {
           state.ui.drawer = false
           void this.loadDndRoster(roomId)
           void this.loadPins(roomId)
+          void this.loadRoomTasks(roomId)
         }
       }
+      state.activePicture = null
+      state.activeThread = null
+      state.pinsOpen = false
       state.viewingAround[roomId] = res.hasNewer
       state.messages[roomId] = res.messages ?? []
+      if (targetMsg?.deletedAt) {
+        state.linkError = 'That message was deleted.'
+      }
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(roomId, res.changeSeq)
       gateway?.subscribe(roomId)
+      state.highlightChannelId = roomId
       state.highlightMessageId = ''
-      state.highlightMessageId = res.targetId || messageId
+      state.highlightMessageId = targetId
       return true
     } catch {
       // Identical neutral answer for non-member, deleted room, missing message, or bad id.
@@ -1171,6 +1213,9 @@ export const actions = {
     state.linkError = ''
     try {
       const res = await api.dmMessagesAround(dmId, messageId)
+      const targetId = res.targetId || messageId
+      state.highlightChannelId = dmId
+      state.highlightMessageId = targetId
       if (!state.currentServerId && state.servers.length) {
         await this.selectServer(state.servers[0].id)
       }
@@ -1181,8 +1226,9 @@ export const actions = {
       state.messages[dmId] = res.messages ?? []
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(dmId, res.changeSeq)
       gateway?.subscribe(dmId)
+      state.highlightChannelId = dmId
       state.highlightMessageId = ''
-      state.highlightMessageId = res.targetId || messageId
+      state.highlightMessageId = targetId
       return true
     } catch {
       state.linkError = 'Message not found.'
@@ -1193,7 +1239,10 @@ export const actions = {
   async jumpToMessage(channelId: string, isDM: boolean, messageId: string) {
     if (!channelId || !messageId) return
     const loaded = state.messages[channelId] ?? []
-    if (loaded.some((m) => m.id === messageId)) {
+    const localMatch = loaded.find((m) => m.id === messageId)
+    if (localMatch) {
+      state.linkError = localMatch.deletedAt ? 'That message was deleted.' : ''
+      state.highlightChannelId = channelId
       state.highlightMessageId = ''
       state.highlightMessageId = messageId
       return
@@ -1202,11 +1251,15 @@ export const actions = {
       const res = isDM
         ? await api.dmMessagesAround(channelId, messageId)
         : await api.roomMessagesAround(channelId, messageId)
+      const targetId = res.targetId || messageId
+      const targetMsg = (res.messages ?? []).find((m) => m.id === targetId)
       state.viewingAround[channelId] = res.hasNewer
       state.messages[channelId] = res.messages ?? []
+      state.linkError = targetMsg?.deletedAt ? 'That message was deleted.' : ''
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(channelId, res.changeSeq)
+      state.highlightChannelId = channelId
       state.highlightMessageId = ''
-      state.highlightMessageId = res.targetId || messageId
+      state.highlightMessageId = targetId
     } catch {
       state.linkError = 'Message not found.'
     }
@@ -1265,11 +1318,146 @@ export const actions = {
       n.readAt = new Date().toISOString()
       try { await api.readNotifications([n.id]) } catch { /* ignore */ }
     }
-    if (state.rooms.some((r) => r.id === n.roomId)) {
-      this.selectRoom(n.roomId)
-      if (n.threadRootId) {
-        void this.openThreadById(n.roomId, n.threadRootId)
+    if (!n.roomId) return
+
+    const ensureRoomOnServer = async (hintServerId?: string): Promise<boolean> => {
+      if (state.rooms.some((r) => r.id === n.roomId)) return true
+      if (hintServerId && hintServerId !== state.currentServerId && state.servers.some((s) => s.id === hintServerId)) {
+        await this.selectServer(hintServerId, n.roomId)
+        return state.rooms.some((r) => r.id === n.roomId)
       }
+      for (const sv of state.servers) {
+        if (sv.id === state.currentServerId) continue
+        try {
+          const rooms = await api.rooms(sv.id)
+          if (rooms.some((r) => r.id === n.roomId)) {
+            await this.selectServer(sv.id, n.roomId)
+            return state.rooms.some((r) => r.id === n.roomId)
+          }
+        } catch { /* ignore inaccessible server */ }
+      }
+      return false
+    }
+
+    // Notice without a message (for example room_resting): switch server if needed and open the room.
+    if (!n.messageId) {
+      const wasInCurrent = state.rooms.some((r) => r.id === n.roomId)
+      const ok = await ensureRoomOnServer(n.serverId)
+      if (ok) {
+        if (wasInCurrent) {
+          this.selectRoom(n.roomId)
+        } else {
+          state.currentRoomId = n.roomId
+          state.currentDMId = ''
+          state.activePicture = null
+          state.activeThread = null
+          state.pinsOpen = false
+          state.viewingAround[n.roomId] = false
+          state.highlightMessageId = ''
+          state.highlightChannelId = ''
+          state.highlightThreadMessageId = ''
+          state.threadNotice = ''
+          state.linkError = ''
+          state.ui.view = 'chat'
+          state.ui.drawer = false
+          gateway?.subscribe(n.roomId)
+        }
+      }
+      return
+    }
+
+    // Thread reply alert: switch server/room, open the thread, and scroll to + flash that answer.
+    if (n.threadRootId) {
+      let targetServerId = n.serverId
+      if (!targetServerId && !state.rooms.some((r) => r.id === n.roomId)) {
+        try {
+          const probe = await api.roomMessagesAround(n.roomId, n.threadRootId)
+          targetServerId = probe.room?.serverId
+        } catch { /* fallback to server scan below */ }
+      }
+      const ok = await ensureRoomOnServer(targetServerId)
+      if (!ok) {
+        state.linkError = 'That message was deleted or could not be found.'
+        return
+      }
+      // Open the room (and try jumping the main timeline to the thread root in the background).
+      state.currentRoomId = n.roomId
+      state.currentDMId = ''
+      state.activePicture = null
+      state.pinsOpen = false
+      state.linkError = ''
+      state.threadNotice = ''
+      state.ui.view = 'chat'
+      state.ui.drawer = false
+      gateway?.subscribe(n.roomId)
+      void this.loadDndRoster(n.roomId)
+      void this.loadPins(n.roomId)
+      void this.loadRoomTasks(n.roomId)
+
+      state.highlightThreadMessageId = n.messageId
+      await this.openThreadById(n.roomId, n.threadRootId)
+      const rootId = state.activeThread?.rootId || n.threadRootId
+      const replies = state.threadMessages[rootId] ?? []
+      const targetReply = replies.find((m) => m.id === n.messageId)
+      const rootMsg = state.threadRoots[rootId]
+      const targetIsRoot = n.messageId === rootId
+      if (targetIsRoot) {
+        if (!rootMsg || rootMsg.deletedAt) {
+          state.threadNotice = 'That message was deleted.'
+        }
+      } else if (!targetReply || targetReply.deletedAt) {
+        state.threadNotice = 'That message was deleted.'
+      }
+      return
+    }
+
+    // Channel message alert: fetch window centered on n.messageId (resolves cross-server,
+    // older-than-loaded, and deleted state cleanly) and let the jump win over scroll-to-newest.
+    state.linkError = ''
+    try {
+      const res = await api.roomMessagesAround(n.roomId, n.messageId)
+      const targetId = res.targetId || n.messageId
+      const targetMsg = (res.messages ?? []).find((m) => m.id === targetId)
+      const targetServerId = res.room?.serverId || n.serverId || state.currentServerId
+
+      state.highlightChannelId = n.roomId
+      state.highlightMessageId = targetId
+      state.viewingAround[n.roomId] = res.hasNewer
+      state.messages[n.roomId] = res.messages ?? []
+
+      if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
+        await this.selectServer(targetServerId, n.roomId)
+      } else if (targetServerId && !state.currentServerId) {
+        await this.selectServer(targetServerId, n.roomId)
+      } else {
+        state.currentRoomId = n.roomId
+        state.currentDMId = ''
+        state.ui.view = 'chat'
+        state.ui.drawer = false
+        void this.loadDndRoster(n.roomId)
+        void this.loadPins(n.roomId)
+        void this.loadRoomTasks(n.roomId)
+      }
+
+      state.activePicture = null
+      state.activeThread = null
+      state.pinsOpen = false
+      state.viewingAround[n.roomId] = res.hasNewer
+      state.linkError = targetMsg?.deletedAt ? 'That message was deleted.' : ''
+      if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(n.roomId, res.changeSeq)
+      gateway?.subscribe(n.roomId)
+      if (!state.highlightMessageId) {
+        state.highlightChannelId = n.roomId
+        state.highlightMessageId = targetId
+      }
+    } catch {
+      const ok = await ensureRoomOnServer(n.serverId)
+      if (ok) {
+        this.selectRoom(n.roomId)
+      } else {
+        state.ui.view = 'chat'
+      }
+      state.linkError = 'That message was deleted or could not be found.'
     }
   },
   async markAllAlertsRead() {
@@ -1411,10 +1599,16 @@ export const actions = {
   },
   closeThread() {
     state.activeThread = null
+    state.highlightThreadMessageId = ''
+    state.threadNotice = ''
   },
   sendThreadReply(roomId: string, rootId: string, body: string) {
     const text = body.trim()
     if (!roomId || !rootId || !text || !state.me) return
+    if (!state.connected) {
+      state.sendError = OFFLINE_SEND_NOTICE
+      return
+    }
     const now = new Date().toISOString()
     const localMsg: Message = {
       id: `local-${Date.now()}-${Math.random()}`,
@@ -1549,11 +1743,16 @@ export const actions = {
     const ch = state.currentDMId || state.currentRoomId
     const hasAtts = !!(attachmentIds && attachmentIds.length)
     const hasGifs = !!(gifs && gifs.length)
-    if (!ch || (!body.trim() && !hasAtts && !hasGifs) || !state.me) return
+    const text = body.trim()
+    if (!ch || (!text && !hasAtts && !hasGifs) || !state.me) return
     // /char is a client command: it opens the sheet panel, posts nothing.
-    const charCmd = body.trim().match(/^\/char(?:\s+(.+))?$/i)
+    const charCmd = text.match(/^\/char(?:\s+(.+))?$/i)
     if (charCmd) {
       if (state.currentRoomId) useCharacterPanel().open(state.currentRoomId, charCmd[1]?.trim() || undefined)
+      return
+    }
+    if (!state.connected) {
+      state.sendError = OFFLINE_SEND_NOTICE
       return
     }
     const rep = state.replyTarget && state.replyTarget.channel === ch ? state.replyTarget : null
@@ -1561,14 +1760,14 @@ export const actions = {
     // Optimistic insert + echo:true so the server replaces local-* with the
     // authoritative id/#num right away. Messages with attachments or GIFs wait
     // for the authoritative echo with resolved URLs/ids instead of duplicating.
-    if (!body.startsWith('/') && !hasAtts && !hasGifs) {
+    if (!text.startsWith('/') && !hasAtts && !hasGifs) {
       ;(state.messages[ch] ||= []).push({
         id: 'local-' + Date.now(), senderId: state.me.id,
-        sender: state.me.displayName, senderKind: 'human', body, ts: new Date().toISOString(),
+        sender: state.me.displayName, senderKind: 'human', body: text, ts: new Date().toISOString(),
         replyTo: rep ? { id: rep.id, num: rep.num ?? 0, sender: rep.sender, senderKind: 'human', quote: rep.quote } : undefined,
       })
     }
-    gateway?.send(ch, body, attachmentIds, gifs, { replyTo: rep?.id, echo: true })
+    gateway?.send(ch, text, attachmentIds, gifs, { replyTo: rep?.id, echo: true })
   },
 
   async createServer(name: string) {
