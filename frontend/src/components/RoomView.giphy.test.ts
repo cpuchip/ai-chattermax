@@ -26,6 +26,12 @@ describe('RoomView GIF integration', () => {
     expect(w.find('button.cm-gif-btn').exists()).toBe(false)
   })
 
+  it('hides GIF button when GIPHY key is whitespace only', () => {
+    state.giphy = { enabled: true, apiKey: '   ', rating: 'g' }
+    const w = mount(RoomView)
+    expect(w.find('button.cm-gif-btn').exists()).toBe(false)
+  })
+
   it('shows both + and GIF buttons in a room when configured, and hides both in a DM', async () => {
     state.filesEnabled = true
     state.filesAvailable = true

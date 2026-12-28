@@ -192,8 +192,8 @@ func TestGatewayGIFMessages(t *testing.T) {
 		t.Fatalf("DM GIF-only send should be ignored, got %#v", frames)
 	}
 
-	// 4. More than 4 GIFs in one message are capped at maxGIFsPerMessage (4).
-	many := make([]giphy.GIF, 6)
+	// 4. More than 4 GIFs in one message must be refused with a plain error sentence (never silently dropped).
+	many := make([]giphy.GIF, 5)
 	for i := range many {
 		many[i] = giphy.GIF{Provider: "giphy", ExternalID: fmt.Sprintf("cap_%d", i), Title: "x"}
 	}
@@ -203,15 +203,13 @@ func TestGatewayGIFMessages(t *testing.T) {
 		Body:    "lots",
 		Gifs:    many,
 	}, &owner, nil)
-	_ = drain()
+	frames = drain()
+	if len(frames) != 1 || frames[0]["type"] != "error" || !strings.Contains(fmt.Sprint(frames[0]["message"]), "at most 4") {
+		t.Fatalf("expected error frame refusing 5 GIFs, got %#v", frames)
+	}
 	msgs, _ = st.ListRoomMessages(ctx, room.ID, 20)
-	if len(msgs) != 2 || len(msgs[1].Attachments) != 4 {
-		t.Fatalf("expected 4 capped GIFs on message 2, got msgs=%d atts=%d", len(msgs), func() int {
-			if len(msgs) < 2 {
-				return -1
-			}
-			return len(msgs[1].Attachments)
-		}())
+	if len(msgs) != 1 {
+		t.Fatalf("expected 5-GIF message to be refused without persisting; got %d messages", len(msgs))
 	}
 
 	// 5. Empty message with forged/broken attachment IDs must NOT persist or broadcast.
@@ -226,7 +224,7 @@ func TestGatewayGIFMessages(t *testing.T) {
 		t.Fatalf("expected error frame for forged attachment IDs, got %#v", frames)
 	}
 	msgs, _ = st.ListRoomMessages(ctx, room.ID, 20)
-	if len(msgs) != 2 {
+	if len(msgs) != 1 {
 		t.Fatalf("forged attachment IDs must not persist an empty message; got %d messages", len(msgs))
 	}
 
@@ -245,7 +243,7 @@ func TestGatewayGIFMessages(t *testing.T) {
 		t.Fatalf("expected error frame when any GIF is invalid, got %#v", frames)
 	}
 	msgs, _ = st.ListRoomMessages(ctx, room.ID, 20)
-	if len(msgs) != 2 {
+	if len(msgs) != 1 {
 		t.Fatalf("invalid GIF must refuse entire message; got %d messages", len(msgs))
 	}
 }

@@ -222,10 +222,11 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	}
 	var validGIFs []giphy.GIF
 	if kind == "room" && len(f.Gifs) > 0 {
+		if len(f.Gifs) > maxGIFsPerMessage {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "a message can include at most 4 GIFs"}))
+			return
+		}
 		for _, raw := range f.Gifs {
-			if len(validGIFs) >= maxGIFsPerMessage {
-				break
-			}
 			g, err := giphy.ValidateGIF(raw)
 			if err != nil {
 				c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid GIF attachment"}))

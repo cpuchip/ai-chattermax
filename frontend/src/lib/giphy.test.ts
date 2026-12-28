@@ -225,6 +225,58 @@ describe('giphy browser client', () => {
     expect(res.netfail1.status).toBe('unreachable')
   })
 
+  it('reuses the in-flight promise for the same id requested while fetch is still running', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      await gate
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [{ id: 'sameInFlight', title: 'Hi', rating: 'g', images: { fixed_height: { url: 'https://media0.giphy.com/media/sameInFlight/200.gif' } } }],
+        }),
+      }
+    })
+    const p1 = lookupGiphyByIds({ ids: ['sameInFlight'], apiKey: 'fake-key', maxRating: 'g', apiBase: 'https://mock-giphy.test', fetchImpl: fetchMock as unknown as typeof fetch })
+    // Wait past the 50 ms coalesce window so p1's fetch is actively in flight.
+    await new Promise((r) => setTimeout(r, 80))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const p2 = lookupGiphyByIds({ ids: ['sameInFlight'], apiKey: 'fake-key', maxRating: 'g', apiBase: 'https://mock-giphy.test', fetchImpl: fetchMock as unknown as typeof fetch })
+    await new Promise((r) => setTimeout(r, 80))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    release()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.sameInFlight.status).toBe('ok')
+    expect(r2.sameInFlight.status).toBe('ok')
+  })
+
+  it('pauses the whole key after HTTP 429 and marks >100 remaining ids as rate_limited', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 429 })
+    const ids = Array.from({ length: 120 }, (_, i) => `rl_${i}`)
+    const res = await lookupGiphyByIds({
+      ids,
+      apiKey: 'rl-key',
+      maxRating: 'g',
+      apiBase: 'https://mock-giphy.test',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(res.rl_0.status).toBe('rate_limited')
+    expect(res.rl_119.status).toBe('rate_limited')
+
+    // A brand-new id requested during the 10 min pause does not call GIPHY.
+    const res2 = await lookupGiphyByIds({
+      ids: ['rl_brand_new'],
+      apiKey: 'rl-key',
+      maxRating: 'g',
+      apiBase: 'https://mock-giphy.test',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(res2.rl_brand_new.status).toBe('rate_limited')
+  })
+
   it('persists only the boolean tap-to-load preference', () => {
     expect(getTapToLoadGifs()).toBe(false)
     setTapToLoadGifs(true)

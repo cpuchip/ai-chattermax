@@ -54,6 +54,11 @@ interface PendingBatch {
 }
 
 const pendingBatches = new Map<string, PendingBatch>()
+// Running per-id promises so requesting the same id while its batch is still
+// in flight reuses the active request instead of firing a duplicate call.
+const inFlightById = new Map<string, Promise<ResolvedGif>>()
+// Per-key 10-minute pause after HTTP 429 so new unseen ids do not keep calling GIPHY.
+const rateLimitedUntilByKey = new Map<string, number>()
 
 export function resetGiphyMemoryCache(): void {
   memoryLookupCache.clear()
@@ -61,10 +66,13 @@ export function resetGiphyMemoryCache(): void {
     if (b.timer !== null) clearTimeout(b.timer)
   }
   pendingBatches.clear()
+  inFlightById.clear()
+  rateLimitedUntilByKey.clear()
 }
 
 export function clearGiphyCacheEntry(id: string, maxRating: string): void {
   memoryLookupCache.delete(`${validGiphyRating(maxRating)}:${id.trim()}`)
+  rateLimitedUntilByKey.clear()
 }
 
 export function validGiphyRating(rating: string): GiphyRating {
@@ -264,7 +272,10 @@ async function flushBatch(batchKey: string): Promise<void> {
     }
     if (res.status === 429) {
       const expiresAt = Date.now() + GIPHY_RATE_LIMIT_TTL_MS
-      for (const id of chunk) {
+      rateLimitedUntilByKey.set(`${batch.apiBase}|${batch.apiKey}`, expiresAt)
+      // Mark this chunk AND every remaining id past the first 100 as rate_limited.
+      for (let j = i; j < ids.length; j++) {
+        const id = ids[j]
         const entry: ResolvedGif = { status: 'rate_limited', externalId: id }
         memoryLookupCache.set(`${batch.maxRating}:${id}`, { value: entry, expiresAt })
         out[id] = entry
@@ -326,43 +337,82 @@ export async function lookupGiphyByIds(opts: LookupGiphyOptions): Promise<Record
   const key = opts.apiKey.trim()
   const apiBase = opts.apiBase ?? GIPHY_API_BASE
   const doFetch = opts.fetchImpl ?? fetch
+  const rateKey = `${apiBase}|${key}`
+  const batchKey = `${rateKey}|${maxRating}`
   const out: Record<string, ResolvedGif> = {}
   const missing: string[] = []
+  const waitInFlight: Array<[string, Promise<ResolvedGif>]> = []
   const seen = new Set<string>()
+
+  const rlUntil = rateLimitedUntilByKey.get(rateKey) ?? 0
+  if (rlUntil > 0 && Date.now() >= rlUntil) {
+    rateLimitedUntilByKey.delete(rateKey)
+  }
+  const keyPaused = rlUntil > Date.now()
 
   for (const rawId of opts.ids) {
     const id = rawId.trim()
     if (!id || seen.has(id)) continue
     seen.add(id)
     const cached = getCachedEntry(`${maxRating}:${id}`)
-    if (cached) out[id] = cached
-    else missing.push(id)
-  }
-
-  if (!missing.length || !key) return out
-
-  const batchKey = `${apiBase}|${key}|${maxRating}`
-  let batch = pendingBatches.get(batchKey)
-  if (!batch) {
-    let resolveFn!: (v: Record<string, ResolvedGif>) => void
-    const promise = new Promise<Record<string, ResolvedGif>>((res) => { resolveFn = res })
-    batch = {
-      apiKey: key,
-      maxRating,
-      apiBase,
-      fetchImpl: doFetch,
-      ids: new Set(),
-      timer: null,
-      promise,
-      resolve: resolveFn,
+    if (cached) {
+      out[id] = cached
+      continue
     }
-    pendingBatches.set(batchKey, batch)
-    batch.timer = setTimeout(() => { void flushBatch(batchKey) }, GIPHY_LOOKUP_COALESCE_MS)
+    if (keyPaused) {
+      out[id] = { status: 'rate_limited', externalId: id }
+      continue
+    }
+    const flightKey = `${batchKey}:${id}`
+    const running = inFlightById.get(flightKey)
+    if (running) {
+      waitInFlight.push([id, running])
+      continue
+    }
+    missing.push(id)
   }
-  for (const id of missing) batch.ids.add(id)
-  const resolved = await batch.promise
-  for (const id of missing) {
-    if (resolved[id]) out[id] = resolved[id]
+
+  if (!key || (!missing.length && !waitInFlight.length)) return out
+
+  let batchPromise: Promise<Record<string, ResolvedGif>> | null = null
+  if (missing.length) {
+    let batch = pendingBatches.get(batchKey)
+    if (!batch) {
+      let resolveFn!: (v: Record<string, ResolvedGif>) => void
+      const promise = new Promise<Record<string, ResolvedGif>>((res) => { resolveFn = res })
+      batch = {
+        apiKey: key,
+        maxRating,
+        apiBase,
+        fetchImpl: doFetch,
+        ids: new Set(),
+        timer: null,
+        promise,
+        resolve: resolveFn,
+      }
+      pendingBatches.set(batchKey, batch)
+      batch.timer = setTimeout(() => { void flushBatch(batchKey) }, GIPHY_LOOKUP_COALESCE_MS)
+    }
+    batchPromise = batch.promise
+    for (const id of missing) {
+      batch.ids.add(id)
+      const flightKey = `${batchKey}:${id}`
+      const p = batch.promise
+        .then((res) => res[id] ?? { status: 'unreachable' as const, externalId: id })
+        .finally(() => { inFlightById.delete(flightKey) })
+      inFlightById.set(flightKey, p)
+    }
+  }
+
+  if (waitInFlight.length) {
+    const settled = await Promise.all(waitInFlight.map(async ([id, p]) => [id, await p] as const))
+    for (const [id, val] of settled) out[id] = val
+  }
+  if (batchPromise) {
+    const resolved = await batchPromise
+    for (const id of missing) {
+      if (resolved[id]) out[id] = resolved[id]
+    }
   }
   return out
 }

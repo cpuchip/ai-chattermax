@@ -412,7 +412,7 @@ watch(() => messages.value.length, async () => {
       <button v-if="!dm && state.filesEnabled" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
               title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
       <GifPicker
-        v-if="!dm && state.giphy.enabled && state.giphy.apiKey"
+        v-if="!dm && state.giphy.enabled && !!state.giphy.apiKey?.trim()"
         :api-key="state.giphy.apiKey"
         :rating="state.giphy.rating"
         :tap-to-load="tapToLoadGifs"
