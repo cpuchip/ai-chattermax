@@ -40,10 +40,12 @@ import {
   EXPIRED_PICTURE_MESSAGE,
   loadAllUserDrafts,
   loadAllUserPendingSends,
+  markUserPendingSendsOwnerClosed,
   parseChannelDraftValue,
   parseDraftKey,
+  removeUserPendingSend,
   saveChannelDraft,
-  saveUserPendingSends,
+  upsertUserPendingSend,
   type StoredPendingSend,
 } from './lib/drafts'
 import { captureAttachHashFromLocation, isAttachRoute } from './lib/attach'
@@ -197,6 +199,8 @@ const pendingSendTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const putBackSends = new Map<string, PendingSendRecord>()
 const claimedServerIds = new Set<string>()
 const channelWatermarks = new Map<string, { maxNum: number; maxTsMs: number }>()
+const windowOwnedPendingIds = new Set<string>()
+const freshLocalSendIds = new Set<string>()
 
 function watermarkKey(ch: string, threadRootId?: string): string {
   return threadRootId ? `${ch}:${threadRootId}` : ch
@@ -226,24 +230,31 @@ function getChannelWatermark(ch: string, threadRootId?: string): { maxNum: numbe
   return cur
 }
 
-function persistPendingSends() {
-  if (!state.me) return
-  const out: StoredPendingSend[] = []
-  for (const rec of pendingSends.values()) {
-    out.push({
-      localId: rec.localId,
-      channel: rec.channel,
-      threadRootId: rec.threadRootId,
-      body: rec.body,
-      attachments: rec.attachments,
-      replyTarget: rec.replyTarget ? { ...rec.replyTarget } : null,
-      knownIds: Array.from(rec.knownIds),
-      minServerNum: rec.minServerNum,
-      minServerTsMs: rec.minServerTsMs,
-      sentAt: rec.sentAt,
-    })
+function toStoredPendingSend(rec: PendingSendRecord, ownerClosed?: boolean): StoredPendingSend {
+  return {
+    localId: rec.localId,
+    channel: rec.channel,
+    threadRootId: rec.threadRootId,
+    body: rec.body,
+    attachments: rec.attachments,
+    replyTarget: rec.replyTarget ? { ...rec.replyTarget } : null,
+    knownIds: Array.from(rec.knownIds),
+    minServerNum: rec.minServerNum,
+    minServerTsMs: rec.minServerTsMs,
+    sentAt: rec.sentAt,
+    notSent: rec.notSent ? true : undefined,
+    ownerClosed: ownerClosed ? true : undefined,
   }
-  saveUserPendingSends(state.me.id, out)
+}
+
+function persistPendingSendRecord(rec: PendingSendRecord) {
+  if (!state.me) return
+  upsertUserPendingSend(state.me.id, toStoredPendingSend(rec))
+}
+
+function removePersistedPendingSend(localId: string) {
+  if (!state.me) return
+  removeUserPendingSend(state.me.id, localId)
 }
 
 function buildLocalMessage(rec: PendingSendRecord): Message {
@@ -269,21 +280,6 @@ function buildLocalMessage(rec: PendingSendRecord): Message {
   }
 }
 
-function syncThreadCountForRoot(channel: string, rootId: string) {
-  const tlist = state.threadMessages[rootId]
-  if (!tlist) return
-  const liveCount = tlist.filter((m) => !m.deletedAt && !state.unsentIds[m.id]).length
-  const apply = (r: Message | undefined) => {
-    if (!r?.thread) return
-    r.thread = { ...r.thread, count: liveCount }
-  }
-  const mainMsg = state.messages[channel]?.find((m) => m.id === rootId)
-  apply(mainMsg)
-  if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
-    apply(state.threadRoots[rootId])
-  }
-}
-
 function clearUnsentThreadNoticeIfNone(channel: string, rootId: string) {
   if (state.unsentThreadNotice[channel]?.rootId !== rootId) return
   for (const rec of pendingSends.values()) {
@@ -292,12 +288,12 @@ function clearUnsentThreadNoticeIfNone(channel: string, rootId: string) {
   delete state.unsentThreadNotice[channel]
 }
 
-function markPendingNotSent(rec: PendingSendRecord) {
+function markPendingNotSent(rec: PendingSendRecord, skipPersist = false) {
   clearPendingSendTimer(rec.localId)
+  freshLocalSendIds.delete(rec.localId)
   rec.notSent = true
   state.unsentIds[rec.localId] = true
   if (rec.threadRootId) {
-    syncThreadCountForRoot(rec.channel, rec.threadRootId)
     if (state.activeThread?.rootId !== rec.threadRootId) {
       state.unsentThreadNotice[rec.channel] = {
         rootId: rec.threadRootId,
@@ -305,7 +301,7 @@ function markPendingNotSent(rec: PendingSendRecord) {
       }
     }
   }
-  persistPendingSends()
+  if (!skipPersist) persistPendingSendRecord(rec)
 }
 
 function clearPendingSendTimer(localId: string) {
@@ -320,11 +316,13 @@ function clearPendingSend(localId: string) {
   clearPendingSendTimer(localId)
   const prev = pendingSends.get(localId)
   const had = pendingSends.delete(localId)
+  windowOwnedPendingIds.delete(localId)
+  freshLocalSendIds.delete(localId)
   delete state.unsentIds[localId]
   if (prev?.threadRootId) {
     clearUnsentThreadNoticeIfNone(prev.channel, prev.threadRootId)
   }
-  if (had) persistPendingSends()
+  if (had) removePersistedPendingSend(localId)
 }
 
 function resetPendingInMemory() {
@@ -334,25 +332,35 @@ function resetPendingInMemory() {
   putBackSends.clear()
   claimedServerIds.clear()
   channelWatermarks.clear()
+  windowOwnedPendingIds.clear()
+  freshLocalSendIds.clear()
   state.unsentIds = {}
   state.unsentThreadNotice = {}
 }
 
 function resetAllPendingSends() {
+  const ids = Array.from(pendingSends.keys())
   resetPendingInMemory()
-  persistPendingSends()
+  for (const id of ids) removePersistedPendingSend(id)
 }
 
-function registerPendingSend(rec: PendingSendRecord) {
-  pendingSends.set(rec.localId, rec)
-  persistPendingSends()
+function schedulePendingTimer(rec: PendingSendRecord, delayMs: number) {
+  clearPendingSendTimer(rec.localId)
   const timer = setTimeout(() => {
     pendingSendTimers.delete(rec.localId)
     const cur = pendingSends.get(rec.localId)
     if (!cur) return
     markPendingNotSent(cur)
-  }, UNCONFIRMED_SEND_TIMEOUT_MS)
+  }, Math.max(0, delayMs))
   pendingSendTimers.set(rec.localId, timer)
+}
+
+function registerPendingSend(rec: PendingSendRecord) {
+  pendingSends.set(rec.localId, rec)
+  windowOwnedPendingIds.add(rec.localId)
+  freshLocalSendIds.add(rec.localId)
+  persistPendingSendRecord(rec)
+  schedulePendingTimer(rec, UNCONFIRMED_SEND_TIMEOUT_MS)
 }
 
 // Inline server rewrites from internal/gateway/inline.go (expandInline):
@@ -371,8 +379,10 @@ function matchesInlineExpandedBody(rawBody: string, serverBody: string): boolean
   let match: RegExpExecArray | null
   while ((match = INLINE_CMD_RE.exec(rawBody)) !== null) {
     pattern += escapeRegExp(rawBody.slice(lastIdx, match.index))
+    const rawTok = escapeRegExp(match[0])
     const tok = match[0].toLowerCase()
-    pattern += tok.startsWith('/init') ? '⚔️ initiative [^\\n]*' : '🎲 [^\\n]*'
+    const rewritten = tok.startsWith('/init') ? '⚔️ initiative [^\\n]*?' : '🎲 [^\\n]*?'
+    pattern += `(?:${rawTok}|${rewritten})`
     lastIdx = match.index + match[0].length
   }
   pattern += escapeRegExp(rawBody.slice(lastIdx)) + '$'
@@ -439,7 +449,6 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
           tlist.splice(localIdx, 1, msg)
           replacedLocal = true
         }
-        syncThreadCountForRoot(ch, rootId)
       } else {
         const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
         if (putBack) {
@@ -457,14 +466,11 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
     if (!replacedLocal && !alreadyKnown) {
       tlist.push(msg)
     }
-    if (!replacedLocal && !alreadyKnown) {
-      const isOpen = state.activeThread?.rootId === rootId
-      const liveCount = tlist.filter((m) => !m.deletedAt && !state.unsentIds[m.id]).length
+    if (replacedLocal || !alreadyKnown) {
       const bumpRoot = (r: Message | undefined) => {
         if (!r) return
-        const nextCount = isOpen ? liveCount : (r.thread?.count ?? 0) + 1
         r.thread = {
-          count: nextCount,
+          count: (r.thread?.count ?? 0) + 1,
           lastAt: msg.ts,
           lastSender: msg.sender,
           lastSenderKind: msg.senderKind,
@@ -616,6 +622,10 @@ function onDraftStorageEvent(e: StorageEvent) {
 function ensureDraftStorageSync() {
   if (draftStorageHooked || typeof window === 'undefined') return
   draftStorageHooked = true
+  window.addEventListener('pagehide', () => {
+    if (!state.me || !windowOwnedPendingIds.size) return
+    markUserPendingSendsOwnerClosed(state.me.id, Array.from(windowOwnedPendingIds))
+  })
   window.addEventListener('storage', onDraftStorageEvent)
 }
 ensureDraftStorageSync()
@@ -1096,8 +1106,11 @@ export const actions = {
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
     const storedPending = loadAllUserPendingSends(state.me.id)
+    const now = Date.now()
     for (const item of storedPending) {
       if (pendingSends.has(item.localId)) continue
+      const remaining = UNCONFIRMED_SEND_TIMEOUT_MS - Math.max(0, now - item.sentAt)
+      const shouldMarkNow = Boolean(item.notSent || item.ownerClosed || remaining <= 0)
       const rec: PendingSendRecord = {
         localId: item.localId,
         channel: item.channel,
@@ -1109,18 +1122,15 @@ export const actions = {
         minServerNum: item.minServerNum,
         minServerTsMs: item.minServerTsMs,
         sentAt: item.sentAt,
-        notSent: true,
+        notSent: shouldMarkNow,
       }
       pendingSends.set(rec.localId, rec)
-      state.unsentIds[rec.localId] = true
-      if (rec.threadRootId) {
-        if (state.activeThread?.rootId !== rec.threadRootId) {
-          state.unsentThreadNotice[rec.channel] = {
-            rootId: rec.threadRootId,
-            text: "An answer in a thread wasn't sent.",
-          }
-        }
-      } else if (!state.viewingAround[rec.channel]) {
+      if (shouldMarkNow) {
+        markPendingNotSent(rec, true)
+      } else {
+        schedulePendingTimer(rec, remaining)
+      }
+      if (!rec.threadRootId && !state.viewingAround[rec.channel]) {
         const list = (state.messages[rec.channel] ||= [])
         if (!list.some((m) => m.id === rec.localId)) list.push(buildLocalMessage(rec))
       }
@@ -2004,13 +2014,14 @@ export const actions = {
           state.activeThread = { roomId: t.roomId, rootId: canonicalId }
         }
         const mainMsg = state.messages[t.roomId]?.find((m) => m.id === canonicalId)
-        if (merged.length > 0) {
-          const last = merged[merged.length - 1]
+        const serverCount = Math.max(res.root.thread?.count ?? 0, res.total ?? 0)
+        const lastServer = [...serverMsgs].reverse().find((m) => !m.deletedAt) ?? serverMsgs[serverMsgs.length - 1]
+        if (serverCount > 0 || res.root.thread) {
           const summary = {
-            count: Math.max(res.root.thread?.count ?? 0, merged.length),
-            lastAt: last.ts,
-            lastSender: last.sender,
-            lastSenderKind: last.senderKind,
+            count: serverCount,
+            lastAt: res.root.thread?.lastAt || lastServer?.ts || '',
+            lastSender: res.root.thread?.lastSender || lastServer?.sender || '',
+            lastSenderKind: res.root.thread?.lastSenderKind || lastServer?.senderKind || 'human',
           }
           if (mainMsg) mainMsg.thread = summary
           state.threadRoots[canonicalId].thread = summary
@@ -2065,20 +2076,6 @@ export const actions = {
       sentAt: Date.now(),
       notSent: false,
     })
-    const bump = (r: Message | undefined) => {
-      if (!r) return
-      r.thread = {
-        count: (r.thread?.count ?? 0) + 1,
-        lastAt: now,
-        lastSender: state.me!.displayName,
-        lastSenderKind: 'human',
-      }
-    }
-    const mainMsg = state.messages[roomId]?.find((m) => m.id === rootId)
-    bump(mainMsg)
-    if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
-      bump(state.threadRoots[rootId])
-    }
     gateway?.send(roomId, text, undefined, undefined, { threadRootId: rootId, echo: true })
   },
   putBackUnsent(localId: string) {
@@ -2093,16 +2090,6 @@ export const actions = {
       if (tlist) {
         const idx = tlist.findIndex((m) => m.id === localId)
         if (idx !== -1) tlist.splice(idx, 1)
-        const liveCount = tlist.filter((m) => !m.deletedAt).length
-        const syncCount = (r: Message | undefined) => {
-          if (!r?.thread) return
-          r.thread = { ...r.thread, count: liveCount }
-        }
-        const mainMsg = state.messages[rec.channel]?.find((m) => m.id === rootId)
-        syncCount(mainMsg)
-        if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
-          syncCount(state.threadRoots[rootId])
-        }
       }
       state.threadDrafts[rootId] = appendBehindDraft(state.threadDrafts[rootId] ?? '', rec.body)
       return
@@ -2249,6 +2236,10 @@ export const actions = {
 
   hasGateway(): boolean {
     return gateway !== null
+  },
+
+  isFreshLocalSend(id: string): boolean {
+    return freshLocalSendIds.has(id)
   },
 
   isCheckingLiveness(): boolean {

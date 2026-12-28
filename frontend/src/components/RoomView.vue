@@ -1657,9 +1657,13 @@ function readKey(ch: string) { return `cm.lastRead.${ch}` }
 function saveLastRead(ch: string) {
   const list = state.messages[ch]
   if (!ch || !list?.length) return
-  const last = list[list.length - 1]
-  if (!last || last.id.startsWith('local-')) return
-  try { localStorage.setItem(readKey(ch), last.id) } catch { /* private mode */ }
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i]
+    if (m && !m.id.startsWith('local-')) {
+      try { localStorage.setItem(readKey(ch), m.id) } catch { /* private mode */ }
+      return
+    }
+  }
 }
 function onScroll() {
   const el = scroller.value
@@ -1720,8 +1724,9 @@ watch(activeCh, async (ch, prevCh) => {
       const list = state.messages[ch] ?? []
       if (saved && list.length) {
         const idx = list.findIndex((m) => m.id === saved)
-        if (idx >= 0 && idx < list.length - 1) {
-          firstUnreadId.value = list[idx + 1].id
+        if (idx >= 0) {
+          const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
+          if (nextServer) firstUnreadId.value = nextServer.id
         }
       }
     } catch { /* ignore */ }
@@ -1787,7 +1792,11 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
   }
   const list = messages.value
   const newest = newLen > 0 ? list[newLen - 1] : null
-  const isOwnNew = Boolean(newest && state.me && newest.senderId === state.me.id)
+  const isOwnNew = Boolean(
+    newLen > oldLen &&
+    newest &&
+    actions.isFreshLocalSend(newest.id),
+  )
   if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {
     nearBottom.value = true
     await nextTick()

@@ -14,7 +14,11 @@ const replies = computed(() => {
   const id = active.value?.rootId
   return id ? (state.threadMessages[id] ?? []) : []
 })
-const liveReplyCount = computed(() => replies.value.filter((m) => !m.deletedAt).length)
+const liveReplyCount = computed(() => {
+  const loaded = replies.value.filter((m) => !m.deletedAt && !m.id.startsWith('local-')).length
+  const srv = root.value?.thread?.count ?? 0
+  return srv > replies.value.length ? srv : loaded
+})
 
 const isRoomAdmin = computed(() => {
   if (!state.me) return false

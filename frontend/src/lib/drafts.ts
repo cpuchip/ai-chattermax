@@ -31,6 +31,8 @@ export interface StoredPendingSend {
   minServerNum: number
   minServerTsMs: number
   sentAt: number
+  notSent?: boolean
+  ownerClosed?: boolean
 }
 
 export interface ChannelDraft {
@@ -212,6 +214,8 @@ export function loadAllUserPendingSends(userId: string): StoredPendingSend[] {
         minServerNum: typeof r.minServerNum === 'number' && Number.isFinite(r.minServerNum) ? r.minServerNum : 0,
         minServerTsMs: typeof r.minServerTsMs === 'number' && Number.isFinite(r.minServerTsMs) ? r.minServerTsMs : 0,
         sentAt: typeof r.sentAt === 'number' && Number.isFinite(r.sentAt) ? r.sentAt : Date.now(),
+        notSent: r.notSent === true ? true : undefined,
+        ownerClosed: r.ownerClosed === true ? true : undefined,
       })
       if (out.length >= MAX_STORED_UNSENT) break
     }
@@ -239,6 +243,38 @@ export function saveUserPendingSends(userId: string, records: StoredPendingSend[
   } catch {
     // Private browsing or quota exceeded: degrade quietly.
   }
+}
+
+export function upsertUserPendingSend(userId: string, record: StoredPendingSend): void {
+  if (!userId || typeof localStorage === 'undefined') return
+  const existing = loadAllUserPendingSends(userId)
+  const idx = existing.findIndex((r) => r.localId === record.localId)
+  if (idx >= 0) existing[idx] = record
+  else existing.push(record)
+  saveUserPendingSends(userId, existing)
+}
+
+export function removeUserPendingSend(userId: string, localId: string): void {
+  if (!userId || !localId || typeof localStorage === 'undefined') return
+  const existing = loadAllUserPendingSends(userId)
+  const next = existing.filter((r) => r.localId !== localId)
+  if (next.length !== existing.length) {
+    saveUserPendingSends(userId, next)
+  }
+}
+
+export function markUserPendingSendsOwnerClosed(userId: string, localIds: string[]): void {
+  if (!userId || !localIds.length || typeof localStorage === 'undefined') return
+  const idSet = new Set(localIds)
+  const existing = loadAllUserPendingSends(userId)
+  let changed = false
+  for (const rec of existing) {
+    if (idSet.has(rec.localId) && !rec.ownerClosed) {
+      rec.ownerClosed = true
+      changed = true
+    }
+  }
+  if (changed) saveUserPendingSends(userId, existing)
 }
 
 export function clearAllDeviceDrafts(): void {

@@ -400,7 +400,7 @@ describe('Unconfirmed sends: Not sent after 10s, Put it back, late confirmation,
     state.threadMessages['m-52'] = [makeMsg('m-53', 'r1', 'first rep', { num: 54, threadRootId: 'm-52', senderId: 'u2', sender: 'Bob' })]
     state.activeThread = { roomId: 'r1', rootId: 'm-52' }
     actions.sendThreadReply('r1', 'm-52', 'closed before 10s')
-    expect(root.thread?.count).toBe(2)
+    expect(root.thread?.count).toBe(1)
     actions.closeThread()
     vi.advanceTimersByTime(10_100)
     await flushPromises()
@@ -450,5 +450,122 @@ describe('Unconfirmed sends: Not sent after 10s, Put it back, late confirmation,
       }
     }
     expect(illegal).toEqual([])
+  })
+
+  it('round 3: saveLastRead uses last server msg, scrolled-up reconnect with unsent row stays put, two windows never overwrite each other and wait 10s since sentAt, 130-reply thread count stays 130->131, and partial inline rewrites match', async () => {
+    // 1. saveLastRead ignores trailing local-* and scrolled-up reconnect does NOT jump to bottom
+    const s1 = makeMsg('s-1', 'r1', 'one', { num: 1, senderId: 'u2', sender: 'Bob' })
+    const s2 = makeMsg('s-2', 'r1', 'two', { num: 2, senderId: 'u2', sender: 'Bob' })
+    state.messages.r1 = [s1, s2]
+    const rw = mount(RoomView)
+    await flushPromises()
+    const scroller = rw.find('.cm-msgs').element as HTMLElement
+    let scrollTop = 200
+    let scrollHeight = 1400
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => { scrollTop = v },
+    })
+
+    // Create an unsent message (at end of list)
+    actions.send('stays unsent')
+    vi.advanceTimersByTime(10_100)
+    await flushPromises()
+
+    // Scroll to bottom -> saveLastRead must record s-2 (last SERVER msg), not skip!
+    scrollTop = 1000
+    await rw.find('.cm-msgs').trigger('scroll')
+    expect(localStorage.getItem('cm.lastRead.r1')).toBe('s-2')
+
+    // Scroll up to 200 -> reconnect history arrives with 3 new messages from Bob -> scroll must stay near 200!
+    scrollTop = 200
+    await rw.find('.cm-msgs').trigger('scroll')
+    scrollHeight = 1700
+    const b1 = makeMsg('s-3', 'r1', 'b1', { num: 3, senderId: 'u2', sender: 'Bob' })
+    const b2 = makeMsg('s-4', 'r1', 'b2', { num: 4, senderId: 'u2', sender: 'Bob' })
+    const b3 = makeMsg('s-5', 'r1', 'b3', { num: 5, senderId: 'u2', sender: 'Bob' })
+    ;(actions as unknown as { handleHistoryForTest: (ch: string, m: Message[]) => void }).handleHistoryForTest('r1', [s1, s2, b1, b2, b3])
+    await flushPromises()
+    expect(scrollTop).toBe(200)
+    rw.unmount()
+
+    // 2. Two windows: Window B sending & confirming must NOT wipe Window A's unsent entry,
+    // and Window B opening while Window A's send is <10s old must NOT mark it Not sent before 10s!
+    ;(actions as unknown as { resetPendingInMemoryForTest: () => void }).resetPendingInMemoryForTest()
+    const rawKey = 'cm.drafts.unsent.v1.u1'
+    const now = Date.now()
+    localStorage.setItem(rawKey, JSON.stringify([
+      {
+        localId: 'local-win-a-old', channel: 'r1', body: 'from tab A', attachments: [], replyTarget: null,
+        knownIds: [], minServerNum: 0, minServerTsMs: 0, sentAt: now - 15_000,
+      },
+      {
+        localId: 'local-win-a-fresh', channel: 'r1', body: 'in flight from tab A', attachments: [], replyTarget: null,
+        knownIds: [], minServerNum: 0, minServerTsMs: 0, sentAt: now - 1_000,
+      },
+    ]))
+    // Window B sends and confirms its own message BEFORE hydrating tab A
+    actions.send('from tab B')
+    ;(actions as unknown as { handleIncomingMessageForTest: (ch: string, m: Message) => void }).handleIncomingMessageForTest(
+      'r1',
+      makeMsg('s-tab-b', 'r1', 'from tab B', { num: 6 }),
+    )
+    const afterTabB = JSON.parse(localStorage.getItem(rawKey) || '[]') as Array<{ localId: string }>
+    expect(afterTabB.map((x) => x.localId)).toContain('local-win-a-old')
+
+    // Window B hydrates: old one (>=10s) is marked Not sent; fresh one (1s old) is NOT marked until 9s later!
+    actions.hydrateDrafts()
+    expect(state.unsentIds['local-win-a-old']).toBe(true)
+    expect(state.unsentIds['local-win-a-fresh']).toBeFalsy()
+    vi.advanceTimersByTime(5_000)
+    expect(state.unsentIds['local-win-a-fresh']).toBeFalsy()
+    vi.advanceTimersByTime(4_200)
+    expect(state.unsentIds['local-win-a-fresh']).toBe(true)
+
+    // 3. Thread count with 130 answers (100 loaded): unsent reply does NOT touch count; confirmed bumps 130 -> 131 (never 101!)
+    const loaded100 = Array.from({ length: 100 }, (_, i) =>
+      makeMsg(`tr-${i}`, 'r1', `rep ${i}`, { num: 100 + i, threadRootId: 'root-130', senderId: 'u2', sender: 'Bob' }),
+    )
+    const root130 = makeMsg('root-130', 'r1', 'big thread', {
+      num: 10,
+      thread: { count: 130, lastAt: '2026-12-28T22:00:00Z', lastSender: 'Bob', lastSenderKind: 'human' },
+    })
+    state.messages.r1 = [root130]
+    state.threadRoots['root-130'] = root130
+    state.threadMessages['root-130'] = loaded100
+    state.activeThread = { roomId: 'r1', rootId: 'root-130' }
+
+    actions.sendThreadReply('r1', 'root-130', 'reply 131')
+    expect(root130.thread?.count).toBe(130) // unsent reply never touches count
+    ;(actions as unknown as { handleIncomingMessageForTest: (ch: string, m: Message) => void }).handleIncomingMessageForTest(
+      'r1',
+      makeMsg('tr-131', 'r1', 'reply 131', { num: 201, threadRootId: 'root-130' }),
+    )
+    expect(root130.thread?.count).toBe(131)
+
+    // 4. Partial inline command rewrites: 4 rolls (cap 3), unrollable 5000d6, and /init without round beside /roll
+    ;(actions as unknown as { resetPendingSendsForTest: () => void }).resetPendingSendsForTest()
+    state.messages.r1 = []
+    actions.send('a /roll 1d4 b /roll 1d4 c /roll 1d4 d /roll 1d4')
+    ;(actions as unknown as { handleIncomingMessageForTest: (ch: string, m: Message) => void }).handleIncomingMessageForTest(
+      'r1',
+      makeMsg('s-m1', 'r1', 'a 🎲 `1d4` → [2] = **2** b 🎲 `1d4` → [3] = **3** c 🎲 `1d4` → [1] = **1** d /roll 1d4', { num: 301 }),
+    )
+    actions.send('try /roll 1d6 and /roll 5000d6 end')
+    ;(actions as unknown as { handleIncomingMessageForTest: (ch: string, m: Message) => void }).handleIncomingMessageForTest(
+      'r1',
+      makeMsg('s-m2', 'r1', 'try 🎲 `1d6` → [4] = **4** and /roll 5000d6 end', { num: 302 }),
+    )
+    actions.send('go /init +2 then /roll 1d6 done')
+    ;(actions as unknown as { handleIncomingMessageForTest: (ch: string, m: Message) => void }).handleIncomingMessageForTest(
+      'r1',
+      makeMsg('s-m3', 'r1', 'go /init +2 then 🎲 `1d6` → [6] = **6** done', { num: 303 }),
+    )
+    vi.advanceTimersByTime(11_000)
+    await flushPromises()
+    expect(Object.keys(state.unsentIds)).toEqual([])
   })
 })
