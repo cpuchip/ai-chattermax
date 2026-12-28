@@ -39,13 +39,13 @@ and write, and asks for confirmation before touching disk.
 macOS / Linux:
 
 ```bash
-(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT INT TERM && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/622e0a34d1ed444f74cc68a04a311e0c3ecfa6e1/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref 622e0a34d1ed444f74cc68a04a311e0c3ecfa6e1 claude --run)
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT INT TERM && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/b3dfb4876d93f5d610a5a65351fb916198042c5c/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref b3dfb4876d93f5d610a5a65351fb916198042c5c claude --run)
 ```
 
 Windows PowerShell (5.1 and 7):
 
 ```powershell
-$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; try { irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/622e0a34d1ed444f74cc68a04a311e0c3ecfa6e1/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref 622e0a34d1ed444f74cc68a04a311e0c3ecfa6e1 claude --run } } finally { rm -EA 0 $f }
+$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; try { irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/b3dfb4876d93f5d610a5a65351fb916198042c5c/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref b3dfb4876d93f5d610a5a65351fb916198042c5c claude --run } } finally { rm -EA 0 $f }
 ```
 
 Note: Claude Code's opening screen may briefly show `server:chattermax · no MCP server configured with that name` even though the connection is active and working.
