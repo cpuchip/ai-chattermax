@@ -1,0 +1,514 @@
+<script setup lang="ts">
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { state, actions } from '../store'
+import type { Message } from '../api'
+import AttachmentList from './AttachmentList.vue'
+
+const active = computed(() => state.activeThread)
+const root = computed(() => {
+  const id = active.value?.rootId
+  if (!id) return null
+  return state.threadRoots[id] ?? state.messages[active.value!.roomId]?.find((m) => m.id === id) ?? null
+})
+const replies = computed(() => {
+  const id = active.value?.rootId
+  return id ? (state.threadMessages[id] ?? []) : []
+})
+const liveReplyCount = computed(() => replies.value.filter((m) => !m.deletedAt).length)
+
+const isRoomAdmin = computed(() => {
+  if (!state.me) return false
+  const srv = actions.currentServer()
+  if (srv && srv.ownerUserId === state.me.id) return true
+  const meReg = state.registry.find((m) => m.userId === state.me!.id)
+  return meReg?.role === 'owner' || meReg?.role === 'admin'
+})
+
+function canEditReply(m: Message): boolean {
+  return !!state.me && !m.deletedAt && !m.id.startsWith('local-') && m.senderKind === 'human' && m.senderId === state.me.id
+}
+
+function canDeleteReply(m: Message): boolean {
+  if (!state.me || m.deletedAt || m.id.startsWith('local-')) return false
+  if (m.senderKind === 'human' && m.senderId === state.me.id) return true
+  return isRoomAdmin.value
+}
+
+const editingId = ref('')
+const editDraft = ref('')
+const editSaving = ref(false)
+const editError = ref('')
+
+function startEditReply(m: Message) {
+  editingId.value = m.id
+  editDraft.value = m.body
+  editError.value = ''
+}
+
+function cancelEditReply() {
+  editingId.value = ''
+  editDraft.value = ''
+  editError.value = ''
+}
+
+async function saveEditReply(m: Message) {
+  if (!active.value || editSaving.value) return
+  const next = editDraft.value.trim()
+  if (!next) {
+    editError.value = 'Message cannot be empty.'
+    return
+  }
+  editSaving.value = true
+  editError.value = ''
+  try {
+    await actions.editMessage(active.value.roomId, false, m.id, next)
+    cancelEditReply()
+  } catch (e: unknown) {
+    editError.value = e instanceof Error ? e.message : 'Could not save edit.'
+  } finally {
+    editSaving.value = false
+  }
+}
+
+function onEditKeydown(e: KeyboardEvent, m: Message) {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    cancelEditReply()
+    return
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    void saveEditReply(m)
+  }
+}
+
+async function deleteReply(m: Message) {
+  if (!active.value) return
+  if (typeof window !== 'undefined' && !window.confirm('Delete this reply?')) return
+  try {
+    await actions.deleteMessage(active.value.roomId, false, m.id)
+    if (editingId.value === m.id) cancelEditReply()
+  } catch (e: unknown) {
+    state.sendError = e instanceof Error ? e.message : 'Could not delete reply.'
+  }
+}
+
+const draft = ref('')
+const listRef = ref<HTMLElement | null>(null)
+const inputRef = ref<HTMLTextAreaElement | null>(null)
+
+function timeOf(iso: string) {
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+function initial(name: string) {
+  return (name || '?').slice(0, 1).toUpperCase()
+}
+
+function scrollToEnd() {
+  nextTick(() => {
+    const el = listRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+watch(
+  () => active.value?.rootId,
+  () => {
+    draft.value = ''
+    scrollToEnd()
+    nextTick(() => inputRef.value?.focus())
+  },
+)
+
+watch(
+  () => replies.value.length,
+  () => scrollToEnd(),
+)
+
+function submitReply() {
+  if (!active.value) return
+  const text = draft.value.trim()
+  if (!text) return
+  actions.sendThreadReply(active.value.roomId, active.value.rootId, text)
+  draft.value = ''
+  scrollToEnd()
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!draft.value.trim()) {
+      actions.closeThread()
+    }
+    return
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    submitReply()
+  }
+}
+
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && active.value) {
+    if (editingId.value) {
+      cancelEditReply()
+      return
+    }
+    if (!draft.value.trim()) {
+      actions.closeThread()
+    }
+  }
+}
+
+onMounted(() => document.addEventListener('keydown', onDocKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
+</script>
+
+<template>
+  <aside
+    v-if="active"
+    class="cm-thread-panel"
+    role="region"
+    aria-label="Thread"
+  >
+    <header class="cm-thread-head">
+      <div class="cm-thread-title-wrap">
+        <div class="cm-thread-title">Thread</div>
+        <div v-if="root" class="cm-thread-sub">
+          Started by {{ root.sender }}<template v-if="root.num"> · #{{ root.num }}</template>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="cm-thread-close"
+        aria-label="Close thread"
+        @click="actions.closeThread()"
+      >✕</button>
+    </header>
+
+    <div ref="listRef" class="cm-thread-body">
+      <div v-if="root" class="cm-thread-root">
+        <div class="cm-thread-meta">
+          <span class="cm-thread-ava" :class="{ persona: root.senderKind === 'persona' }">
+            {{ root.senderKind === 'persona' ? '◆' : initial(root.sender) }}
+          </span>
+          <span class="cm-thread-who" :class="{ persona: root.senderKind === 'persona' }">{{ root.sender }}</span>
+          <span v-if="root.senderKind === 'persona'" class="cm-badge">agent</span>
+          <span class="cm-thread-time">{{ timeOf(root.ts) }}</span>
+        </div>
+        <div v-if="root.body" class="cm-thread-text">{{ root.body }}</div>
+        <div v-else-if="!root.attachments?.length" class="cm-thread-removed">Message removed</div>
+        <AttachmentList
+          v-if="root.attachments?.length"
+          :attachments="root.attachments"
+          :can-remove="false"
+          :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
+          :giphy-rating="state.giphy.rating"
+          :interactive-open="true"
+          @open-picture="(att) => actions.openPicture(active!.roomId, root!.id, root!.sender, att)"
+        />
+      </div>
+
+      <div class="cm-thread-sep">
+        <span>{{ liveReplyCount === 1 ? '1 reply' : `${liveReplyCount} replies` }}</span>
+      </div>
+
+      <p v-if="state.threadLoading && !replies.length" class="cm-thread-empty">Loading thread…</p>
+      <p v-else-if="!replies.length" class="cm-thread-empty">No replies yet. Start the side conversation below.</p>
+
+      <div
+        v-for="m in replies"
+        :key="m.id"
+        :data-thread-msg-id="m.id"
+        class="cm-thread-msg"
+        :class="{ deleted: !!m.deletedAt }"
+      >
+        <div class="cm-thread-meta">
+          <span class="cm-thread-ava" :class="{ persona: m.senderKind === 'persona' }">
+            {{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}
+          </span>
+          <span class="cm-thread-who" :class="{ persona: m.senderKind === 'persona' }">{{ m.sender }}</span>
+          <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
+          <span class="cm-thread-time">{{ timeOf(m.ts) }}</span>
+          <span v-if="m.num" class="cm-msg-num">#{{ m.num }}</span>
+          <span v-if="m.editedAt && !m.deletedAt" class="cm-edited-tag">(edited)</span>
+          <span v-if="canEditReply(m) || canDeleteReply(m)" class="cm-thread-acts">
+            <button v-if="canEditReply(m)" type="button" class="cm-thread-act" aria-label="Edit reply" @click="startEditReply(m)">Edit</button>
+            <button v-if="canDeleteReply(m)" type="button" class="cm-thread-act danger" aria-label="Delete reply" @click="deleteReply(m)">Delete</button>
+          </span>
+        </div>
+        <div v-if="m.deletedAt" class="cm-thread-removed">Message deleted</div>
+        <div v-else-if="editingId === m.id" class="cm-thread-edit">
+          <textarea
+            v-model="editDraft"
+            class="cm-thread-edit-input"
+            rows="2"
+            aria-label="Edit reply"
+            @keydown="onEditKeydown($event, m)"
+          />
+          <div v-if="editError" class="cm-thread-edit-err" role="alert">{{ editError }}</div>
+          <div class="cm-thread-edit-acts">
+            <button type="button" class="cm-thread-act" :disabled="editSaving" @click="cancelEditReply">Cancel</button>
+            <button type="button" class="cm-send cm-thread-edit-save" :disabled="editSaving || !editDraft.trim()" @click="saveEditReply(m)">
+              {{ editSaving ? 'Saving…' : 'Save' }}
+            </button>
+          </div>
+        </div>
+        <template v-else>
+          <div v-if="m.body" class="cm-thread-text">{{ m.body }}</div>
+          <AttachmentList
+            v-if="m.attachments?.length"
+            :attachments="m.attachments"
+            :can-remove="false"
+            :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
+            :giphy-rating="state.giphy.rating"
+            :interactive-open="true"
+            @open-picture="(att) => actions.openPicture(active!.roomId, m.id, m.sender, att)"
+          />
+        </template>
+      </div>
+    </div>
+
+    <form class="cm-thread-form" @submit.prevent="submitReply">
+      <textarea
+        ref="inputRef"
+        v-model="draft"
+        class="cm-thread-input"
+        rows="2"
+        maxlength="4000"
+        placeholder="Reply in thread…"
+        @keydown="onKeydown"
+      />
+      <div class="cm-thread-form-acts">
+        <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim()">Reply</button>
+      </div>
+    </form>
+  </aside>
+</template>
+
+<style scoped>
+.cm-thread-panel {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ship-panel, #0d1626);
+  border: 1px solid rgba(212, 168, 83, 0.45);
+  border-radius: 14px;
+  overflow: hidden;
+}
+@media (max-width: 1023px) {
+  .cm-thread-panel {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    border-radius: 0;
+    border: none;
+    z-index: 60;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+}
+.cm-thread-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(212, 168, 83, 0.25);
+  background: rgba(15, 25, 44, 0.92);
+}
+.cm-thread-title-wrap {
+  min-width: 0;
+}
+.cm-thread-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ship-ink, #e8edf5);
+}
+.cm-thread-sub {
+  font-size: 12px;
+  color: var(--ship-muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-thread-close {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 168, 83, 0.35);
+  background: transparent;
+  color: var(--ship-ink, #e8edf5);
+  cursor: pointer;
+  font-size: 14px;
+}
+.cm-thread-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cm-thread-root {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(212, 168, 83, 0.22);
+}
+.cm-thread-sep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ship-muted, #94a3b8);
+}
+.cm-thread-sep::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(212, 168, 83, 0.2);
+}
+.cm-thread-empty {
+  font-size: 13px;
+  color: var(--ship-muted, #94a3b8);
+  margin: 6px 0;
+}
+.cm-thread-msg {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.cm-thread-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+.cm-thread-ava {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(212, 168, 83, 0.2);
+  color: #f0c96b;
+  flex: 0 0 auto;
+}
+.cm-thread-ava.persona {
+  background: rgba(56, 178, 172, 0.22);
+  color: #63e6be;
+}
+.cm-thread-who {
+  font-weight: 700;
+  color: var(--ship-ink, #e8edf5);
+}
+.cm-thread-who.persona {
+  color: #63e6be;
+}
+.cm-thread-time {
+  color: var(--ship-muted, #94a3b8);
+  font-size: 11px;
+}
+.cm-thread-text {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ship-ink, #e8edf5);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cm-thread-removed {
+  font-size: 13px;
+  font-style: italic;
+  color: var(--ship-muted, #94a3b8);
+}
+.cm-thread-acts {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+.cm-thread-act {
+  padding: 2px 8px;
+  min-height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(212, 168, 83, 0.28);
+  background: transparent;
+  color: var(--ship-muted, #cbd5e1);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cm-thread-act:hover { border-color: rgba(212, 168, 83, 0.65); color: #f0c96b; }
+.cm-thread-act.danger { color: #ff8b8b; border-color: rgba(255, 139, 139, 0.35); }
+.cm-thread-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.cm-thread-edit-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 168, 83, 0.45);
+  background: rgba(7, 13, 24, 0.85);
+  color: var(--ship-ink, #e8edf5);
+  font-size: 16px;
+  font-family: inherit;
+}
+.cm-thread-edit-err { color: #ff8b8b; font-size: 12px; }
+.cm-thread-edit-acts { display: flex; justify-content: flex-end; gap: 8px; }
+.cm-thread-edit-save { min-height: 36px; padding: 0 14px; }
+.cm-thread-form {
+  padding: 10px 12px;
+  border-top: 1px solid rgba(212, 168, 83, 0.22);
+  background: rgba(15, 25, 44, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cm-thread-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(212, 168, 83, 0.35);
+  background: rgba(7, 13, 24, 0.85);
+  color: var(--ship-ink, #e8edf5);
+  font-size: 16px;
+  line-height: 1.4;
+  font-family: inherit;
+}
+.cm-thread-form-acts {
+  display: flex;
+  justify-content: flex-end;
+}
+.cm-thread-submit {
+  min-height: 40px;
+  padding: 0 16px;
+}
+@media (max-width: 1023px) {
+  .cm-thread-close,
+  .cm-thread-submit,
+  .cm-thread-act,
+  .cm-thread-edit-save {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+</style>

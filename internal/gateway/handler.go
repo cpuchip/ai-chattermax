@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
@@ -23,7 +24,9 @@ const (
 	maxMessageSize    = 8 << 10
 	sendBuffer        = 256
 	historyOnJoin     = 50
-	maxGIFsPerMessage = 4
+	maxGIFsPerMessage      = 4
+	maxTurnAckPerHour      = 180
+	maxRoomRestingPerHour  = 6
 )
 
 // originChecker returns a WebSocket Origin verifier. In strict mode (google auth),
@@ -57,16 +60,21 @@ type Handler struct {
 	dnd      *dnd.Client
 	version  string
 	upgrader websocket.Upgrader
+	ackMu        sync.Mutex
+	ackTimes     map[string][]time.Time
+	restingTimes map[string][]time.Time
 }
 
 // NewHandler builds the gateway handler. dndClient may be a disabled client
 // (no URL) — the D&D commands then explain themselves instead of working.
 func NewHandler(hub *Hub, st *store.Store, resolve UserResolver, dndClient *dnd.Client) *Handler {
 	return &Handler{
-		hub:     hub,
-		store:   st,
-		resolve: resolve,
-		dnd:     dndClient,
+		hub:      hub,
+		store:    st,
+		resolve:  resolve,
+		dnd:      dndClient,
+		ackTimes:     make(map[string][]time.Time),
+		restingTimes: make(map[string][]time.Time),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
@@ -122,7 +130,7 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 	if key := r.URL.Query().Get("key"); key != "" {
 		p, kid, found, err := h.store.ValidatePersonaKeyWithID(r.Context(), key)
 		if err == nil && found {
-			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL, RespondPolicy: p.RespondPolicy}
+			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL, RespondPolicy: p.RespondPolicy, Paused: p.Paused}
 			return who, nil, &p, kid, true
 		}
 	}
@@ -159,16 +167,16 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 		switch f.Type {
 		case "subscribe":
 			for _, ch := range f.Channels {
-				h.handleSubscribe(c, ch, human, persona)
+				h.handleSubscribe(c, ch, human, persona, f.AfterChangeSeq, f.Threaded)
 			}
 			if f.Channel != "" {
-				h.handleSubscribe(c, f.Channel, human, persona)
+				h.handleSubscribe(c, f.Channel, human, persona, f.AfterChangeSeq, f.Threaded)
 			}
 		case "message":
 			h.handleMessage(c, f, human, persona)
 		case "history":
 			if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
-				h.sendHistory(c, f.Channel, kind, f.AfterID, f.AfterNum, f.Limit)
+				h.sendHistory(c, f.Channel, kind, f.AfterID, f.AfterNum, f.AfterChangeSeq, f.Limit, f.Threaded)
 			}
 		case "typing":
 			if f.Channel != "" {
@@ -195,11 +203,15 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			h.handleReaction(c, f, human, persona)
 		case "mood":
 			h.handleMood(c, f, human)
+		case "turn.ack":
+			h.handleTurnAck(c, f, persona)
+		case "room.resting":
+			h.handleRoomResting(c, f, persona)
 		}
 	}
 }
 
-func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, persona *store.Persona) {
+func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, persona *store.Persona, afterChangeSeq *int64, threaded bool) {
 	if channel == "" {
 		return
 	}
@@ -211,7 +223,7 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		return // already subscribed
 	}
 	// History + roster snapshot to the new subscriber, then announce to others.
-	h.sendHistory(c, channel, kind, "", 0, historyOnJoin)
+	h.sendHistory(c, channel, kind, "", 0, afterChangeSeq, historyOnJoin, threaded)
 	c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.rosterFor(channel, c.who.Kind)}))
 	// Active initiative round (DH-1/D8) — the panel survives reloads.
 	if kind == "room" {
@@ -285,6 +297,30 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 		replyToID = &rid
 	}
+	// Server-owned thread root resolution (one level only, same room enforced):
+	// 1) Explicit threadRootId resolves to its canonical top-level root and sets
+	//    replyToID = root when empty so old clients still see the answer as a reply.
+	// 2) Older clients (e.g. attached agents) that only pass replyTo targeting a
+	//    message already inside a thread inherit that thread's root automatically.
+	var threadRootID *string
+	if kind == "room" {
+		if strings.TrimSpace(f.ThreadRootID) != "" {
+			rootID, terr := h.store.ResolveThreadRootInChannel(ctx, f.Channel, f.ThreadRootID)
+			if terr != nil || rootID == "" {
+				c.enqueue(marshal(errorFrame{Type: "error", Message: "thread message not found in this channel"}))
+				return
+			}
+			threadRootID = &rootID
+			if replyToID == nil {
+				r := rootID
+				replyToID = &r
+			}
+		} else if replyToID != nil {
+			if inherited, terr := h.store.ThreadRootForMessageInChannel(ctx, f.Channel, *replyToID); terr == nil && inherited != "" {
+				threadRootID = &inherited
+			}
+		}
+	}
 	var (
 		msg store.Message
 		err error
@@ -294,12 +330,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		msg, err = h.store.InsertDMUserMessageReply(ctx, f.Channel, human.ID, f.Body, replyToID)
 	case human != nil && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0):
 		uid := human.ID
-		msg, err = h.store.InsertRoomMessageWithAttachmentsReply(ctx, f.Channel, &uid, nil, nil, replyToID, f.Body, f.AttachmentIDs, validGIFs)
+		msg, err = h.store.InsertRoomMessageWithAttachmentsThread(ctx, f.Channel, &uid, nil, nil, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs)
 		if len(msg.Attachments) > 0 {
 			transformed = true // echo authoritative message with resolved URLs/ids to sender
 		}
 	case human != nil:
-		msg, err = h.store.InsertRoomUserMessageReply(ctx, f.Channel, human.ID, f.Body, replyToID)
+		msg, err = h.store.InsertRoomUserMessageInThread(ctx, f.Channel, human.ID, f.Body, replyToID, threadRootID)
 	case persona != nil && kind == "dm":
 		msg, err = h.store.InsertDMPersonaMessageReply(ctx, f.Channel, persona.ID, f.Body, replyToID)
 	case persona != nil:
@@ -320,12 +356,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 		if len(f.AttachmentIDs) > 0 || len(validGIFs) > 0 {
 			pid := persona.ID
-			msg, err = h.store.InsertRoomMessageWithAttachmentsReply(ctx, f.Channel, nil, &pid, subID, replyToID, f.Body, f.AttachmentIDs, validGIFs)
+			msg, err = h.store.InsertRoomMessageWithAttachmentsThread(ctx, f.Channel, nil, &pid, subID, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs)
 			if len(msg.Attachments) > 0 {
 				transformed = true
 			}
 		} else {
-			msg, err = h.store.InsertRoomPersonaMessageReply(ctx, f.Channel, persona.ID, subID, replyToID, f.Body)
+			msg, err = h.store.InsertRoomPersonaMessageInThread(ctx, f.Channel, persona.ID, subID, replyToID, threadRootID, f.Body)
 		}
 	}
 	if err != nil {
@@ -337,7 +373,16 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "could not send message"}))
 		return
 	}
-	addressed, ambiguous := h.addressedPersonas(ctx, f.Channel, kind, msg)
+	addressed, ambiguous, suppressed, suppressedIDs := h.addressedPersonas(ctx, f.Channel, kind, msg)
+	if suppressed {
+		_ = h.store.MarkMessageAddressingSuppressed(ctx, msg.ID)
+	}
+	if len(suppressedIDs) > 0 {
+		_ = h.store.MarkMessageSuppressedPersonas(ctx, msg.ID, suppressedIDs)
+	}
+	if kind == "room" && (human != nil || isSubstantiveRoomMessage(msg)) {
+		_ = h.store.ClearRoomResting(ctx, f.Channel)
+	}
 	msg.Addressed = addressed
 	h.hub.broadcast(f.Channel, marshal(messageFrame{
 		Type:        "message",
@@ -348,6 +393,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	}), broadcastExcept(c, transformed, f.Echo))
 	if kind == "room" {
 		h.notifyMentions(f.Channel, msg)
+		if persona != nil {
+			_ = h.store.RecordRoomTurnEvent(ctx, f.Channel, persona.ID, "reply")
+		}
+		for _, pid := range addressed {
+			_ = h.store.RecordRoomTurnEvent(ctx, f.Channel, pid, "delivery")
+		}
 	}
 	if human != nil && len(ambiguous) > 0 {
 		c.enqueue(marshal(noticeFrame{
@@ -396,25 +447,213 @@ func (h *Handler) notifySenderOfflineAgents(ctx context.Context, c *Client, chan
 // in a DM, the other persona participant; in a room, personas named with @
 // (by slug, display name, unique first word, or cast character name) plus the
 // persona authored a replied-to message (if any).
-func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, msg store.Message) ([]string, []string) {
+//
+// Server-enforced STOP rules:
+//   - System notices never address any persona.
+//   - While a room has working_paused=true, agent-authored messages never address
+//     any persona (suppressed=true so reconnect catch-up never wakes them either).
+//   - A persona with paused=true is stripped from addressed across all channels.
+func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, msg store.Message) ([]string, []string, bool, []string) {
+	if msg.SystemNotice || msg.SuppressedAddressing {
+		return nil, nil, false, nil
+	}
 	if kind == "dm" {
 		pid, err := h.store.DMOtherPersonaID(ctx, channel, msg.SenderID)
 		if err != nil || pid == "" {
-			return nil, nil
+			return nil, nil, false, nil
 		}
-		return []string{pid}, nil
+		if p, err := h.store.GetPersona(ctx, pid); err == nil && p.Paused {
+			return nil, nil, true, []string{pid}
+		}
+		return []string{pid}, nil, false, nil
+	}
+	if msg.SenderKind == "persona" {
+		if room, err := h.store.GetRoom(ctx, channel); err == nil && room.WorkingPaused {
+			return nil, nil, true, nil
+		}
 	}
 	personas, err := h.store.PersonasForRoom(ctx, channel)
 	if err != nil || len(personas) == 0 {
-		return nil, nil
+		return nil, nil, false, nil
 	}
 	cast, _ := h.store.RoomCast(ctx, channel)
 	ids, amb := store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
-	return mergeReplyPersona(ids, msg, personas), amb
+	ids = mergeReplyPersona(ids, msg, personas)
+	if len(ids) == 0 {
+		return nil, amb, false, nil
+	}
+	pausedSet := make(map[string]bool, len(personas))
+	for _, p := range personas {
+		if p.Paused {
+			pausedSet[p.ID] = true
+		}
+	}
+	filtered := make([]string, 0, len(ids))
+	var suppressedIDs []string
+	for _, id := range ids {
+		if pausedSet[id] {
+			suppressedIDs = append(suppressedIDs, id)
+		} else {
+			filtered = append(filtered, id)
+		}
+	}
+	// Mark message suppressed if every resolved persona target was paused so a
+	// later resume+reconnect does not wake on messages sent during STOP; also
+	// return per-persona suppressedIDs for partial-pause multi-mention messages.
+	allPaused := len(filtered) == 0
+	return filtered, amb, allPaused, suppressedIDs
+}
+
+var (
+	substantivePathRe = regexp.MustCompile(`(?:\b[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\b|\b[A-Za-z0-9_.-]+\.(?:go|ts|tsx|js|mjs|vue|sql|md|json|ya?ml|sh|py|css|html|txt)\b)`)
+	substantiveNumRe  = regexp.MustCompile(`\d`)
+)
+
+func isSubstantiveRoomMessage(msg store.Message) bool {
+	if len(msg.Attachments) > 0 {
+		return true
+	}
+	body := strings.TrimSpace(msg.Body)
+	return strings.Contains(body, "?") ||
+		strings.Contains(body, "`") ||
+		len([]rune(body)) > 120 ||
+		substantivePathRe.MatchString(body) ||
+		substantiveNumRe.MatchString(body)
+}
+
+// handleTurnAck records a client-reported turn ack, strictly bound to the
+// authenticated persona and a room it is granted to, with an hourly rate cap.
+func (h *Handler) handleTurnAck(c *Client, f clientFrame, persona *store.Persona) {
+	if persona == nil || f.Channel == "" {
+		return
+	}
+	kind, ok := h.channelKind(c, f.Channel, nil, persona)
+	if !ok || kind != "room" {
+		return
+	}
+	now := time.Now().UTC()
+	if !h.allowTurnAck(persona.ID, f.Channel, now) {
+		return
+	}
+	_ = h.store.RecordRoomTurnEvent(context.Background(), f.Channel, persona.ID, "reported")
+}
+
+func (h *Handler) allowTurnAck(personaID, channel string, now time.Time) bool {
+	key := personaID + ":" + channel
+	cutoff := now.Add(-time.Hour)
+	h.ackMu.Lock()
+	defer h.ackMu.Unlock()
+	list := h.ackTimes[key]
+	kept := list[:0]
+	for _, ts := range list {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= maxTurnAckPerHour {
+		h.ackTimes[key] = kept
+		return false
+	}
+	kept = append(kept, now)
+	h.ackTimes[key] = kept
+	return true
+}
+
+func (h *Handler) allowRoomResting(personaID, channel string, now time.Time) bool {
+	key := personaID + ":" + channel
+	cutoff := now.Add(-time.Hour)
+	h.ackMu.Lock()
+	defer h.ackMu.Unlock()
+	list := h.restingTimes[key]
+	kept := list[:0]
+	for _, ts := range list {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= maxRoomRestingPerHour {
+		h.restingTimes[key] = kept
+		return false
+	}
+	kept = append(kept, now)
+	h.restingTimes[key] = kept
+	return true
+}
+
+// handleRoomResting handles a persona client's report that a working room has
+// entered automatic loop rest. Deduplicates per room and records ONE quiet
+// notice on the server owner's alert list (buzzing and waking nobody).
+func (h *Handler) handleRoomResting(c *Client, f clientFrame, persona *store.Persona) {
+	if persona == nil || f.Channel == "" {
+		return
+	}
+	kind, ok := h.channelKind(c, f.Channel, nil, persona)
+	if !ok || kind != "room" {
+		return
+	}
+	now := time.Now().UTC()
+	if !h.allowRoomResting(persona.ID, f.Channel, now) {
+		return
+	}
+	ctx := context.Background()
+	room, newlyResting, err := h.store.MarkRoomRestingIfNew(ctx, f.Channel, now)
+	if err != nil || !newlyResting {
+		return
+	}
+	ownerID, err := h.store.RoomOwnerUserID(ctx, f.Channel)
+	if err != nil || ownerID == "" {
+		return
+	}
+	body := "Agents are only thanking each other in #" + room.Name + ", so it rests. Anything new wakes it again."
+	id, createdAt, err := h.store.CreateRoomRestingNotification(ctx, ownerID, f.Channel, body)
+	if err != nil {
+		log.Printf("gateway room.resting notify: %v", err)
+		return
+	}
+	h.hub.sendToUser(ownerID, marshal(notificationFrame{
+		Type: "notification",
+		Notification: store.Notification{
+			ID:        id,
+			Kind:      "room_resting",
+			RoomID:    f.Channel,
+			RoomName:  room.Name,
+			From:      "Chattermax",
+			Snippet:   body,
+			CreatedAt: createdAt,
+		},
+	}))
+}
+
+// ExpireWorkingRoomsOnce checks for expired working rooms, reverts them to
+// 'people', posts one server-authored room line for each, and broadcasts
+// room.updated + the room line. Returns the count of expired rooms.
+func ExpireWorkingRoomsOnce(ctx context.Context, st *store.Store, hub *Hub, now time.Time) int {
+	expired, err := st.ExpireWorkingRooms(ctx, now)
+	if err != nil {
+		log.Printf("expire working rooms: %v", err)
+		return 0
+	}
+	for _, r := range expired {
+		if hub != nil {
+			hub.BroadcastRoomUpdated(r)
+		}
+		if ownerID, err := st.RoomOwnerUserID(ctx, r.ID); err == nil && ownerID != "" {
+			if msg, merr := st.InsertRoomSystemNotice(ctx, r.ID, ownerID, "Working room expired and returned to a people room."); merr == nil && hub != nil {
+				hub.BroadcastSystemMessage(r.ID, msg)
+			}
+		}
+	}
+	return len(expired)
 }
 
 func mergeReplyPersona(ids []string, msg store.Message, granted []store.Persona) []string {
 	if msg.ReplyTo == nil || msg.ReplyTo.SenderKind != "persona" || msg.ReplyTo.SenderID == "" || msg.ReplyTo.SenderID == msg.SenderID {
+		return ids
+	}
+	// Inside a thread, reply_to_id defaults to thread_root_id for Release 12 /
+	// old-client compatibility. Only wake an agent in a thread when explicitly
+	// named with @ or directly replying to a specific in-thread message.
+	if msg.ThreadRootID != "" && msg.ReplyTo.ID == msg.ThreadRootID {
 		return ids
 	}
 	isGranted := false
@@ -452,7 +691,9 @@ func broadcastExcept(c *Client, transformed, echo bool) *Client {
 
 // notifyMentions resolves @tokens in a room message against the server's
 // members, persists a notification per mentioned user, and pushes a live
-// notification frame to their connections. Best-effort: failures log only.
+// notification frame to their connections. For thread replies, also rings the
+// bell for current room members who wrote in that thread (root or replies),
+// and nobody else. Best-effort: failures log only.
 func (h *Handler) notifyMentions(roomID string, msg store.Message) {
 	ctx := context.Background()
 	members, err := h.store.MembersForRoom(ctx, roomID)
@@ -460,20 +701,37 @@ func (h *Handler) notifyMentions(roomID string, msg store.Message) {
 		log.Printf("gateway mentions: members: %v", err)
 		return
 	}
-	for _, uid := range store.MentionedUserIDs(msg.Body, msg.SenderID, members) {
-		id, createdAt, err := h.store.CreateMentionNotification(ctx, uid, msg.ID, roomID)
+	notified := map[string]bool{}
+	sendBell := func(uid, kind string) {
+		if uid == "" || uid == msg.SenderID || notified[uid] {
+			return
+		}
+		notified[uid] = true
+		id, createdAt, err := h.store.CreateNotification(ctx, uid, kind, msg.ID, roomID)
 		if err != nil {
 			log.Printf("gateway mentions: %v", err)
-			continue
+			return
 		}
 		snippet := msg.Body
 		if len(snippet) > 120 {
 			snippet = snippet[:120]
 		}
 		h.hub.sendToUser(uid, marshal(notificationFrame{Type: "notification", Notification: store.Notification{
-			ID: id, Kind: "mention", RoomID: roomID, MessageID: msg.ID,
+			ID: id, Kind: kind, RoomID: roomID, MessageID: msg.ID, ThreadRootID: msg.ThreadRootID,
 			From: msg.SenderName, Snippet: snippet, CreatedAt: createdAt,
 		}}))
+	}
+	for _, uid := range store.MentionedUserIDs(msg.Body, msg.SenderID, members) {
+		sendBell(uid, "mention")
+	}
+	if msg.ThreadRootID != "" {
+		if participants, perr := h.store.ThreadParticipantUserIDs(ctx, roomID, msg.ThreadRootID, msg.SenderID); perr == nil {
+			for _, uid := range participants {
+				sendBell(uid, "thread")
+			}
+		} else {
+			log.Printf("gateway thread participants: %v", perr)
+		}
 	}
 }
 
@@ -612,7 +870,7 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 	}), nil)
 }
 
-func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum int64, limit int) {
+func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum int64, afterChangeSeq *int64, limit int, threaded bool) {
 	if channel == "" {
 		return
 	}
@@ -639,6 +897,8 @@ func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum
 			msgs, err = h.store.ListRoomMessagesAfterNum(ctx, channel, afterNum, limit)
 		case afterID != "":
 			msgs, err = h.store.ListRoomMessagesAfter(ctx, channel, afterID, limit)
+		case threaded:
+			msgs, err = h.store.ListRoomMessagesTopLevel(ctx, channel, limit)
 		default:
 			msgs, err = h.store.ListRoomMessages(ctx, channel, limit)
 		}
@@ -651,42 +911,94 @@ func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum
 	if len(msgs) > 0 && c.who.Kind == "persona" {
 		h.annotateAddressed(ctx, channel, kind, msgs)
 	}
+	changeSeq, _ := h.store.ChannelChangeSeq(ctx, channel, kind)
+	var updated []store.Message
+	if afterChangeSeq != nil && *afterChangeSeq >= 0 {
+		const changeLimit = 200
+		if chg, cerr := h.store.ListChannelChangesAfterSeq(ctx, channel, kind, *afterChangeSeq, changeLimit); cerr == nil && len(chg) > 0 {
+			updated = chg
+			if len(chg) >= changeLimit {
+				changeSeq = chg[len(chg)-1].ChangeSeq
+			}
+		}
+	}
 	c.enqueue(marshal(historyFrame{
 		Type:        "history",
 		Channel:     channel,
 		ChannelKind: kind,
 		AfterID:     afterID,
 		AfterNum:    afterNum,
+		ChangeSeq:   changeSeq,
 		Messages:    msgs,
+		Updated:     updated,
 	}))
 }
 
 func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, msgs []store.Message) {
 	if kind == "dm" {
 		for i := range msgs {
+			if msgs[i].SystemNotice || msgs[i].SuppressedAddressing {
+				continue
+			}
 			if pid, err := h.store.DMOtherPersonaID(ctx, channel, msgs[i].SenderID); err == nil && pid != "" {
+				if p, perr := h.store.GetPersona(ctx, pid); perr == nil && p.Paused {
+					continue
+				}
 				msgs[i].Addressed = []string{pid}
 			}
 		}
 		return
 	}
+	roomPaused := false
+	if room, err := h.store.GetRoom(ctx, channel); err == nil && room.WorkingPaused {
+		roomPaused = true
+	}
 	personas, err := h.store.PersonasForRoom(ctx, channel)
 	if err != nil || len(personas) == 0 {
 		return
 	}
+	pausedSet := make(map[string]bool, len(personas))
+	for _, p := range personas {
+		if p.Paused {
+			pausedSet[p.ID] = true
+		}
+	}
 	cast, _ := h.store.RoomCast(ctx, channel)
 	for i := range msgs {
+		if msgs[i].SystemNotice || msgs[i].SuppressedAddressing {
+			continue
+		}
 		// Server-authored card wake notices address only their exact target
 		// persona ID (never parse @names out of the title/body, even if deleted).
+		// Paused personas stay silent; a stopped/paused room still wakes for cards.
 		if msgs[i].SenderKind == "system" {
-			if msgs[i].SystemTargetPersonaID != "" {
+			if msgs[i].SystemTargetPersonaID != "" && !pausedSet[msgs[i].SystemTargetPersonaID] {
 				msgs[i].Addressed = []string{msgs[i].SystemTargetPersonaID}
 			} else {
 				msgs[i].Addressed = nil
 			}
 			continue
 		}
-		msgs[i].Addressed = mergeReplyPersona(store.MentionedPersonaIDs(msgs[i].Body, msgs[i].SenderID, personas, cast), msgs[i], personas)
+		if roomPaused && msgs[i].SenderKind == "persona" {
+			continue
+		}
+		ids := mergeReplyPersona(store.MentionedPersonaIDs(msgs[i].Body, msgs[i].SenderID, personas, cast), msgs[i], personas)
+		if len(ids) == 0 {
+			continue
+		}
+		supSet := make(map[string]bool, len(msgs[i].SuppressedPersonaIDs))
+		for _, sid := range msgs[i].SuppressedPersonaIDs {
+			supSet[sid] = true
+		}
+		filtered := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if !pausedSet[id] && !supSet[id] {
+				filtered = append(filtered, id)
+			}
+		}
+		if len(filtered) > 0 {
+			msgs[i].Addressed = filtered
+		}
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const messageReturningCols = `id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, edited_at, deleted_at, change_seq, system_notice, suppressed_addressing, suppressed_persona_ids, sender_system, system_target_persona_id, thread_root_id`
+
 // resolvedCols is the SELECT list that resolves a message's sender (human or
 // persona, with an optional sub-persona display override) and any replied-to
 // message's short quote for rendering.
@@ -16,17 +18,25 @@ const resolvedCols = `
 	COALESCE(m.room_id::text, ''),
 	COALESCE(m.dm_id::text, ''),
 	CASE WHEN m.sender_system THEN 'system' ELSE COALESCE(m.sender_persona_id::text, m.sender_user_id::text) END AS sender_id,
-	CASE WHEN m.sender_system THEN 'Chattermax' ELSE COALESCE(sp.display_name, p.display_name, u.display_name) END AS sender_name,
-	CASE WHEN m.sender_system THEN 'system' WHEN m.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS sender_kind,
-	COALESCE(p.avatar_url, u.avatar_url, '') AS sender_avatar,
-	m.body, m.created_at,
+	CASE WHEN m.system_notice OR m.sender_system THEN 'Chattermax' ELSE COALESCE(sp.display_name, p.display_name, u.display_name) END AS sender_name,
+	CASE WHEN m.system_notice OR m.sender_system THEN 'system' WHEN m.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS sender_kind,
+	CASE WHEN m.system_notice OR m.sender_system THEN '' ELSE COALESCE(p.avatar_url, u.avatar_url, '') END AS sender_avatar,
+	CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE m.body END AS body,
+	m.created_at,
+	m.edited_at,
+	m.deleted_at,
+	COALESCE(m.change_seq, 0) AS change_seq,
+	m.system_notice, m.suppressed_addressing,
+	COALESCE(m.suppressed_persona_ids, '{}'),
 	COALESCE(rm.id::text, '') AS reply_id,
 	COALESCE(rm.num, 0) AS reply_num,
 	CASE WHEN rm.sender_system THEN 'system' ELSE COALESCE(rm.sender_persona_id::text, rm.sender_user_id::text, '') END AS reply_sender_id,
-	CASE WHEN rm.sender_system THEN 'Chattermax' ELSE COALESCE(rsp.display_name, rp.display_name, ru.display_name, '') END AS reply_sender_name,
-	CASE WHEN rm.id IS NULL THEN '' WHEN rm.sender_system THEN 'system' WHEN rm.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS reply_sender_kind,
-	COALESCE(rm.body, '') AS reply_body,
-	COALESCE(m.system_target_persona_id::text, '') AS system_target_persona_id`
+	CASE WHEN rm.system_notice OR rm.sender_system THEN 'Chattermax' ELSE COALESCE(rsp.display_name, rp.display_name, ru.display_name, '') END AS reply_sender_name,
+	CASE WHEN rm.id IS NULL THEN '' WHEN rm.system_notice OR rm.sender_system THEN 'system' WHEN rm.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS reply_sender_kind,
+	CASE WHEN rm.deleted_at IS NOT NULL THEN '' ELSE COALESCE(rm.body, '') END AS reply_body,
+	(rm.deleted_at IS NOT NULL) AS reply_deleted,
+	COALESCE(m.system_target_persona_id::text, '') AS system_target_persona_id,
+	COALESCE(m.thread_root_id::text, '') AS thread_root_id`
 
 const resolvedJoins = `
 	LEFT JOIN users u           ON u.id   = m.sender_user_id
@@ -52,21 +62,35 @@ func scanMessage(row interface {
 	var m Message
 	var repID, repSenderID, repSenderName, repSenderKind, repBody string
 	var repNum int64
+	var repDeleted bool
 	err := row.Scan(
 		&m.ID, &m.Num, &m.RoomID, &m.DMID,
 		&m.SenderID, &m.SenderName, &m.SenderKind, &m.SenderAvatar,
-		&m.Body, &m.CreatedAt,
-		&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody,
+		&m.Body, &m.CreatedAt, &m.EditedAt, &m.DeletedAt, &m.ChangeSeq,
+		&m.SystemNotice, &m.SuppressedAddressing, &m.SuppressedPersonaIDs,
+		&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody, &repDeleted,
 		&m.SystemTargetPersonaID,
+		&m.ThreadRootID,
 	)
-	if err == nil && repID != "" {
-		m.ReplyTo = &ReplyQuote{
-			ID:         repID,
-			Num:        repNum,
-			SenderID:   repSenderID,
-			SenderName: repSenderName,
-			SenderKind: repSenderKind,
-			Quote:      shortQuote(repBody),
+	if err == nil {
+		if m.DeletedAt != nil {
+			m.Body = ""
+			m.EditedAt = nil
+		}
+		if repID != "" {
+			q := shortQuote(repBody)
+			if repDeleted {
+				q = ""
+			}
+			m.ReplyTo = &ReplyQuote{
+				ID:         repID,
+				Num:        repNum,
+				SenderID:   repSenderID,
+				SenderName: repSenderName,
+				SenderKind: repSenderKind,
+				Quote:      q,
+				Deleted:    repDeleted,
+			}
 		}
 	}
 	return m, err
@@ -74,35 +98,89 @@ func scanMessage(row interface {
 
 // InsertRoomUserMessage stores a human's room message and returns it resolved.
 func (s *Store) InsertRoomUserMessage(ctx context.Context, roomID, userID, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, body)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body)
 }
 
 // InsertRoomUserMessageReply stores a human's room reply and returns it resolved.
 func (s *Store) InsertRoomUserMessageReply(ctx context.Context, roomID, userID, body string, replyToID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, body)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body)
 }
 
 // InsertRoomPersonaMessage stores a persona's room message (optionally under a
 // sub-persona) and returns it resolved.
 func (s *Store) InsertRoomPersonaMessage(ctx context.Context, roomID, personaID string, subPersonaID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, body)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body)
 }
 
 // InsertRoomPersonaMessageReply stores a persona's room reply and returns it resolved.
 func (s *Store) InsertRoomPersonaMessageReply(ctx context.Context, roomID, personaID string, subPersonaID, replyToID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, body)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body)
 }
 
-func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID *string, body string) (Message, error) {
+// InsertRoomSystemNotice stores a server-authored room state line.
+// It keeps sender_user_id non-null (for backward compatibility with older
+// binaries) while marking system_notice=true and suppressed_addressing=true.
+func (s *Store) InsertRoomSystemNotice(ctx context.Context, roomID, actorUserID, body string) (Message, error) {
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
+			INSERT INTO messages (room_id, sender_user_id, body, system_notice, suppressed_addressing)
+			VALUES ($1, $2, $3, true, true)
+			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	m, err := scanMessage(s.pool.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, body))
+	m, err := scanMessage(s.pool.QueryRow(ctx, q, roomID, actorUserID, body))
+	if err != nil {
+		return Message{}, fmt.Errorf("insert room system notice: %w", err)
+	}
+	return m, nil
+}
+
+// MarkMessageAddressingSuppressed marks a message as having had its persona
+// addressing suppressed at send time (e.g. sent by an agent during a room STOP)
+// so later reconnect catch-up after Resume never floods or wakes agents for it.
+func (s *Store) MarkMessageAddressingSuppressed(ctx context.Context, messageID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE messages SET suppressed_addressing = true WHERE id = $1`, messageID)
+	return err
+}
+
+// MarkMessageSuppressedPersonas records specific persona IDs whose addressing
+// was suppressed at send time (e.g. a paused persona on a multi-mention message)
+// so a later unpause + reconnect catch-up never wakes those personas for it.
+func (s *Store) MarkMessageSuppressedPersonas(ctx context.Context, messageID string, personaIDs []string) error {
+	if len(personaIDs) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE messages SET suppressed_persona_ids = $2 WHERE id = $1`, messageID, personaIDs)
+	return err
+}
+
+// AddMessageSuppressedPersonas atomically appends persona IDs into
+// suppressed_persona_ids without overwriting IDs already recorded.
+func (s *Store) AddMessageSuppressedPersonas(ctx context.Context, messageID string, personaIDs []string) error {
+	if len(personaIDs) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE messages
+		SET suppressed_persona_ids = (
+			SELECT COALESCE(array_agg(DISTINCT id), '{}'::text[])
+			FROM unnest(COALESCE(suppressed_persona_ids, '{}'::text[]) || $2::text[]) AS id
+		)
+		WHERE id = $1`, messageID, personaIDs)
+	return err
+}
+
+func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string) (Message, error) {
+	q := `
+		WITH ins AS (
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			RETURNING ` + messageReturningCols + `
+		)
+		SELECT ` + resolvedCols + `
+		FROM ins m ` + resolvedJoins
+	m, err := scanMessage(s.pool.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}
@@ -124,6 +202,9 @@ func (s *Store) GetMessageByNum(ctx context.Context, num int64) (Message, error)
 		return Message{}, err
 	}
 	if err := s.attachPictureSpots(ctx, msgs); err != nil {
+		return Message{}, err
+	}
+	if err := s.attachThreadSummaries(ctx, msgs); err != nil {
 		return Message{}, err
 	}
 	return msgs[0], nil
@@ -189,6 +270,9 @@ func (s *Store) ListRoomMessages(ctx context.Context, roomID string, limit int) 
 	if err := s.attachPictureSpots(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachThreadSummaries(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -240,6 +324,9 @@ func (s *Store) ListRoomMessagesAfter(ctx context.Context, roomID, afterID strin
 	if err := s.attachPictureSpots(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachThreadSummaries(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -283,6 +370,9 @@ func (s *Store) ListRoomMessagesAfterNum(ctx context.Context, roomID string, aft
 	if err := s.attachPictureSpots(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachThreadSummaries(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -294,7 +384,7 @@ func (s *Store) SearchRoomMessages(ctx context.Context, roomID, query string, li
 	q := `
 		SELECT ` + resolvedCols + `
 		FROM messages m ` + resolvedJoins + `
-		WHERE m.room_id = $1 AND m.tsv @@ websearch_to_tsquery('english', $2)
+		WHERE m.room_id = $1 AND m.deleted_at IS NULL AND m.tsv @@ websearch_to_tsquery('english', $2)
 		ORDER BY m.created_at DESC
 		LIMIT $3`
 	rows, err := s.pool.Query(ctx, q, roomID, query, limit)

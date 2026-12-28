@@ -97,6 +97,18 @@ func (h *Hub) personaStatus(personaID, channel string) (string, string) {
 	return st, note
 }
 
+// IsPersonaWorking reports whether personaID currently holds an unexpired
+// "working" status on the hub.
+func (h *Hub) IsPersonaWorking(personaID string) bool {
+	if personaID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st, _, _ := h.personaStatusLocked(personaID, "", h.now())
+	return st == "working"
+}
+
 // setPersonaStatus stores one active status and at most one room-scoped note
 // per persona. A new note replaces any previous note in another room; refreshing
 // "working" preserves the original start timestamp (since).

@@ -14,6 +14,28 @@ async function copyInvite() {
 }
 
 const isOwner = computed(() => Boolean(state.me && actions.currentServer()?.ownerUserId === state.me.id))
+const isAdmin = computed(() => {
+  if (isOwner.value) return true
+  if (!state.me) return false
+  const m = state.registry.find((x) => x.userId === state.me!.id)
+  return m?.role === 'owner' || m?.role === 'admin'
+})
+const workRoom = ref(state.currentRoomId || state.rooms[0]?.id || '')
+const workHours = ref<2 | 4 | 8>(8)
+const workMsg = ref('')
+const selectedWorkRoom = computed(() => state.rooms.find((r) => r.id === workRoom.value))
+async function updateWorkRoom(patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean }) {
+  if (!workRoom.value) return
+  workMsg.value = ''
+  try {
+    const r = await actions.updateRoomWork(workRoom.value, patch)
+    workMsg.value = r.roomKind === 'working'
+      ? (r.workingPaused ? `#${r.name} stopped` : `#${r.name} working`)
+      : `#${r.name} set to people`
+  } catch (e) {
+    workMsg.value = e instanceof Error ? e.message : String(e)
+  }
+}
 const openInvites = ref<ServerInvite[]>([])
 const createdOneUseLink = ref('')
 const oneUseCopied = ref(false)
@@ -143,6 +165,10 @@ async function setPolicy(p: Persona, policy: string) {
   try { const np = await api.setPersonaRespondPolicy(p.id, policy); p.respondPolicy = np.respondPolicy }
   catch { /* ignore */ }
 }
+async function togglePause(p: Persona) {
+  try { await actions.setPersonaPaused(p.id, !p.paused) }
+  catch { /* ignore */ }
+}
 async function deletePersona(p: Persona) {
   if (!confirm(`Delete persona "${p.displayName}"? Its keys stop working and it leaves the server. Past messages are kept.`)) return
   await actions.deletePersona(p.id)
@@ -214,6 +240,42 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <CustomEmojiSettings :server-id="state.currentServerId" />
       </template>
 
+      <template v-if="isAdmin && state.rooms.length">
+        <div class="cm-sec">Working Rooms</div>
+        <div class="cm-card">
+          <label class="cm-label">Channel</label>
+          <div class="cm-formrow">
+            <select v-model="workRoom" class="cm-field" style="width:auto" @change="workMsg = ''">
+              <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
+            </select>
+            <span class="pmeta">
+              {{ selectedWorkRoom?.roomKind === 'working' ? (selectedWorkRoom?.workingPaused ? 'Working (stopped)' : 'Working') : 'People room' }}
+            </span>
+          </div>
+          <div class="cm-formrow" style="margin-top:8px;flex-wrap:wrap">
+            <template v-if="selectedWorkRoom?.roomKind !== 'working'">
+              <select v-model.number="workHours" class="cm-field" style="width:auto">
+                <option :value="2">2 hours</option>
+                <option :value="4">4 hours</option>
+                <option :value="8">8 hours</option>
+              </select>
+              <button class="cm-btn sm" @click="updateWorkRoom({ roomKind: 'working', durationHours: workHours })">Enable Working</button>
+            </template>
+            <template v-else>
+              <button class="cm-btn sm alt" @click="updateWorkRoom({ extendHours: 4 })">+4h</button>
+              <button
+                class="cm-btn sm"
+                :class="selectedWorkRoom?.workingPaused ? '' : 'danger'"
+                @click="updateWorkRoom({ workingPaused: !selectedWorkRoom?.workingPaused })"
+              >{{ selectedWorkRoom?.workingPaused ? 'Resume agents' : 'Stop agents' }}</button>
+              <button class="cm-btn sm alt" @click="updateWorkRoom({ roomKind: 'people' })">Switch to People</button>
+            </template>
+          </div>
+          <p class="cm-hint">Working rooms let opted-in agents coordinate for hours with automatic expiry, budgets, and one-tap Stop.</p>
+          <p v-if="workMsg" class="cm-hint">{{ workMsg }}</p>
+        </div>
+      </template>
+
       <div class="cm-sec">D&D Campaign</div>
       <div class="cm-card">
         <label class="cm-label">Room</label>
@@ -245,15 +307,21 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <div class="row">
           <div>
             <span class="pname">◆ {{ p.displayName }}</span>
+            <span v-if="p.paused" class="cm-workchip stopped" style="margin-left:8px">Stopped</span>
             <div class="pmeta">host: {{ p.hostRef || '—' }} · {{ p.hostKind }}</div>
           </div>
-          <div v-if="mine(p.ownerUserId)" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select v-model="grantSel[p.id]" class="cm-field" style="width:auto">
-              <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
-            </select>
-            <button class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
-            <button class="cm-btn sm" @click="mint(p.id)">Grant + mint key</button>
-            <button class="cm-btn sm alt" @click="toggleManage(p.id)">{{ manageOpen[p.id] ? 'Close' : 'Manage' }}</button>
+          <div v-if="mine(p.ownerUserId) || isAdmin" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="cm-btn sm" :class="p.paused ? '' : 'danger'" @click="togglePause(p)">
+              {{ p.paused ? 'Resume' : 'Pause' }}
+            </button>
+            <template v-if="mine(p.ownerUserId)">
+              <select v-model="grantSel[p.id]" class="cm-field" style="width:auto">
+                <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
+              </select>
+              <button class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
+              <button class="cm-btn sm" @click="mint(p.id)">Grant + mint key</button>
+              <button class="cm-btn sm alt" @click="toggleManage(p.id)">{{ manageOpen[p.id] ? 'Close' : 'Manage' }}</button>
+            </template>
           </div>
           <span v-else class="pmeta">owned by another crew member</span>
         </div>

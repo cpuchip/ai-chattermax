@@ -86,32 +86,65 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not save picture note")
 		return
 	}
-	if a.pictureNoteBroadcaster != nil {
-		var addressed, ambiguous []string
-		var personas []store.Persona
-		if ps, perr := a.store.PersonasForRoom(r.Context(), roomID); perr == nil && len(ps) > 0 {
-			personas = ps
-			cast, _ := a.store.RoomCast(r.Context(), roomID)
-			addressed, ambiguous = store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
-			if msg.ReplyTo != nil && msg.ReplyTo.SenderKind == "persona" && msg.ReplyTo.SenderID != "" {
-				found := false
-				for _, id := range addressed {
-					if id == msg.ReplyTo.SenderID {
-						found = true
-						break
-					}
+	// A person leaving a picture note counts as a person speaking in the room:
+	// end any loop-breaker resting state before broadcasting, and respect
+	// paused-persona STOPs just like gateway.handleMessage.
+	_ = a.store.ClearRoomResting(r.Context(), roomID)
+
+	var addressed, ambiguous []string
+	var personas []store.Persona
+	if ps, perr := a.store.PersonasForRoom(r.Context(), roomID); perr == nil && len(ps) > 0 {
+		personas = ps
+		cast, _ := a.store.RoomCast(r.Context(), roomID)
+		addressed, ambiguous = store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
+		if msg.ReplyTo != nil && msg.ReplyTo.SenderKind == "persona" && msg.ReplyTo.SenderID != "" {
+			found := false
+			for _, id := range addressed {
+				if id == msg.ReplyTo.SenderID {
+					found = true
+					break
 				}
-				if !found {
-					for _, p := range personas {
-						if p.ID == msg.ReplyTo.SenderID {
-							addressed = append(addressed, p.ID)
-							break
-						}
+			}
+			if !found {
+				for _, p := range personas {
+					if p.ID == msg.ReplyTo.SenderID {
+						addressed = append(addressed, p.ID)
+						break
 					}
 				}
 			}
 		}
-		msg.Addressed = addressed
+		if len(addressed) > 0 {
+			pausedSet := make(map[string]bool, len(personas))
+			for _, p := range personas {
+				if p.Paused {
+					pausedSet[p.ID] = true
+				}
+			}
+			filtered := make([]string, 0, len(addressed))
+			var suppressedIDs []string
+			for _, pid := range addressed {
+				if pausedSet[pid] {
+					suppressedIDs = append(suppressedIDs, pid)
+				} else {
+					filtered = append(filtered, pid)
+				}
+			}
+			if len(suppressedIDs) > 0 {
+				if len(filtered) == 0 {
+					_ = a.store.MarkMessageAddressingSuppressed(r.Context(), msg.ID)
+				} else {
+					_ = a.store.MarkMessageSuppressedPersonas(r.Context(), msg.ID, suppressedIDs)
+				}
+			}
+			addressed = filtered
+		}
+	}
+	msg.Addressed = addressed
+	for _, pid := range addressed {
+		_ = a.store.RecordRoomTurnEvent(r.Context(), roomID, pid, "delivery")
+	}
+	if a.pictureNoteBroadcaster != nil {
 		a.pictureNoteBroadcaster.BroadcastRoomMessage(roomID, msg, addressed)
 		a.pictureNoteBroadcaster.BroadcastPictureNote(roomID, attID, note)
 

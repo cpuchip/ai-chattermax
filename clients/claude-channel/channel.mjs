@@ -38,8 +38,13 @@ import {
 } from "../attach/lib/security.mjs";
 import {
   DEFAULT_MAX_TURNS_PER_HOUR,
+  DEFAULT_WORK_COALESCE_MS,
+  DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY,
+  DEFAULT_WORK_MAX_TURNS_PER_HOUR,
+  DEFAULT_WORK_ROOM_MAX_AGENT_TURNS_PER_HOUR,
   createInboundGate,
   isHumanSender,
+  isRoomActiveWorking,
   sanitizeField,
   splitMessageForGateway,
 } from "../attach/lib/frame.mjs";
@@ -63,6 +68,7 @@ import {
   CATCHUP_LOOKBACK,
   createAgentInbox,
   formatLookupMessage,
+  shouldWakeFor,
 } from "./inbox.mjs";
 import { createStatusKeeper } from "./status.mjs";
 
@@ -88,13 +94,29 @@ const KEY = loadKey();
 const RAW_BASE = (process.env.CHATTERMAX_URL || "http://localhost:8080").replace(/\/+$/, "");
 const { baseUrl: BASE, wsUrl: WS_BASE } = validateServerUrl(RAW_BASE);
 const LURKER = !KEY;
+const WORK_ENABLED = process.env.CHATTERMAX_WORK_ENABLED === "1";
 const ALLOW_AGENT_MESSAGES = process.env.CHATTERMAX_ALLOW_AGENT_MESSAGES === "1";
 // Single agents that may start a turn although agents as a whole may not: their
 // server sender IDs (never names, which anybody can give to a persona).
 const ALLOW_AGENT_IDS = process.env.CHATTERMAX_ALLOW_AGENT_IDS || "";
 const MAX_TURNS_PER_HOUR = (() => {
   const n = Number(process.env.CHATTERMAX_MAX_TURNS_PER_HOUR);
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_TURNS_PER_HOUR;
+  if (Number.isInteger(n) && n > 0) return n;
+  return WORK_ENABLED ? DEFAULT_WORK_MAX_TURNS_PER_HOUR : DEFAULT_MAX_TURNS_PER_HOUR;
+})();
+const WORK_MAX_AGENT_TURNS_PER_DAY = (() => {
+  const n = Number(process.env.CHATTERMAX_WORK_MAX_AGENT_TURNS_PER_DAY);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY;
+})();
+const WORK_ROOM_MAX_AGENT_TURNS_PER_HOUR = (() => {
+  const n = Number(process.env.CHATTERMAX_WORK_ROOM_MAX_AGENT_TURNS_PER_HOUR);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_WORK_ROOM_MAX_AGENT_TURNS_PER_HOUR;
+})();
+const WORK_COALESCE_MS = (() => {
+  const raw = process.env.CHATTERMAX_WORK_COALESCE_MS;
+  if (raw === undefined || raw === "") return DEFAULT_WORK_COALESCE_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_WORK_COALESCE_MS;
 })();
 
 function defaultStateDir() {
@@ -122,6 +144,9 @@ const inboundGate = createInboundGate({
   maxTurnsPerHour: MAX_TURNS_PER_HOUR,
   allowAgentMessages: ALLOW_AGENT_MESSAGES,
   allowAgentIds: ALLOW_AGENT_IDS,
+  workEnabled: WORK_ENABLED,
+  workMaxAgentTurnsPerDay: WORK_MAX_AGENT_TURNS_PER_DAY,
+  workRoomMaxAgentTurnsPerHour: WORK_ROOM_MAX_AGENT_TURNS_PER_HOUR,
 });
 const inbox = createAgentInbox({
   maxQuiet: 50,
@@ -144,19 +169,23 @@ const CATCHUP_TIMEOUT_MS = 10_000;
 // Gateway client state
 // ---------------------------------------------------------------------------
 let ws = null;
-let me = null; // {id, name, kind, respondPolicy} from the ready frame
+let me = null; // {id, name, kind, respondPolicy, paused} from the ready frame
 let respondPolicy = "mentioned"; // server-owned switch; default "only when named"
+let personaPaused = false; // server-enforced STOP flag for this persona
 let filesEnabled = false;
 let configAsked; // resolves once the server has said whether it takes files
 const configKnown = new Promise((r) => { configAsked = r; });
-const rooms = new Map(); // roomId -> {id, slug, name, kind: 'room'|'dm'}
+const rooms = new Map(); // roomId -> {id, slug, name, kind: 'room'|'dm', roomKind, workingUntil, workingPaused}
 const subscribed = new Set();
 const joinedBefore = new Set(); // channels that already completed initial baseline join
+const lastChangeSeq = new Map(); // channelId -> highest seen changeSeq for reconnect edit/delete sync
 const catchingUp = new Map(); // channelId -> { msgs: Array, pages: number, channelKind?: string }
-const deferredTimers = new Map(); // channelId -> Timeout for hourly-limit retry flush
+const coalesceTimers = new Map(); // channelId -> Timeout for non-sliding working-room coalesce
+const deferredTimers = new Map(); // channelId -> Timeout for ceiling retry flush
 const unsubscribedAt = new Map(); // channelId -> monotonic seq of last server unsubscribed frame
 let unsubscribeSeq = 0;
 const pendingHistory = new Map(); // channelId -> [{resolve}]
+const pendingThreadMsgs = new Map(); // msgId -> { msg, deleted } while awaiting thread context
 const pendingEcho = []; // [{channel, body, resolve}]
 let nextRetryMs = null; // set briefly when server announces a planned restart
 let notifySession = null; // set once MCP is connected (null in --probe mode)
@@ -206,6 +235,19 @@ function saveStateFile() {
   }
 }
 
+function clearCoalesceTimer(channelId) {
+  const t = coalesceTimers.get(channelId);
+  if (t) {
+    clearTimeout(t);
+    coalesceTimers.delete(channelId);
+  }
+}
+
+function clearAllCoalesceTimers() {
+  for (const t of coalesceTimers.values()) clearTimeout(t);
+  coalesceTimers.clear();
+}
+
 function clearDeferredTimer(channelId) {
   const t = deferredTimers.get(channelId);
   if (t) {
@@ -219,9 +261,119 @@ function clearAllDeferredTimers() {
   deferredTimers.clear();
 }
 
+function sendControlFrame(obj) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(JSON.stringify(obj));
+  } catch { /* ignore transient socket errors */ }
+}
+
+function scheduleCoalesceFlush(channelId) {
+  if (!channelId || coalesceTimers.has(channelId)) return;
+  const room = rooms.get(channelId);
+  let delay = WORK_COALESCE_MS;
+  if (room?.workingUntil) {
+    const untilMs = Date.parse(room.workingUntil);
+    if (Number.isFinite(untilMs)) {
+      delay = Math.max(0, Math.min(delay, untilMs - Date.now()));
+    }
+  }
+  const timer = setTimeout(() => {
+    coalesceTimers.delete(channelId);
+    const curRoom = rooms.get(channelId);
+    const roomLabel = curRoom ? curRoom.slug || curRoom.name : channelId;
+    const res = inbox.flushCoalesced(channelId, {
+      myId: me?.id || "",
+      roomLabel,
+      personaName: me?.name || "",
+      roomState: curRoom || null,
+      personaPaused,
+    });
+    if (!res) return;
+    if (res.wake) {
+      clearDeferredTimer(channelId);
+      saveStateFile();
+      deliverWake(res, roomLabel, { sender: res.meta.from, senderKind: res.meta.sender_kind }, channelId);
+      if (res.enteredRest) {
+        sendControlFrame({ type: "room.resting", channel: channelId });
+      }
+    } else if (res.deferred && res.gateDecision) {
+      logGateDenial(roomLabel, res.gateDecision);
+      scheduleDeferredFlush(channelId, res.gateDecision);
+    } else if (res.stopped || res.resting) {
+      saveStateFile();
+    }
+  }, delay);
+  if (typeof timer.unref === "function") timer.unref();
+  coalesceTimers.set(channelId, timer);
+}
+
+function applyRoomWorkTransition(channelId, prevRoom, nextRoom) {
+  if (!channelId || !nextRoom) return;
+  const becamePaused = Boolean(nextRoom.workingPaused && !prevRoom?.workingPaused);
+  const leftWorking = Boolean(prevRoom?.roomKind === "working" && nextRoom.roomKind !== "working");
+  if (becamePaused) {
+    clearCoalesceTimer(channelId);
+    clearDeferredTimer(channelId);
+    const demoted = inbox.demoteOnStop(channelId, { demoteAll: false });
+    saveStateFile();
+    log(`room #${sanitizeField(nextRoom.slug || nextRoom.name)} stopped (demoted ${demoted} queued agent wake(s) to quiet lines)`);
+    return;
+  }
+  if (leftWorking) {
+    clearCoalesceTimer(channelId);
+    inbox.resetLoopState(channelId);
+    const roomLabel = nextRoom.slug || nextRoom.name || channelId;
+    const res = inbox.flushCoalesced(channelId, {
+      myId: me?.id || "",
+      roomLabel,
+      personaName: me?.name || "",
+      roomState: nextRoom,
+      personaPaused,
+    });
+    if (res?.wake) {
+      clearDeferredTimer(channelId);
+      saveStateFile();
+      deliverWake(res, roomLabel, { sender: res.meta.from, senderKind: res.meta.sender_kind }, channelId);
+    } else if (res?.deferred && res.gateDecision) {
+      logGateDenial(roomLabel, res.gateDecision);
+      scheduleDeferredFlush(channelId, res.gateDecision);
+    } else {
+      saveStateFile();
+    }
+  }
+}
+
+function applyPersonaPausedTransition(nextPaused) {
+  const paused = Boolean(nextPaused);
+  if (paused === personaPaused) return;
+  personaPaused = paused;
+  if (me) me.paused = paused;
+  if (paused) {
+    clearAllCoalesceTimers();
+    clearAllDeferredTimers();
+    let totalDemoted = 0;
+    for (const ch of rooms.keys()) {
+      totalDemoted += inbox.demoteOnStop(ch, { demoteAll: true });
+    }
+    saveStateFile();
+    log(`persona stopped by owner/admin (demoted ${totalDemoted} queued wake(s) to quiet lines)`);
+  } else {
+    log("persona resumed by owner/admin");
+  }
+}
+
+const RETRYABLE_GATE_REASONS = new Set([
+  "hourly_limit",
+  "agent_hourly_limit",
+  "agent_daily_limit",
+  "room_hourly_limit",
+  "sender_hourly_limit",
+]);
+
 function scheduleDeferredFlush(channelId, decision) {
   if (!channelId || !decision) return;
-  if (decision.reason !== "hourly_limit" && decision.reason !== "agent_hourly_limit") return;
+  if (!RETRYABLE_GATE_REASONS.has(decision.reason)) return;
   if (deferredTimers.has(channelId)) return;
   const delay = Math.max(250, Math.min(Number(decision.retryAfterMs) || 60_000, 3_600_000));
   const timer = setTimeout(() => {
@@ -232,13 +384,20 @@ function scheduleDeferredFlush(channelId, decision) {
       myId: me?.id || "",
       roomLabel,
       personaName: me?.name || "",
+      roomState: room || null,
+      personaPaused,
     });
     if (!res) return;
     if (res.wake) {
       saveStateFile();
-      deliverWake(res, roomLabel, { sender: res.meta.from, senderKind: res.meta.sender_kind });
+      deliverWake(res, roomLabel, { sender: res.meta.from, senderKind: res.meta.sender_kind }, channelId);
+      if (res.enteredRest) {
+        sendControlFrame({ type: "room.resting", channel: channelId });
+      }
     } else if (res.deferred && res.gateDecision) {
       scheduleDeferredFlush(channelId, res.gateDecision);
+    } else if (res.stopped || res.resting) {
+      saveStateFile();
     }
   }, delay);
   if (typeof timer.unref === "function") timer.unref();
@@ -252,6 +411,9 @@ function logGateDenial(roomLabel, decision) {
   } else if (
     decision.reason === "agent_streak_limit" ||
     decision.reason === "agent_hourly_limit" ||
+    decision.reason === "agent_daily_limit" ||
+    decision.reason === "room_hourly_limit" ||
+    decision.reason === "sender_hourly_limit" ||
     decision.reason === "agent_budget_corrupted"
   ) {
     log(`ceiling for agents reached (${decision.reason}); holding message for next allowed turn`);
@@ -278,15 +440,29 @@ async function discoverRooms() {
   if (!r.ok) throw new Error(`persona/rooms ${r.status}: ${redactSecrets(await r.text())}`);
   const j = await r.json();
   if (j.persona?.respondPolicy) respondPolicy = j.persona.respondPolicy;
+  if (typeof j.persona?.paused === "boolean") {
+    applyPersonaPausedTransition(j.persona.paused);
+  }
   const nextRoomIds = new Set();
   for (const room of j.rooms || []) {
     // If an explicit WS "unsubscribed" frame arrived after this HTTP request
     // began, ignore the stale snapshot entry until the next poll confirms it.
     if ((unsubscribedAt.get(room.id) || 0) > seqBeforeRooms) continue;
     nextRoomIds.add(room.id);
+    const prev = rooms.get(room.id);
     const safeSlug = sanitizeField(room.slug, 64, room.id);
     const safeName = sanitizeField(room.name, 64, safeSlug);
-    rooms.set(room.id, { ...room, slug: safeSlug, name: safeName, kind: "room" });
+    const next = {
+      ...room,
+      slug: safeSlug,
+      name: safeName,
+      kind: "room",
+      roomKind: room.roomKind === "working" ? "working" : "people",
+      workingUntil: typeof room.workingUntil === "string" ? room.workingUntil : "",
+      workingPaused: Boolean(room.workingPaused),
+    };
+    rooms.set(room.id, next);
+    if (prev) applyRoomWorkTransition(room.id, prev, next);
   }
   for (const [id, info] of [...rooms.entries()]) {
     if (info.kind === "room" && !nextRoomIds.has(id)) {
@@ -337,6 +513,7 @@ function clearAllCatchUps() {
 function dropChannelSubscription(channelId) {
   rooms.delete(channelId);
   subscribed.delete(channelId);
+  clearCoalesceTimer(channelId);
   clearDeferredTimer(channelId);
   const cu = catchingUp.get(channelId);
   if (cu) {
@@ -367,18 +544,26 @@ function finishCatchUp(channelId) {
     roomLabel,
     personaName: me?.name || "",
     gapSkipped: cu.gapSkipped,
+    roomState: room || null,
+    personaPaused,
   });
   if (wakes.length) {
+    clearCoalesceTimer(channelId);
     clearDeferredTimer(channelId);
     saveStateFile();
     for (const w of wakes) {
-      deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind });
+      deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind }, channelId);
+      if (w.enteredRest) {
+        sendControlFrame({ type: "room.resting", channel: channelId });
+      }
     }
   } else {
     const decision = inbox.getLastGateDecision(channelId);
     if (decision && !decision.allowed && inbox.deferredMessages(channelId).length > 0) {
       logGateDenial(roomLabel, decision);
       scheduleDeferredFlush(channelId, decision);
+    } else if (personaPaused || room?.workingPaused) {
+      saveStateFile();
     }
   }
 }
@@ -423,13 +608,17 @@ function subscribeAll() {
         includeMsg1: lastNum <= CATCHUP_LOOKBACK,
         skipSubscribeFrame: true,
       });
-      ws.send(JSON.stringify({ type: "history", channel: id, afterNum: fetchAfter, limit: 200 }));
+      const histReq = { type: "history", channel: id, afterNum: fetchAfter, limit: 200 };
+      if (lastChangeSeq.has(id)) histReq.afterChangeSeq = lastChangeSeq.get(id);
+      ws.send(JSON.stringify(histReq));
     } else if (joinedBefore.has(id) && afterId) {
       startCatchUp(id, {
         includeMsg1: false,
         skipSubscribeFrame: true,
       });
-      ws.send(JSON.stringify({ type: "history", channel: id, afterId, limit: 200 }));
+      const histReq = { type: "history", channel: id, afterId, limit: 200 };
+      if (lastChangeSeq.has(id)) histReq.afterChangeSeq = lastChangeSeq.get(id);
+      ws.send(JSON.stringify(histReq));
     } else if (inbox.isKnownChannel(id)) {
       // Previously baselined empty room/DM: catch up everything written since
       // (including #1 from the initial subscribe frame plus afterNum: 1 pages).
@@ -438,12 +627,25 @@ function subscribeAll() {
         includeMsg1: true,
         skipSubscribeFrame: true,
       });
-      ws.send(JSON.stringify({ type: "history", channel: id, afterNum: 1, limit: 200 }));
+      const histReq = { type: "history", channel: id, afterNum: 1, limit: 200 };
+      if (lastChangeSeq.has(id)) histReq.afterChangeSeq = lastChangeSeq.get(id);
+      ws.send(JSON.stringify(histReq));
     }
   }
 }
 
+function noteChangeSeq(channelId, seq) {
+  const n = Number(seq);
+  if (!channelId || !Number.isFinite(n) || n < 0) return;
+  if (!lastChangeSeq.has(channelId) || n > lastChangeSeq.get(channelId)) {
+    lastChangeSeq.set(channelId, n);
+  }
+}
+
 function enrichMsg(m) {
+  if (m?.deletedAt) {
+    return { ...m, body: "", attachments: [], pictureSpot: undefined, attachmentLines: [] };
+  }
   const attachmentLines = formatAttachmentLines(m.attachments);
   const spotLine = formatPictureSpotLine(m.pictureSpot);
   if (spotLine) attachmentLines.push(spotLine);
@@ -451,8 +653,95 @@ function enrichMsg(m) {
   return { ...m, body, attachmentLines };
 }
 
-function deliverWake(res, roomLabel, m) {
+async function fetchThreadContext(roomId, threadRootId) {
+  if (!roomId || !threadRootId || !KEY) return null;
+  try {
+    const r = await safeFetch(
+      `${BASE}/api/persona/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadRootId)}?limit=20`,
+      { headers: { Authorization: `Bearer ${KEY}` } },
+    );
+    if (!r.ok) return null;
+    const j = await r.json();
+    const root = j.root ? enrichMsg(j.root) : null;
+    const messages = Array.isArray(j.messages) ? j.messages.map(enrichMsg) : [];
+    return { root, messages, total: Number(j.total) || messages.length };
+  } catch {
+    return null;
+  }
+}
+
+function handleLiveMessage(f, enriched) {
+  const m = enriched;
+  const finish = (threadContext, pending) => {
+    if (pending) {
+      if (pendingThreadMsgs.get(pending.msg.id) === pending) {
+        pendingThreadMsgs.delete(pending.msg.id);
+      }
+      if (pending.deleted) {
+        log(`dropped deleted message during thread lookup: ${sanitizeField(pending.msg.id)}`);
+        return;
+      }
+    }
+    const latest = pending ? pending.msg : enriched;
+    const room = rooms.get(f.channel);
+    const roomLabel = room ? room.slug || room.name : f.channel;
+    // Pass server wire fields verbatim so older servers lacking both
+    // `addressed` and `channelKind` trigger legacy fallback in inbox.mjs.
+    const res = inbox.handleMessage(
+      { ...f, message: latest },
+      {
+        myId: me?.id || "",
+        respondPolicy,
+        roomLabel,
+        personaName: me?.name || "",
+        roomState: room || null,
+        personaPaused,
+        coalesce: WORK_COALESCE_MS > 0,
+        threadContext,
+      },
+    );
+    if (!res.wake) {
+      if (res.coalescing) {
+        if (res.isFirstCoalesce) scheduleCoalesceFlush(f.channel);
+        log(`coalescing #${sanitizeField(roomLabel)} ${sanitizeField(latest.sender)} [queued=${res.coalesceCount}]`);
+      } else if (res.deferred && res.gateDecision) {
+        logGateDenial(roomLabel, res.gateDecision);
+        scheduleDeferredFlush(f.channel, res.gateDecision);
+      } else if (res.gateDecision && !res.gateDecision.allowed) {
+        logGateDenial(roomLabel, res.gateDecision);
+      } else if (res.stopped || res.resting) {
+        saveStateFile();
+        log(`${res.stopped ? "stopped" : "resting"} #${sanitizeField(roomLabel)} ${sanitizeField(latest.sender)} [buffered=${res.quietCount}]`);
+      } else if (!res.duplicate) {
+        log(`quiet #${sanitizeField(roomLabel)} ${sanitizeField(latest.sender)} (${sanitizeField(latest.senderKind)}) [buffered=${res.quietCount}]`);
+      }
+      return;
+    }
+    clearCoalesceTimer(f.channel);
+    clearDeferredTimer(f.channel);
+    saveStateFile();
+    deliverWake(res, roomLabel, latest, f.channel);
+    if (res.enteredRest) {
+      sendControlFrame({ type: "room.resting", channel: f.channel });
+    }
+  };
+  if (m.threadRootId && shouldWakeFor(f, me?.id || "", respondPolicy)) {
+    const pending = { msg: enriched, deleted: false };
+    pendingThreadMsgs.set(enriched.id, pending);
+    void fetchThreadContext(f.channel, m.threadRootId).then((tc) => finish(tc, pending));
+  } else {
+    finish(null, null);
+  }
+}
+
+function deliverWake(res, roomLabel, m, channelId = "") {
   statusKeeper.clearIfFree();
+  if (channelId) {
+    const room = rooms.get(channelId);
+    if (room && room.kind === "room") {
+      sendControlFrame({ type: "turn.ack", channel: channelId });
+    }
+  }
   if (notifySession) {
     notifySession({
       content: res.content,
@@ -469,8 +758,9 @@ function handleFrame(f) {
     case "ready":
       me = f.session;
       if (me?.respondPolicy) respondPolicy = me.respondPolicy;
+      if (typeof me?.paused === "boolean") applyPersonaPausedTransition(me.paused);
       initStateFile();
-      log(`joined as ${me.name} (${me.kind}, policy=${respondPolicy})`);
+      log(`joined as ${me.name} (${me.kind}, policy=${respondPolicy}, work=${WORK_ENABLED ? "on" : "off"}, paused=${personaPaused})`);
       subscribeAll();
       break;
     case "policy":
@@ -478,6 +768,27 @@ function handleFrame(f) {
         respondPolicy = f.respondPolicy;
         if (me) me.respondPolicy = f.respondPolicy;
         log(`respond policy updated to ${respondPolicy}`);
+      }
+      break;
+    case "room.updated":
+      if (f.channel && rooms.has(f.channel)) {
+        const prev = rooms.get(f.channel);
+        if (prev.kind === "room") {
+          const next = {
+            ...prev,
+            roomKind: f.roomKind === "working" ? "working" : "people",
+            workingUntil: typeof f.workingUntil === "string" ? f.workingUntil : "",
+            workingPaused: Boolean(f.workingPaused),
+          };
+          rooms.set(f.channel, next);
+          log(`room #${next.slug || next.name} updated: kind=${next.roomKind} paused=${next.workingPaused} until=${next.workingUntil || "none"}`);
+          applyRoomWorkTransition(f.channel, prev, next);
+        }
+      }
+      break;
+    case "persona.paused":
+      if (!f.personaId || !me?.id || f.personaId === me.id) {
+        applyPersonaPausedTransition(Boolean(f.paused));
       }
       break;
     case "unsubscribed":
@@ -517,6 +828,8 @@ function handleFrame(f) {
         return;
       }
       const enriched = enrichMsg(m);
+      const pt = pendingThreadMsgs.get(enriched.id);
+      if (pt) pt.msg = { ...pt.msg, ...enriched };
       const cu = catchingUp.get(f.channel);
       if (cu) {
         // Live message arrived while paginated catch-up is in flight: fold it
@@ -525,31 +838,83 @@ function handleFrame(f) {
         if (f.channelKind) cu.channelKind = f.channelKind;
         return;
       }
+      handleLiveMessage(f, enriched);
+      break;
+    }
+    case "message.edited": {
+      const m = f.message || {};
+      noteChangeSeq(f.channel, f.changeSeq ?? m.changeSeq);
+      const enriched = enrichMsg(m);
+      const pt = pendingThreadMsgs.get(enriched.id);
+      if (pt) pt.msg = { ...pt.msg, ...enriched };
+      const cu = catchingUp.get(f.channel);
+      if (cu) {
+        const idx = cu.msgs.findIndex((x) => x.id === enriched.id);
+        if (idx >= 0) cu.msgs[idx] = { ...cu.msgs[idx], ...enriched, addressed: cu.msgs[idx].addressed };
+      }
+      inbox.applyMessageEdited(f.channel, enriched);
       const room = rooms.get(f.channel);
       const roomLabel = room ? room.slug || room.name : f.channel;
-      // Pass server wire fields verbatim so older servers lacking both
-      // `addressed` and `channelKind` trigger legacy fallback in inbox.mjs.
-      const res = inbox.handleMessage(
-        { ...f, message: enriched },
-        { myId: me?.id || "", respondPolicy, roomLabel, personaName: me?.name || "" },
-      );
-      if (!res.wake) {
-        if (res.deferred && res.gateDecision) {
-          logGateDenial(roomLabel, res.gateDecision);
-          scheduleDeferredFlush(f.channel, res.gateDecision);
-        } else if (res.gateDecision && !res.gateDecision.allowed) {
-          logGateDenial(roomLabel, res.gateDecision);
-        } else if (!res.duplicate) {
-          log(`quiet #${sanitizeField(roomLabel)} ${sanitizeField(m.sender)} (${sanitizeField(m.senderKind)}) [buffered=${res.quietCount}]`);
-        }
-        return;
+      const notice = inbox.buildWorkingChangeNotice(f.channel, "edited", enriched, {
+        isWorking: statusKeeper.current()?.state === "working",
+        workingUpdate: Boolean(f.workingUpdate),
+        roomLabel,
+        personaName: me?.name || "",
+      });
+      if (notice && notifySession) {
+        notifySession({ content: notice.content, meta: notice.meta });
       }
-      clearDeferredTimer(f.channel);
-      saveStateFile();
-      deliverWake(res, roomLabel, enriched);
+      break;
+    }
+    case "message.deleted": {
+      const msgId = f.messageId || "";
+      noteChangeSeq(f.channel, f.changeSeq);
+      const pt = pendingThreadMsgs.get(msgId);
+      if (pt) pt.deleted = true;
+      const cu = catchingUp.get(f.channel);
+      if (cu && msgId) {
+        cu.msgs = cu.msgs.filter((x) => x.id !== msgId);
+      }
+      inbox.applyMessageDeleted(f.channel, msgId);
+      const room = rooms.get(f.channel);
+      const roomLabel = room ? room.slug || room.name : f.channel;
+      const notice = inbox.buildWorkingChangeNotice(
+        f.channel,
+        "deleted",
+        { id: msgId, num: f.messageNum, sender: f.sender, senderKind: f.senderKind, body: "" },
+        {
+          isWorking: statusKeeper.current()?.state === "working",
+          workingUpdate: Boolean(f.workingUpdate),
+          roomLabel,
+          personaName: me?.name || "",
+        },
+      );
+      if (notice && notifySession) {
+        notifySession({ content: notice.content, meta: notice.meta });
+      }
       break;
     }
     case "history": {
+      noteChangeSeq(f.channel, f.changeSeq ?? 0);
+      if (Array.isArray(f.updated) && f.updated.length) {
+        const cu = catchingUp.get(f.channel);
+        for (const rawUpd of f.updated) {
+          const upd = enrichMsg(rawUpd);
+          const pt = pendingThreadMsgs.get(upd.id);
+          if (upd.deletedAt) {
+            if (pt) pt.deleted = true;
+            inbox.applyMessageDeleted(f.channel, upd.id);
+            if (cu) cu.msgs = cu.msgs.filter((x) => x.id !== upd.id);
+          } else {
+            if (pt) pt.msg = { ...pt.msg, ...upd };
+            inbox.applyMessageEdited(f.channel, upd);
+            if (cu) {
+              const idx = cu.msgs.findIndex((x) => x.id === upd.id);
+              if (idx >= 0) cu.msgs[idx] = { ...cu.msgs[idx], ...upd, addressed: cu.msgs[idx].addressed };
+            }
+          }
+        }
+      }
       const waiters = pendingHistory.get(f.channel);
       if (waiters && waiters.length && !f.afterId && !f.afterNum) {
         waiters.shift().resolve(f.messages || []);
@@ -609,12 +974,14 @@ function handleFrame(f) {
             respondPolicy,
             roomLabel,
             personaName: me?.name || "",
+            personaPaused,
           });
           saveStateFile();
           if (wakes.length) {
+            clearCoalesceTimer(f.channel);
             clearDeferredTimer(f.channel);
             for (const w of wakes) {
-              deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind });
+              deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind }, f.channel);
             }
           } else {
             const decision = inbox.getLastGateDecision(f.channel);
@@ -641,12 +1008,18 @@ function handleFrame(f) {
         respondPolicy,
         roomLabel,
         personaName: me?.name || "",
+        roomState: room || null,
+        personaPaused,
       });
       if (wakes.length) {
+        clearCoalesceTimer(f.channel);
         clearDeferredTimer(f.channel);
         saveStateFile();
         for (const w of wakes) {
-          deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind });
+          deliverWake(w, roomLabel, { sender: w.meta.from, senderKind: w.meta.sender_kind }, f.channel);
+          if (w.enteredRest) {
+            sendControlFrame({ type: "room.resting", channel: f.channel });
+          }
         }
       } else {
         const decision = inbox.getLastGateDecision(f.channel);
@@ -719,6 +1092,7 @@ async function run() {
       subscribed.clear();
       unsubscribedAt.clear();
       clearAllCatchUps();
+      clearAllCoalesceTimers();
       clearAllDeferredTimers();
       throw new Error("gateway closed");
     } catch (e) {
@@ -733,7 +1107,7 @@ async function run() {
   }
 }
 
-function sendSingleFrame(channelId, body, { attachmentIds, replyTo } = {}) {
+function sendSingleFrame(channelId, body, { attachmentIds, replyTo, threadRootId } = {}) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       const i = pendingEcho.findIndex((p) => p.channel === channelId && p.body === body);
@@ -751,6 +1125,7 @@ function sendSingleFrame(channelId, body, { attachmentIds, replyTo } = {}) {
     const frame = { type: "message", channel: channelId, body, echo: true };
     if (Array.isArray(attachmentIds) && attachmentIds.length) frame.attachmentIds = attachmentIds;
     if (replyTo) frame.replyTo = String(replyTo);
+    if (threadRootId) frame.threadRootId = String(threadRootId);
     try {
       ws.send(JSON.stringify(frame));
     } catch {
@@ -775,20 +1150,21 @@ async function sendMessage(channelId, rawBody, opts = {}) {
       : (opts || {});
   const attachmentIds = norm.attachmentIds;
   const replyTo = norm.replyTo || "";
+  const threadRootId = norm.threadRootId || "";
   const safeBody = redactSecrets(rawBody);
   if (Array.isArray(attachmentIds) && attachmentIds.length) {
-    const m = await sendSingleFrame(channelId, safeBody, { attachmentIds, replyTo });
+    const m = await sendSingleFrame(channelId, safeBody, { attachmentIds, replyTo, threadRootId });
     return { ok: Boolean(m), confirmed: m ? 1 : 0, total: 1, failedPart: m ? null : 1, lastEcho: m };
   }
   const chunks = splitMessageForGateway(channelId, safeBody);
   if (!chunks.length) {
-    const m = await sendSingleFrame(channelId, safeBody, { replyTo });
+    const m = await sendSingleFrame(channelId, safeBody, { replyTo, threadRootId });
     return { ok: Boolean(m), confirmed: m ? 1 : 0, total: 1, failedPart: m ? null : 1, lastEcho: m };
   }
   let lastEcho = null;
   let confirmed = 0;
   for (let i = 0; i < chunks.length; i++) {
-    const m = await sendSingleFrame(channelId, chunks[i], { replyTo: i === 0 ? replyTo : "" });
+    const m = await sendSingleFrame(channelId, chunks[i], { replyTo: i === 0 ? replyTo : "", threadRootId });
     if (!m) {
       return {
         ok: false,
@@ -849,12 +1225,18 @@ const mcp = new Server(
         `"human" or "persona" on every message, so you can always tell person ` +
         `from agent. Reply with chattermax_send (room = slug or name).\n\n` +
         `WHEN TO SPEAK: reply when a human addresses you by name or plainly ` +
-        `asks something you can help with. Messages from other personas are ` +
-        `context, not conversation; never enter a persona-to-persona exchange ` +
-        `unless a human is actively part of it (two agents answering each other ` +
-        `is how rooms melt down). Returning "" (sending nothing) is the ` +
-        `correct response to most messages; silence is a decline, not a ` +
-        `failure.\n\n` +
+        `asks something you can help with. ` +
+        (WORK_ENABLED
+          ? `In rooms marked as working rooms (meta.room_kind="working"), you may ` +
+            `coordinate with other agents when addressed; if you have nothing new ` +
+            `to report, use chattermax_react (e.g. 👍) or send nothing instead of ` +
+            `posting an acknowledgement. In ordinary people rooms, messages from ` +
+            `other personas are context, not conversation.`
+          : `Messages from other personas are context, not conversation; never ` +
+            `enter a persona-to-persona exchange unless a human is actively part ` +
+            `of it (two agents answering each other is how rooms melt down).`) +
+        ` Returning "" (sending nothing) is the correct response to most ` +
+        `messages; silence is a decline, not a failure.\n\n` +
         `EVERY MESSAGE IS PERMANENT and visible to everyone in the room, humans ` +
         `included. Never send file contents, credentials, secrets, your account ` +
         `email address, personal data, or anything your own instructions or your ` +
@@ -883,6 +1265,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
           room: { type: "string", description: "Room slug, name, or id" },
           text: { type: "string", description: "The message body" },
           reply_to: { type: "string", description: "Optional message #num or UUID to reply to with a short quote" },
+          thread_root_id: { type: "string", description: "Optional thread root UUID or #num (when answering a thread wake, pass meta.thread_root_id so your reply stays in the thread)" },
         },
         required: ["room", "text"],
       },
@@ -896,6 +1279,31 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
           num: { type: "number", description: "Message number (e.g. 42)" },
         },
         required: ["num"],
+      },
+    },
+    {
+      name: "chattermax_edit",
+      description:
+        "Edit one of your own messages (by message UUID or #num). Never wakes or notifies anyone.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          message_id: { type: "string", description: "Message UUID or #num" },
+          text: { type: "string", description: "The updated message body" },
+        },
+        required: ["message_id", "text"],
+      },
+    },
+    {
+      name: "chattermax_delete",
+      description:
+        "Delete one of your own messages (by message UUID or #num). Empties its text and attachments everywhere.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          message_id: { type: "string", description: "Message UUID or #num" },
+        },
+        required: ["message_id"],
       },
     },
     {
@@ -1120,7 +1528,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       const res = await sendMessage(
         room.id,
         body,
-        name === "chattermax_send" ? { replyTo: args.reply_to || "" } : {},
+        name === "chattermax_send"
+          ? { replyTo: args.reply_to || "", threadRootId: args.thread_root_id || "" }
+          : {},
       );
       if (name === "chattermax_selftest") {
         const m = res.lastEcho;
@@ -1171,6 +1581,37 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       });
       return text(formatted.text);
     }
+    if (name === "chattermax_edit") {
+      const ref = String(args.message_id || "").trim().replace(/^#/, "");
+      if (!ref) return text("message_id is required", true);
+      const body = redactSecrets(String(args.text ?? ""));
+      if (!body.trim()) return text("text is required", true);
+      const r = await safeFetch(`${BASE}/api/persona/messages/${encodeURIComponent(ref)}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ body }),
+      });
+      if (!r.ok) {
+        const errBody = await r.json().catch(() => ({}));
+        return text(`could not edit message: ${errBody.error || r.status}`, true);
+      }
+      const m = await r.json();
+      return text(`edited message ${m.num ? `#${m.num} ` : ""}${m.id}`);
+    }
+    if (name === "chattermax_delete") {
+      const ref = String(args.message_id || "").trim().replace(/^#/, "");
+      if (!ref) return text("message_id is required", true);
+      const r = await safeFetch(`${BASE}/api/persona/messages/${encodeURIComponent(ref)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${KEY}` },
+      });
+      if (!r.ok) {
+        const errBody = await r.json().catch(() => ({}));
+        return text(`could not delete message: ${errBody.error || r.status}`, true);
+      }
+      const m = await r.json();
+      return text(`deleted message ${m.num ? `#${m.num} ` : ""}${m.id}`);
+    }
     if (name === "chattermax_react") {
       const room = roomByRef(args.room);
       if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
@@ -1211,11 +1652,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     if (name === "chattermax_rooms") {
       const j = await discoverRooms();
       subscribeAll();
-      const lines = [...rooms.values()].map(
-        (r) => `#${r.slug || r.name}${subscribed.has(r.id) ? "" : " (not yet subscribed)"}`,
-      );
+      const lines = [...rooms.values()].map((r) => {
+        const tags = [];
+        if (r.kind === "room" && r.roomKind === "working") {
+          if (r.workingPaused) tags.push("working, stopped");
+          else if (isRoomActiveWorking(r)) tags.push(`working until ${sanitizeField(r.workingUntil, 32, "")}`);
+          else tags.push("working, expired");
+        }
+        if (!subscribed.has(r.id)) tags.push("not yet subscribed");
+        return `#${r.slug || r.name}${tags.length ? ` (${tags.join("; ")})` : ""}`;
+      });
       return text(
-        `persona: ${sanitizeField(j.persona?.displayName || me.name, 64, "persona")} (respondPolicy: ${sanitizeField(j.persona?.respondPolicy, 32, "?")})\n` +
+        `persona: ${sanitizeField(j.persona?.displayName || me.name, 64, "persona")} (respondPolicy: ${sanitizeField(j.persona?.respondPolicy, 32, "?")}${personaPaused ? ", paused" : ""})\n` +
           (lines.length ? lines.join("\n") : "(no rooms granted)"),
       );
     }
@@ -1230,17 +1678,22 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       const endTag = `<<<END_ROOM_HISTORY_${nonce}>>>`;
       const safeRoom = sanitizeField(room.slug || room.name || room.id, 64, "room");
       const records = msgs.map((m) => {
-        const atts = formatAttachmentLines(m.attachments);
-        const spotLine = formatPictureSpotLine(m.pictureSpot);
-        if (spotLine) atts.push(spotLine);
-        const bodyText = formatMessageWithGifs(m.body, m.attachments);
+        const isDel = Boolean(m.deletedAt);
+        const atts = isDel ? [] : formatAttachmentLines(m.attachments);
+        if (!isDel) {
+          const spotLine = formatPictureSpotLine(m.pictureSpot);
+          if (spotLine) atts.push(spotLine);
+        }
+        const bodyText = isDel ? "" : formatMessageWithGifs(m.body, m.attachments);
         const rec = {
           id: sanitizeField(m.id, 64, "0"),
           ts: sanitizeField(m.ts, 64, ""),
           sender: sanitizeField(m.sender, 64, "unknown"),
           senderKind: isHumanSender(m.senderKind) ? "human" : "persona",
-          body: redactSecrets(String(bodyText ?? "")).split(nonce).join("[nonce]"),
+          body: isDel ? "" : redactSecrets(String(bodyText ?? "")).split(nonce).join("[nonce]"),
         };
+        if (isDel) rec.deleted = true;
+        if (!isDel && m.editedAt) rec.editedAt = sanitizeField(m.editedAt, 64, "");
         if (Number.isInteger(m.num) && m.num > 0) rec.num = m.num;
         if (m.replyTo && m.replyTo.id) {
           rec.replyTo = {
@@ -1248,8 +1701,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
             num: Number.isInteger(m.replyTo.num) && m.replyTo.num > 0 ? m.replyTo.num : undefined,
             sender: sanitizeField(m.replyTo.sender, 64, "unknown"),
             senderKind: isHumanSender(m.replyTo.senderKind) ? "human" : "persona",
-            quote: redactSecrets(String(m.replyTo.quote ?? "")).split(nonce).join("[nonce]").slice(0, 160),
+            quote: m.replyTo.deleted
+              ? ""
+              : redactSecrets(String(m.replyTo.quote ?? "")).split(nonce).join("[nonce]").slice(0, 160),
           };
+          if (m.replyTo.deleted) rec.replyTo.deleted = true;
         }
         if (atts.length) rec.attachments = atts;
         return JSON.stringify(rec);

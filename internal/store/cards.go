@@ -215,6 +215,9 @@ func validateCardChoices(raw []string) ([]string, error) {
 		if c == "" {
 			return nil, errBadInput("choice labels cannot be blank")
 		}
+		if strings.HasSuffix(c, "...") || strings.HasSuffix(c, "…") {
+			return nil, errBadInput(`choice labels cannot end in "..."`)
+		}
 		if utf8.RuneCountInString(c) > CardMaxChoiceRunes {
 			return nil, errBadInput(fmt.Sprintf("choice label must be %d characters or fewer", CardMaxChoiceRunes))
 		}
@@ -844,17 +847,24 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 		return CardView{}, ErrCardForbidden
 	}
 
-	now := time.Now()
-	if c.state == "withdrawn" || c.notifiedAt != nil {
-		return CardView{}, ErrCardLocked
-	}
-	if c.pendingUntil != nil && !now.Before(*c.pendingUntil) {
-		return CardView{}, ErrCardLocked
-	}
-
 	answers, err := loadCardAnswers(ctx, tx, cardID)
 	if err != nil {
 		return CardView{}, err
+	}
+	now := time.Now()
+	if c.state == "withdrawn" || c.notifiedAt != nil {
+		hv, berr := buildCardView(ctx, tx, c, answers, false, now)
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardLocked
+	}
+	if c.pendingUntil != nil && !now.Before(*c.pendingUntil) {
+		hv, berr := buildCardView(ctx, tx, c, answers, false, now)
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardLocked
 	}
 	if rev != c.rev {
 		hv, berr := buildCardView(ctx, tx, c, answers, false, now)
@@ -864,28 +874,37 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 		return hv, ErrCardStaleRev
 	}
 
-	validChoice := false
-	for _, ch := range c.choices {
-		if ch == choice {
-			validChoice = true
-			break
-		}
+	if strings.EqualFold(choice, "later") {
+		return CardView{}, errBadInput(`"Later" is not an answer; leave the card open instead`)
 	}
-	if !validChoice {
-		return CardView{}, errBadInput("choice must match one of the card's buttons")
-	}
-
 	var ansPieceID *string
 	var ansPieceVersion *int
-	if cp, ok := c.choicePieces[choice]; ok && cp.PieceID != "" && cp.Version > 0 {
-		// #37763: verify the choice's piece_id still matches the card's piece.
-		if c.pieceID == nil || *c.pieceID != cp.PieceID {
-			return CardView{}, errBadInput("choice piece version does not belong to this card's piece")
+	if choice == "" {
+		// #37864 (3): own words without a button choice count as an answer.
+		if note == "" {
+			return CardView{}, errBadInput("choose a button or write an answer")
 		}
-		pid := cp.PieceID
-		ver := cp.Version
-		ansPieceID = &pid
-		ansPieceVersion = &ver
+	} else {
+		validChoice := false
+		for _, ch := range c.choices {
+			if ch == choice {
+				validChoice = true
+				break
+			}
+		}
+		if !validChoice {
+			return CardView{}, errBadInput("choice must match one of the card's buttons")
+		}
+		if cp, ok := c.choicePieces[choice]; ok && cp.PieceID != "" && cp.Version > 0 {
+			// #37763: verify the choice's piece_id still matches the card's piece.
+			if c.pieceID == nil || *c.pieceID != cp.PieceID {
+				return CardView{}, errBadInput("choice piece version does not belong to this card's piece")
+			}
+			pid := cp.PieceID
+			ver := cp.Version
+			ansPieceID = &pid
+			ansPieceVersion = &ver
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -929,7 +948,8 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 		}
 	}
 	if presentCount == 0 {
-		allAnswered = false
+		// lepton #37865: nobody left + >=1 answer settles normally.
+		allAnswered = len(answers) > 0
 	}
 
 	newState := "open"
@@ -966,6 +986,13 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 
 // UndoCardAnswer removes the caller's tap while inside the 60 s undo window.
 func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (CardView, error) {
+	return s.UndoCardAnswerWithRev(ctx, userID, cardID, 0, false)
+}
+
+// UndoCardAnswerWithRev removes the caller's tap while inside the 60 s undo
+// window. When checkRev is true, rev must match the card's current rev. Every
+// 409 conflict error returns the current human CardView alongside the error.
+func (s *Store) UndoCardAnswerWithRev(ctx context.Context, userID, cardID string, rev int, checkRev bool) (CardView, error) {
 	if !isValidUUID(cardID) {
 		return CardView{}, ErrCardNotFound
 	}
@@ -1009,15 +1036,34 @@ func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (Card
 		return CardView{}, ErrCardForbidden
 	}
 
-	now := time.Now()
-	if c.state == "withdrawn" || c.notifiedAt != nil {
-		if c.state == "withdrawn" {
-			return CardView{}, ErrCardLocked
-		}
-		return CardView{}, ErrCardUndoExpired
+	answers, err := loadCardAnswers(ctx, tx, cardID)
+	if err != nil {
+		return CardView{}, err
 	}
-	if c.pendingUntil != nil && !now.Before(*c.pendingUntil) {
-		return CardView{}, ErrCardUndoExpired
+	now := time.Now()
+	currentView := func() (CardView, error) {
+		return buildCardView(ctx, tx, c, answers, false, now)
+	}
+	if checkRev && rev != c.rev {
+		hv, berr := currentView()
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardStaleRev
+	}
+	if c.state == "withdrawn" {
+		hv, berr := currentView()
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardLocked
+	}
+	if c.notifiedAt != nil || (c.pendingUntil != nil && !now.Before(*c.pendingUntil)) {
+		hv, berr := currentView()
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardUndoExpired
 	}
 
 	tag, err := tx.Exec(ctx, `DELETE FROM card_answers WHERE card_id = $1 AND user_id = $2`, cardID, userID)
@@ -1025,7 +1071,11 @@ func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (Card
 		return CardView{}, err
 	}
 	if tag.RowsAffected() == 0 {
-		return CardView{}, ErrCardNoAnswer
+		hv, berr := currentView()
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardNoAnswer
 	}
 
 	c, err = scanRawCard(tx.QueryRow(ctx, `
@@ -1042,7 +1092,7 @@ func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (Card
 	if err := s.recordCardEventTx(ctx, tx, c.id, "user", &uid, "undone", map[string]any{"rev": c.rev}); err != nil {
 		return CardView{}, err
 	}
-	answers, err := loadCardAnswers(ctx, tx, cardID)
+	answers, err = loadCardAnswers(ctx, tx, cardID)
 	if err != nil {
 		return CardView{}, err
 	}
@@ -1219,8 +1269,11 @@ func (s *Store) RunCardWakePass(ctx context.Context, now time.Time) ([]CardWakeR
 	if now.IsZero() {
 		now = time.Now()
 	}
-	// Step A (lepton T646 #2a): settle half-answered open cards whose remaining
-	// unanswered waiter(s) have left the room, even when nobody taps again.
+	// Step A1 (#37864 (2)): auto-withdraw open cards with NO answers when nobody asked is left.
+	results := s.autoWithdrawMissingAllWaiters(ctx, now)
+
+	// Step A2 (lepton T646 #2a & #37865): settle open cards with >=1 answer when
+	// all remaining present waiters have answered (or nobody is left).
 	s.settleCardsMissingWaiters(ctx, now)
 
 	// Step B: wake settled cards whose 60 s undo window has elapsed.
@@ -1230,23 +1283,22 @@ func (s *Store) RunCardWakePass(ctx context.Context, now time.Time) ([]CardWakeR
 		ORDER BY pending_until ASC
 		LIMIT 25`, now)
 	if err != nil {
-		return nil, err
+		return results, err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, err
+			return results, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return results, err
 	}
 
-	var results []CardWakeResult
 	for _, id := range ids {
 		res, ok, werr := s.wakeOneCard(ctx, id, now)
 		if werr != nil {
@@ -1261,13 +1313,13 @@ func (s *Store) RunCardWakePass(ctx context.Context, now time.Time) ([]CardWakeR
 	return results, nil
 }
 
-func (s *Store) settleCardsMissingWaiters(ctx context.Context, now time.Time) {
+func (s *Store) autoWithdrawMissingAllWaiters(ctx context.Context, now time.Time) []CardWakeResult {
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id FROM cards c
 		WHERE c.state = 'open'
 		  AND c.notified_at IS NULL
-		  AND EXISTS (SELECT 1 FROM card_answers a WHERE a.card_id = c.id)
-		  AND EXISTS (
+		  AND NOT EXISTS (SELECT 1 FROM card_answers a WHERE a.card_id = c.id)
+		  AND NOT EXISTS (
 		    SELECT 1 FROM unnest(c.waiting_on_ids) AS wid
 		    WHERE EXISTS (
 		      SELECT 1 FROM rooms r
@@ -1277,6 +1329,162 @@ func (s *Store) settleCardsMissingWaiters(ctx context.Context, now time.Time) {
 		             OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = wid))
 		    )
 		  )
+		ORDER BY c.updated_at ASC
+		LIMIT 25`)
+	if err != nil {
+		log.Printf("card auto-withdraw scan: %v", err)
+		return nil
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	var results []CardWakeResult
+	for _, id := range ids {
+		res, ok, werr := s.withdrawOneOrphanCard(ctx, id, now)
+		if werr != nil {
+			log.Printf("card auto-withdraw %s: %v", id, werr)
+			continue
+		}
+		if ok {
+			results = append(results, res)
+		}
+	}
+	return results
+}
+
+func (s *Store) withdrawOneOrphanCard(ctx context.Context, cardID string, now time.Time) (CardWakeResult, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CardWakeResult{}, false, err
+	}
+	defer tx.Rollback(ctx)
+
+	c, err := scanRawCard(tx.QueryRow(ctx, `
+		SELECT `+cardSelectCols+` FROM cards
+		WHERE id = $1 AND state = 'open' AND notified_at IS NULL
+		FOR UPDATE SKIP LOCKED`, cardID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CardWakeResult{}, false, nil
+	}
+	if err != nil {
+		return CardWakeResult{}, false, err
+	}
+	var ansCount int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM card_answers WHERE card_id = $1`, c.id).Scan(&ansCount); err != nil {
+		return CardWakeResult{}, false, err
+	}
+	if ansCount > 0 {
+		return CardWakeResult{}, false, nil
+	}
+	waiters, gone, werr := resolveWaiters(ctx, tx, c.roomID, c.waitingOnIDs)
+	if werr != nil || len(gone) < len(waiters) {
+		return CardWakeResult{}, false, werr
+	}
+
+	wakeStatus := "sent"
+	var targetPersonaID string
+	var personaPaused bool
+	if c.ownerPersonaID == nil {
+		wakeStatus = "persona_deleted"
+	} else {
+		targetPersonaID = *c.ownerPersonaID
+		var personaExists, inRoom, hasActiveKey bool
+		if qerr := tx.QueryRow(ctx, `
+			SELECT
+				EXISTS (SELECT 1 FROM personas WHERE id = $1 AND status = 'active'),
+				EXISTS (SELECT 1 FROM personas WHERE id = $1 AND status = 'active' AND paused = true),
+				EXISTS (SELECT 1 FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2),
+				EXISTS (SELECT 1 FROM persona_keys WHERE persona_id = $1 AND revoked_at IS NULL)`,
+			targetPersonaID, c.roomID).Scan(&personaExists, &personaPaused, &inRoom, &hasActiveKey); qerr != nil {
+			return CardWakeResult{}, false, qerr
+		}
+		switch {
+		case !personaExists:
+			wakeStatus = "persona_deleted"
+		case !inRoom:
+			wakeStatus = "persona_removed"
+		case !hasActiveKey:
+			wakeStatus = "key_revoked"
+		}
+	}
+
+	var wakeMsg *Message
+	var wakeMsgID *string
+	if wakeStatus == "sent" {
+		body := fmt.Sprintf("Card withdrawn: %q (card %s). nobody who was asked is here any more.", c.title, c.id)
+		q := `
+			WITH ins AS (
+				INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sender_system, system_target_persona_id, suppressed_addressing, body)
+				VALUES ($1, NULL, $2, true, $2, $3, $4)
+				RETURNING ` + messageReturningCols + `
+			)
+			SELECT ` + resolvedCols + `
+			FROM ins m ` + resolvedJoins
+		m, merr := scanMessage(tx.QueryRow(ctx, q, c.roomID, targetPersonaID, personaPaused, body))
+		if merr != nil {
+			return CardWakeResult{}, false, fmt.Errorf("insert card withdraw wake message: %w", merr)
+		}
+		if !personaPaused {
+			m.Addressed = []string{targetPersonaID}
+		}
+		wakeMsg = &m
+		mid := m.ID
+		wakeMsgID = &mid
+	}
+
+	c, err = scanRawCard(tx.QueryRow(ctx, `
+		UPDATE cards
+		SET state = 'withdrawn', rev = rev + 1, notified_at = $2,
+		    wake_status = $3, wake_message_id = $4,
+		    updated_at = $2, persona_updated_at = $2
+		WHERE id = $1
+		RETURNING `+cardSelectCols,
+		c.id, now, wakeStatus, wakeMsgID,
+	))
+	if err != nil {
+		return CardWakeResult{}, false, err
+	}
+	if err := s.recordCardEventTx(ctx, tx, c.id, "system", nil, "withdrawn", map[string]any{"reason": "nobody_left", "rev": c.rev}); err != nil {
+		return CardWakeResult{}, false, err
+	}
+	ev := "wake_sent"
+	if wakeStatus != "sent" {
+		ev = "wake_failed"
+	}
+	if err := s.recordCardEventTx(ctx, tx, c.id, "system", nil, ev, map[string]any{"status": wakeStatus}); err != nil {
+		return CardWakeResult{}, false, err
+	}
+	hv, err := buildCardView(ctx, tx, c, []CardAnswer{}, false, now)
+	if err != nil {
+		return CardWakeResult{}, false, err
+	}
+	pv, err := buildCardView(ctx, tx, c, []CardAnswer{}, true, now)
+	if err != nil {
+		return CardWakeResult{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CardWakeResult{}, false, err
+	}
+	return CardWakeResult{
+		RoomID:      c.roomID,
+		PersonaID:   targetPersonaID,
+		WakeMessage: wakeMsg,
+		HumanCard:   hv,
+		PersonaCard: pv,
+	}, true, nil
+}
+
+func (s *Store) settleCardsMissingWaiters(ctx context.Context, now time.Time) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.id FROM cards c
+		WHERE c.state = 'open'
+		  AND c.notified_at IS NULL
+		  AND EXISTS (SELECT 1 FROM card_answers a WHERE a.card_id = c.id)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM unnest(c.waiting_on_ids) AS wid
 		    WHERE EXISTS (
@@ -1347,7 +1555,7 @@ func (s *Store) settleCardsMissingWaiters(ctx context.Context, now time.Time) {
 				break
 			}
 		}
-		if presentCount > 0 && allAnswered {
+		if (presentCount == 0 && len(answers) > 0) || (presentCount > 0 && allAnswered) {
 			pu := now.Add(CardUndoWindow)
 			if _, uerr := tx.Exec(ctx, `
 				UPDATE cards SET state = 'answered', pending_until = $2, updated_at = $3
@@ -1381,6 +1589,7 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 
 	wakeStatus := "sent"
 	var targetPersonaID string
+	var personaPaused bool
 	if c.ownerPersonaID == nil {
 		wakeStatus = "persona_deleted"
 	} else {
@@ -1389,9 +1598,10 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 		err = tx.QueryRow(ctx, `
 			SELECT
 				EXISTS (SELECT 1 FROM personas WHERE id = $1 AND status = 'active'),
+				EXISTS (SELECT 1 FROM personas WHERE id = $1 AND status = 'active' AND paused = true),
 				EXISTS (SELECT 1 FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2),
 				EXISTS (SELECT 1 FROM persona_keys WHERE persona_id = $1 AND revoked_at IS NULL)`,
-			targetPersonaID, c.roomID).Scan(&personaExists, &inRoom, &hasActiveKey)
+			targetPersonaID, c.roomID).Scan(&personaExists, &personaPaused, &inRoom, &hasActiveKey)
 		if err != nil {
 			return CardWakeResult{}, false, err
 		}
@@ -1410,24 +1620,26 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 	if wakeStatus == "sent" {
 		// Server-authored wake notice (lepton #5): carries only card id + title;
 		// the agent must call chattermax_card_read to read the authoritative answers.
-		// Once T642 adds personas.paused, a paused persona will skip addressed here
-		// (quiet line on next real wake), while a paused room still wakes.
+		// A paused persona skips addressed here (quiet line on next real wake),
+		// while a stopped/paused room still wakes a non-paused persona.
 		body := fmt.Sprintf("Card answered: %q (card %s). Use chattermax_card_read to read the answers.", c.title, c.id)
 		// Keep sender_persona_id non-null alongside sender_system=true so older
-		// binaries (Release 8) still load channels holding answered cards cleanly.
+		// binaries (Release 8+) still load channels holding answered cards cleanly.
 		q := `
 			WITH ins AS (
-				INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sender_system, system_target_persona_id, body)
-				VALUES ($1, NULL, $2, true, $2, $3)
-				RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
+				INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sender_system, system_target_persona_id, suppressed_addressing, body)
+				VALUES ($1, NULL, $2, true, $2, $3, $4)
+				RETURNING ` + messageReturningCols + `
 			)
 			SELECT ` + resolvedCols + `
 			FROM ins m ` + resolvedJoins
-		m, merr := scanMessage(tx.QueryRow(ctx, q, c.roomID, targetPersonaID, body))
+		m, merr := scanMessage(tx.QueryRow(ctx, q, c.roomID, targetPersonaID, personaPaused, body))
 		if merr != nil {
 			return CardWakeResult{}, false, fmt.Errorf("insert card wake message: %w", merr)
 		}
-		m.Addressed = []string{targetPersonaID}
+		if !personaPaused {
+			m.Addressed = []string{targetPersonaID}
+		}
 		wakeMsg = &m
 		mid := m.ID
 		wakeMsgID = &mid

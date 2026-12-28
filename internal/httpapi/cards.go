@@ -138,7 +138,11 @@ func (a *API) AnswerCardHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case errors.Is(err, store.ErrCardLocked):
-		writeErr(w, http.StatusConflict, store.ErrCardLocked.Error())
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardLocked.Error(),
+			"card":  card,
+		})
 		return
 	case errors.Is(err, store.ErrCardBadInput):
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -161,7 +165,37 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	card, err := a.store.UndoCardAnswer(r.Context(), u.ID, r.PathValue("id"))
+	rev := 0
+	checkRev := false
+	if raw := strings.TrimSpace(r.URL.Query().Get("rev")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid rev")
+			return
+		}
+		rev, checkRev = n, true
+	} else if raw := strings.TrimSpace(r.URL.Query().Get("version")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid version")
+			return
+		}
+		rev, checkRev = n, true
+	} else if r.Body != nil && r.ContentLength != 0 {
+		var in struct {
+			Rev     *int `json:"rev"`
+			Version *int `json:"version"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Rev != nil {
+			rev, checkRev = *in.Rev, true
+		} else if in.Version != nil {
+			rev, checkRev = *in.Version, true
+		}
+	}
+	card, err := a.store.UndoCardAnswerWithRev(r.Context(), u.ID, r.PathValue("id"), rev, checkRev)
 	switch {
 	case errors.Is(err, store.ErrCardNotFound):
 		writeErr(w, http.StatusNotFound, "card not found")
@@ -169,14 +203,33 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrCardForbidden):
 		writeErr(w, http.StatusForbidden, "this card is not waiting on you")
 		return
+	case errors.Is(err, store.ErrCardStaleRev):
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardStaleRev.Error(),
+			"card":  card,
+		})
+		return
 	case errors.Is(err, store.ErrCardLocked):
-		writeErr(w, http.StatusConflict, "this card was withdrawn and cannot be changed")
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "this card was withdrawn and cannot be changed",
+			"card":  card,
+		})
 		return
 	case errors.Is(err, store.ErrCardUndoExpired):
-		writeErr(w, http.StatusConflict, store.ErrCardUndoExpired.Error())
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardUndoExpired.Error(),
+			"card":  card,
+		})
 		return
 	case errors.Is(err, store.ErrCardNoAnswer):
-		writeErr(w, http.StatusConflict, store.ErrCardNoAnswer.Error())
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardNoAnswer.Error(),
+			"card":  card,
+		})
 		return
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "could not undo answer")

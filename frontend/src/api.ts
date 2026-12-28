@@ -4,9 +4,32 @@ export interface User { id: string; displayName: string; avatarUrl?: string; moo
 export interface Server { id: string; slug: string; name: string; ownerUserId: string; joinToken?: string }
 export interface ServerInvite { id: string; serverId: string; createdBy: string; expiresAt: string; createdAt: string }
 export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
-export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string }
-export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[] }
-export interface Notification { id: string; kind: string; roomId: string; roomName?: string; messageId: string; from: string; snippet: string; createdAt: string; readAt?: string }
+export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string; roomKind?: 'people' | 'working'; workingUntil?: string; workingPaused?: boolean }
+export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[] }
+export interface TurnCounts {
+  serverRepliesHour: number
+  serverRepliesDay: number
+  serverDeliveriesHour: number
+  serverDeliveriesDay: number
+  reportedTurnsHour: number
+  reportedTurnsDay: number
+}
+export interface PersonaTurnUsage extends TurnCounts {
+  personaId: string
+  slug: string
+  displayName: string
+  paused: boolean
+}
+export interface RoomUsage {
+  roomId: string
+  roomKind: 'people' | 'working'
+  workingUntil?: string
+  workingPaused: boolean
+  note: string
+  totals: TurnCounts
+  agents: PersonaTurnUsage[]
+}
+export interface Notification { id: string; kind: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; createdAt: string; readAt?: string }
 export interface Command { name: string; args?: string; help?: string; group?: string }
 export interface SubPersona { id: string; personaId: string; personaName?: string; roomId: string; displayName: string }
 export interface InitiativeEntry { id: string; name: string; modifier: number; roll: number; total: number }
@@ -94,9 +117,27 @@ export interface PictureSpotRef {
   region: string
   removed?: boolean
 }
-export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string }
-export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; replyTo?: ReplyQuote; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef }
-export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string; status?: string; statusNote?: string; statusSince?: string; statusExpiresAt?: number }
+export interface ThreadSummary { count: number; lastAt: string; lastSender: string; lastSenderKind: string }
+export interface ThreadResponse { root: Message; messages: Message[]; total: number }
+export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string; deleted?: boolean }
+export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; editedAt?: string; deletedAt?: string; changeSeq?: number; systemNotice?: boolean; replyTo?: ReplyQuote; threadRootId?: string; thread?: ThreadSummary; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef }
+export interface RoomPin {
+  roomId: string
+  messageId: string
+  pinnedBy?: string
+  pinnedByName?: string
+  pinnedAt: string
+  message: Message
+}
+export interface AroundMessagesResponse {
+  room?: Room
+  targetId: string
+  messages: Message[]
+  hasOlder: boolean
+  hasNewer: boolean
+  changeSeq: number
+}
+export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string; paused?: boolean; status?: string; statusNote?: string; statusSince?: string; statusExpiresAt?: number }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
 export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string }
 
@@ -155,6 +196,11 @@ export const api = {
   rooms: (serverId: string) => req<Room[]>('GET', `/api/servers/${serverId}/rooms`),
   createRoom: (serverId: string, name: string, visibility: string) =>
     req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }),
+  updateRoomWork: (
+    roomId: string,
+    patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean },
+  ) => req<Room>('PATCH', `/api/rooms/${roomId}/work`, patch),
+  roomUsage: (roomId: string) => req<RoomUsage>('GET', `/api/rooms/${roomId}/usage`),
 
   registry: (serverId: string) => req<RegistryMember[]>('GET', `/api/servers/${serverId}/registry`),
   personas: (serverId: string) => req<Persona[]>('GET', `/api/servers/${serverId}/personas`),
@@ -176,6 +222,8 @@ export const api = {
     req<Persona>('PATCH', `/api/personas/${personaId}`, { dmEnabled }),
   setPersonaRespondPolicy: (personaId: string, respondPolicy: string) =>
     req<Persona>('PATCH', `/api/personas/${personaId}`, { respondPolicy }),
+  setPersonaPaused: (personaId: string, paused: boolean) =>
+    req<Persona>('PATCH', `/api/personas/${personaId}/pause`, { paused }),
   deletePersona: (personaId: string) => req<void>('DELETE', `/api/personas/${personaId}`),
 
   // Build / version check (detects newer deploys for quiet reload prompt).
@@ -190,6 +238,18 @@ export const api = {
     req<void>('POST', '/api/notifications/read', ids?.length ? { ids } : {}),
 
   messages: (roomId: string) => req<Message[]>('GET', `/api/rooms/${roomId}/messages`),
+  roomMessagesAround: (roomId: string, messageId: string) =>
+    req<AroundMessagesResponse>('GET', `/api/rooms/${roomId}/messages/around/${messageId}`),
+  editRoomMessage: (roomId: string, messageId: string, body: string) =>
+    req<Message>('PATCH', `/api/rooms/${roomId}/messages/${messageId}`, { body }),
+  deleteRoomMessage: (roomId: string, messageId: string) =>
+    req<Message>('DELETE', `/api/rooms/${roomId}/messages/${messageId}`),
+  listRoomPins: (roomId: string) =>
+    req<{ pins: RoomPin[]; limit: number }>('GET', `/api/rooms/${roomId}/pins`),
+  pinMessage: (roomId: string, messageId: string) =>
+    req<RoomPin>('POST', `/api/rooms/${roomId}/pins`, { messageId }),
+  unpinMessage: (roomId: string, messageId: string) =>
+    req<void>('DELETE', `/api/rooms/${roomId}/pins/${messageId}`),
 
   // Channel file attachments.
   filesHealth: () => req<{ available: boolean }>('GET', '/api/files/health'),
@@ -271,7 +331,15 @@ export const api = {
   openDMWithUser: (serverId: string, userId: string) =>
     req<DMSummary>('POST', '/api/dms', { kind: 'user_user', serverId, userId }),
   dmMessages: (dmId: string) => req<Message[]>('GET', `/api/dms/${dmId}/messages`),
+  dmMessagesAround: (dmId: string, messageId: string) =>
+    req<AroundMessagesResponse>('GET', `/api/dms/${dmId}/messages/around/${messageId}`),
+  editDMMessage: (dmId: string, messageId: string, body: string) =>
+    req<Message>('PATCH', `/api/dms/${dmId}/messages/${messageId}`, { body }),
+  deleteDMMessage: (dmId: string, messageId: string) =>
+    req<Message>('DELETE', `/api/dms/${dmId}/messages/${messageId}`),
   deleteDM: (dmId: string) => req<void>('DELETE', `/api/dms/${dmId}`),
+  getThread: (roomId: string, messageId: string, limit = 100) =>
+    req<ThreadResponse>('GET', `/api/rooms/${roomId}/threads/${encodeURIComponent(messageId)}?limit=${limit}`),
 
   // DH-4 — character sheets (proxied to the dnd-tools service; the API key
   // stays server-side).

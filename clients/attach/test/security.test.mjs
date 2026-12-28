@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -164,6 +165,8 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
 test("CLAUDE_ALLOWED_TOOLS includes chattermax_get and chattermax_react and matches both READMEs", () => {
   for (const tool of [
     "mcp__chattermax__chattermax_send",
+    "mcp__chattermax__chattermax_edit",
+    "mcp__chattermax__chattermax_delete",
     "mcp__chattermax__chattermax_rooms",
     "mcp__chattermax__chattermax_recent",
     "mcp__chattermax__chattermax_get",
@@ -176,6 +179,31 @@ test("CLAUDE_ALLOWED_TOOLS includes chattermax_get and chattermax_react and matc
   const chanReadme = fs.readFileSync(new URL("../../claude-channel/README.md", import.meta.url), "utf8");
   assert.ok(attachReadme.includes(`--allowedTools "${CLAUDE_ALLOWED_TOOLS}"`), "clients/attach/README.md must match CLAUDE_ALLOWED_TOOLS");
   assert.ok(chanReadme.includes(`--allowedTools "${CLAUDE_ALLOWED_TOOLS}"`), "clients/claude-channel/README.md must match CLAUDE_ALLOWED_TOOLS");
+
+  const pins = [...attachReadme.matchAll(/\/([0-9a-f]{40})\/clients\/attach\/bootstrap\.mjs|--ref\s+([0-9a-f]{40})/g)].map((m) => m[1] || m[2]);
+  assert.equal(pins.length, 4, "clients/attach/README.md must pin exactly 4 SHA occurrences across bash and PowerShell lines");
+  const uniquePins = [...new Set(pins)];
+  assert.equal(uniquePins.length, 1, `clients/attach/README.md pinned SHAs must match: ${uniquePins.join(", ")}`);
+  const pin = uniquePins[0];
+  const repoRoot = findGitRoot(path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../../.."));
+  if (repoRoot) {
+    let pinnedAttach = "";
+    try {
+      pinnedAttach = execFileSync("git", ["show", `${pin}:clients/attach/attach.mjs`], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {
+      pinnedAttach = "";
+    }
+    if (pinnedAttach) {
+      assert.ok(
+        pinnedAttach.includes(CLAUDE_ALLOWED_TOOLS),
+        `pinned commit ${pin} clients/attach/attach.mjs CLAUDE_ALLOWED_TOOLS drifted from current README/attach.mjs`,
+      );
+    }
+  }
 });
 
 test("findClaudeBinary locates npm claude.cmd on PATH without searching cwd, and runAttach handles npm-cmd cleanly even with --run", async () => {
@@ -579,6 +607,49 @@ test("redactSecrets hides cmk_ keys, assertPinnedRef allows only 40-hex SHA or a
       /archive is incomplete/i,
     );
     assert.equal(fs.existsSync(installDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("attach claude defaults working rooms off (30/hr) and writes opt-in env (120/hr, 400/day) with --working-rooms", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-attach-work-test-"));
+  try {
+    const dataHome = path.join(tmp, "data");
+    const fakeProbe = async () => ({
+      persona: { id: "11111111-2222-3333-4444-555555555555", slug: "scout", displayName: "Scout" },
+      session: { id: "11111111-2222-3333-4444-555555555555", name: "Scout" },
+      rooms: [{ id: "r1", slug: "bench", name: "bench" }],
+    });
+    const fakeKey = "cmk_test_working_rooms_1234567890abcdef";
+    const sink = { write() {} };
+
+    const dirOff = path.join(tmp, "agent-off");
+    const optsOff = parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirOff, "--yes", "--skip-npm-install"]);
+    await runAttach(optsOff, {
+      readKey: async () => fakeKey,
+      probe: fakeProbe,
+      findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "/usr/bin/claude" }),
+      output: sink,
+      dataHome,
+    });
+    const cfgOff = JSON.parse(fs.readFileSync(path.join(dirOff, "chattermax.mcp.json"), "utf8"));
+    assert.equal(cfgOff.mcpServers.chattermax.env.CHATTERMAX_WORK_ENABLED, "0");
+    assert.equal(cfgOff.mcpServers.chattermax.env.CHATTERMAX_MAX_TURNS_PER_HOUR, "30");
+
+    const dirOn = path.join(tmp, "agent-on");
+    const optsOn = parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirOn, "--working-rooms", "--yes", "--skip-npm-install"]);
+    await runAttach(optsOn, {
+      readKey: async () => fakeKey,
+      probe: fakeProbe,
+      findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "/usr/bin/claude" }),
+      output: sink,
+      dataHome,
+    });
+    const cfgOn = JSON.parse(fs.readFileSync(path.join(dirOn, "chattermax.mcp.json"), "utf8"));
+    assert.equal(cfgOn.mcpServers.chattermax.env.CHATTERMAX_WORK_ENABLED, "1");
+    assert.equal(cfgOn.mcpServers.chattermax.env.CHATTERMAX_MAX_TURNS_PER_HOUR, "120");
+    assert.equal(cfgOn.mcpServers.chattermax.env.CHATTERMAX_WORK_MAX_AGENT_TURNS_PER_DAY, "400");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

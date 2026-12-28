@@ -185,6 +185,83 @@ func (h *Hub) UpdatePersonaPolicy(personaID, policy string) {
 	}
 }
 
+// UpdatePersonaPaused updates the in-memory paused flag on every live
+// connection for personaID, pushes a "persona.paused" frame directly to the
+// persona's connections, and broadcasts it to every channel the persona is
+// subscribed to so open UIs reflect the pause state immediately.
+func (h *Hub) UpdatePersonaPaused(personaID string, paused bool) {
+	if personaID == "" {
+		return
+	}
+	h.mu.Lock()
+	var targets []*Client
+	chans := make(map[string]bool)
+	for c := range h.clients {
+		if c.who.Kind == "persona" && c.who.ID == personaID {
+			c.who.Paused = paused
+			targets = append(targets, c)
+			for ch := range c.subs {
+				chans[ch] = true
+			}
+		}
+	}
+	// Collect non-persona subscribers in those channels so we don't double-send to targets.
+	targetSet := make(map[*Client]bool, len(targets))
+	for _, c := range targets {
+		targetSet[c] = true
+	}
+	var observers []*Client
+	seenObs := make(map[*Client]bool)
+	for ch := range chans {
+		for c := range h.subs[ch] {
+			if !targetSet[c] && !seenObs[c] {
+				seenObs[c] = true
+				observers = append(observers, c)
+			}
+		}
+	}
+	h.mu.Unlock()
+	payload := marshal(personaPausedFrame{Type: "persona.paused", PersonaID: personaID, Paused: paused})
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+	for _, c := range observers {
+		c.enqueue(payload)
+	}
+}
+
+// BroadcastRoomUpdated announces a room's updated working-room state to every
+// client subscribed to that room.
+func (h *Hub) BroadcastRoomUpdated(room store.Room) {
+	kind := room.RoomKind
+	if kind == "" {
+		kind = "people"
+	}
+	until := ""
+	if room.WorkingUntil != nil {
+		until = room.WorkingUntil.UTC().Format(time.RFC3339)
+	}
+	h.broadcast(room.ID, marshal(roomUpdatedFrame{
+		Type:          "room.updated",
+		Channel:       room.ID,
+		RoomKind:      kind,
+		WorkingUntil:  until,
+		WorkingPaused: room.WorkingPaused,
+	}), nil)
+}
+
+// BroadcastSystemMessage pushes a server-authored room state line to every
+// subscriber in roomID with no addressed personas.
+func (h *Hub) BroadcastSystemMessage(roomID string, msg store.Message) {
+	msg.Addressed = nil
+	h.broadcast(roomID, marshal(messageFrame{
+		Type:        "message",
+		Channel:     roomID,
+		ChannelKind: "room",
+		Message:     msg,
+	}), nil)
+}
+
 // DisconnectPersona closes every live connection belonging to the given persona.
 func (h *Hub) DisconnectPersona(personaID string) {
 	if personaID == "" {
@@ -282,6 +359,152 @@ func (h *Hub) BroadcastPictureNote(roomID, attachmentID string, note store.Pictu
 		AttachmentID: attachmentID,
 		Note:         note,
 	}), nil)
+}
+
+// BroadcastPictureNoteUpdated pushes an edited picture-note's new text live.
+func (h *Hub) BroadcastPictureNoteUpdated(roomID, attachmentID string, note store.PictureNote) {
+	h.broadcast(roomID, marshal(pictureNoteUpdatedFrame{
+		Type:         "picture.note.updated",
+		Channel:      roomID,
+		AttachmentID: attachmentID,
+		Note:         note,
+	}), nil)
+}
+
+// BroadcastPictureNoteDeleted notifies open picture panels that a spot note was
+// removed alongside its message or picture.
+func (h *Hub) BroadcastPictureNoteDeleted(roomID, attachmentID, noteID string) {
+	h.broadcast(roomID, marshal(pictureNoteDeletedFrame{
+		Type:         "picture.note.deleted",
+		Channel:      roomID,
+		AttachmentID: attachmentID,
+		NoteID:       noteID,
+	}), nil)
+}
+
+// BroadcastPinsChanged pushes the current pinned-messages list for roomID.
+func (h *Hub) BroadcastPinsChanged(roomID string, pins []store.RoomPin) {
+	if pins == nil {
+		pins = []store.RoomPin{}
+	}
+	h.broadcast(roomID, marshal(pinsChangedFrame{
+		Type:    "pins.changed",
+		Channel: roomID,
+		Pins:    pins,
+	}), nil)
+}
+
+// BroadcastMessageEdited fans an edited message out to subscribers of channel.
+// Only personas in candidateWorkingPersonaIDs that currently hold an unexpired
+// "working" status receive WorkingUpdate=true; idle or unaddressed personas
+// never get WorkingUpdate=true.
+func (h *Hub) BroadcastMessageEdited(channel, kind string, msg store.Message, candidateWorkingPersonaIDs []string) {
+	// Agent- or system-authored edits never produce a workingUpdate.
+	if msg.SenderKind != "human" {
+		candidateWorkingPersonaIDs = nil
+	}
+	workingSet := make(map[string]bool)
+	for _, pid := range candidateWorkingPersonaIDs {
+		if pid != "" && h.IsPersonaWorking(pid) {
+			workingSet[pid] = true
+		}
+	}
+	basePayload := marshal(messageEditedFrame{
+		Type:        "message.edited",
+		Channel:     channel,
+		ChannelKind: kind,
+		Message:     msg,
+		ChangeSeq:   msg.ChangeSeq,
+	})
+	var workingPayload []byte
+	if len(workingSet) > 0 {
+		workingPayload = marshal(messageEditedFrame{
+			Type:          "message.edited",
+			Channel:       channel,
+			ChannelKind:   kind,
+			Message:       msg,
+			ChangeSeq:     msg.ChangeSeq,
+			WorkingUpdate: true,
+		})
+	}
+	h.mu.RLock()
+	subs := h.subs[channel]
+	targets := make([]*Client, 0, len(subs))
+	for c := range subs {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		if c.who.Kind == "persona" && workingSet[c.who.ID] {
+			c.enqueue(workingPayload)
+		} else {
+			c.enqueue(basePayload)
+		}
+	}
+}
+
+// BroadcastMessageDeleted fans a deleted message out to subscribers of channel
+// with zero body/attachments. Only personas in candidateWorkingPersonaIDs that
+// currently hold an unexpired "working" status receive WorkingUpdate=true.
+func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, removedAttIDs, removedNoteIDs, candidateWorkingPersonaIDs []string) {
+	// Agent- or system-authored deletes never produce a workingUpdate.
+	if msg.SenderKind != "human" {
+		candidateWorkingPersonaIDs = nil
+	}
+	workingSet := make(map[string]bool)
+	for _, pid := range candidateWorkingPersonaIDs {
+		if pid != "" && h.IsPersonaWorking(pid) {
+			workingSet[pid] = true
+		}
+	}
+	deletedAt := time.Now().UTC().Format(time.RFC3339)
+	if msg.DeletedAt != nil {
+		deletedAt = msg.DeletedAt.UTC().Format(time.RFC3339)
+	}
+	basePayload := marshal(messageDeletedFrame{
+		Type:                 "message.deleted",
+		Channel:              channel,
+		ChannelKind:          kind,
+		MessageID:            msg.ID,
+		MessageNum:           msg.Num,
+		SenderName:           msg.SenderName,
+		SenderKind:           msg.SenderKind,
+		DeletedAt:            deletedAt,
+		ChangeSeq:            msg.ChangeSeq,
+		RemovedAttachmentIDs: removedAttIDs,
+		RemovedNoteIDs:       removedNoteIDs,
+	})
+	var workingPayload []byte
+	if len(workingSet) > 0 {
+		workingPayload = marshal(messageDeletedFrame{
+			Type:                 "message.deleted",
+			Channel:              channel,
+			ChannelKind:          kind,
+			MessageID:            msg.ID,
+			MessageNum:           msg.Num,
+			SenderName:           msg.SenderName,
+			SenderKind:           msg.SenderKind,
+			DeletedAt:            deletedAt,
+			ChangeSeq:            msg.ChangeSeq,
+			RemovedAttachmentIDs: removedAttIDs,
+			RemovedNoteIDs:       removedNoteIDs,
+			WorkingUpdate:        true,
+		})
+	}
+	h.mu.RLock()
+	subs := h.subs[channel]
+	targets := make([]*Client, 0, len(subs))
+	for c := range subs {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		if c.who.Kind == "persona" && workingSet[c.who.ID] {
+			c.enqueue(workingPayload)
+		} else {
+			c.enqueue(basePayload)
+		}
+	}
 }
 
 // SendNotification delivers a live mention notification to userID's open sockets.

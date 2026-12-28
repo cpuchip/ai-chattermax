@@ -168,6 +168,20 @@ func (s *Store) InsertRoomMessageWithAttachmentsReply(
 	attachmentIDs []string,
 	gifs []giphy.GIF,
 ) (Message, error) {
+	return s.InsertRoomMessageWithAttachmentsThread(ctx, roomID, userID, personaID, subPersonaID, replyToID, nil, body, attachmentIDs, gifs)
+}
+
+// InsertRoomMessageWithAttachmentsThread persists a room message (optionally
+// replying to another message and/or belonging to a thread), binds valid pending
+// attachment IDs, and inserts validated GIF references in one transaction.
+func (s *Store) InsertRoomMessageWithAttachmentsThread(
+	ctx context.Context,
+	roomID string,
+	userID, personaID, subPersonaID, replyToID, threadRootID *string,
+	body string,
+	attachmentIDs []string,
+	gifs []giphy.GIF,
+) (Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Message{}, fmt.Errorf("begin message tx: %w", err)
@@ -194,13 +208,13 @@ func (s *Store) InsertRoomMessageWithAttachmentsReply(
 
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, body))
+	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}
@@ -504,11 +518,17 @@ func (s *Store) attachAttachments(ctx context.Context, msgs []Message) error {
 	if len(msgs) == 0 {
 		return nil
 	}
-	ids := make([]string, len(msgs))
+	ids := make([]string, 0, len(msgs))
 	idx := make(map[string]int, len(msgs))
 	for i, m := range msgs {
-		ids[i] = m.ID
+		if m.DeletedAt != nil {
+			continue
+		}
+		ids = append(ids, m.ID)
 		idx[m.ID] = i
+	}
+	if len(ids) == 0 {
+		return nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, message_id::text, kind, name, mime, size_bytes, thumb_key, width, height, removed_at, provider, external_id, title

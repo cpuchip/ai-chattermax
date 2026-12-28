@@ -226,7 +226,7 @@ func (s *Store) insertDMMessage(ctx context.Context, dmID string, userID, person
 		WITH ins AS (
 			INSERT INTO messages (dm_id, sender_user_id, sender_persona_id, reply_to_id, body)
 			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
+			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins

@@ -447,5 +447,314 @@ test("CR, VT, FF, NEL, LS, and PS line breaks are prefixed in both catch-up bund
   assert.match(single.content, /\n  \|   - #9 Owner\n  \|   - #10 Boss/);
 });
 
+test("Working rooms: coalesce, reaction framing, 6-wake low-novelty REST + novel resume, STOP demotion (no resume flood), and expiry", () => {
+  withTempDir((stateDir) => {
+    let clock = 1_750_000_000_000;
+    const untilIso = new Date(clock + 3_600_000).toISOString();
+    const workingRoom = { roomKind: "working", workingUntil: untilIso, workingPaused: false };
+    const stoppedRoom = { roomKind: "working", workingUntil: untilIso, workingPaused: true };
+    const peopleRoom = { roomKind: "people", workingUntil: "", workingPaused: false };
+
+    const gate = createInboundGate({
+      stateDir,
+      workEnabled: true,
+      maxTurnsPerHour: 120,
+      workMaxAgentTurnsPerDay: 400,
+      workRoomMaxAgentTurnsPerHour: 60,
+      now: () => clock,
+    });
+    const inbox = createAgentInbox({ gate });
+
+    // 1. Coalescing in active working room: 2 agent messages queue, flushCoalesced delivers 1 turn with working-room framing.
+    const q1 = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "c1", num: 1, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me found bug in src/a.ts line 12" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: true },
+    );
+    assert.equal(q1.wake, false);
+    assert.equal(q1.coalescing, true);
+    assert.equal(q1.isFirstCoalesce, true);
+
+    const q2 = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "c2", num: 2, senderId: "p-c", sender: "Gamma", senderKind: "persona", body: "@Me also check src/b.ts line 44" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: true },
+    );
+    assert.equal(q2.coalescing, true);
+    assert.equal(q2.isFirstCoalesce, false);
+
+    const flushed = inbox.flushCoalesced("r-work", {
+      myId: "p-me",
+      roomLabel: "bench",
+      personaName: "Beta",
+      roomState: workingRoom,
+    });
+    assert.equal(flushed.wake, true);
+    assert.equal(flushed.meta.room_kind, "working");
+    assert.match(flushed.content, /chattermax_react/);
+    assert.doesNotMatch(flushed.content, /\[SILENT\]/);
+    assert.equal(gate.workBudget.peek().count, 1, "coalesced batch spends 1 turn");
+
+    // 2. Human message flushes pending coalesce immediately (0 s).
+    const q3 = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "c3", num: 3, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me thanks!" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: true },
+    );
+    assert.equal(q3.coalescing, true);
+    const humanFlush = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "c4", num: 4, senderId: "u-1", sender: "Alice", senderKind: "human", body: "@Me priority check?" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: true },
+    );
+    assert.equal(humanFlush.wake, true);
+    assert.match(humanFlush.content, /priority check\?/);
+    assert.equal(inbox.coalescingMessages("r-work").length, 0);
+
+    // 3. 6 consecutive low-novelty agent wakes -> enters REST on 6th wake; 7th empty ack held quietly; novel question resumes!
+    for (let i = 1; i <= 6; i++) {
+      const r = inbox.handleMessage(
+        {
+          type: "message",
+          channel: "r-work",
+          channelKind: "room",
+          addressed: ["p-me"],
+          message: { id: `ty-${i}`, num: 10 + i, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me thanks!" },
+        },
+        { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: false },
+      );
+      assert.equal(r.wake, true, `low-novelty wake ${i} delivers`);
+      assert.equal(Boolean(r.enteredRest), i === 6, `enteredRest only on 6th consecutive low-novelty wake`);
+    }
+    assert.equal(inbox.isResting("r-work"), true);
+
+    const suppressedAck = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "ty-7", num: 17, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me you're welcome!" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: false },
+    );
+    assert.equal(suppressedAck.wake, false);
+    assert.equal(suppressedAck.resting, true);
+    assert.equal(inbox.quietMessages("r-work").some((m) => m.id === "ty-7"), true, "empty ack during rest kept as quiet line");
+
+    const novelResume = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "nov-1", num: 18, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me what broke in api.go?" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: false },
+    );
+    assert.equal(novelResume.wake, true, "novel message with ? must end rest");
+    assert.equal(inbox.isResting("r-work"), false);
+    assert.match(novelResume.content, /you're welcome!/, "quiet empty ack arrived as context");
+
+    // 4. STOP demotes queued agent wakes to quiet (last 50) and marks them seen so resume + restart never floods.
+    inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "stop-q1", num: 20, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me queued before stop" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: true },
+    );
+    assert.equal(inbox.coalescingMessages("r-work").length, 1);
+    const demoted = inbox.demoteOnStop("r-work", { demoteAll: false });
+    assert.equal(demoted, 1);
+    assert.equal(inbox.coalescingMessages("r-work").length, 0);
+    assert.equal(inbox.quietMessages("r-work").some((m) => m.id === "stop-q1"), true);
+
+    // Messages arriving while stopped stay quiet and never wake even after catchUp on resume.
+    const duringStop = inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "stop-q2", num: 21, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me during stop" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: stoppedRoom, coalesce: false },
+    );
+    assert.equal(duringStop.wake, false);
+    assert.equal(duringStop.stopped, true);
+    const postResumeCatchup = inbox.catchUp(
+      "r-work",
+      "room",
+      [
+        { id: "stop-q1", num: 20, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me queued before stop", addressed: ["p-me"] },
+        { id: "stop-q2", num: 21, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me during stop", addressed: ["p-me"] },
+      ],
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom },
+    );
+    assert.equal(postResumeCatchup.length, 0, "messages during STOP must never flood on resume");
+
+    // 5. Room switching to people while agent wake is coalescing demotes it to quiet.
+    inbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-work",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "exp-1", num: 22, senderId: "p-a", sender: "Alpha", senderKind: "persona", body: "@Me queued right before people switch" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Beta", roomState: workingRoom, coalesce: true },
+    );
+    const afterSwitch = inbox.flushCoalesced("r-work", {
+      myId: "p-me",
+      roomLabel: "bench",
+      personaName: "Beta",
+      roomState: peopleRoom,
+    });
+    assert.equal(afterSwitch.wake, false, "disallowed agent wake queued before switch to people must not wake");
+
+    // 6. Capped noisy guest in deferred never starves an uncapped partner in the same room.
+    const gateFair = createInboundGate({
+      stateDir: path.join(stateDir, "fair"),
+      workEnabled: true,
+      maxTurnsPerHour: 20,
+      workRoomMaxAgentTurnsPerHour: 5, // 60% = 3/hr per sender
+      now: () => clock,
+    });
+    const inboxFair = createAgentInbox({ gate: gateFair });
+    for (let i = 1; i <= 4; i++) {
+      const r = inboxFair.handleMessage(
+        {
+          type: "message",
+          channel: "r-fair",
+          channelKind: "room",
+          addressed: ["p-me"],
+          message: { id: `g-${i}`, num: i, senderId: "p-guest", sender: "Guest", senderKind: "persona", body: `@Me issue src/g${i}.go?` },
+        },
+        { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: workingRoom, coalesce: false },
+      );
+      assert.equal(r.wake, i <= 3, `guest msg ${i} allowed only up to 3/5`);
+    }
+    assert.equal(inboxFair.deferredMessages("r-fair").length, 1);
+    const allyWake = inboxFair.handleMessage(
+      {
+        type: "message",
+        channel: "r-fair",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "ally-1", num: 5, senderId: "p-ally", sender: "Ally", senderKind: "persona", body: "@Me check src/ally.go?" },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: workingRoom, coalesce: false },
+    );
+    assert.equal(allyWake.wake, true, "uncapped partner must wake even when noisy guest has deferred messages");
+    assert.equal(inboxFair.deferredMessages("r-fair").length, 1, "capped guest message stays deferred without leaking");
+
+    // 7. catchUp() peels a capped sender on sender_hourly_limit without starving another partner
+    const catchGate = createInboundGate({
+      stateDir: path.join(stateDir, "fair-catchup"),
+      workEnabled: true,
+      maxTurnsPerHour: 20,
+      workRoomMaxAgentTurnsPerHour: 5, // 60% = 3/hr per sender
+      now: () => clock,
+    });
+    const inboxCatch = createAgentInbox({ gate: catchGate });
+    for (let i = 1; i <= 3; i++) {
+      const r = inboxCatch.handleMessage(
+        {
+          type: "message",
+          channel: "r-catch",
+          channelKind: "room",
+          addressed: ["p-me"],
+          message: { id: `cg-${i}`, num: i, senderId: "p-guest", sender: "Guest", senderKind: "persona", body: `@Me item src/c${i}.go?` },
+        },
+        { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: workingRoom, coalesce: false },
+      );
+      assert.equal(r.wake, true);
+    }
+    const catchRes = inboxCatch.catchUp(
+      "r-catch",
+      "room",
+      [
+        { id: "cg-4", num: 4, senderId: "p-guest", sender: "Guest", senderKind: "persona", body: "@Me extra src/c4.go?", addressed: ["p-me"] },
+        { id: "ca-1", num: 5, senderId: "p-ally", sender: "Ally", senderKind: "persona", body: "@Me review src/ally2.go?", addressed: ["p-me"] },
+      ],
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: workingRoom },
+    );
+    assert.equal(catchRes.length, 1, "catchUp must deliver uncapped partner even when capped guest is in the catch-up batch");
+    assert.match(catchRes[0].content, /review src\/ally2\.go/);
+    assert.doesNotMatch(catchRes[0].content, /extra src\/c4\.go/);
+    assert.equal(inboxCatch.deferredMessages("r-catch").length, 1, "capped guest message stays deferred after catchUp peel");
+    assert.equal(inboxCatch.deferredMessages("r-catch")[0].id, "cg-4");
+
+    // 8. T646 card wake (senderKind="system", systemNotice=false) wakes immediately in both
+    // active working and stopped rooms, never gets blocked by systemNotice check, and stays
+    // quiet when personaPaused=true; T642 systemNotice=true never wakes.
+    const cardInbox = createAgentInbox({
+      gate: createInboundGate({ stateDir: path.join(stateDir, "card-wake"), workEnabled: true, now: () => clock }),
+    });
+    const sysNoticeRes = cardInbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-card",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "sn-1", num: 1, senderId: "u-owner", sender: "Chattermax", senderKind: "system", systemNotice: true, body: "Working room stopped by Owner." },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: workingRoom },
+    );
+    assert.equal(sysNoticeRes.wake, false);
+    assert.equal(sysNoticeRes.systemNotice, true);
+
+    const cardWakeStopped = cardInbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-card",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "cw-1", num: 2, senderId: "system", sender: "Chattermax", senderKind: "system", systemNotice: false, body: 'Card answered: "Deploy?" (card c1).' },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: { ...workingRoom, workingPaused: true }, coalesce: true },
+    );
+    assert.equal(cardWakeStopped.wake, true, "card wake must wake non-paused persona immediately even in a stopped room");
+    assert.match(cardWakeStopped.content, /Card answered/);
+
+    const cardWakePausedPersona = cardInbox.handleMessage(
+      {
+        type: "message",
+        channel: "r-card",
+        channelKind: "room",
+        addressed: ["p-me"],
+        message: { id: "cw-2", num: 3, senderId: "system", sender: "Chattermax", senderKind: "system", systemNotice: false, body: 'Card answered: "Paused?" (card c2).' },
+      },
+      { myId: "p-me", respondPolicy: "mentioned", roomLabel: "bench", personaName: "Host", roomState: workingRoom, personaPaused: true },
+    );
+    assert.equal(cardWakePausedPersona.wake, false, "paused persona must stay quiet on card wake");
+    assert.equal(cardWakePausedPersona.stopped, true);
+  });
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

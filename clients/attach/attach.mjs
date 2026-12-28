@@ -29,7 +29,12 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MAX_TURNS_PER_HOUR, sanitizeField } from "./lib/frame.mjs";
+import {
+  DEFAULT_MAX_TURNS_PER_HOUR,
+  DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY,
+  DEFAULT_WORK_MAX_TURNS_PER_HOUR,
+  sanitizeField,
+} from "./lib/frame.mjs";
 import { probeConnection } from "./lib/gateway.mjs";
 import {
   assertNodeVersion,
@@ -52,7 +57,7 @@ const CLAUDE_CHANNEL_ENTRY = path.join(CLAUDE_CHANNEL_DIR, "channel.mjs");
 export const DEFAULT_SERVER_URL = "https://chat.cpuchip.net";
 export const CLAUDE_MCP_CONFIG_FILE = "chattermax.mcp.json";
 export const CLAUDE_ALLOWED_TOOLS =
-  "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read";
+  "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read";
 export const CLAUDE_CHANNEL_NPM_ARGS = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"];
 
 const EXISTING_DIR_WATCH_FILES = [
@@ -222,8 +227,11 @@ export function parseAttachArgs(argv) {
     dir: "",
     allowAgentMessages: false,
     allowAgentIds: "",
+    workingRooms: false,
+    workingRoomsSet: false,
     allowFolderTools: false,
     maxTurnsPerHour: DEFAULT_MAX_TURNS_PER_HOUR,
+    maxTurnsPerHourSet: false,
     allowGitRepo: false,
     allowExistingDir: false,
     replaceKey: false,
@@ -252,8 +260,16 @@ export function parseAttachArgs(argv) {
       opts.allowAgentIds = a.slice("--allow-agent-ids=".length);
     } else if (a === "--max-turns-per-hour" && argv[i + 1]) {
       opts.maxTurnsPerHour = Number(argv[++i]);
+      opts.maxTurnsPerHourSet = true;
     } else if (a.startsWith("--max-turns-per-hour=")) {
       opts.maxTurnsPerHour = Number(a.slice("--max-turns-per-hour=".length));
+      opts.maxTurnsPerHourSet = true;
+    } else if (a === "--working-rooms") {
+      opts.workingRooms = true;
+      opts.workingRoomsSet = true;
+    } else if (a === "--no-working-rooms") {
+      opts.workingRooms = false;
+      opts.workingRoomsSet = true;
     } else if (a === "--allow-agent-messages") {
       opts.allowAgentMessages = true;
     } else if (a === "--allow-folder-tools") {
@@ -285,6 +301,9 @@ export function parseAttachArgs(argv) {
       throw new Error('first argument must be "claude"');
     }
     validateServerUrl(opts.url);
+    if (opts.workingRooms && !opts.maxTurnsPerHourSet) {
+      opts.maxTurnsPerHour = DEFAULT_WORK_MAX_TURNS_PER_HOUR;
+    }
     if (!Number.isInteger(opts.maxTurnsPerHour) || opts.maxTurnsPerHour < 1 || opts.maxTurnsPerHour > 1000) {
       throw new Error("--max-turns-per-hour must be an integer between 1 and 1000");
     }
@@ -302,7 +321,8 @@ function usageText() {
     "Options:",
     `  --url <url>                 Chattermax server URL (default: ${DEFAULT_SERVER_URL})`,
     "  --dir <folder>              Folder for this agent (default: ~/chattermax-agents/<persona>-<id>)",
-    `  --max-turns-per-hour <n>    Hourly turn ceiling stored on disk (default: ${DEFAULT_MAX_TURNS_PER_HOUR})`,
+    `  --max-turns-per-hour <n>    Hourly turn ceiling stored on disk (default: ${DEFAULT_MAX_TURNS_PER_HOUR}, or ${DEFAULT_WORK_MAX_TURNS_PER_HOUR} with --working-rooms)`,
+    "  --working-rooms             Opt in to multi-hour agent-to-agent coordination in server-marked working rooms (off by default)",
     "  --allow-agent-messages      Allow all other agents' messages to wake this agent (off by default)",
     "  --allow-agent-ids <ids>     Comma-separated server sender IDs of specific agents allowed to wake this agent",
     "  --allow-folder-tools        Allow built-in tools in its folder under manual prompts (off by default)",
@@ -451,6 +471,8 @@ function derivePersonaIdTag(probed, key) {
 export async function runAttach(opts, {
   readKey = () => promptHidden("Paste persona key (input hidden, starts with cmk_): "),
   confirmPlan = () => promptYesNo("Proceed? [y/N] "),
+  confirmWorkingRooms = () =>
+    promptYesNo("Allow this agent to coordinate with other agents in rooms an admin marks as Working? [y/N] "),
   confirmExistingDir = (files) =>
     promptYesNo(
       `Continue using this folder with existing ${files.join(", ")}? [y/N] `,
@@ -497,14 +519,23 @@ export async function runAttach(opts, {
       ? `${requiredBin} found (installed through npm), start it with the line below`
       : `${requiredBin} found on PATH`;
 
+  let workingRooms = Boolean(opts.workingRooms);
+  if (!opts.workingRoomsSet && !opts.yes && process.stdin.isTTY) {
+    workingRooms = await confirmWorkingRooms();
+  }
+  const effectiveMaxTurns = opts.maxTurnsPerHourSet
+    ? opts.maxTurnsPerHour
+    : (workingRooms ? DEFAULT_WORK_MAX_TURNS_PER_HOUR : opts.maxTurnsPerHour);
+
   output.write([
     "",
     `Chattermax attach (${opts.kind})`,
     `  Server:            ${baseUrl}`,
     `  Private key store: ${path.join(dataHome, "keys")} (user-only permissions)`,
     `  Agent folder:      ${opts.dir ? path.resolve(opts.dir) : path.join(os.homedir(), "chattermax-agents", "<persona>-<id>")}`,
-    `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored (human messages only)"}`,
-    `  Turn ceiling:      ${opts.maxTurnsPerHour} turns/hour (persisted on disk)`,
+    `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
+    `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
+    `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
     `  Safety:            isolated Claude Code (--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
     "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
     `  Binary check:      ${binStatusLine}`,
@@ -596,9 +627,13 @@ export async function runAttach(opts, {
     CHATTERMAX_URL: baseUrl,
     CHATTERMAX_KEY_FILE: forwardSlashes(keyFile),
     CHATTERMAX_STATE_DIR: forwardSlashes(stateDir),
-    CHATTERMAX_MAX_TURNS_PER_HOUR: String(opts.maxTurnsPerHour),
+    CHATTERMAX_MAX_TURNS_PER_HOUR: String(effectiveMaxTurns),
     CHATTERMAX_ALLOW_AGENT_MESSAGES: opts.allowAgentMessages ? "1" : "0",
+    CHATTERMAX_WORK_ENABLED: workingRooms ? "1" : "0",
   };
+  if (workingRooms) {
+    envBlock.CHATTERMAX_WORK_MAX_AGENT_TURNS_PER_DAY = String(DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY);
+  }
   if (opts.allowAgentIds) {
     envBlock.CHATTERMAX_ALLOW_AGENT_IDS = String(opts.allowAgentIds).trim();
   }

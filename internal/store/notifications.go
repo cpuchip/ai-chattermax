@@ -10,15 +10,16 @@ import (
 
 // Notification is a mention alert for a human, resolved for rendering.
 type Notification struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	RoomID    string     `json:"roomId"`
-	RoomName  string     `json:"roomName"`
-	MessageID string     `json:"messageId"`
-	From      string     `json:"from"`
-	Snippet   string     `json:"snippet"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ReadAt    *time.Time `json:"readAt,omitempty"`
+	ID           string     `json:"id"`
+	Kind         string     `json:"kind"`
+	RoomID       string     `json:"roomId"`
+	RoomName     string     `json:"roomName"`
+	MessageID    string     `json:"messageId"`
+	ThreadRootID string     `json:"threadRootId,omitempty"`
+	From         string     `json:"from"`
+	Snippet      string     `json:"snippet"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	ReadAt       *time.Time `json:"readAt,omitempty"`
 }
 
 // MembersForRoom returns the server members for a room's server (the candidate
@@ -261,12 +262,33 @@ func ResolvePersonaMentions(body, senderID string, personas []Persona, cast []Su
 // CreateMentionNotification writes one mention row, returning its id and
 // timestamp so the gateway can push a live notification frame.
 func (s *Store) CreateMentionNotification(ctx context.Context, userID, messageID, roomID string) (id string, createdAt time.Time, err error) {
+	return s.CreateNotification(ctx, userID, "mention", messageID, roomID)
+}
+
+// CreateNotification writes one notification row (e.g. "mention" or "thread").
+func (s *Store) CreateNotification(ctx context.Context, userID, kind, messageID, roomID string) (id string, createdAt time.Time, err error) {
+	if kind == "" {
+		kind = "mention"
+	}
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO notifications (user_id, kind, message_id, room_id)
-		VALUES ($1, 'mention', $2, $3)
-		RETURNING id, created_at`, userID, messageID, roomID).Scan(&id, &createdAt)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id, created_at`, userID, kind, messageID, roomID).Scan(&id, &createdAt)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("create notification: %w", err)
+	}
+	return id, createdAt, nil
+}
+
+// CreateRoomRestingNotification writes a quiet notice on the owner's list
+// when a working room rests due to a low-novelty thank-you loop.
+func (s *Store) CreateRoomRestingNotification(ctx context.Context, userID, roomID, body string) (id string, createdAt time.Time, err error) {
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO notifications (user_id, kind, room_id, body)
+		VALUES ($1, 'room_resting', $2, $3)
+		RETURNING id, created_at`, userID, roomID, body).Scan(&id, &createdAt)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("create room resting notification: %w", err)
 	}
 	return id, createdAt, nil
 }
@@ -281,8 +303,9 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		SELECT n.id, n.kind,
 		       COALESCE(n.room_id::text,''), COALESCE(r.name,''),
 		       COALESCE(n.message_id::text,''),
-		       COALESCE(sp.display_name, p.display_name, u.display_name, ''),
-		       COALESCE(left(m.body, 120),''),
+		       COALESCE(m.thread_root_id::text,''),
+		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind = 'room_resting' THEN 'Chattermax' ELSE '' END),
+		       CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE COALESCE(NULLIF(n.body, ''), left(m.body, 120), '') END,
 		       n.created_at, n.read_at
 		FROM notifications n
 		LEFT JOIN rooms r     ON r.id = n.room_id
@@ -300,7 +323,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.Kind, &n.RoomID, &n.RoomName, &n.MessageID, &n.From, &n.Snippet, &n.CreatedAt, &n.ReadAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.RoomID, &n.RoomName, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.CreatedAt, &n.ReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

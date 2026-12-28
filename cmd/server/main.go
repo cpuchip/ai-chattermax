@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "picture-notes-r12-2026-12-29"
+const buildTag = "release-13-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -123,6 +123,7 @@ func main() {
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 	api.SetCardBroadcaster(hub)
 	api.SetPictureNoteBroadcaster(hub)
+	api.SetMessageActionBroadcaster(hub)
 	api.SetCardUserResolver(authService.UserFromRequest)
 
 	// Background card wake loop (T646 Slice 1): runs every 5 s, surviving
@@ -140,6 +141,20 @@ func main() {
 					log.Printf("card wake pass: %v", werr)
 				}
 				api.BroadcastCardWakes(ctx, results)
+			}
+		}
+	}()
+
+	// Revert expired working rooms to 'people' automatically and announce each transition.
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				gateway.ExpireWorkingRoomsOnce(ctx, st, hub, time.Now().UTC())
 			}
 		}
 	}()
@@ -180,6 +195,7 @@ func main() {
 			log.Printf("file store enabled (disk dir=%s)", cfg.FileStoreDir)
 		}
 		api.SetFilesEnabled(true)
+		api.SetFileStore(fstore)
 		httpapi.RemoveLeftoverUploads()
 		fileHandlers = httpapi.NewFileHandlers(st, fstore, authService.UserFromRequest, httpapi.FileLimits{
 			MaxFileBytes:       cfg.FileMaxBytes,
@@ -292,12 +308,16 @@ func main() {
 	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)                  // persona-key auth
 	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)                      // persona-key auth
 	root.HandleFunc("GET /api/persona/messages/{num}", api.PersonaMessageByNumHandler) // persona-key auth
+	root.HandleFunc("PATCH /api/persona/messages/{messageId}", api.PersonaEditMessageHandler)
+	root.HandleFunc("DELETE /api/persona/messages/{messageId}", api.PersonaDeleteMessageHandler)
+	root.HandleFunc("GET /api/persona/rooms/{id}/pins", api.PersonaListRoomPinsHandler)
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler)            // persona-key auth
 	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)            // persona-key auth
 	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)      // persona-key auth
 	root.HandleFunc("GET /api/persona/cards", api.PersonaListCardsHandler)              // persona-key auth
 	root.HandleFunc("GET /api/persona/cards/{id}", api.PersonaGetCardHandler)                                         // persona-key auth
 	root.HandleFunc("GET /api/persona/rooms/{id}/attachments/{attachmentId}/notes", api.PersonaListPictureNotesHandler) // persona-key auth
+	root.HandleFunc("GET /api/persona/rooms/{id}/threads/{messageId}", api.PersonaRoomThreadHandler)           // persona-key auth
 	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)               // cookie-only auth
 	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth

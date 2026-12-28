@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { state, actions } from '../store'
 import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
@@ -10,19 +10,26 @@ import BridgeView from './BridgeView.vue'
 import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
 import PicturePanel from './PicturePanel.vue'
+import ThreadPanel from './ThreadPanel.vue'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
 const bridgeOpen = computed(() => state.ui.view === 'bridge' && state.bridgeEnabled)
+const roomPinCount = computed(() => (state.currentRoomId && !state.currentDMId ? (state.pins[state.currentRoomId]?.length ?? 0) : 0))
 const activeLabel = computed(() => {
   if (bridgeOpen.value) return 'Bridge'
   return dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax'))
 })
+const channelMenuOpen = ref(false)
+const canOpenChannelMenu = computed(() => state.ui.view === 'chat' && (!!state.currentRoomId || !!state.currentDMId))
+const toggleChannelMenu = () => { if (canOpenChannelMenu.value) channelMenuOpen.value = !channelMenuOpen.value }
+const openPinsFromMenu = () => { channelMenuOpen.value = false; actions.togglePinsPanel() }
+const openRosterFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoster() }
 const reloadPage = () => window.location.reload()
 </script>
 
 <template>
-  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activePicture }">
+  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activePicture || !!state.activeThread }">
     <header class="cm-topbar">
       <button type="button" class="cm-iconbtn" @click="actions.toggleDrawer()" aria-label="Menu">☰</button>
 
@@ -34,12 +41,20 @@ const reloadPage = () => window.location.reload()
         </span>
       </div>
 
-      <span class="cm-brand-m" :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting }">
+      <button
+        type="button"
+        class="cm-brand-m"
+        :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting, clickable: canOpenChannelMenu }"
+        :aria-expanded="canOpenChannelMenu ? channelMenuOpen : undefined"
+        :aria-haspopup="canOpenChannelMenu ? 'menu' : undefined"
+        @click="toggleChannelMenu"
+      >
         <img src="/ship-badge-128.png" width="28" height="28" alt="" aria-hidden="true" />
         <span class="cm-brand-m-txt">{{ activeLabel }}</span>
+        <span v-if="canOpenChannelMenu" class="cm-brand-m-caret" aria-hidden="true">▾</span>
         <span v-if="!state.connected && state.restarting" class="cm-restart-tag">{{ state.restartNote || 'Back in a minute' }}</span>
         <span v-else-if="!state.connected" class="cm-offline-tag">OFFLINE</span>
-      </span>
+      </button>
 
       <div class="cm-bridge-bar" :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting }">
         <span class="cm-bridge-berries" aria-hidden="true">
@@ -62,11 +77,62 @@ const reloadPage = () => window.location.reload()
         </svg>
       </div>
 
+      <button
+        v-if="state.ui.view === 'chat' && room && !dm"
+        type="button"
+        class="cm-iconbtn cm-mobile-usage"
+        :aria-expanded="state.ui.workPanelOpen"
+        aria-label="Room usage"
+        title="Room usage"
+        @click="actions.toggleWorkPanel()"
+      >📊</button>
+      <button
+        v-if="state.ui.view === 'chat' && state.currentRoomId && !state.currentDMId"
+        type="button"
+        class="cm-iconbtn cm-bell cm-mobile-pins"
+        :aria-expanded="state.pinsOpen"
+        aria-label="Pinned messages"
+        title="Pinned messages"
+        @click="actions.togglePinsPanel()"
+      >
+        📌<span v-if="roomPinCount" class="cm-bell-badge">{{ roomPinCount }}</span>
+      </button>
       <button type="button" class="cm-iconbtn cm-bell" @click="actions.openAlerts()" aria-label="Alerts" title="Alerts">
         🔔<span v-if="actions.unreadCount()" class="cm-bell-badge">{{ actions.unreadCount() }}</span>
       </button>
-      <button type="button" class="cm-iconbtn" @click="actions.toggleRoster()" aria-label="Roster" title="Roster">👥</button>
+      <button type="button" class="cm-iconbtn cm-mobile-roster" @click="actions.toggleRoster()" aria-label="Roster" title="Roster">👥</button>
     </header>
+
+    <div v-if="channelMenuOpen && canOpenChannelMenu" class="cm-ch-menu-backdrop" @click.self="channelMenuOpen = false">
+      <div class="cm-ch-menu" role="menu" aria-label="Channel menu">
+        <button
+          v-if="state.currentRoomId && !state.currentDMId"
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="openPinsFromMenu"
+        >
+          📌 Pinned messages<span v-if="roomPinCount"> ({{ roomPinCount }})</span>
+        </button>
+        <button
+          v-if="state.currentRoomId && !state.currentDMId"
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="channelMenuOpen = false; actions.toggleWorkPanel()"
+        >
+          📊 Room usage
+        </button>
+        <button
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="openRosterFromMenu"
+        >
+          👥 People
+        </button>
+      </div>
+    </div>
 
     <div v-if="state.updateAvailable" class="cm-version-bar" role="status" aria-live="polite">
       <span>There&rsquo;s a newer version,</span>
@@ -85,6 +151,7 @@ const reloadPage = () => window.location.reload()
 
     <RosterPanel />
     <PicturePanel />
+    <ThreadPanel />
 
     <div class="cm-scrim" :class="{ show: state.ui.drawer || state.ui.rosterOpen }" @click="actions.closeDrawers()" />
 

@@ -52,13 +52,16 @@ type Invite struct {
 
 // Room is a channel.
 type Room struct {
-	ID         string    `json:"id"`
-	ServerID   string    `json:"serverId"`
-	Slug       string    `json:"slug"`
-	Name       string    `json:"name"`
-	Visibility string    `json:"visibility"`
-	Topic      string    `json:"topic,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID            string     `json:"id"`
+	ServerID      string     `json:"serverId"`
+	Slug          string     `json:"slug"`
+	Name          string     `json:"name"`
+	Visibility    string     `json:"visibility"`
+	Topic         string     `json:"topic,omitempty"`
+	RoomKind      string     `json:"roomKind"`
+	WorkingUntil  *time.Time `json:"workingUntil,omitempty"`
+	WorkingPaused bool       `json:"workingPaused,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
 }
 
 // Persona is an AI participant's social identity (the mind lives in the host).
@@ -73,6 +76,7 @@ type Persona struct {
 	HostRef     string    `json:"hostRef,omitempty"`
 	Status      string    `json:"status"`
 	DMEnabled   bool      `json:"dmEnabled"`
+	Paused      bool      `json:"paused,omitempty"`
 	// RespondPolicy: all | mentioned | judgment — how the persona's host decides
 	// to take a turn on a room message (REM-3).
 	RespondPolicy string    `json:"respondPolicy"`
@@ -155,24 +159,33 @@ type ReplyQuote struct {
 	SenderName string `json:"sender"`
 	SenderKind string `json:"senderKind"` // human | persona
 	Quote      string `json:"quote"`
+	Deleted    bool   `json:"deleted,omitempty"`
 }
 
 // Message is a stored message with its sender resolved for rendering.
 type Message struct {
-	ID                    string       `json:"id"`
-	Num                   int64        `json:"num,omitempty"`
-	RoomID                string       `json:"roomId,omitempty"`
-	DMID                  string       `json:"dmId,omitempty"`
-	SenderID              string       `json:"senderId"`
-	SenderName            string       `json:"sender"`
-	SenderKind            string       `json:"senderKind"` // human | persona | system
-	SenderAvatar          string       `json:"senderAvatar,omitempty"`
-	Body                  string       `json:"body"`
-	CreatedAt             time.Time    `json:"ts"`
+	ID                    string          `json:"id"`
+	Num                   int64           `json:"num,omitempty"`
+	RoomID                string          `json:"roomId,omitempty"`
+	DMID                  string          `json:"dmId,omitempty"`
+	SenderID              string          `json:"senderId"`
+	SenderName            string          `json:"sender"`
+	SenderKind            string          `json:"senderKind"` // human | persona | system
+	SenderAvatar          string          `json:"senderAvatar,omitempty"`
+	Body                  string          `json:"body"`
+	CreatedAt             time.Time       `json:"ts"`
+	EditedAt              *time.Time      `json:"editedAt,omitempty"`
+	DeletedAt             *time.Time      `json:"deletedAt,omitempty"`
+	ChangeSeq             int64           `json:"changeSeq,omitempty"`
+	SystemNotice          bool            `json:"systemNotice,omitempty"`
+	SuppressedAddressing  bool            `json:"-"`
+	SuppressedPersonaIDs  []string        `json:"-"`
 	ReplyTo               *ReplyQuote     `json:"replyTo,omitempty"`
+	ThreadRootID          string          `json:"threadRootId,omitempty"`
+	Thread                *ThreadSummary  `json:"thread,omitempty"`
 	Reactions             []Reaction      `json:"reactions,omitempty"`
 	Attachments           []Attachment    `json:"attachments,omitempty"`
 	PictureSpot           *PictureSpotRef `json:"pictureSpot,omitempty"`
 	Addressed             []string        `json:"addressed,omitempty"`
-	SystemTargetPersonaID string       `json:"-"`
+	SystemTargetPersonaID string          `json:"-"`
 }

@@ -1,0 +1,252 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import RoomView from './RoomView.vue'
+import { state, actions } from '../store'
+import { api } from '../api'
+
+describe('T652: edit, delete, pins, and message links', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    state.me = { id: 'u1', displayName: 'Alice' }
+    state.servers = [{ id: 's1', slug: 's1', name: 'Ship', ownerUserId: 'u1' }]
+    state.currentServerId = 's1'
+    state.rooms = [
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' },
+    ]
+    state.currentRoomId = 'r1'
+    state.dms = []
+    state.currentDMId = ''
+    state.messages = {
+      r1: [
+        {
+          id: 'm1',
+          num: 1,
+          roomId: 'r1',
+          senderId: 'u1',
+          sender: 'Alice',
+          senderKind: 'human',
+          body: 'Original line',
+          ts: '2026-12-28T01:00:00Z',
+        },
+        {
+          id: 'm2',
+          num: 2,
+          roomId: 'r1',
+          senderId: 'u2',
+          sender: 'Bob',
+          senderKind: 'human',
+          body: 'Bob line',
+          ts: '2026-12-28T01:01:00Z',
+        },
+        {
+          id: 'm3',
+          num: 3,
+          roomId: 'r1',
+          senderId: 'system',
+          sender: 'Chattermax',
+          senderKind: 'system',
+          body: 'Card answered: Yes',
+          ts: '2026-12-28T01:02:00Z',
+        },
+      ],
+    }
+    state.drafts = {}
+    state.filesEnabled = true
+    state.filesAvailable = true
+    state.giphy = { enabled: false, apiKey: '', rating: 'g' }
+    state.ui = { drawer: false, rosterOpen: false, view: 'chat' }
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  it('allows author to inline-edit with helper note, saves edited text, shows (edited), and blocks editing others or system messages', async () => {
+    const editSpy = vi.spyOn(api as unknown as Record<string, (...args: unknown[]) => unknown>, 'editRoomMessage').mockResolvedValue({
+      id: 'm1',
+      num: 1,
+      roomId: 'r1',
+      senderId: 'u1',
+      sender: 'Alice',
+      senderKind: 'human',
+      body: 'Revised line',
+      ts: '2026-12-28T01:00:00Z',
+      editedAt: '2026-12-28T01:05:00Z',
+    })
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    // Open More actions on own message m1.
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    const editBtn = m1Row.find('button[data-action="edit"]')
+    expect(editBtn.exists()).toBe(true)
+    await editBtn.trigger('click')
+
+    // Inline editor must tell the user edits don't notify or wake anyone.
+    expect(m1Row.text()).toContain("Edits don't notify or wake anyone")
+    const editor = m1Row.find('textarea.cm-edit-input')
+    expect(editor.exists()).toBe(true)
+    await editor.setValue('Revised line')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+
+    expect(editSpy).toHaveBeenCalledWith('r1', 'm1', 'Revised line')
+    expect(m1Row.text()).toContain('Revised line')
+    expect(m1Row.text()).toContain('(edited)')
+
+    // Bob's message m2 and system message m3 must NOT offer Edit to Alice.
+    const m2Row = w.find('[data-msg-id="m2"]')
+    await m2Row.find('button[aria-label="More actions"]').trigger('click')
+    expect(m2Row.find('button[data-action="edit"]').exists()).toBe(false)
+    // Alice IS server owner so she CAN delete m2.
+    expect(m2Row.find('button[data-action="delete"]').exists()).toBe(true)
+
+    const m3Row = w.find('[data-msg-id="m3"]')
+    expect(m3Row.find('button[aria-label="More actions"]').exists()).toBe(false)
+    expect(m3Row.find('button[data-action="edit"]').exists()).toBe(false)
+
+    w.unmount()
+  })
+
+  it('renders deleted messages as a short line with no bubble, attachments, or quoted old text', async () => {
+    state.messages.r1 = [
+      {
+        id: 'm1',
+        num: 1,
+        roomId: 'r1',
+        senderId: 'u1',
+        sender: 'Alice',
+        senderKind: 'human',
+        body: '',
+        ts: '2026-12-28T01:00:00Z',
+        deletedAt: '2026-12-28T01:05:00Z',
+      } as never,
+      {
+        id: 'm2',
+        num: 2,
+        roomId: 'r1',
+        senderId: 'u2',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'Replying to that',
+        ts: '2026-12-28T01:06:00Z',
+        replyTo: { id: 'm1', num: 1, sender: 'Alice', senderKind: 'human', quote: '', deleted: true } as never,
+      },
+    ]
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    expect(m1Row.find('.cm-deleted-line').text()).toBe('Message deleted')
+    expect(m1Row.find('.cm-bubble').exists()).toBe(false)
+    expect(m1Row.find('button[aria-label="More actions"]').exists()).toBe(false)
+
+    const m2Row = w.find('[data-msg-id="m2"]')
+    expect(m2Row.find('.cm-quote-txt').text()).toBe('Message deleted')
+
+    w.unmount()
+  })
+
+  it('supports pins drawer open/close, pin button, and copy link with ?room=&msg=', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const pinSpy = vi.spyOn(api as unknown as Record<string, (...args: unknown[]) => unknown>, 'pinMessage').mockResolvedValue({
+      roomId: 'r1',
+      messageId: 'm1',
+      pinnedBy: 'u1',
+      pinnedByName: 'Alice',
+      pinnedAt: '2026-12-28T01:10:00Z',
+      message: state.messages.r1[0],
+    })
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="pin"]').trigger('click')
+    await flushPromises()
+    expect(pinSpy).toHaveBeenCalledWith('r1', 'm1')
+
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="copy-link"]').trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('?room=r1&msg=m1'))
+
+    await w.find('button.cm-pins-btn').trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-pins-panel').exists()).toBe(true)
+
+    w.unmount()
+  })
+
+  it('Up-arrow in empty composer starts editing own last message and Escape cancels edit without propagating', async () => {
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const ta = w.find('textarea.cm-input')
+    await ta.trigger('keydown', { key: 'ArrowUp' })
+    await flushPromises()
+
+    const editor = w.find('[data-msg-id="m1"] textarea.cm-edit-input')
+    expect(editor.exists()).toBe(true)
+
+    let docSawEscape = false
+    const onDocEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') docSawEscape = true
+    }
+    document.addEventListener('keydown', onDocEsc)
+    await editor.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    document.removeEventListener('keydown', onDocEsc)
+
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(docSawEscape).toBe(false)
+    w.unmount()
+  })
+
+  it('loads permalink window outside last 50 with Jump to newest, and shows identical neutral error on 404', async () => {
+    vi.spyOn(api, 'listRoomPins').mockResolvedValue({ pins: [], limit: 25 })
+    vi.spyOn(api, 'roomMessagesAround').mockResolvedValueOnce({
+      room: { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' },
+      targetId: 'm-old',
+      messages: [
+        {
+          id: 'm-old',
+          num: 5,
+          roomId: 'r1',
+          senderId: 'u2',
+          sender: 'Bob',
+          senderKind: 'human',
+          body: 'Ancient message #5',
+          ts: '2026-12-27T01:00:00Z',
+        },
+      ],
+      hasOlder: true,
+      hasNewer: true,
+      changeSeq: 3,
+    })
+
+    const ok = await actions.openMessageLink('r1', 'm-old')
+    expect(ok).toBe(true)
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+    expect(w.text()).toContain('Ancient message #5')
+    expect(w.find('.cm-jump-btn').text()).toContain('Viewing older messages')
+
+    vi.spyOn(api, 'roomMessagesAround').mockRejectedValueOnce(Object.assign(new Error('message not found'), { status: 404 }))
+    const failed = await actions.openMessageLink('r-secret', 'm-secret')
+    expect(failed).toBe(false)
+    await flushPromises()
+    expect(w.text()).toContain('Message not found.')
+
+    w.unmount()
+  })
+})

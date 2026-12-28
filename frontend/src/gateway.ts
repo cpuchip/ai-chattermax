@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, SubPersona } from './api'
+import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, SubPersona } from './api'
 
 export interface ServerNotice {
   code: string
@@ -13,7 +13,12 @@ export interface ServerNotice {
 export interface GatewayHandlers {
   onReady?: (who: Participant, version?: string) => void
   onMessage?: (channel: string, msg: Message) => void
-  onHistory?: (channel: string, msgs: Message[]) => void
+  onMessageEdited?: (channel: string, msg: Message, changeSeq?: number) => void
+  onMessageDeleted?: (channel: string, messageId: string, deletedAt: string, removedAttachmentIds?: string[], removedNoteIds?: string[], changeSeq?: number) => void
+  onHistory?: (channel: string, msgs: Message[], updated?: Message[], changeSeq?: number) => void
+  onPinsChanged?: (channel: string, pins: RoomPin[]) => void
+  onPictureNoteUpdated?: (channel: string, attachmentId: string, note: PictureNote) => void
+  onPictureNoteDeleted?: (channel: string, attachmentId: string, noteId: string) => void
   onPresenceSnapshot?: (channel: string, roster: Participant[]) => void
   onPresence?: (channel: string, state: string, who: Participant) => void
   onTyping?: (channel: string, who: string, stop?: boolean, whoId?: string, whoKind?: string) => void
@@ -27,6 +32,8 @@ export interface GatewayHandlers {
   onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
   onPictureNote?: (channel: string, attachmentId: string, note: PictureNote) => void
   onCustomEmojiChanged?: (serverId: string) => void
+  onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean) => void
+  onPersonaPaused?: (personaId: string, paused: boolean) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -35,6 +42,7 @@ export interface GatewayHandlers {
 export class Gateway {
   private ws: WebSocket | null = null
   private subs = new Set<string>()
+  private changeSeqs = new Map<string, number>()
   private closedByUser = false
   private backoff = 500
   private nextRetryMs: number | null = null
@@ -76,11 +84,12 @@ export class Gateway {
     this.rawSubscribe(channel)
   }
 
-  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { replyTo?: string; echo?: boolean }) {
+  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { replyTo?: string; threadRootId?: string; echo?: boolean }) {
     const frame: Record<string, unknown> = { type: 'message', channel, body }
     if (attachmentIds && attachmentIds.length) frame.attachmentIds = attachmentIds
     if (gifs && gifs.length) frame.gifs = gifs
     if (opts?.replyTo) frame.replyTo = opts.replyTo
+    if (opts?.threadRootId) frame.threadRootId = opts.threadRootId
     if (opts?.echo) frame.echo = true
     this.rawSend(frame)
   }
@@ -99,8 +108,19 @@ export class Gateway {
     this.rawSend(frame)
   }
 
+  setChangeSeq(channel: string, seq: number) {
+    if (!channel || !Number.isFinite(seq) || seq < 0) return
+    const prev = this.changeSeqs.get(channel)
+    if (prev === undefined || seq > prev) this.changeSeqs.set(channel, seq)
+  }
+
   private rawSubscribe(channel: string) {
-    this.rawSend({ type: 'subscribe', channels: [channel] })
+    const seq = this.changeSeqs.get(channel)
+    if (seq !== undefined) {
+      this.rawSend({ type: 'subscribe', channel, afterChangeSeq: seq, threaded: true })
+    } else {
+      this.rawSend({ type: 'subscribe', channels: [channel], threaded: true })
+    }
   }
 
   private rawSend(obj: unknown) {
@@ -113,7 +133,46 @@ export class Gateway {
     switch (f.type) {
       case 'ready': this.handlers.onReady?.(f.session, typeof f.version === 'string' ? f.version : undefined); break
       case 'message': this.handlers.onMessage?.(f.channel, f.message); break
-      case 'history': this.handlers.onHistory?.(f.channel, f.messages ?? []); break
+      case 'message.edited':
+        if (f.message) {
+          const seq = typeof f.changeSeq === 'number' ? f.changeSeq : f.message.changeSeq
+          if (typeof seq === 'number') this.setChangeSeq(f.channel, seq)
+          this.handlers.onMessageEdited?.(f.channel, f.message, seq)
+        }
+        break
+      case 'message.deleted':
+        if (f.messageId) {
+          if (typeof f.changeSeq === 'number') this.setChangeSeq(f.channel, f.changeSeq)
+          this.handlers.onMessageDeleted?.(
+            f.channel,
+            f.messageId,
+            f.deletedAt ?? new Date().toISOString(),
+            Array.isArray(f.removedAttachmentIds) ? f.removedAttachmentIds : undefined,
+            Array.isArray(f.removedNoteIds) ? f.removedNoteIds : undefined,
+            typeof f.changeSeq === 'number' ? f.changeSeq : undefined,
+          )
+        }
+        break
+      case 'history': {
+        const seq = typeof f.changeSeq === 'number' ? f.changeSeq : 0
+        this.setChangeSeq(f.channel, seq)
+        this.handlers.onHistory?.(
+          f.channel,
+          f.messages ?? [],
+          Array.isArray(f.updated) ? f.updated : undefined,
+          seq,
+        )
+        break
+      }
+      case 'pins.changed':
+        if (f.channel) this.handlers.onPinsChanged?.(f.channel, Array.isArray(f.pins) ? f.pins : [])
+        break
+      case 'picture.note.updated':
+        if (f.attachmentId && f.note) this.handlers.onPictureNoteUpdated?.(f.channel, f.attachmentId, f.note)
+        break
+      case 'picture.note.deleted':
+        if (f.attachmentId && f.noteId) this.handlers.onPictureNoteDeleted?.(f.channel, f.attachmentId, f.noteId)
+        break
       case 'presence':
         if (f.roster) this.handlers.onPresenceSnapshot?.(f.channel, f.roster)
         else if (f.state && f.who) this.handlers.onPresence?.(f.channel, f.state, f.who)
@@ -160,6 +219,17 @@ export class Gateway {
         break
       case 'emoji.changed':
         if (f.serverId) this.handlers.onCustomEmojiChanged?.(f.serverId)
+        break
+      case 'room.updated':
+        if (f.channel) {
+          const kind = f.roomKind === 'working' ? 'working' : 'people'
+          this.handlers.onRoomUpdated?.(f.channel, kind, typeof f.workingUntil === 'string' ? f.workingUntil : undefined, Boolean(f.workingPaused))
+        }
+        break
+      case 'persona.paused':
+        if (f.personaId) {
+          this.handlers.onPersonaPaused?.(f.personaId, Boolean(f.paused))
+        }
         break
       case 'notice':
         if (f.code === 'restarting' && typeof f.retryMs === 'number' && f.retryMs > 0) {

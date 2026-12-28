@@ -163,11 +163,17 @@ func (s *Store) attachPictureSpots(ctx context.Context, msgs []Message) error {
 	if len(msgs) == 0 {
 		return nil
 	}
-	ids := make([]string, len(msgs))
+	ids := make([]string, 0, len(msgs))
 	byID := make(map[string]int, len(msgs))
 	for i, m := range msgs {
-		ids[i] = m.ID
+		if m.DeletedAt != nil {
+			continue
+		}
+		ids = append(ids, m.ID)
 		byID[m.ID] = i
+	}
+	if len(ids) == 0 {
+		return nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT n.message_id::text, n.id::text, n.attachment_id::text,
@@ -319,16 +325,23 @@ func (s *Store) CreatePictureNoteForUser(
 		return PictureNote{}, Message{}, err
 	}
 
+	var parentThreadRoot string
+	_ = tx.QueryRow(ctx, `SELECT COALESCE(thread_root_id::text, '') FROM messages WHERE id = $1::uuid`, *attMsgID).Scan(&parentThreadRoot)
+	var threadRootPtr *string
+	if parentThreadRoot != "" {
+		threadRootPtr = &parentThreadRoot
+	}
+
 	trimmed := strings.TrimSpace(body)
 	msgQ := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
-			VALUES ($1, $2, NULL, NULL, $3, $4)
-			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body)
+			VALUES ($1, $2, NULL, NULL, $3, $4, $5)
+			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	msg, err := scanMessage(tx.QueryRow(ctx, msgQ, roomID, userID, *attMsgID, trimmed))
+	msg, err := scanMessage(tx.QueryRow(ctx, msgQ, roomID, userID, *attMsgID, threadRootPtr, trimmed))
 	if err != nil {
 		return PictureNote{}, Message{}, fmt.Errorf("insert picture note reply: %w", err)
 	}

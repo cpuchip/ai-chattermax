@@ -5,6 +5,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -15,15 +17,19 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/auth"
 	"github.com/cpuchip/ai-chattermax/internal/bridge"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
+	"github.com/cpuchip/ai-chattermax/internal/filestore"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
-// AccessSyncer propagates persona access changes to live gateway connections.
+// AccessSyncer propagates persona access and room working-state changes to live gateway connections.
 type AccessSyncer interface {
 	DisconnectPersonaKey(personaID, keyID string)
 	DisconnectPersona(personaID string)
 	UnsubscribePersonaChannel(personaID, channel string)
 	UpdatePersonaPolicy(personaID, policy string)
+	UpdatePersonaPaused(personaID string, paused bool)
+	BroadcastRoomUpdated(room store.Room)
+	BroadcastSystemMessage(roomID string, msg store.Message)
 }
 
 // API holds the dependencies for the REST handlers.
@@ -37,6 +43,8 @@ type API struct {
 	cardBroadcaster        CardBroadcaster
 	cardUserResolver       func(*http.Request) (store.User, bool)
 	pictureNoteBroadcaster PictureNoteBroadcaster
+	msgBroadcaster         MessageActionBroadcaster
+	fileStore              filestore.Store
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
@@ -78,6 +86,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/personas", a.listPersonas)
 	mux.HandleFunc("POST /api/servers/{id}/personas", a.createPersona)
 	mux.HandleFunc("PATCH /api/personas/{id}", a.updatePersona)
+	mux.HandleFunc("PATCH /api/personas/{id}/pause", a.pausePersona)
 	mux.HandleFunc("DELETE /api/personas/{id}", a.deletePersona)
 	mux.HandleFunc("GET /api/personas/{id}/keys", a.listPersonaKeys)
 	mux.HandleFunc("POST /api/personas/{id}/keys", a.mintKey)
@@ -85,7 +94,16 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/personas/{id}/grants", a.listPersonaGrants)
 	mux.HandleFunc("POST /api/personas/{id}/grants", a.grantPersona)
 	mux.HandleFunc("DELETE /api/personas/{id}/grants/{roomId}", a.revokePersonaGrant)
+	mux.HandleFunc("PATCH /api/rooms/{id}/work", a.updateRoomWork)
+	mux.HandleFunc("GET /api/rooms/{id}/usage", a.roomUsage)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", a.roomMessages)
+	mux.HandleFunc("GET /api/rooms/{id}/threads/{messageId}", a.roomThread)
+	mux.HandleFunc("GET /api/rooms/{id}/messages/around/{messageId}", a.roomMessagesAround)
+	mux.HandleFunc("PATCH /api/rooms/{id}/messages/{messageId}", a.editRoomMessage)
+	mux.HandleFunc("DELETE /api/rooms/{id}/messages/{messageId}", a.deleteRoomMessage)
+	mux.HandleFunc("GET /api/rooms/{id}/pins", a.listRoomPins)
+	mux.HandleFunc("POST /api/rooms/{id}/pins", a.pinRoomMessage)
+	mux.HandleFunc("DELETE /api/rooms/{id}/pins/{messageId}", a.unpinRoomMessage)
 	mux.HandleFunc("GET /api/rooms/{id}/search", a.roomSearch)
 	mux.HandleFunc("GET /api/rooms/{id}/cards", a.listRoomCards)
 	mux.HandleFunc("GET /api/rooms/{id}/attachments/{attachmentId}/notes", a.listRoomPictureNotes)
@@ -99,6 +117,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dms", a.listMyDMs)
 	mux.HandleFunc("POST /api/dms", a.openDM)
 	mux.HandleFunc("GET /api/dms/{id}/messages", a.dmMessages)
+	mux.HandleFunc("GET /api/dms/{id}/messages/around/{messageId}", a.dmMessagesAround)
+	mux.HandleFunc("PATCH /api/dms/{id}/messages/{messageId}", a.editDMMessage)
+	mux.HandleFunc("DELETE /api/dms/{id}/messages/{messageId}", a.deleteDMMessage)
 	mux.HandleFunc("DELETE /api/dms/{id}", a.deleteDM)
 }
 
@@ -182,8 +203,14 @@ func (a *API) PersonaRoomsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"persona": map[string]string{"slug": p.Slug, "displayName": p.DisplayName, "respondPolicy": p.RespondPolicy},
-		"rooms":   orEmpty(rooms),
+		"persona": map[string]any{
+			"id":            p.ID,
+			"slug":          p.Slug,
+			"displayName":   p.DisplayName,
+			"respondPolicy": p.RespondPolicy,
+			"paused":        p.Paused,
+		},
+		"rooms": orEmpty(rooms),
 	})
 }
 
@@ -668,7 +695,15 @@ func (a *API) roomMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "no access to this room")
 		return
 	}
-	msgs, err := a.store.ListRoomMessages(r.Context(), roomID, 100)
+	var (
+		msgs []store.Message
+		err  error
+	)
+	if r.URL.Query().Get("threaded") == "1" {
+		msgs, err = a.store.ListRoomMessagesTopLevel(r.Context(), roomID, 100)
+	} else {
+		msgs, err = a.store.ListRoomMessages(r.Context(), roomID, 100)
+	}
 	if err != nil {
 		writeErr(w, 500, "could not load messages")
 		return
@@ -694,6 +729,125 @@ func (a *API) roomSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, orEmptyMsgs(msgs))
+}
+
+// updateRoomWork switches a room between 'people' and 'working', sets/extends
+// its expiry, or toggles the server-enforced STOP flag (workingPaused).
+// Restricted to server owners and admins; posts one server-authored room line
+// and broadcasts room.updated.
+func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	roomID := r.PathValue("id")
+	room, err := a.store.GetRoom(r.Context(), roomID)
+	if err != nil {
+		writeErr(w, 404, "room not found")
+		return
+	}
+	if ok, _ := a.store.UserCanAccessRoom(r.Context(), roomID, u.ID); !ok {
+		writeErr(w, 404, "room not found")
+		return
+	}
+	role, ok := a.member(w, r, room.ServerID, u.ID)
+	if !ok {
+		return
+	}
+	if role != "owner" && role != "admin" {
+		writeErr(w, 403, "only owners/admins can change working-room settings")
+		return
+	}
+
+	var in struct {
+		RoomKind      *string `json:"roomKind"`
+		DurationHours *int    `json:"durationHours"`
+		ExtendHours   *int    `json:"extendHours"`
+		WorkingUntil  *string `json:"workingUntil"`
+		WorkingPaused *bool   `json:"workingPaused"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+
+	now := time.Now().UTC()
+	prev, updated, err := a.store.UpdateRoomWork(r.Context(), roomID, store.RoomWorkPatch{
+		RoomKind:      in.RoomKind,
+		DurationHours: in.DurationHours,
+		ExtendHours:   in.ExtendHours,
+		WorkingUntil:  in.WorkingUntil,
+		WorkingPaused: in.WorkingPaused,
+	}, now)
+	if errors.Is(err, store.ErrRoomWorkInvalid) {
+		msg := strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": ")
+		writeErr(w, 400, msg)
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, "could not update room")
+		return
+	}
+
+	notice := formatRoomWorkNotice(u.DisplayName, prev, updated, in.ExtendHours)
+	if notice != "" {
+		if sysMsg, serr := a.store.InsertRoomSystemNotice(r.Context(), roomID, u.ID, notice); serr == nil && a.syncer != nil {
+			a.syncer.BroadcastSystemMessage(roomID, sysMsg)
+		}
+	}
+	if a.syncer != nil {
+		a.syncer.BroadcastRoomUpdated(updated)
+	}
+	writeJSON(w, 200, updated)
+}
+
+func formatRoomWorkNotice(actor string, prev, next store.Room, extendHours *int) string {
+	who := strings.TrimSpace(actor)
+	if who == "" {
+		who = "an admin"
+	}
+	prevKind := prev.RoomKind
+	if prevKind == "" {
+		prevKind = "people"
+	}
+	if prevKind != next.RoomKind {
+		if next.RoomKind == "working" {
+			until := ""
+			if next.WorkingUntil != nil {
+				until = " until " + next.WorkingUntil.UTC().Format("15:04 UTC")
+			}
+			return fmt.Sprintf("Working room enabled%s by %s.", until, who)
+		}
+		return fmt.Sprintf("Switched back to a people room by %s.", who)
+	}
+	if prev.WorkingPaused != next.WorkingPaused {
+		if next.WorkingPaused {
+			return fmt.Sprintf("Agents stopped in this room by %s.", who)
+		}
+		return fmt.Sprintf("Agents resumed in this room by %s.", who)
+	}
+	if extendHours != nil && next.WorkingUntil != nil {
+		return fmt.Sprintf("Working room extended by %dh until %s by %s.", *extendHours, next.WorkingUntil.UTC().Format("15:04 UTC"), who)
+	}
+	if next.RoomKind == "working" && next.WorkingUntil != nil {
+		return fmt.Sprintf("Working room timer updated to %s by %s.", next.WorkingUntil.UTC().Format("15:04 UTC"), who)
+	}
+	return ""
+}
+
+// roomUsage returns hourly and rolling-24h turn counts per agent and room.
+// Enforces room membership strictly: returns 404 for non-members (identical to
+// nonexistent rooms) and 401 when signed out (via auth.Required).
+func (a *API) roomUsage(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	roomID := r.PathValue("id")
+	ok, err := a.store.UserCanAccessRoom(r.Context(), roomID, u.ID)
+	if err != nil || !ok {
+		writeErr(w, 404, "room not found")
+		return
+	}
+	usage, err := a.store.GetRoomUsage(r.Context(), roomID, time.Now().UTC())
+	if err != nil {
+		writeErr(w, 404, "room not found")
+		return
+	}
+	writeJSON(w, 200, usage)
 }
 
 // --- direct messages --------------------------------------------------------
@@ -905,7 +1059,7 @@ func (a *API) canManagePersona(w http.ResponseWriter, r *http.Request, personaID
 	return p, true
 }
 
-// updatePersona patches mutable persona fields (currently dmEnabled).
+// updatePersona patches mutable persona fields (dmEnabled, respondPolicy, paused).
 func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
 	if !ok {
@@ -914,6 +1068,7 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		DMEnabled     *bool   `json:"dmEnabled"`
 		RespondPolicy *string `json:"respondPolicy"`
+		Paused        *bool   `json:"paused"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -938,6 +1093,42 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 		if a.syncer != nil {
 			a.syncer.UpdatePersonaPolicy(p.ID, *in.RespondPolicy)
 		}
+	}
+	if in.Paused != nil {
+		if err := a.store.SetPersonaPaused(r.Context(), p.ID, *in.Paused); err != nil {
+			writeErr(w, 500, "could not update persona")
+			return
+		}
+		if a.syncer != nil {
+			a.syncer.UpdatePersonaPaused(p.ID, *in.Paused)
+		}
+	}
+	np, err := a.store.GetPersona(r.Context(), p.ID)
+	if err != nil {
+		writeErr(w, 500, "could not reload persona")
+		return
+	}
+	writeJSON(w, 200, np)
+}
+
+// pausePersona toggles a persona's server-enforced STOP flag (owner or server admin).
+func (a *API) pausePersona(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	var in struct {
+		Paused bool `json:"paused"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := a.store.SetPersonaPaused(r.Context(), p.ID, in.Paused); err != nil {
+		writeErr(w, 500, "could not update persona")
+		return
+	}
+	if a.syncer != nil {
+		a.syncer.UpdatePersonaPaused(p.ID, in.Paused)
 	}
 	np, err := a.store.GetPersona(r.Context(), p.ID)
 	if err != nil {

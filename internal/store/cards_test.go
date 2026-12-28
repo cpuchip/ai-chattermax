@@ -285,12 +285,21 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	revWakes, err := st.RunCardWakePass(ctx, time.Now().Add(61*time.Second))
-	if err != nil || len(revWakes) != 1 || revWakes[0].HumanCard.WakeStatus != "key_revoked" || revWakes[0].WakeMessage != nil {
-		t.Fatalf("revoked key wake: %+v err=%v", revWakes, err)
+	if err != nil {
+		t.Fatalf("revoked key wake err=%v", err)
+	}
+	var c3Wake *CardWakeResult
+	for i := range revWakes {
+		if revWakes[i].HumanCard.ID == c3.ID {
+			c3Wake = &revWakes[i]
+		}
+	}
+	if c3Wake == nil || c3Wake.HumanCard.WakeStatus != "key_revoked" || c3Wake.WakeMessage != nil {
+		t.Fatalf("revoked key wake for c3 missing or wrong: %+v", revWakes)
 	}
 
-	// Open-card cap (20): already have c2 + c3(answered) -> fill up to 20 open, 21st refused.
-	for i := 1; i < CardMaxOpenPerPersona; i++ {
+	// Open-card cap (20): c2 was auto-withdrawn and c3 answered -> 0 open, fill 20 open, 21st refused.
+	for i := 0; i < CardMaxOpenPerPersona; i++ {
 		if _, _, err := st.CreateCard(ctx, p, CreateCardInput{
 			RoomID: privRoom.ID, Title: fmt.Sprintf("Cap %d", i), Choices: []string{"Ok"}, WaitingOnIDs: []string{alice.ID},
 		}); err != nil {
@@ -318,7 +327,8 @@ func TestCardsSlice1FullMatrix(t *testing.T) {
 	// AnswerCard stores version alongside choice and rejects mismatched piece_id.
 	if _, err := st.pool.Exec(ctx, `
 		UPDATE cards
-		SET choices = ARRAY['Keep v2','Keep v3'],
+		SET state = 'open', rev = 1, notified_at = NULL, wake_status = '',
+		    choices = ARRAY['Keep v2','Keep v3'],
 		    piece_id = 'piece-stage', piece_version = 3, piece_title = 'Stage',
 		    choice_pieces = '{"Keep v2":{"piece_id":"piece-stage","version":2},"Keep v3":{"piece_id":"piece-wrong","version":3}}'::jsonb,
 		    waiting_on_ids = ARRAY[$2::uuid]

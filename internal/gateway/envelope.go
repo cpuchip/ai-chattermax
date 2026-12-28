@@ -9,10 +9,13 @@ import (
 )
 
 // Client→server frame types: "subscribe", "message", "history", "typing",
-// "reaction", "mood", "status". Server→client frame types: "ready", "message",
+// "reaction", "mood", "status", "turn.ack", "room.resting". Server→client
+// frame types: "ready", "message", "message.edited", "message.deleted",
 // "history", "presence", "typing", "reaction", "mood", "status", "cast",
 // "program", "initiative", "notification", "policy", "notice", "unsubscribed",
-// "card.changed", "error".
+// "room.updated", "persona.paused", "card.changed", "pins.changed",
+// "picture.note", "picture.note.updated", "picture.note.deleted",
+// "attachment.removed", "emoji.changed", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -25,9 +28,10 @@ type clientFrame struct {
 	Channel  string   `json:"channel,omitempty"`
 	Channels []string `json:"channels,omitempty"`
 	Body     string   `json:"body,omitempty"`
-	Limit    int      `json:"limit,omitempty"`
-	AfterID  string   `json:"afterId,omitempty"`  // history catch-up cursor (messages strictly newer than this id)
-	AfterNum int64    `json:"afterNum,omitempty"` // history catch-up cursor (messages with num > afterNum)
+	Limit          int      `json:"limit,omitempty"`
+	AfterID        string   `json:"afterId,omitempty"`        // history catch-up cursor (messages strictly newer than this id)
+	AfterNum       int64    `json:"afterNum,omitempty"`       // history catch-up cursor (messages with num > afterNum)
+	AfterChangeSeq *int64   `json:"afterChangeSeq,omitempty"` // edit/delete delta sync cursor (messages with change_seq > afterChangeSeq)
 	// Reaction fields (type == "reaction").
 	MessageID string `json:"messageId,omitempty"`
 	Emoji     string `json:"emoji,omitempty"`
@@ -58,6 +62,14 @@ type clientFrame struct {
 	// ReplyTo (type == "message"): optional target message UUID or "#num"/"num"
 	// in the same channel that this message replies to.
 	ReplyTo string `json:"replyTo,omitempty"`
+	// ThreadRootID (type == "message", room channels): optional thread root UUID
+	// or "#num"/"num" in the same room. The server always resolves and flattens
+	// to the canonical top-level root (one level only).
+	ThreadRootID string `json:"threadRootId,omitempty"`
+	// Threaded (type == "subscribe" | "history"): opt in to top-level-only room
+	// history (thread replies stay in their side threads; old clients omit this
+	// and keep seeing thread answers as normal replies).
+	Threaded bool `json:"threaded,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).
@@ -68,6 +80,7 @@ type Participant struct {
 	Avatar        string `json:"avatar,omitempty"`
 	Mood          string `json:"mood,omitempty"`          // emoji status (humans, REM-3)
 	RespondPolicy string `json:"respondPolicy,omitempty"` // personas: mentioned | all | judgment
+	Paused        bool   `json:"paused,omitempty"`        // personas: stopped by owner/admin
 	Status        string `json:"status,omitempty"`        // personas: working | free | "" (unknown)
 	StatusNote    string `json:"statusNote,omitempty"`    // room-scoped plain note (humans only)
 	StatusSince   string `json:"statusSince,omitempty"`   // RFC3339 start time of current working stretch
@@ -104,7 +117,53 @@ type historyFrame struct {
 	ChannelKind string          `json:"channelKind,omitempty"` // room | dm
 	AfterID     string          `json:"afterId,omitempty"`
 	AfterNum    int64           `json:"afterNum,omitempty"`
+	ChangeSeq   int64           `json:"changeSeq,omitempty"`
 	Messages    []store.Message `json:"messages"`
+	Updated     []store.Message `json:"updated,omitempty"`
+}
+
+type messageEditedFrame struct {
+	Type          string        `json:"type"` // "message.edited"
+	Channel       string        `json:"channel"`
+	ChannelKind   string        `json:"channelKind,omitempty"` // room | dm
+	Message       store.Message `json:"message"`
+	ChangeSeq     int64         `json:"changeSeq,omitempty"`
+	WorkingUpdate bool          `json:"workingUpdate,omitempty"`
+}
+
+type messageDeletedFrame struct {
+	Type                 string   `json:"type"` // "message.deleted"
+	Channel              string   `json:"channel"`
+	ChannelKind          string   `json:"channelKind,omitempty"` // room | dm
+	MessageID            string   `json:"messageId"`
+	MessageNum           int64    `json:"messageNum,omitempty"`
+	SenderName           string   `json:"sender,omitempty"`
+	SenderKind           string   `json:"senderKind,omitempty"`
+	DeletedAt            string   `json:"deletedAt"`
+	ChangeSeq            int64    `json:"changeSeq,omitempty"`
+	RemovedAttachmentIDs []string `json:"removedAttachmentIds,omitempty"`
+	RemovedNoteIDs       []string `json:"removedNoteIds,omitempty"`
+	WorkingUpdate        bool     `json:"workingUpdate,omitempty"`
+}
+
+type pinsChangedFrame struct {
+	Type    string          `json:"type"` // "pins.changed"
+	Channel string          `json:"channel"`
+	Pins    []store.RoomPin `json:"pins"`
+}
+
+type pictureNoteUpdatedFrame struct {
+	Type         string            `json:"type"` // "picture.note.updated"
+	Channel      string            `json:"channel"`
+	AttachmentID string            `json:"attachmentId"`
+	Note         store.PictureNote `json:"note"`
+}
+
+type pictureNoteDeletedFrame struct {
+	Type         string `json:"type"` // "picture.note.deleted"
+	Channel      string `json:"channel"`
+	AttachmentID string `json:"attachmentId"`
+	NoteID       string `json:"noteId"`
 }
 
 type noticeFrame struct {
@@ -189,6 +248,20 @@ type attachmentRemovedFrame struct {
 type customEmojiChangedFrame struct {
 	Type     string `json:"type"` // "emoji.changed"
 	ServerID string `json:"serverId"`
+}
+
+type roomUpdatedFrame struct {
+	Type          string `json:"type"` // "room.updated"
+	Channel       string `json:"channel"`
+	RoomKind      string `json:"roomKind"`
+	WorkingUntil  string `json:"workingUntil,omitempty"`
+	WorkingPaused bool   `json:"workingPaused"`
+}
+
+type personaPausedFrame struct {
+	Type      string `json:"type"` // "persona.paused"
+	PersonaID string `json:"personaId"`
+	Paused    bool   `json:"paused"`
 }
 
 type pictureNoteFrame struct {

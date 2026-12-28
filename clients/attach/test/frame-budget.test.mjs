@@ -5,10 +5,13 @@ import path from "node:path";
 import test from "node:test";
 import {
   DEFAULT_MAX_FRAME_BYTES,
+  classifyMessageNovelty,
   createInboundGate,
   createTurnBudget,
+  createWorkBudget,
   formatRoomMessage,
   isHumanSender,
+  isRoomActiveWorking,
   sanitizeField,
   splitMessageForGateway,
 } from "../lib/frame.mjs";
@@ -153,6 +156,121 @@ test("createInboundGate allows specific agents only by server senderId, caps 3-i
     const stillBlocked = gateAfterRestart.check({ channelId: "r1", senderKind: "persona", senderId: "persona-allowed-1" });
     assert.equal(stillBlocked.allowed, false);
     assert.equal(stillBlocked.reason, "agent_hourly_limit");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("working-room opt-in enforces 20% human reserve, daily agent cap, per-room cap, multi-sender share, client expiry, and fails closed on corruption", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-work-budget-test-"));
+  try {
+    let clock = 1_750_000_000_000;
+    const futureUntil = new Date(clock + 3_600_000).toISOString();
+    const activeRoom = { roomKind: "working", workingUntil: futureUntil, workingPaused: false };
+    const expiredRoom = { roomKind: "working", workingUntil: new Date(clock - 1000).toISOString(), workingPaused: false };
+    const pausedRoom = { roomKind: "working", workingUntil: futureUntil, workingPaused: true };
+
+    assert.equal(isRoomActiveWorking(activeRoom, clock), true);
+    assert.equal(isRoomActiveWorking(expiredRoom, clock), false);
+    assert.equal(isRoomActiveWorking(pausedRoom, clock), false);
+    assert.equal(isRoomActiveWorking({ roomKind: "people" }, clock), false);
+
+    // Without workEnabled, working room still enforces strict people-room defaults.
+    const optOutGate = createInboundGate({ stateDir: path.join(tmp, "off"), workEnabled: false, now: () => clock });
+    assert.equal(optOutGate.isSenderAllowed("persona", "p-other", activeRoom), false);
+
+    // With workEnabled: 10/hr global (2 reserved for humans, 8 max agent/hr), 9/day agent, 5/hr room, 60% = 3/hr per sender.
+    const stateDir = path.join(tmp, "on");
+    const gate = createInboundGate({
+      stateDir,
+      workEnabled: true,
+      maxTurnsPerHour: 10,
+      workMaxAgentTurnsPerDay: 9,
+      workRoomMaxAgentTurnsPerHour: 5,
+      workHumanReserveFraction: 0.2,
+      workSenderShareFraction: 0.6,
+      now: () => clock,
+    });
+
+    // People room still rejects unallowed agents even with workEnabled=true.
+    assert.equal(gate.isSenderAllowed("persona", "p-other", { roomKind: "people" }), false);
+    assert.equal(gate.isSenderAllowed("persona", "p-other", expiredRoom), false);
+    assert.equal(gate.isSenderAllowed("persona", "p-other", activeRoom), true);
+
+    // Coalesced turn with BOTH p-a and p-b charges 1 to each sender's share (3/hr) while spending 1 global/room/day turn.
+    for (let i = 0; i < 3; i++) {
+      const r = gate.check({
+        channelId: "r1",
+        senderKind: "persona",
+        senderId: "p-b",
+        senderIds: ["p-a", "p-b"],
+        roomState: activeRoom,
+      });
+      assert.equal(r.allowed, true, `coalesced turn ${i + 1} allowed`);
+    }
+    // Now p-a and p-b each hit 3/3 sender share in r1; p-a alone is blocked WITHOUT burning global/room/day cap!
+    const senderCap = gate.check({ channelId: "r1", senderKind: "persona", senderId: "p-a", roomState: activeRoom });
+    assert.equal(senderCap.allowed, false);
+    assert.equal(senderCap.reason, "sender_hourly_limit");
+    assert.equal(gate.workBudget.peek().count, 3, "denied sender check must not burn any budget window");
+
+    // p-c in r1 can still take 2 more turns (reaching room cap 5/5).
+    assert.equal(gate.check({ channelId: "r1", senderKind: "persona", senderId: "p-c", roomState: activeRoom }).allowed, true);
+    assert.equal(gate.check({ channelId: "r1", senderKind: "persona", senderId: "p-c", roomState: activeRoom }).allowed, true);
+    const roomCap = gate.check({ channelId: "r1", senderKind: "persona", senderId: "p-d", roomState: activeRoom });
+    assert.equal(roomCap.allowed, false);
+    assert.equal(roomCap.reason, "room_hourly_limit");
+
+    // Second working room r2 reaches 8/8 agent hourly cap (leaving 20% = 2/hr strictly for humans!).
+    for (let i = 0; i < 3; i++) {
+      assert.equal(gate.check({ channelId: "r2", senderKind: "persona", senderId: "p-e", roomState: activeRoom }).allowed, true);
+    }
+    const reserveBlock = gate.check({ channelId: "r2", senderKind: "persona", senderId: "p-f", roomState: activeRoom });
+    assert.equal(reserveBlock.allowed, false);
+    assert.equal(reserveBlock.reason, "agent_hourly_limit");
+
+    // Humans STILL get through using the 20% reserve (2 turns)!
+    assert.equal(gate.check({ channelId: "r1", senderKind: "human", senderId: "u-1", roomState: activeRoom }).allowed, true);
+    assert.equal(gate.check({ channelId: "r1", senderKind: "human", senderId: "u-1", roomState: activeRoom }).allowed, true);
+    const globalFull = gate.check({ channelId: "r1", senderKind: "human", senderId: "u-1", roomState: activeRoom });
+    assert.equal(globalFull.allowed, false);
+    assert.equal(globalFull.reason, "hourly_limit");
+
+    // Advance 61 minutes: hourly window clears, 8/9 daily agent turns persist across restart!
+    clock += 61 * 60_000;
+    const future2 = new Date(clock + 3_600_000).toISOString();
+    const activeRoom2 = { roomKind: "working", workingUntil: future2, workingPaused: false };
+    const restarted = createInboundGate({
+      stateDir,
+      workEnabled: true,
+      maxTurnsPerHour: 10,
+      workMaxAgentTurnsPerDay: 9,
+      workRoomMaxAgentTurnsPerHour: 5,
+      workHumanReserveFraction: 0.2,
+      workSenderShareFraction: 0.6,
+      now: () => clock,
+    });
+    assert.equal(restarted.check({ channelId: "r1", senderKind: "persona", senderId: "p-a", roomState: activeRoom2 }).allowed, true);
+    const dailyCap = restarted.check({ channelId: "r1", senderKind: "persona", senderId: "p-a", roomState: activeRoom2 });
+    assert.equal(dailyCap.allowed, false);
+    assert.equal(dailyCap.reason, "agent_daily_limit");
+
+    // Human is exempt from daily agent cap!
+    assert.equal(restarted.check({ channelId: "r1", senderKind: "human", senderId: "u-1", roomState: activeRoom2 }).allowed, true);
+
+    // Corrupted work-budget.json fails closed.
+    fs.writeFileSync(path.join(stateDir, "work-budget.json"), "{broken", "utf8");
+    const broken = restarted.check({ channelId: "r1", senderKind: "human", senderId: "u-1", roomState: activeRoom2 });
+    assert.equal(broken.allowed, false);
+    assert.equal(broken.reason, "budget_corrupted");
+
+    // Novelty classification sanity checks.
+    assert.equal(classifyMessageNovelty({ senderKind: "persona", body: "@Beta thanks!" }, []).novel, false);
+    assert.equal(classifyMessageNovelty({ senderKind: "persona", body: "@Beta sounds good." }, []).novel, false);
+    assert.equal(classifyMessageNovelty({ senderKind: "persona", body: "@Beta can you check?" }, []).novel, true);
+    assert.equal(classifyMessageNovelty({ senderKind: "persona", body: "@Beta fixed internal/store/rooms.go" }, []).novel, true);
+    assert.equal(classifyMessageNovelty({ senderKind: "persona", body: "@Beta ```js\n1+1\n```" }, []).novel, true);
+    assert.equal(classifyMessageNovelty({ senderKind: "persona", body: "@Beta here", attachmentLines: ["[file id=1]"] }, []).novel, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -1,7 +1,7 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
-import { api, type Attachment, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type PictureNote, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
+import { api, type Attachment, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type PictureNote, type RoomPin, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
 import { Gateway } from './gateway'
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
@@ -53,10 +53,19 @@ interface State {
   expiredPictureNotice: Record<string, string>
   activePicture: { roomId: string; messageId: string; sender: string; attachment: Attachment; selectNoteId?: string } | null
   pictureNotes: Record<string, PictureNote[]>
+  pins: Record<string, RoomPin[]>
+  pinsOpen: boolean
+  viewingAround: Record<string, boolean>
+  highlightMessageId: string
+  linkError: string
+  activeThread: { roomId: string; rootId: string } | null
+  threadRoots: Record<string, Message>
+  threadMessages: Record<string, Message[]>
+  threadLoading: boolean
   pendingComposerFocus: boolean
   giphy: GiphyConfig
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' }
 }
 
 export const state = reactive<State>({
@@ -98,10 +107,19 @@ export const state = reactive<State>({
   expiredPictureNotice: {},
   activePicture: null,
   pictureNotes: {},
+  pins: {},
+  pinsOpen: false,
+  viewingAround: {},
+  highlightMessageId: '',
+  linkError: '',
+  activeThread: null,
+  threadRoots: {},
+  threadMessages: {},
+  threadLoading: false,
   pendingComposerFocus: false,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   error: '',
-  ui: { drawer: false, rosterOpen: false, view: 'chat' },
+  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, view: 'chat' },
 })
 
 let gateway: Gateway | null = null
@@ -164,6 +182,137 @@ async function checkServerVersion() {
   } catch { /* ignore transient offline errors */ }
 }
 
+function shortQuoteText(body: string): string {
+  const flat = body.replace(/\s+/g, ' ').trim()
+  return flat.length > 120 ? flat.slice(0, 117) + '...' : flat
+}
+
+function applyMessageEditToState(ch: string, updated: Message) {
+  const list = state.messages[ch]
+  if (list) {
+    const idx = list.findIndex((m) => m.id === updated.id)
+    if (idx >= 0) {
+      list.splice(idx, 1, { ...updated, thread: updated.thread ?? list[idx].thread })
+    }
+    const nextQuote = shortQuoteText(updated.body)
+    for (const m of list) {
+      if (m.replyTo && m.replyTo.id === updated.id) {
+        m.replyTo = { ...m.replyTo, quote: nextQuote, deleted: false }
+      }
+    }
+  }
+  const pinList = state.pins[ch]
+  if (pinList) {
+    for (const p of pinList) {
+      if (p.messageId === updated.id) p.message = updated
+    }
+  }
+  const tRoot = state.threadRoots[updated.id]
+  if (tRoot) state.threadRoots[updated.id] = { ...updated, thread: tRoot.thread }
+  for (const tid of Object.keys(state.threadMessages)) {
+    const tlist = state.threadMessages[tid]
+    if (!tlist) continue
+    const tidx = tlist.findIndex((m) => m.id === updated.id)
+    if (tidx >= 0) tlist.splice(tidx, 1, updated)
+    const nextQuote = shortQuoteText(updated.body)
+    for (const m of tlist) {
+      if (m.replyTo && m.replyTo.id === updated.id) {
+        m.replyTo = { ...m.replyTo, quote: nextQuote, deleted: false }
+      }
+    }
+  }
+}
+
+function applyMessageDeleteToState(
+  ch: string,
+  messageId: string,
+  deletedAt: string,
+  removedAttachmentIds?: string[],
+  removedNoteIds?: string[],
+) {
+  const list = state.messages[ch]
+  if (list) {
+    const target = list.find((m) => m.id === messageId)
+    if (target) {
+      target.body = ''
+      target.deletedAt = deletedAt
+      target.editedAt = undefined
+      target.attachments = []
+      target.pictureSpot = undefined
+      target.reactions = []
+    }
+    for (const m of list) {
+      if (m.replyTo && m.replyTo.id === messageId) {
+        m.replyTo = { ...m.replyTo, quote: '', deleted: true }
+      }
+    }
+  }
+  if (state.pins[ch]) {
+    state.pins[ch] = state.pins[ch].filter((p) => p.messageId !== messageId)
+  }
+  const tRoot = state.threadRoots[messageId]
+  if (tRoot) {
+    tRoot.body = ''
+    tRoot.deletedAt = deletedAt
+    tRoot.editedAt = undefined
+    tRoot.attachments = []
+    tRoot.pictureSpot = undefined
+    tRoot.reactions = []
+  }
+  for (const tid of Object.keys(state.threadMessages)) {
+    const tlist = state.threadMessages[tid]
+    if (!tlist) continue
+    const ttarget = tlist.find((m) => m.id === messageId)
+    if (ttarget) {
+      ttarget.body = ''
+      ttarget.deletedAt = deletedAt
+      ttarget.editedAt = undefined
+      ttarget.attachments = []
+      ttarget.pictureSpot = undefined
+      ttarget.reactions = []
+      const live = tlist.filter((m) => !m.deletedAt)
+      const nextSummary = live.length
+        ? {
+            count: live.length,
+            lastAt: live[live.length - 1].ts,
+            lastSender: live[live.length - 1].sender,
+            lastSenderKind: live[live.length - 1].senderKind,
+          }
+        : undefined
+      const mainRoot = state.messages[ch]?.find((m) => m.id === tid)
+      if (mainRoot) mainRoot.thread = nextSummary
+      if (state.threadRoots[tid]) state.threadRoots[tid].thread = nextSummary
+    }
+    for (const m of tlist) {
+      if (m.replyTo && m.replyTo.id === messageId) {
+        m.replyTo = { ...m.replyTo, quote: '', deleted: true }
+      }
+    }
+  }
+  if (removedAttachmentIds?.length) {
+    const attSet = new Set(removedAttachmentIds)
+    if (state.activePicture && attSet.has(state.activePicture.attachment.id)) {
+      state.activePicture.attachment.removedAt = deletedAt
+      state.activePicture.attachment.url = undefined
+      state.activePicture.attachment.name = undefined
+      state.activePicture.sender = ''
+      state.pictureNotes[state.activePicture.attachment.id] = []
+    }
+    for (const aid of removedAttachmentIds) {
+      if (state.pictureNotes[aid]) state.pictureNotes[aid] = []
+    }
+  }
+  if (removedNoteIds?.length) {
+    const noteSet = new Set(removedNoteIds)
+    for (const aid of Object.keys(state.pictureNotes)) {
+      state.pictureNotes[aid] = state.pictureNotes[aid].filter((n) => !noteSet.has(n.id))
+    }
+  }
+  if (state.replyTarget && state.replyTarget.id === messageId) {
+    state.replyTarget = null
+  }
+}
+
 function ensureGateway() {
   if (gateway) return
   if (!visibilityHooked && typeof document !== 'undefined') {
@@ -189,6 +338,12 @@ function ensureGateway() {
           }
           if (state.activePicture) {
             void actions.refreshActivePictureNotes()
+          }
+          if (state.currentRoomId) {
+            void actions.loadPins(state.currentRoomId)
+          }
+          if (state.activeThread) {
+            void actions.refreshActiveThread()
           }
         }
         hadConnected = true
@@ -220,8 +375,78 @@ function ensureGateway() {
       if (sendErrorTimer) clearTimeout(sendErrorTimer)
       sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
     },
-    onHistory: (ch, msgs) => { state.messages[ch] = msgs },
+    onHistory: (ch, msgs, updated) => {
+      if (!state.viewingAround[ch]) {
+        state.messages[ch] = msgs.filter((m) => !m.threadRootId)
+      }
+      if (updated?.length) {
+        for (const u of updated) {
+          if (u.deletedAt) {
+            applyMessageDeleteToState(ch, u.id, u.deletedAt)
+          } else {
+            applyMessageEditToState(ch, u)
+          }
+        }
+      }
+    },
+    onMessageEdited: (ch, msg) => {
+      applyMessageEditToState(ch, msg)
+    },
+    onMessageDeleted: (ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds) => {
+      applyMessageDeleteToState(ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds)
+    },
+    onPinsChanged: (ch, pins) => {
+      state.pins[ch] = pins
+    },
+    onPictureNoteUpdated: (_ch, attachmentId, note) => {
+      const list = state.pictureNotes[attachmentId]
+      if (!list) return
+      const idx = list.findIndex((n) => n.id === note.id)
+      if (idx >= 0) list.splice(idx, 1, note)
+    },
+    onPictureNoteDeleted: (_ch, attachmentId, noteId) => {
+      const list = state.pictureNotes[attachmentId]
+      if (!list) return
+      state.pictureNotes[attachmentId] = list.filter((n) => n.id !== noteId)
+    },
     onMessage: (ch, msg) => {
+      if (msg.threadRootId) {
+        const rootId = msg.threadRootId
+        const tlist = (state.threadMessages[rootId] ||= [])
+        let replacedLocal = false
+        if (state.me && msg.senderId === state.me.id) {
+          const localIdx = tlist.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
+          if (localIdx !== -1) {
+            tlist.splice(localIdx, 1, msg)
+            replacedLocal = true
+          }
+        }
+        const alreadyKnown = !replacedLocal && tlist.some((m) => m.id === msg.id)
+        if (!replacedLocal && !alreadyKnown) {
+          tlist.push(msg)
+        }
+        if (!replacedLocal && !alreadyKnown) {
+          const isOpen = state.activeThread?.rootId === rootId
+          const bumpRoot = (r: Message | undefined) => {
+            if (!r) return
+            const nextCount = isOpen ? tlist.length : (r.thread?.count ?? 0) + 1
+            r.thread = {
+              count: nextCount,
+              lastAt: msg.ts,
+              lastSender: msg.sender,
+              lastSenderKind: msg.senderKind,
+            }
+          }
+          const mainMsg = state.messages[ch]?.find((m) => m.id === rootId)
+          bumpRoot(mainMsg)
+          if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
+            bumpRoot(state.threadRoots[rootId])
+          }
+        }
+        if (state.typing[ch]) delete state.typing[ch][msg.sender]
+        if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
+        return
+      }
       const list = (state.messages[ch] ||= [])
       // Reconcile optimistic own echo: replace matching local-* message with the
       // authoritative server message (carrying its real id, #num, and replyTo).
@@ -307,6 +532,22 @@ function ensureGateway() {
     onCustomEmojiChanged: (serverId) => {
       if (state.filesEnabled && serverId) {
         void loadCustomEmoji(serverId, true)
+      }
+    },
+    onRoomUpdated: (ch, roomKind, workingUntil, workingPaused) => {
+      const r = state.rooms.find((x) => x.id === ch)
+      if (r) {
+        r.roomKind = roomKind
+        r.workingUntil = workingUntil
+        r.workingPaused = Boolean(workingPaused)
+      }
+    },
+    onPersonaPaused: (personaId, paused) => {
+      const p = state.personas.find((x) => x.id === personaId)
+      if (p) p.paused = paused
+      for (const m of state.registry) {
+        const rp = m.personas?.find((x) => x.id === personaId)
+        if (rp) rp.paused = paused
       }
     },
     onMood: (ch, who) => {
@@ -459,6 +700,8 @@ export const actions = {
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.drafts = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
     state.activePicture = null; state.pictureNotes = {}
+    state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.highlightMessageId = ''; state.linkError = ''
+    state.activeThread = null; state.threadRoots = {}; state.threadMessages = {}; state.threadLoading = false
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
     clearAllDeviceDrafts()
@@ -475,11 +718,26 @@ export const actions = {
     try { state.commands = await api.commands() } catch { state.commands = [] }
     this.checkFilesHealth()
     // Invite link: chat.ibeco.me/?join=<token> auto-joins that server.
-    const joinTok = new URLSearchParams(location.search).get('join')
+    const params = new URLSearchParams(location.search)
+    const joinTok = params.get('join')
     if (joinTok) {
       try { await this.joinByToken(joinTok) } catch { /* invalid/expired */ }
       history.replaceState({}, '', location.pathname)
       if (state.currentServerId) return
+    }
+    // Message permalink: /?room=<roomId>&msg=<msgId> or /?dm=<dmId>&msg=<msgId>.
+    const linkRoom = params.get('room')
+    const linkDM = params.get('dm')
+    const linkMsg = params.get('msg')
+    let preservedLinkError = ''
+    if (linkRoom && linkMsg) {
+      const opened = await this.openMessageLink(linkRoom, linkMsg)
+      if (opened) return
+      preservedLinkError = state.linkError
+    } else if (linkDM && linkMsg) {
+      const opened = await this.openDMMessageLink(linkDM, linkMsg)
+      if (opened) return
+      preservedLinkError = state.linkError
     }
     // Sticky server: restore the last server selected on this device, if you're
     // still a member; otherwise fall back to the first server.
@@ -488,14 +746,16 @@ export const actions = {
       ? remembered
       : state.servers[0]?.id
     if (pick) await this.selectServer(pick)
+    if (preservedLinkError) state.linkError = preservedLinkError
   },
 
-  async selectServer(id: string) {
+  async selectServer(id: string, preserveRoomId?: string) {
     state.currentServerId = id
     try { localStorage.setItem('cm.lastServerId', id) } catch { /* private mode */ }
     state.currentServerToken = ''
     state.currentDMId = ''
     state.bridgeEnabled = false
+    state.pinsOpen = false
     if (state.ui.view === 'bridge') state.ui.view = 'chat'
     state.rooms = await api.rooms(id)
     try { state.personas = await api.personas(id) } catch { state.personas = [] }
@@ -509,8 +769,17 @@ export const actions = {
     void api.giphyConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.giphy = cfg })
       .catch(() => { if (state.currentServerId === id) state.giphy = { enabled: false, apiKey: '', rating: 'g' } })
-    if (state.rooms.length) this.selectRoom(state.rooms[0].id)
-    else state.currentRoomId = ''
+    if (preserveRoomId && state.rooms.some((r) => r.id === preserveRoomId)) {
+      state.currentRoomId = preserveRoomId
+      state.ui.view = 'chat'
+      state.ui.drawer = false
+      void this.loadDndRoster(preserveRoomId)
+      void this.loadPins(preserveRoomId)
+    } else if (state.rooms.length) {
+      this.selectRoom(state.rooms[0].id)
+    } else {
+      state.currentRoomId = ''
+    }
   },
 
   async joinByToken(token: string) {
@@ -524,10 +793,16 @@ export const actions = {
     state.currentRoomId = id
     state.currentDMId = ''
     state.activePicture = null
+    state.pinsOpen = false
+    state.viewingAround[id] = false
+    state.linkError = ''
+    state.activeThread = null
     gateway?.subscribe(id) // idempotent server-side; ensures presence + history
     state.ui.view = 'chat'
     state.ui.drawer = false
+    state.ui.workPanelOpen = false
     this.loadDndRoster(id)
+    void this.loadPins(id)
   },
 
   // DH-4: the room campaign's sheets (HP chips). Rooms without a bound
@@ -547,9 +822,151 @@ export const actions = {
   selectDM(id: string) {
     state.currentDMId = id
     state.activePicture = null
+    state.pinsOpen = false
+    state.viewingAround[id] = false
+    state.linkError = ''
+    state.activeThread = null
     gateway?.subscribe(id)
     state.ui.view = 'chat'
     state.ui.drawer = false
+    state.ui.workPanelOpen = false
+  },
+
+  async loadPins(roomId: string) {
+    if (!roomId) return
+    try {
+      const res = await api.listRoomPins(roomId)
+      state.pins[roomId] = res.pins ?? []
+    } catch {
+      if (!state.pins[roomId]) state.pins[roomId] = []
+    }
+  },
+
+  togglePinsPanel() {
+    state.pinsOpen = !state.pinsOpen
+    if (state.pinsOpen && state.currentRoomId) {
+      void this.loadPins(state.currentRoomId)
+    }
+  },
+  closePinsPanel() { state.pinsOpen = false },
+
+  async pinMessage(roomId: string, messageId: string) {
+    const pin = await api.pinMessage(roomId, messageId)
+    const list = (state.pins[roomId] ||= [])
+    if (!list.some((p) => p.messageId === pin.messageId)) {
+      list.unshift(pin)
+    }
+    return pin
+  },
+
+  async unpinMessage(roomId: string, messageId: string) {
+    await api.unpinMessage(roomId, messageId)
+    if (state.pins[roomId]) {
+      state.pins[roomId] = state.pins[roomId].filter((p) => p.messageId !== messageId)
+    }
+  },
+
+  async editMessage(channelId: string, isDM: boolean, messageId: string, body: string) {
+    const updated = isDM
+      ? await api.editDMMessage(channelId, messageId, body)
+      : await api.editRoomMessage(channelId, messageId, body)
+    applyMessageEditToState(channelId, updated)
+    return updated
+  },
+
+  async deleteMessage(channelId: string, isDM: boolean, messageId: string) {
+    const deleted = isDM
+      ? await api.deleteDMMessage(channelId, messageId)
+      : await api.deleteRoomMessage(channelId, messageId)
+    applyMessageDeleteToState(channelId, messageId, deleted.deletedAt ?? new Date().toISOString())
+    return deleted
+  },
+
+  async openMessageLink(roomId: string, messageId: string): Promise<boolean> {
+    state.linkError = ''
+    try {
+      const res = await api.roomMessagesAround(roomId, messageId)
+      const targetServerId = res.room?.serverId || state.currentServerId
+      if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
+        await this.selectServer(targetServerId, roomId)
+      } else {
+        if (targetServerId && !state.currentServerId) {
+          await this.selectServer(targetServerId, roomId)
+        } else {
+          state.currentRoomId = roomId
+          state.currentDMId = ''
+          state.ui.view = 'chat'
+          state.ui.drawer = false
+          void this.loadDndRoster(roomId)
+          void this.loadPins(roomId)
+        }
+      }
+      state.viewingAround[roomId] = res.hasNewer
+      state.messages[roomId] = res.messages ?? []
+      if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(roomId, res.changeSeq)
+      gateway?.subscribe(roomId)
+      state.highlightMessageId = ''
+      state.highlightMessageId = res.targetId || messageId
+      return true
+    } catch {
+      // Identical neutral answer for non-member, deleted room, missing message, or bad id.
+      state.linkError = 'Message not found.'
+      return false
+    }
+  },
+
+  async openDMMessageLink(dmId: string, messageId: string): Promise<boolean> {
+    state.linkError = ''
+    try {
+      const res = await api.dmMessagesAround(dmId, messageId)
+      if (!state.currentServerId && state.servers.length) {
+        await this.selectServer(state.servers[0].id)
+      }
+      state.currentDMId = dmId
+      state.ui.view = 'chat'
+      state.ui.drawer = false
+      state.viewingAround[dmId] = res.hasNewer
+      state.messages[dmId] = res.messages ?? []
+      if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(dmId, res.changeSeq)
+      gateway?.subscribe(dmId)
+      state.highlightMessageId = ''
+      state.highlightMessageId = res.targetId || messageId
+      return true
+    } catch {
+      state.linkError = 'Message not found.'
+      return false
+    }
+  },
+
+  async jumpToMessage(channelId: string, isDM: boolean, messageId: string) {
+    if (!channelId || !messageId) return
+    const loaded = state.messages[channelId] ?? []
+    if (loaded.some((m) => m.id === messageId)) {
+      state.highlightMessageId = ''
+      state.highlightMessageId = messageId
+      return
+    }
+    try {
+      const res = isDM
+        ? await api.dmMessagesAround(channelId, messageId)
+        : await api.roomMessagesAround(channelId, messageId)
+      state.viewingAround[channelId] = res.hasNewer
+      state.messages[channelId] = res.messages ?? []
+      if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(channelId, res.changeSeq)
+      state.highlightMessageId = ''
+      state.highlightMessageId = res.targetId || messageId
+    } catch {
+      state.linkError = 'Message not found.'
+    }
+  },
+
+  async returnToLiveTail(channelId: string, isDM: boolean) {
+    if (!channelId) return
+    state.viewingAround[channelId] = false
+    try {
+      const fresh = isDM ? await api.dmMessages(channelId) : await api.messages(channelId)
+      state.messages[channelId] = fresh
+    } catch { /* keep current list if offline */ }
   },
 
   async openDMWithPersona(personaId: string) {
@@ -587,15 +1004,21 @@ export const actions = {
     }
   },
 
-  // REM-3 — mention alerts + mood.
-  unreadCount(): number { return state.notifications.filter((n) => !n.readAt).length },
-  openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null },
+  // REM-3 — mention alerts + mood. Quiet room-resting notices sit on the
+  // owner's alert list without incrementing the mention-buzz unread badge.
+  unreadCount(): number { return state.notifications.filter((n) => !n.readAt && n.kind !== 'room_resting').length },
+  openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
   async openNotification(n: Notification) {
     if (!n.readAt) {
       n.readAt = new Date().toISOString()
       try { await api.readNotifications([n.id]) } catch { /* ignore */ }
     }
-    if (state.rooms.some((r) => r.id === n.roomId)) this.selectRoom(n.roomId)
+    if (state.rooms.some((r) => r.id === n.roomId)) {
+      this.selectRoom(n.roomId)
+      if (n.threadRootId) {
+        void this.openThreadById(n.roomId, n.threadRootId)
+      }
+    }
   },
   async markAllAlertsRead() {
     const now = new Date().toISOString()
@@ -615,13 +1038,15 @@ export const actions = {
 
   toggleDrawer() { state.ui.drawer = !state.ui.drawer; if (state.ui.drawer) state.ui.rosterOpen = false },
   toggleRoster() { state.ui.rosterOpen = !state.ui.rosterOpen; if (state.ui.rosterOpen) state.ui.drawer = false },
+  toggleWorkPanel() { state.ui.workPanelOpen = !state.ui.workPanelOpen },
   closeDrawers() { state.ui.drawer = false; state.ui.rosterOpen = false },
-  openSettings() { state.ui.view = 'settings'; state.ui.drawer = false; state.activePicture = null },
+  openSettings() { state.ui.view = 'settings'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
   openBridge() {
     if (!state.bridgeEnabled) return
     state.ui.view = 'bridge'
     state.ui.drawer = false
     state.activePicture = null
+    state.activeThread = null
   },
   openChat() { state.ui.view = 'chat' },
 
@@ -651,6 +1076,7 @@ export const actions = {
   },
   async openPicture(roomId: string, messageId: string, sender: string, attachment: Attachment, selectNoteId?: string) {
     if (!roomId || !attachment?.id) return
+    state.activeThread = null
     state.activePicture = { roomId, messageId, sender, attachment: { ...attachment }, selectNoteId }
     await this.refreshActivePictureNotes()
   },
@@ -671,6 +1097,99 @@ export const actions = {
   },
   closePicture() {
     state.activePicture = null
+  },
+  async openThread(roomId: string, rootMsg: Message) {
+    if (!roomId || !rootMsg?.id) return
+    state.activePicture = null
+    state.threadRoots[rootMsg.id] = rootMsg
+    state.activeThread = { roomId, rootId: rootMsg.id }
+    await this.refreshActiveThread()
+  },
+  async openThreadById(roomId: string, rootId: string) {
+    if (!roomId || !rootId) return
+    const existing = state.messages[roomId]?.find((m) => m.id === rootId)
+    if (existing) state.threadRoots[rootId] = existing
+    state.activePicture = null
+    state.activeThread = { roomId, rootId }
+    await this.refreshActiveThread()
+  },
+  async refreshActiveThread() {
+    const t = state.activeThread
+    if (!t || !t.roomId || !t.rootId) return
+    state.threadLoading = true
+    try {
+      const res = await api.getThread(t.roomId, t.rootId)
+      if (res.root?.id) {
+        const canonicalId = res.root.id
+        const serverMsgs = res.messages ?? []
+        const serverIds = new Set(serverMsgs.map((m) => m.id))
+        const maxServerNum = serverMsgs.reduce((acc, m) => Math.max(acc, m.num ?? 0), 0)
+        const extras = (state.threadMessages[canonicalId] ?? []).filter((m) => {
+          if (m.id.startsWith('local-')) {
+            return !serverMsgs.some((s) => s.senderId === m.senderId && s.body === m.body)
+          }
+          return !serverIds.has(m.id) && (m.num ?? 0) > maxServerNum
+        })
+        const merged = [...serverMsgs, ...extras]
+        state.threadRoots[canonicalId] = res.root
+        state.threadMessages[canonicalId] = merged
+        if (state.activeThread?.rootId === t.rootId) {
+          state.activeThread = { roomId: t.roomId, rootId: canonicalId }
+        }
+        const mainMsg = state.messages[t.roomId]?.find((m) => m.id === canonicalId)
+        if (merged.length > 0) {
+          const last = merged[merged.length - 1]
+          const summary = {
+            count: Math.max(res.root.thread?.count ?? 0, merged.length),
+            lastAt: last.ts,
+            lastSender: last.sender,
+            lastSenderKind: last.senderKind,
+          }
+          if (mainMsg) mainMsg.thread = summary
+          state.threadRoots[canonicalId].thread = summary
+        } else if (mainMsg && res.root.thread) {
+          mainMsg.thread = res.root.thread
+        }
+      }
+    } catch {
+      if (!state.threadMessages[t.rootId]) state.threadMessages[t.rootId] = []
+    } finally {
+      state.threadLoading = false
+    }
+  },
+  closeThread() {
+    state.activeThread = null
+  },
+  sendThreadReply(roomId: string, rootId: string, body: string) {
+    const text = body.trim()
+    if (!roomId || !rootId || !text || !state.me) return
+    const now = new Date().toISOString()
+    const localMsg: Message = {
+      id: `local-${Date.now()}-${Math.random()}`,
+      roomId,
+      threadRootId: rootId,
+      senderId: state.me.id,
+      sender: state.me.displayName,
+      senderKind: 'human',
+      body: text,
+      ts: now,
+    }
+    ;(state.threadMessages[rootId] ||= []).push(localMsg)
+    const bump = (r: Message | undefined) => {
+      if (!r) return
+      r.thread = {
+        count: (r.thread?.count ?? 0) + 1,
+        lastAt: now,
+        lastSender: state.me!.displayName,
+        lastSenderKind: 'human',
+      }
+    }
+    const mainMsg = state.messages[roomId]?.find((m) => m.id === rootId)
+    bump(mainMsg)
+    if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
+      bump(state.threadRoots[rootId])
+    }
+    gateway?.send(roomId, text, undefined, undefined, { threadRootId: rootId, echo: true })
   },
   async addPictureNote(roomId: string, attachmentId: string, xPct: number, yPct: number, body: string): Promise<PictureNote> {
     const res = await api.createPictureNote(roomId, attachmentId, xPct, yPct, body)
@@ -810,6 +1329,27 @@ export const actions = {
     const r = await api.createRoom(state.currentServerId, name, visibility)
     state.rooms.push(r)
     this.selectRoom(r.id)
+  },
+
+  async updateRoomWork(
+    roomId: string,
+    patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean },
+  ) {
+    const updated = await api.updateRoomWork(roomId, patch)
+    const idx = state.rooms.findIndex((r) => r.id === roomId)
+    if (idx >= 0) state.rooms.splice(idx, 1, updated)
+    return updated
+  },
+
+  async setPersonaPaused(personaId: string, paused: boolean) {
+    const updated = await api.setPersonaPaused(personaId, paused)
+    const p = state.personas.find((x) => x.id === personaId)
+    if (p) p.paused = updated.paused
+    for (const m of state.registry) {
+      const rp = m.personas?.find((x) => x.id === personaId)
+      if (rp) rp.paused = updated.paused
+    }
+    return updated
   },
 
   async createPersona(displayName: string, hostRef: string) {
