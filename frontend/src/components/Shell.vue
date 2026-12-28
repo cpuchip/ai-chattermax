@@ -6,6 +6,7 @@ import RoomView from './RoomView.vue'
 import RosterPanel from './RosterPanel.vue'
 import SettingsView from './SettingsView.vue'
 import AlertsView from './AlertsView.vue'
+import BridgeView from './BridgeView.vue'
 import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
 
@@ -64,6 +65,7 @@ const activeLabel = computed(() => dm.value ? dm.value.otherName : (room.value ?
     <RoomView v-if="state.ui.view === 'chat' && (state.currentRoomId || state.currentDMId)" />
     <SettingsView v-else-if="state.ui.view === 'settings'" />
     <AlertsView v-else-if="state.ui.view === 'alerts'" />
+    <BridgeView v-else-if="state.ui.view === 'bridge'" />
     <section v-else class="cm-main">
       <p class="cm-empty" style="margin:auto">Pick a channel to begin.</p>
     </section>

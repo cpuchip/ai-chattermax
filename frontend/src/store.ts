@@ -32,7 +32,7 @@ interface State {
   filesAvailable: boolean
   giphy: GiphyConfig
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' }
+  ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' }
 }
 
 export const state = reactive<State>({
@@ -296,6 +296,7 @@ export const actions = {
   toggleRoster() { state.ui.rosterOpen = !state.ui.rosterOpen; if (state.ui.rosterOpen) state.ui.drawer = false },
   closeDrawers() { state.ui.drawer = false; state.ui.rosterOpen = false },
   openSettings() { state.ui.view = 'settings'; state.ui.drawer = false },
+  openBridge() { state.ui.view = 'bridge'; state.ui.drawer = false },
   openChat() { state.ui.view = 'chat' },
 
   // Toggle my reaction on a message. The server broadcasts back to everyone
