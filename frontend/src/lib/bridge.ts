@@ -21,7 +21,19 @@ export interface BridgeItem {
 export interface BridgeList {
   asOf: string
   status: BridgeStatus
+  /** Who is looking, by the same name as in waitingOn, or '' if we don't know. */
+  me: string
+  /** True only for the made-up cards, so the page can say so. */
+  sample: boolean
+  /** There are more cards than these, so the room can't say all is calm. */
+  hasMore: boolean
   items: BridgeItem[]
+}
+
+export interface Waiter {
+  name: string
+  me: boolean
+  count: number
 }
 
 export interface CrewMember {
@@ -52,9 +64,11 @@ function parseItem(raw: unknown): BridgeItem | null {
   }
 }
 
+export const UNREADABLE: BridgeList = { asOf: '', status: 'unknown', me: '', sample: false, hasMore: false, items: [] }
+
 /** Anything we can't fully read makes the whole list 'unknown', never 'ok'. */
 export function parseBridge(raw: unknown): BridgeList {
-  if (!raw || typeof raw !== 'object') return { asOf: '', status: 'unknown', items: [] }
+  if (!raw || typeof raw !== 'object') return UNREADABLE
   const r = raw as Record<string, unknown>
   const asOf = date(r.as_of)
   const rows = Array.isArray(r.items) ? r.items : null
@@ -62,12 +76,26 @@ export function parseBridge(raw: unknown): BridgeList {
   const items = parsed.filter((i): i is BridgeItem => i !== null)
   const readable = rows !== null && items.length === parsed.length && asOf !== ''
   const status = readable && (r.status === 'ok' || r.status === 'stale') ? r.status : 'unknown'
-  return { asOf, status, items }
+  const hasMore = r.has_more !== undefined && r.has_more !== null && r.has_more !== false
+  return { asOf, status, me: str(r.me), sample: r.sample === true, hasMore, items }
 }
 
-/** Calm only when we can read the list, it is current, and nobody is needed. */
+/** Calm only when we can read the whole list, it is current, and nobody is needed. */
 export function isCalm(list: BridgeList): boolean {
-  return list.status === 'ok' && list.items.every((i) => i.level === 'none' && !i.waitingOn)
+  return list.status === 'ok' && !list.hasMore && list.items.every((i) => i.level === 'none' && !i.waitingOn)
+}
+
+/** Who the cards wait for. You come first, even when nothing waits for you. */
+export function waitersOf(list: BridgeList): Waiter[] {
+  const waiters = new Map<string, Waiter>()
+  if (list.me) waiters.set(list.me, { name: list.me, me: true, count: 0 })
+  for (const { waitingOn: name } of list.items) {
+    if (!name) continue
+    const w = waiters.get(name) ?? { name, me: false, count: 0 }
+    w.count++
+    waiters.set(name, w)
+  }
+  return [...waiters.values()]
 }
 
 /** One character per owner. A hand goes up only when the list says they wait. */
@@ -85,8 +113,8 @@ export function crewOf(items: BridgeItem[]): CrewMember[] {
 /** Reads the signed, plain-text Bridge list from Chattermax for the active server. */
 export async function loadBridge(): Promise<BridgeList> {
   const serverId = state.currentServerId
-  if (!serverId) return { asOf: '', status: 'unknown', items: [] }
+  if (!serverId) return UNREADABLE
   const data = await api.bridgeConfig(serverId)
-  if (!data.enabled) return { asOf: '', status: 'unknown', items: [] }
+  if (!data.enabled) return UNREADABLE
   return parseBridge(data)
 }

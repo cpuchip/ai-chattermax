@@ -3,7 +3,7 @@
 // the boards hold the cards, the chairs show who is being waited for, the
 // characters show who owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { crewOf, isCalm, loadBridge, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
+import { crewOf, isCalm, loadBridge, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
 import leftUp from '../assets/bridge/left-up.webp'
@@ -36,11 +36,17 @@ const POSES = {
   left: { work: { src: leftWork, off: [-41, -117] }, up: { src: leftUp, off: [-41, -148] } },
   right: { work: { src: rightWork, off: [-42, -117] }, up: { src: rightUp, off: [-42, -127] } },
 }
+// The two chairs: the one looking sits first, then whoever else is waited for.
+const CHAIRS: { tag: Pt; quad: Pt[] }[] = [
+  { tag: [741, 616], quad: [[684, 455], [798, 455], [798, 612], [684, 612]] },
+  { tag: [897, 680], quad: [[838, 518], [952, 518], [952, 676], [838, 676]] },
+]
 const LEVEL_NAME: Record<BridgeLevel, string> = { roadblock: 'Roadblock', needs_answer: 'Needs an answer', none: 'No rush' }
 
 const list = ref<BridgeList | null>(null)
 const placeId = ref<PlaceId | ''>('')
 const crewName = ref('')
+const waiterName = ref('')
 const itemId = ref('')
 
 const items = computed(() => list.value?.items ?? [])
@@ -50,7 +56,22 @@ const at = (id: PlaceId) => {
 }
 const place = computed(() => PLACES.find((p) => p.id === placeId.value))
 const item = computed(() => items.value.find((i) => i.id === itemId.value))
-const shown = computed(() => (crewName.value ? items.value.filter((i) => i.owner === crewName.value) : placeId.value ? at(placeId.value) : []))
+const waiters = computed(() => (list.value ? waitersOf(list.value) : []))
+const waiter = computed(() => waiters.value.find((w) => w.name === waiterName.value))
+const shown = computed(() => {
+  if (crewName.value) return items.value.filter((i) => i.owner === crewName.value)
+  if (waiterName.value) return items.value.filter((i) => i.waitingOn === waiterName.value)
+  return placeId.value ? at(placeId.value) : []
+})
+const title = computed(() => {
+  if (waiterName.value) return waiter.value?.me ? 'Your chair' : `${waiterName.value}'s chair`
+  return crewName.value || place.value?.name || headline.value
+})
+const hint = computed(() => {
+  if (waiter.value) return waiter.value.count ? `${count(waiter.value.count, 'card')} waiting for ${waiter.value.me ? 'you' : waiter.value.name}.` : ''
+  if (crewName.value) return crew.value.find((m) => m.name === crewName.value)?.handUp ? 'Hand up: waiting for someone.' : 'These cards are theirs.'
+  return place.value ? place.value.job : footnote.value
+})
 const crew = computed(() => crewOf(items.value))
 const seated = computed(() => crew.value.slice(0, SPOTS.length).map((m, i) => {
   const spot = SPOTS[i]
@@ -74,15 +95,20 @@ const headline = computed(() => {
     at('roadblock').length && count(at('roadblock').length, 'roadblock'),
     at('needs_answer').length && count(at('needs_answer').length, 'question'),
   ].filter(Boolean)
-  return parts.length ? parts.join(', ') : count(at('waiting').length, 'card') + ' waiting for someone'
+  if (!parts.length && at('waiting').length) parts.push(count(at('waiting').length, 'card') + ' waiting for someone')
+  if (!parts.length) return 'More cards than we can show'
+  return (l.hasMore ? 'At least ' : '') + parts.join(', ')
 })
 const footnote = computed(() => {
   const l = list.value
   if (!l) return ''
+  if (l.sample) return 'The cards and the people here are made up, so you can try the room.'
   if (l.status === 'unknown') return "So we can't tell how things stand. What you see may be missing something."
-  if (l.status === 'stale') return `This is the last list we had. It is ${age(l.asOf)} old.`
-  return `As of ${when(l.asOf)}`
+  const more = l.hasMore ? ' There are more cards than you see here.' : ''
+  if (l.status === 'stale') return `This is the last list we had. It is ${age(l.asOf)} old.${more}`
+  return `As of ${when(l.asOf)}${more && '.' + more}`
 })
+const site = (link: string) => new URL(link).host
 const flag = (id: PlaceId) => (id === 'screen' ? '' : at(id).length ? String(at(id).length) : '')
 
 // --- walking around -------------------------------------------------------
@@ -109,38 +135,66 @@ function onto(p: Place) {
   const m = [(b[0] - a[0]) / w, (b[1] - a[1]) / w, (d[0] - a[0]) / h, (d[1] - a[1]) / h, a[0], a[1]]
   return { width: w + 'px', height: h + 'px', transform: `matrix(${m.join()})` }
 }
-async function go(to: { place?: PlaceId; crew?: string; item?: string } = {}) {
+async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: string } = {}) {
   placeId.value = to.place ?? ''
   crewName.value = to.crew ?? ''
+  waiterName.value = to.waiter ?? ''
   itemId.value = to.item ?? ''
   camera()
   await nextTick()
   panel.value?.scrollTo?.(0, 0)
   panel.value?.querySelector<HTMLElement>('h2')?.focus()
 }
-const open = (i: BridgeItem) => go({ place: placeId.value || (crewName.value ? undefined : i.level), crew: crewName.value, item: i.id })
+const open = (i: BridgeItem) => go({ place: placeId.value || (crewName.value ? undefined : i.level), crew: crewName.value, waiter: waiterName.value, item: i.id })
 function back() {
-  if (itemId.value) go({ place: placeId.value || undefined, crew: crewName.value })
+  if (item.value) go({ place: placeId.value || undefined, crew: crewName.value, waiter: waiterName.value })
+  else if (waiterName.value) go({ place: 'waiting' })
   else if (placeId.value || crewName.value) go()
 }
 
+// --- staying current ------------------------------------------------------
+// A room left open must not keep saying what was true an hour ago. So it reads
+// again every minute while someone can see it, and at once when they come back.
+const EVERY = 60_000
+const PATIENCE = 20_000
+let reads = 0
+async function read() {
+  const mine = ++reads
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooSlow = new Promise<BridgeList>((done) => { timer = setTimeout(() => done(UNREADABLE), PATIENCE) })
+  const next = await Promise.race([loadBridge().catch(() => UNREADABLE), tooSlow])
+  clearTimeout(timer)
+  if (mine !== reads) return // a newer read has started
+  list.value = next
+  if (crewName.value) camera()
+}
+const readIfSeen = () => { if (document.visibilityState === 'visible') read() }
+
+let clock: ReturnType<typeof setInterval> | undefined
 let sizes: ResizeObserver | undefined
-onMounted(async () => {
+onMounted(() => {
   camera()
   if (typeof ResizeObserver !== 'undefined' && room.value) {
     sizes = new ResizeObserver(camera)
     sizes.observe(room.value)
   }
-  try { list.value = await loadBridge() } catch { list.value = { asOf: '', status: 'unknown', items: [] } }
+  read()
+  clock = setInterval(readIfSeen, EVERY)
+  document.addEventListener('visibilitychange', readIfSeen)
 })
-onBeforeUnmount(() => sizes?.disconnect())
+onBeforeUnmount(() => {
+  reads++
+  clearInterval(clock)
+  document.removeEventListener('visibilitychange', readIfSeen)
+  sizes?.disconnect()
+})
 </script>
 
 <template>
   <section class="cm-main cm-bridge" @keydown.esc="back">
     <header class="cm-roomhead">
       <span class="h">✦ Bridge</span>
-      <span class="topic">Made-up sample cards</span>
+      <span v-if="list?.sample" class="topic">Made-up cards and people</span>
     </header>
 
     <div class="cm-bridge-grid">
@@ -150,17 +204,21 @@ onBeforeUnmount(() => sizes?.disconnect())
           <img class="cm-bridge-pic" :src="roomImg" width="1600" height="1080" alt="" />
           <svg viewBox="0 0 1600 1080" aria-hidden="true">
             <polygon v-for="p in PLACES" :key="p.id" :points="p.quad.map((q) => q.join()).join(' ')" @click="go({ place: p.id })" />
+            <polygon v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'c' + w.name" :points="CHAIRS[n].quad.map((q) => q.join()).join(' ')" @click="go({ place: 'waiting', waiter: w.name })" />
           </svg>
 
           <div class="cm-bridge-flat screen" :class="{ calm: list && isCalm(list) }" :style="onto(SCREEN)" @click="go({ place: 'screen' })">
             <strong>{{ headline }}</strong><span>{{ footnote }}</span>
           </div>
           <div v-for="p in BOARDS" :key="p.id" class="cm-bridge-flat board" :class="[p.id, { some: at(p.id).length }]" :style="onto(p)" @click="go({ place: p.id })">
-            <button v-for="i in at(p.id).slice(0, 4)" :key="i.id" type="button" tabindex="-1" class="cm-bridge-note" :class="i.level" @click.stop="go({ place: p.id, item: i.id })">{{ i.title }}</button>
+            <button v-for="i in at(p.id).slice(0, at(p.id).length > 4 ? 3 : 4)" :key="i.id" type="button" tabindex="-1" class="cm-bridge-note" :class="i.level" @click.stop="go({ place: p.id, item: i.id })">{{ i.title }}</button>
+            <span v-if="at(p.id).length > 4" class="cm-bridge-more">+{{ at(p.id).length - 3 }} more</span>
           </div>
 
           <img v-for="m in seated" :key="m.name" class="cm-bridge-who" :src="m.src" alt="" :style="{ left: m.x + 'px', top: m.y + 'px' }" @click="go({ crew: m.name })" />
           <span v-for="m in seated" :key="'n' + m.name" class="cm-bridge-name" :class="{ up: m.handUp }" :style="{ left: m.at[0] + 'px', top: m.at[1] + 'px' }">{{ m.name }}</span>
+          <span v-if="crew.length > SPOTS.length" class="cm-bridge-name" :style="{ left: '820px', top: '930px' }">+{{ crew.length - SPOTS.length }} more</span>
+          <span v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'w' + w.name" class="cm-bridge-name" :class="{ up: w.count }" :style="{ left: CHAIRS[n].tag[0] + 'px', top: CHAIRS[n].tag[1] + 'px' }">{{ w.me ? 'you' : w.name }}</span>
           <button v-for="p in PLACES" :key="'t' + p.id" type="button" tabindex="-1" class="cm-bridge-tag" :class="[p.id, { some: flag(p.id) }]" :style="{ left: p.tag[0] + 'px', top: p.tag[1] + 'px' }" @click="go({ place: p.id })">
             {{ p.name }}<b v-if="flag(p.id)">{{ flag(p.id) }}</b>
           </button>
@@ -177,15 +235,15 @@ onBeforeUnmount(() => sizes?.disconnect())
           <p v-if="item.text">{{ item.text }}</p>
           <dl>
             <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
-            <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ item.waitingOn }}</dd></template>
+            <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ item.waitingOn === list?.me ? 'You' : item.waitingOn }}</dd></template>
             <template v-if="item.updatedAt"><dt>Last change</dt><dd>{{ when(item.updatedAt) }}</dd></template>
           </dl>
-          <a v-if="item.link" :href="item.link" target="_blank" rel="noopener noreferrer">Open the task</a>
+          <a v-if="item.link" :href="item.link" target="_blank" rel="noopener noreferrer">Open the task on {{ site(item.link) }}</a>
         </template>
 
         <template v-else>
-          <h2 tabindex="-1">{{ crewName || place?.name || headline }}</h2>
-          <p class="cm-hint" :role="placeId || crewName ? undefined : 'status'">{{ crewName ? (crew.find((m) => m.name === crewName)?.handUp ? 'Hand up: waiting for someone.' : 'These cards are theirs.') : place ? place.job : footnote }}</p>
+          <h2 tabindex="-1">{{ title }}</h2>
+          <p class="cm-hint" :role="placeId || crewName ? undefined : 'status'">{{ hint }}</p>
           <p v-if="placeId === 'screen'"><strong>{{ headline }}.</strong> {{ footnote }}</p>
 
           <template v-if="!placeId && !crewName">
@@ -197,11 +255,16 @@ onBeforeUnmount(() => sizes?.disconnect())
               <strong>{{ m.name }}</strong><span>{{ m.handUp ? 'hand up' : count(items.filter((i) => i.owner === m.name).length, 'card') }}</span>
             </button>
           </template>
+          <template v-else-if="placeId === 'waiting' && !waiterName && waiters.length">
+            <button v-for="w in waiters" :key="w.name" type="button" class="cm-bridge-row" :class="{ needs_answer: w.count, some: w.count }" @click="go({ place: 'waiting', waiter: w.name })">
+              <strong>{{ w.me ? 'You' : w.name }}</strong><span>{{ count(w.count, 'card') }}</span>
+            </button>
+          </template>
           <template v-else>
             <button v-for="i in shown" :key="i.id" type="button" class="cm-bridge-row" :class="[i.level, 'some']" @click="open(i)">
-              <strong>{{ i.title }}</strong><span v-if="i.waitingOn">waiting for {{ i.waitingOn }}</span><span v-else-if="i.owner">{{ i.owner }}</span><span v-else>free to take</span>
+              <strong>{{ i.title }}</strong><span v-if="i.waitingOn && !waiterName">waiting for {{ i.waitingOn === list?.me ? 'you' : i.waitingOn }}</span><span v-else-if="i.owner">{{ i.owner }}</span><span v-else>free to take</span>
             </button>
-            <p v-if="!shown.length && placeId !== 'screen'" class="cm-hint">{{ list?.status === 'ok' ? 'Nothing here.' : "Nothing here that we can read." }}</p>
+            <p v-if="!shown.length && placeId !== 'screen'" class="cm-hint">{{ list?.status !== 'ok' ? 'Nothing here that we can read.' : list.hasMore ? 'Nothing here among the cards we can show.' : waiter?.me ? 'Nothing waits for you.' : 'Nothing here.' }}</p>
           </template>
         </template>
       </div>

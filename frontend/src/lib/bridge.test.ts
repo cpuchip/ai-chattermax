@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { crewOf, isCalm, loadBridge, parseBridge } from './bridge'
+import { crewOf, isCalm, loadBridge, parseBridge, waitersOf } from './bridge'
 import { api } from '../api'
 import { state } from '../store'
 import sample from '../bridge-sample.json'
@@ -62,6 +62,13 @@ describe('the bridge list', () => {
   it('raises a hand only for an owner whose card waits for someone', () => {
     const l = list([card(), card({ id: 2, waiting_on: 'bob' }), card({ id: 3, owner: 'carol' }), card({ id: 4, owner: '', waiting_on: 'bob' })])
     expect(crewOf(l.items)).toEqual([{ name: 'alice', handUp: true }, { name: 'carol', handUp: false }])
+  })
+
+  it('puts you first among those waited for, and guesses nobody when it does not know you', () => {
+    const cards = [card({ waiting_on: 'dave' }), card({ id: 2, waiting_on: 'bob' }), card({ id: 3, waiting_on: 'dave' })]
+    expect(waitersOf(list(cards, { me: 'bob' }))).toEqual([{ name: 'bob', me: true, count: 1 }, { name: 'dave', me: false, count: 2 }])
+    expect(waitersOf(list([], { me: 'bob' }))).toEqual([{ name: 'bob', me: true, count: 0 }])
+    expect(waitersOf(list(cards)).some((w) => w.me)).toBe(false)
   })
 
   it('keeps only https links', () => {

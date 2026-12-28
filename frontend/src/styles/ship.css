@@ -1644,6 +1644,7 @@ input, textarea, select { font-family: inherit; }
 .cm-bridge-note { min-width: 0; padding: 16px; text-align: start; font-size: 29px; font-weight: 700; line-height: 1.15; overflow: hidden; background: #cfe9ea; color: var(--ship-text-on-gold); display: block; }
 .cm-bridge-note.needs_answer { background: var(--ship-gold-glow); }
 .cm-bridge-note.roadblock { background: #ffd9c7; }
+.cm-bridge-more { place-self: center; font-size: 32px; font-weight: 700; }
 .cm-bridge-who { cursor: pointer; }
 .cm-bridge-name, .cm-bridge-tag { transform: translate(-50%, 0) scale(var(--k)); transform-origin: 50% 0; white-space: nowrap; }
 .cm-bridge-name { pointer-events: none; padding: 1px 8px; border-radius: 999px; background: var(--ship-navy-deep); font-size: 14px; font-weight: 700; }
