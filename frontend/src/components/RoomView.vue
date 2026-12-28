@@ -725,8 +725,10 @@ async function onGifSelect(gif: GifSelection) {
     return
   }
   const ch = activeChannelId.value
-  if (actions.isCheckingLiveness()) {
-    const ok = await actions.waitForLiveness()
+  if (actions.isCheckingLiveness() || actions.hasGateway()) {
+    const ok = actions.isCheckingLiveness()
+      ? await actions.waitForLiveness()
+      : await actions.probeLiveness(ch)
     if (activeChannelId.value !== ch) return
     if (!ok) {
       state.sendError = OFFLINE_SEND_NOTICE
@@ -1350,16 +1352,21 @@ function submit() {
   }
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
-  const isLocalCharCmd = /^\/char(?:\s+(.+))?$/i.test(text.value.trimEnd()) && !ids.length
+  const trimmedEnd = text.value.trimEnd()
+  const isLocalCharCmd = /^\/char(?:\s+(.+))?$/i.test(trimmedEnd) && !ids.length
+  const isSlashCmd = trimmedEnd.startsWith('/') && !isLocalCharCmd
 
-  if (!isLocalCharCmd && state.connected && actions.isCheckingLiveness()) {
+  if (!isLocalCharCmd && state.connected && (actions.isCheckingLiveness() || (isSlashCmd && actions.hasGateway()))) {
     const seq = ++sendWaitSeq
     checkingSend.value = true
     showCheckingSend.value = false
     const labelTimer = setTimeout(() => {
       if (checkingSend.value && seq === sendWaitSeq) showCheckingSend.value = true
     }, 300)
-    void actions.waitForLiveness().then((ok) => {
+    const checkPromise = actions.isCheckingLiveness()
+      ? actions.waitForLiveness()
+      : actions.probeLiveness(ch)
+    void checkPromise.then((ok) => {
       clearTimeout(labelTimer)
       if (seq !== sendWaitSeq) return
       checkingSend.value = false
@@ -1664,6 +1671,13 @@ function onScroll() {
     saveLastRead(activeCh.value)
   }
 }
+function openUnsentThreadNotice(ch: string) {
+  const n = state.unsentThreadNotice[ch]
+  if (!n) return
+  delete state.unsentThreadNotice[ch]
+  void actions.openThreadById(ch, n.rootId)
+}
+
 async function jumpToNewest() {
   jumpedInRoom.value = false
   if (activeCh.value && state.viewingAround[activeCh.value]) {
@@ -1974,6 +1988,11 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
     <div v-if="state.channelNotice[activeCh]" class="cm-notice-bar" role="status" aria-live="polite">
       <span>{{ state.channelNotice[activeCh] }}</span>
       <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="delete state.channelNotice[activeCh]">✕</button>
+    </div>
+
+    <div v-if="state.unsentThreadNotice[activeCh]" class="cm-notice-bar" role="status" aria-live="polite">
+      <button type="button" class="cm-notice-link" @click="openUnsentThreadNotice(activeCh)">{{ state.unsentThreadNotice[activeCh].text }}</button>
+      <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="delete state.unsentThreadNotice[activeCh]">✕</button>
     </div>
 
     <div v-if="initiative?.entries?.length" class="cm-initiative">

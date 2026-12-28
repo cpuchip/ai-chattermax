@@ -39,9 +39,12 @@ import {
   clearAllDeviceDrafts,
   EXPIRED_PICTURE_MESSAGE,
   loadAllUserDrafts,
+  loadAllUserPendingSends,
   parseChannelDraftValue,
   parseDraftKey,
   saveChannelDraft,
+  saveUserPendingSends,
+  type StoredPendingSend,
 } from './lib/drafts'
 import { captureAttachHashFromLocation, isAttachRoute } from './lib/attach'
 
@@ -56,6 +59,7 @@ interface State {
   updateAvailable: boolean
   sendError: string
   channelNotice: Record<string, string>
+  unsentThreadNotice: Record<string, { rootId: string; text: string }>
   replyTarget: { channel: string; id: string; num?: number; sender: string; quote: string } | null
   servers: Server[]
   currentServerId: string
@@ -118,6 +122,7 @@ export const state = reactive<State>({
   updateAvailable: false,
   sendError: '',
   channelNotice: {},
+  unsentThreadNotice: {},
   replyTarget: null,
   servers: [],
   currentServerId: '',
@@ -180,6 +185,8 @@ interface PendingSendRecord {
   attachments: Attachment[]
   replyTarget: { channel: string; id: string; num?: number; sender: string; quote: string } | null
   knownIds: Set<string>
+  minServerNum: number
+  minServerTsMs: number
   sentAt: number
   notSent: boolean
 }
@@ -189,6 +196,117 @@ const pendingSends = new Map<string, PendingSendRecord>()
 const pendingSendTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const putBackSends = new Map<string, PendingSendRecord>()
 const claimedServerIds = new Set<string>()
+const channelWatermarks = new Map<string, { maxNum: number; maxTsMs: number }>()
+
+function watermarkKey(ch: string, threadRootId?: string): string {
+  return threadRootId ? `${ch}:${threadRootId}` : ch
+}
+
+function noteServerWatermark(ch: string, msgs: Message[], threadRootId?: string) {
+  const key = watermarkKey(ch, threadRootId)
+  const cur = channelWatermarks.get(key) ?? { maxNum: 0, maxTsMs: 0 }
+  for (const m of msgs) {
+    if (!m || m.id.startsWith('local-')) continue
+    if (typeof m.num === 'number' && m.num > cur.maxNum) cur.maxNum = m.num
+    const tsMs = Date.parse(m.ts)
+    if (Number.isFinite(tsMs) && tsMs > cur.maxTsMs) cur.maxTsMs = tsMs
+  }
+  channelWatermarks.set(key, cur)
+}
+
+function getChannelWatermark(ch: string, threadRootId?: string): { maxNum: number; maxTsMs: number } {
+  const cur = { ...(channelWatermarks.get(watermarkKey(ch, threadRootId)) ?? { maxNum: 0, maxTsMs: 0 }) }
+  const list = threadRootId ? (state.threadMessages[threadRootId] ?? []) : (state.messages[ch] ?? [])
+  for (const m of list) {
+    if (!m || m.id.startsWith('local-')) continue
+    if (typeof m.num === 'number' && m.num > cur.maxNum) cur.maxNum = m.num
+    const tsMs = Date.parse(m.ts)
+    if (Number.isFinite(tsMs) && tsMs > cur.maxTsMs) cur.maxTsMs = tsMs
+  }
+  return cur
+}
+
+function persistPendingSends() {
+  if (!state.me) return
+  const out: StoredPendingSend[] = []
+  for (const rec of pendingSends.values()) {
+    out.push({
+      localId: rec.localId,
+      channel: rec.channel,
+      threadRootId: rec.threadRootId,
+      body: rec.body,
+      attachments: rec.attachments,
+      replyTarget: rec.replyTarget ? { ...rec.replyTarget } : null,
+      knownIds: Array.from(rec.knownIds),
+      minServerNum: rec.minServerNum,
+      minServerTsMs: rec.minServerTsMs,
+      sentAt: rec.sentAt,
+    })
+  }
+  saveUserPendingSends(state.me.id, out)
+}
+
+function buildLocalMessage(rec: PendingSendRecord): Message {
+  return {
+    id: rec.localId,
+    roomId: rec.channel,
+    threadRootId: rec.threadRootId,
+    senderId: state.me?.id ?? '',
+    sender: state.me?.displayName ?? 'You',
+    senderKind: 'human',
+    body: rec.body,
+    ts: new Date(rec.sentAt).toISOString(),
+    attachments: rec.attachments.length ? rec.attachments : undefined,
+    replyTo: rec.replyTarget
+      ? {
+          id: rec.replyTarget.id,
+          num: rec.replyTarget.num ?? 0,
+          sender: rec.replyTarget.sender,
+          senderKind: 'human',
+          quote: rec.replyTarget.quote,
+        }
+      : undefined,
+  }
+}
+
+function syncThreadCountForRoot(channel: string, rootId: string) {
+  const tlist = state.threadMessages[rootId]
+  if (!tlist) return
+  const liveCount = tlist.filter((m) => !m.deletedAt && !state.unsentIds[m.id]).length
+  const apply = (r: Message | undefined) => {
+    if (!r?.thread) return
+    r.thread = { ...r.thread, count: liveCount }
+  }
+  const mainMsg = state.messages[channel]?.find((m) => m.id === rootId)
+  apply(mainMsg)
+  if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
+    apply(state.threadRoots[rootId])
+  }
+}
+
+function clearUnsentThreadNoticeIfNone(channel: string, rootId: string) {
+  if (state.unsentThreadNotice[channel]?.rootId !== rootId) return
+  for (const rec of pendingSends.values()) {
+    if (rec.channel === channel && rec.threadRootId === rootId && rec.notSent) return
+  }
+  delete state.unsentThreadNotice[channel]
+}
+
+function markPendingNotSent(rec: PendingSendRecord) {
+  clearPendingSendTimer(rec.localId)
+  rec.notSent = true
+  state.unsentIds[rec.localId] = true
+  if (rec.threadRootId) {
+    syncThreadCountForRoot(rec.channel, rec.threadRootId)
+    if (state.activeThread?.rootId !== rec.threadRootId) {
+      state.unsentThreadNotice[rec.channel] = {
+        rootId: rec.threadRootId,
+        text: "An answer in a thread wasn't sent.",
+      }
+    }
+  }
+  persistPendingSends()
+}
 
 function clearPendingSendTimer(localId: string) {
   const t = pendingSendTimers.get(localId)
@@ -200,29 +318,69 @@ function clearPendingSendTimer(localId: string) {
 
 function clearPendingSend(localId: string) {
   clearPendingSendTimer(localId)
-  pendingSends.delete(localId)
+  const prev = pendingSends.get(localId)
+  const had = pendingSends.delete(localId)
   delete state.unsentIds[localId]
+  if (prev?.threadRootId) {
+    clearUnsentThreadNoticeIfNone(prev.channel, prev.threadRootId)
+  }
+  if (had) persistPendingSends()
 }
 
-function resetAllPendingSends() {
+function resetPendingInMemory() {
   for (const t of pendingSendTimers.values()) clearTimeout(t)
   pendingSendTimers.clear()
   pendingSends.clear()
   putBackSends.clear()
   claimedServerIds.clear()
+  channelWatermarks.clear()
   state.unsentIds = {}
+  state.unsentThreadNotice = {}
+}
+
+function resetAllPendingSends() {
+  resetPendingInMemory()
+  persistPendingSends()
 }
 
 function registerPendingSend(rec: PendingSendRecord) {
   pendingSends.set(rec.localId, rec)
+  persistPendingSends()
   const timer = setTimeout(() => {
     pendingSendTimers.delete(rec.localId)
     const cur = pendingSends.get(rec.localId)
     if (!cur) return
-    cur.notSent = true
-    state.unsentIds[rec.localId] = true
+    markPendingNotSent(cur)
   }, UNCONFIRMED_SEND_TIMEOUT_MS)
   pendingSendTimers.set(rec.localId, timer)
+}
+
+// Inline server rewrites from internal/gateway/inline.go (expandInline):
+// only /roll <dice> and /init <+N|-N> are rewritten inside non-slash messages.
+const INLINE_CMD_RE = /\/(?:roll\s+\d*d(?:\d+|%)(?:\s*[+-]\s*\d+)?(?:\s+(?:adv|dis)\b)?|init\s+[+-]\d+\b)(?:\s*\[[^\[\]]{1,200}\])?/gi
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function matchesInlineExpandedBody(rawBody: string, serverBody: string): boolean {
+  if (!INLINE_CMD_RE.test(rawBody)) return false
+  INLINE_CMD_RE.lastIndex = 0
+  let pattern = '^'
+  let lastIdx = 0
+  let match: RegExpExecArray | null
+  while ((match = INLINE_CMD_RE.exec(rawBody)) !== null) {
+    pattern += escapeRegExp(rawBody.slice(lastIdx, match.index))
+    const tok = match[0].toLowerCase()
+    pattern += tok.startsWith('/init') ? '⚔️ initiative [^\\n]*' : '🎲 [^\\n]*'
+    lastIdx = match.index + match[0].length
+  }
+  pattern += escapeRegExp(rawBody.slice(lastIdx)) + '$'
+  try {
+    return new RegExp(pattern).test(serverBody)
+  } catch {
+    return false
+  }
 }
 
 function matchesPendingRecord(rec: PendingSendRecord, ch: string, msg: Message): boolean {
@@ -230,12 +388,19 @@ function matchesPendingRecord(rec: PendingSendRecord, ch: string, msg: Message):
   if ((rec.threadRootId || '') !== (msg.threadRootId || '')) return false
   if (!state.me || msg.senderId !== state.me.id) return false
   if (rec.knownIds.has(msg.id) || claimedServerIds.has(msg.id)) return false
+  if (rec.minServerNum > 0 && typeof msg.num === 'number' && msg.num > 0 && msg.num <= rec.minServerNum) {
+    return false
+  }
+  if (rec.minServerTsMs > 0) {
+    const msgTs = Date.parse(msg.ts)
+    if (Number.isFinite(msgTs) && msgTs < rec.minServerTsMs - 2000) return false
+  }
   if (rec.attachments.length > 0) {
     const serverAttIds = new Set((msg.attachments ?? []).map((a) => a.id))
     if (!rec.attachments.every((a) => serverAttIds.has(a.id))) return false
   }
   if (msg.body === rec.body) return true
-  if (/\/roll\b/i.test(rec.body) && msg.body.includes('🎲')) return true
+  if (matchesInlineExpandedBody(rec.body, msg.body)) return true
   return false
 }
 
@@ -261,6 +426,7 @@ function appendBehindDraft(existing: string, added: string): string {
 function reconcileIncomingMessage(ch: string, msg: Message) {
   if (msg.threadRootId) {
     const rootId = msg.threadRootId
+    noteServerWatermark(ch, [msg], rootId)
     const tlist = (state.threadMessages[rootId] ||= [])
     let replacedLocal = false
     if (state.me && msg.senderId === state.me.id) {
@@ -273,24 +439,16 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
           tlist.splice(localIdx, 1, msg)
           replacedLocal = true
         }
+        syncThreadCountForRoot(ch, rootId)
       } else {
-        const localIdx = tlist.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
-        if (localIdx !== -1) {
-          const oldId = tlist[localIdx].id
+        const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
+        if (putBack) {
           claimedServerIds.add(msg.id)
-          clearPendingSend(oldId)
-          tlist.splice(localIdx, 1, msg)
-          replacedLocal = true
-        } else {
-          const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
-          if (putBack) {
-            claimedServerIds.add(msg.id)
-            putBackSends.delete(putBack.localId)
-            if (state.activeThread?.rootId === rootId) {
-              state.threadNotice = SENT_AFTER_ALL_NOTICE
-            } else {
-              state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
-            }
+          putBackSends.delete(putBack.localId)
+          if (state.activeThread?.rootId === rootId) {
+            state.threadNotice = SENT_AFTER_ALL_NOTICE
+          } else {
+            state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
           }
         }
       }
@@ -301,7 +459,7 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
     }
     if (!replacedLocal && !alreadyKnown) {
       const isOpen = state.activeThread?.rootId === rootId
-      const liveCount = tlist.filter((m) => !m.deletedAt).length
+      const liveCount = tlist.filter((m) => !m.deletedAt && !state.unsentIds[m.id]).length
       const bumpRoot = (r: Message | undefined) => {
         if (!r) return
         const nextCount = isOpen ? liveCount : (r.thread?.count ?? 0) + 1
@@ -322,6 +480,7 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
     if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
     return
   }
+  noteServerWatermark(ch, [msg])
   const list = (state.messages[ch] ||= [])
   // Reconcile optimistic own echo: replace matching local-* message with the
   // authoritative server message (carrying its real id, #num, and replyTo).
@@ -336,14 +495,6 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
         return
       }
       if (!list.some((m) => m.id === msg.id)) list.push(msg)
-      return
-    }
-    const localIdx = list.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
-    if (localIdx !== -1) {
-      const oldId = list[localIdx].id
-      claimedServerIds.add(msg.id)
-      clearPendingSend(oldId)
-      list.splice(localIdx, 1, msg)
       return
     }
     const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
@@ -362,28 +513,64 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
   if (/^(🩸|💚|⚔️|✨|📼|▶️)/u.test(msg.body)) actions.loadDndRoster(ch)
 }
 
-function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
-  if (!changeOnly && !state.viewingAround[ch]) {
-    const topMsgs = msgs.filter((m) => !m.threadRootId)
-    if (state.me) {
-      for (const m of topMsgs) {
-        if (m.senderId !== state.me.id) continue
-        const pending = findMatchingRecord(pendingSends, ch, m)
-        if (pending) {
-          claimedServerIds.add(m.id)
-          clearPendingSend(pending.localId)
-          continue
-        }
-        const putBack = findMatchingRecord(putBackSends, ch, m, 5 * 60_000)
-        if (putBack) {
-          claimedServerIds.add(m.id)
-          putBackSends.delete(putBack.localId)
-          state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
-        }
+function setChannelMessages(ch: string, serverMsgs: Message[], opts?: { isLiveTail?: boolean }) {
+  const topMsgs = serverMsgs.filter((m) => !m.threadRootId)
+  if (state.me) {
+    for (const m of topMsgs) {
+      if (m.senderId !== state.me.id) continue
+      const pending = findMatchingRecord(pendingSends, ch, m)
+      if (pending) {
+        claimedServerIds.add(m.id)
+        clearPendingSend(pending.localId)
+        continue
+      }
+      const putBack = findMatchingRecord(putBackSends, ch, m, 5 * 60_000)
+      if (putBack) {
+        claimedServerIds.add(m.id)
+        putBackSends.delete(putBack.localId)
+        state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
       }
     }
-    const prevLocals = (state.messages[ch] ?? []).filter((m) => m.id.startsWith('local-') && pendingSends.has(m.id))
-    state.messages[ch] = [...topMsgs, ...prevLocals]
+  }
+  noteServerWatermark(ch, topMsgs)
+  if (opts?.isLiveTail) {
+    const existingLocalsById = new Map<string, Message>()
+    for (const m of state.messages[ch] ?? []) {
+      if (m.id.startsWith('local-')) existingLocalsById.set(m.id, m)
+    }
+    const pendingForCh: Message[] = []
+    for (const rec of pendingSends.values()) {
+      if (rec.channel !== ch || rec.threadRootId) continue
+      pendingForCh.push(existingLocalsById.get(rec.localId) ?? buildLocalMessage(rec))
+    }
+    state.messages[ch] = [...topMsgs, ...pendingForCh]
+  } else {
+    state.messages[ch] = topMsgs
+  }
+}
+
+function handleGatewayError(msg: string) {
+  // Never delete an optimistic/unsent message on a gateway error: error frames
+  // do not identify which send failed. Mark any recently sent unmarked pending
+  // send in the active channel/thread as "Not sent" immediately; if it actually
+  // succeeded, its confirmation clears the mark automatically.
+  const ch = state.currentDMId || state.currentRoomId
+  const openRoot = state.activeThread?.roomId === ch ? state.activeThread.rootId : undefined
+  const now = Date.now()
+  for (const rec of pendingSends.values()) {
+    if (rec.channel !== ch || rec.notSent) continue
+    if (now - rec.sentAt > 15_000) continue
+    if (rec.threadRootId && rec.threadRootId !== openRoot) continue
+    markPendingNotSent(rec)
+  }
+  state.sendError = msg
+  if (sendErrorTimer) clearTimeout(sendErrorTimer)
+  sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
+}
+
+function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
+  if (!changeOnly && !state.viewingAround[ch]) {
+    setChannelMessages(ch, msgs, { isLiveTail: true })
   }
   if (updated?.length) {
     for (const u of updated) {
@@ -714,16 +901,7 @@ function ensureGateway() {
       }
     },
     onError: (msg) => {
-      // Remove any trailing optimistic local message that the server refused.
-      const ch = state.currentDMId || state.currentRoomId
-      const list = state.messages[ch]
-      if (list && list.length && list[list.length - 1].id.startsWith('local-')) {
-        const removed = list.pop()!
-        clearPendingSend(removed.id)
-      }
-      state.sendError = msg
-      if (sendErrorTimer) clearTimeout(sendErrorTimer)
-      sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
+      handleGatewayError(msg)
     },
     onHistory: (ch, msgs, updated, _seq, changeOnly) => {
       reconcileHistory(ch, msgs, updated, changeOnly)
@@ -917,6 +1095,36 @@ export const actions = {
     const stored = loadAllUserDrafts(state.me.id)
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
+    const storedPending = loadAllUserPendingSends(state.me.id)
+    for (const item of storedPending) {
+      if (pendingSends.has(item.localId)) continue
+      const rec: PendingSendRecord = {
+        localId: item.localId,
+        channel: item.channel,
+        threadRootId: item.threadRootId,
+        body: item.body,
+        attachments: item.attachments,
+        replyTarget: item.replyTarget ? { ...item.replyTarget } : null,
+        knownIds: new Set(item.knownIds),
+        minServerNum: item.minServerNum,
+        minServerTsMs: item.minServerTsMs,
+        sentAt: item.sentAt,
+        notSent: true,
+      }
+      pendingSends.set(rec.localId, rec)
+      state.unsentIds[rec.localId] = true
+      if (rec.threadRootId) {
+        if (state.activeThread?.rootId !== rec.threadRootId) {
+          state.unsentThreadNotice[rec.channel] = {
+            rootId: rec.threadRootId,
+            text: "An answer in a thread wasn't sent.",
+          }
+        }
+      } else if (!state.viewingAround[rec.channel]) {
+        const list = (state.messages[rec.channel] ||= [])
+        if (!list.some((m) => m.id === rec.localId)) list.push(buildLocalMessage(rec))
+      }
+    }
     void this.verifyPendingAttachments()
   },
 
@@ -1341,7 +1549,7 @@ export const actions = {
       state.highlightChannelId = roomId
       state.highlightMessageId = targetId
       state.viewingAround[roomId] = res.hasNewer
-      state.messages[roomId] = res.messages ?? []
+      setChannelMessages(roomId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
         await this.selectServer(targetServerId, roomId)
       } else {
@@ -1361,7 +1569,7 @@ export const actions = {
       state.activeThread = null
       state.pinsOpen = false
       state.viewingAround[roomId] = res.hasNewer
-      state.messages[roomId] = res.messages ?? []
+      setChannelMessages(roomId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       if (targetMsg?.deletedAt) {
         state.linkError = 'That message was deleted.'
       }
@@ -1392,7 +1600,7 @@ export const actions = {
       state.ui.view = 'chat'
       state.ui.drawer = false
       state.viewingAround[dmId] = res.hasNewer
-      state.messages[dmId] = res.messages ?? []
+      setChannelMessages(dmId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(dmId, res.changeSeq)
       gateway?.subscribe(dmId)
       state.highlightChannelId = dmId
@@ -1423,7 +1631,7 @@ export const actions = {
       const targetId = res.targetId || messageId
       const targetMsg = (res.messages ?? []).find((m) => m.id === targetId)
       state.viewingAround[channelId] = res.hasNewer
-      state.messages[channelId] = res.messages ?? []
+      setChannelMessages(channelId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       state.linkError = targetMsg?.deletedAt ? 'That message was deleted.' : ''
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(channelId, res.changeSeq)
       state.highlightChannelId = channelId
@@ -1439,7 +1647,7 @@ export const actions = {
     state.viewingAround[channelId] = false
     try {
       const fresh = isDM ? await api.dmMessages(channelId) : await api.messages(channelId)
-      state.messages[channelId] = fresh
+      setChannelMessages(channelId, fresh, { isLiveTail: true })
     } catch { /* keep current list if offline */ }
   },
 
@@ -1610,7 +1818,7 @@ export const actions = {
       state.highlightChannelId = n.roomId
       state.highlightMessageId = targetId
       state.viewingAround[n.roomId] = res.hasNewer
-      state.messages[n.roomId] = res.messages ?? []
+      setChannelMessages(n.roomId, res.messages ?? [], { isLiveTail: !res.hasNewer })
 
       let switchedServer = false
       if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
@@ -1731,6 +1939,9 @@ export const actions = {
   async openThread(roomId: string, rootMsg: Message) {
     if (!roomId || !rootMsg?.id) return
     state.activePicture = null
+    if (state.unsentThreadNotice[roomId]?.rootId === rootMsg.id) {
+      delete state.unsentThreadNotice[roomId]
+    }
     state.threadRoots[rootMsg.id] = rootMsg
     state.activeThread = { roomId, rootId: rootMsg.id }
     await this.refreshActiveThread()
@@ -1740,6 +1951,9 @@ export const actions = {
     const existing = state.messages[roomId]?.find((m) => m.id === rootId)
     if (existing) state.threadRoots[rootId] = existing
     state.activePicture = null
+    if (state.unsentThreadNotice[roomId]?.rootId === rootId) {
+      delete state.unsentThreadNotice[roomId]
+    }
     state.activeThread = { roomId, rootId }
     await this.refreshActiveThread()
   },
@@ -1769,15 +1983,20 @@ export const actions = {
             }
           }
         }
+        noteServerWatermark(t.roomId, serverMsgs, canonicalId)
         const serverIds = new Set(serverMsgs.map((m) => m.id))
         const maxServerNum = serverMsgs.reduce((acc, m) => Math.max(acc, m.num ?? 0), 0)
-        const extras = (state.threadMessages[canonicalId] ?? []).filter((m) => {
-          if (m.id.startsWith('local-')) {
-            if (pendingSends.has(m.id)) return true
-            return !serverMsgs.some((s) => s.senderId === m.senderId && s.body === m.body)
-          }
+        const existingExtras = (state.threadMessages[canonicalId] ?? []).filter((m) => {
+          if (m.id.startsWith('local-')) return pendingSends.has(m.id)
           return !serverIds.has(m.id) && (m.num ?? 0) > maxServerNum
         })
+        const existingExtraIds = new Set(existingExtras.map((m) => m.id))
+        const restoredLocals: Message[] = []
+        for (const rec of pendingSends.values()) {
+          if (rec.channel !== t.roomId || rec.threadRootId !== canonicalId) continue
+          if (!existingExtraIds.has(rec.localId)) restoredLocals.push(buildLocalMessage(rec))
+        }
+        const extras = [...existingExtras, ...restoredLocals]
         const merged = [...serverMsgs, ...extras]
         state.threadRoots[canonicalId] = res.root
         state.threadMessages[canonicalId] = merged
@@ -1821,6 +2040,7 @@ export const actions = {
     const localId = `local-${Date.now()}-${++localMsgSeq}`
     const existingList = state.threadMessages[rootId] ?? []
     const knownIds = new Set(existingList.filter((m) => !m.id.startsWith('local-')).map((m) => m.id))
+    const wm = getChannelWatermark(roomId, rootId)
     const localMsg: Message = {
       id: localId,
       roomId,
@@ -1840,6 +2060,8 @@ export const actions = {
       attachments: [],
       replyTarget: null,
       knownIds,
+      minServerNum: wm.maxNum,
+      minServerTsMs: wm.maxTsMs,
       sentAt: Date.now(),
       notSent: false,
     })
@@ -1913,6 +2135,12 @@ export const actions = {
   },
   handleHistoryForTest(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
     reconcileHistory(ch, msgs, updated, changeOnly)
+  },
+  handleErrorForTest(msg: string) {
+    handleGatewayError(msg)
+  },
+  resetPendingInMemoryForTest() {
+    resetPendingInMemory()
   },
   resetPendingSendsForTest() {
     resetAllPendingSends()
@@ -2019,6 +2247,10 @@ export const actions = {
   },
   clearReplyTarget() { state.replyTarget = null },
 
+  hasGateway(): boolean {
+    return gateway !== null
+  },
+
   isCheckingLiveness(): boolean {
     return Boolean(gateway?.isCheckingLiveness())
   },
@@ -2029,6 +2261,14 @@ export const actions = {
       return ok && state.connected
     }
     return state.connected
+  },
+
+  async probeLiveness(channel?: string): Promise<boolean> {
+    if (!gateway) return state.connected
+    if (!gateway.isCheckingLiveness()) {
+      gateway.checkLiveness(channel ?? this.activeChannelId())
+    }
+    return this.waitForLiveness()
   },
 
   send(body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
@@ -2061,6 +2301,7 @@ export const actions = {
       const localId = `local-${Date.now()}-${++localMsgSeq}`
       const existingList = state.messages[ch] ?? []
       const knownIds = new Set(existingList.filter((m) => !m.id.startsWith('local-')).map((m) => m.id))
+      const wm = getChannelWatermark(ch)
       ;(state.messages[ch] ||= []).push({
         id: localId, senderId: state.me.id,
         sender: state.me.displayName, senderKind: 'human', body: text, ts: new Date().toISOString(),
@@ -2074,6 +2315,8 @@ export const actions = {
         attachments: snapshotAtts,
         replyTarget: rep ? { ...rep } : null,
         knownIds,
+        minServerNum: wm.maxNum,
+        minServerTsMs: wm.maxTsMs,
         sentAt: Date.now(),
         notSent: false,
       })

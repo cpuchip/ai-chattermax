@@ -582,13 +582,13 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   font-weight: 600;
 }
 .cm-unsent-btn {
-  padding: 4px 10px;
-  min-height: 28px;
+  padding: 8px 16px;
+  min-height: 44px;
   border-radius: 999px;
   border: 1px solid rgba(212, 168, 83, 0.55);
   background: rgba(212, 168, 83, 0.14);
   color: var(--ship-gold-light, #f3d286);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }

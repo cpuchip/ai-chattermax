@@ -1606,18 +1606,29 @@ input, textarea, select { font-family: inherit; }
   font-weight: 600;
 }
 .cm-unsent-btn {
-  padding: 4px 10px;
-  min-height: 28px;
+  padding: 8px 16px;
+  min-height: 44px;
   border-radius: 999px;
   border: 1px solid rgba(212, 168, 83, 0.55);
   background: rgba(212, 168, 83, 0.14);
   color: var(--ship-gold-light);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 .cm-unsent-btn:hover {
   background: rgba(212, 168, 83, 0.24);
+}
+.cm-notice-link {
+  flex: 1;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 4px 0;
 }
 .cm-bubble.folded {
   max-height: 220px;

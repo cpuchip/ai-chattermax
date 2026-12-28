@@ -4,11 +4,34 @@
 import type { Attachment } from '../api'
 
 export const DRAFT_KEY_PREFIX = 'cm.drafts.v1.'
+export const UNSENT_DRAFT_KEY_PREFIX = 'cm.drafts.unsent.v1.'
 export const EXPIRED_PICTURE_MESSAGE = 'The picture waited too long, please add it again'
 
 const MAX_STORED_CHANNELS = 100
 const MAX_TEXT_PER_CHANNEL = 32_000
 const MAX_PENDING_PER_ROOM = 20
+const MAX_STORED_UNSENT = 40
+
+export interface StoredPendingReplyTarget {
+  channel: string
+  id: string
+  num?: number
+  sender: string
+  quote: string
+}
+
+export interface StoredPendingSend {
+  localId: string
+  channel: string
+  threadRootId?: string
+  body: string
+  attachments: Attachment[]
+  replyTarget: StoredPendingReplyTarget | null
+  knownIds: string[]
+  minServerNum: number
+  minServerTsMs: number
+  sentAt: number
+}
 
 export interface ChannelDraft {
   text: string
@@ -138,13 +161,93 @@ export function clearChannelDraft(userId: string, channelId: string): void {
   }
 }
 
+export function unsentKeyFor(userId: string): string {
+  return `${UNSENT_DRAFT_KEY_PREFIX}${encodeURIComponent(userId)}`
+}
+
+function sanitizeReplyTarget(raw: unknown): StoredPendingReplyTarget | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.channel !== 'string' || !r.channel || typeof r.id !== 'string' || !r.id) return null
+  if (typeof r.sender !== 'string' || typeof r.quote !== 'string') return null
+  const out: StoredPendingReplyTarget = {
+    channel: r.channel,
+    id: r.id,
+    sender: r.sender.slice(0, 200),
+    quote: r.quote.slice(0, 300),
+  }
+  if (typeof r.num === 'number' && Number.isFinite(r.num)) out.num = r.num
+  return out
+}
+
+export function loadAllUserPendingSends(userId: string): StoredPendingSend[] {
+  if (!userId || typeof localStorage === 'undefined') return []
+  try {
+    const raw = localStorage.getItem(unsentKeyFor(userId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const out: StoredPendingSend[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const r = item as Record<string, unknown>
+      if (typeof r.localId !== 'string' || !r.localId.startsWith('local-')) continue
+      if (typeof r.channel !== 'string' || !r.channel) continue
+      const body = typeof r.body === 'string' ? r.body.slice(0, MAX_TEXT_PER_CHANNEL) : ''
+      const attachments = Array.isArray(r.attachments)
+        ? r.attachments.map(sanitizeAttachment).filter((a): a is Attachment => a !== null).slice(0, MAX_PENDING_PER_ROOM)
+        : []
+      if (!body && !attachments.length) continue
+      const knownIds = Array.isArray(r.knownIds)
+        ? r.knownIds.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 200)
+        : []
+      out.push({
+        localId: r.localId,
+        channel: r.channel,
+        threadRootId: typeof r.threadRootId === 'string' && r.threadRootId ? r.threadRootId : undefined,
+        body,
+        attachments,
+        replyTarget: sanitizeReplyTarget(r.replyTarget),
+        knownIds,
+        minServerNum: typeof r.minServerNum === 'number' && Number.isFinite(r.minServerNum) ? r.minServerNum : 0,
+        minServerTsMs: typeof r.minServerTsMs === 'number' && Number.isFinite(r.minServerTsMs) ? r.minServerTsMs : 0,
+        sentAt: typeof r.sentAt === 'number' && Number.isFinite(r.sentAt) ? r.sentAt : Date.now(),
+      })
+      if (out.length >= MAX_STORED_UNSENT) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function saveUserPendingSends(userId: string, records: StoredPendingSend[]): void {
+  if (!userId || typeof localStorage === 'undefined') return
+  try {
+    const key = unsentKeyFor(userId)
+    if (!records.length) {
+      localStorage.removeItem(key)
+      return
+    }
+    const trimmed = records.slice(-MAX_STORED_UNSENT).map((r) => ({
+      ...r,
+      body: r.body.slice(0, MAX_TEXT_PER_CHANNEL),
+      attachments: r.attachments.slice(0, MAX_PENDING_PER_ROOM),
+      knownIds: r.knownIds.slice(-200),
+    }))
+    localStorage.setItem(key, JSON.stringify(trimmed))
+  } catch {
+    // Private browsing or quota exceeded: degrade quietly.
+  }
+}
+
 export function clearAllDeviceDrafts(): void {
   if (typeof localStorage === 'undefined') return
   try {
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && k.startsWith(DRAFT_KEY_PREFIX)) toRemove.push(k)
+      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch {
