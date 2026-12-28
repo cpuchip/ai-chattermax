@@ -87,6 +87,18 @@ describe('RoomView composer emoji picker', () => {
     await flushPromises()
     expect(w.find('img.cm-custom-emoji-inline').exists()).toBe(false)
     expect(w.text()).toContain('look :fresh:')
+
+    // In private messages (DMs), custom emoji stay plain text even when active on the open server
+    setCustomEmojiCache('s1', [FOX_EMOJI])
+    state.currentDMId = 'dm1'
+    state.messages.dm1 = [
+      { id: 'd1', senderId: 'u2', sender: 'Bob', senderKind: 'human', body: 'hi :yay-fox:!', ts: '2026-12-28T03:00:03Z' },
+      { id: 'd2', senderId: 'u2', sender: 'Bob', senderKind: 'human', body: ':yay-fox:', ts: '2026-12-28T03:00:04Z' },
+    ]
+    await flushPromises()
+    expect(w.find('img.cm-custom-emoji-inline').exists()).toBe(false)
+    expect(w.find('img.cm-custom-emoji-jumbo').exists()).toBe(false)
+    expect(w.text()).toContain('hi :yay-fox:!')
     resetCustomEmojiCache()
   })
 })

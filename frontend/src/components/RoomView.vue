@@ -50,7 +50,7 @@ let jumboCache = new Map<string, StandaloneEmojiToken[] | null>()
 let renderCacheEpoch = ''
 
 function syncRenderCaches() {
-  const epoch = `${state.currentServerId}|${customEmojiVersion.value}|${useStillEmoji.value ? 1 : 0}`
+  const epoch = `${state.currentServerId}|${dm.value ? 1 : 0}|${customEmojiVersion.value}|${useStillEmoji.value ? 1 : 0}`
   if (epoch !== renderCacheEpoch) {
     renderCacheEpoch = epoch
     renderedHtmlCache = new Map()
@@ -63,7 +63,7 @@ function jumboEmojis(body: string | undefined) {
   syncRenderCaches()
   if (jumboCache.has(body)) return jumboCache.get(body) ?? null
   let parsed: StandaloneEmojiToken[] | null
-  if (customEmojiMap.value.size > 0) {
+  if (!dm.value && customEmojiMap.value.size > 0) {
     parsed = parseStandaloneMixedEmoji(body, customEmojiMap.value)
   } else {
     const uni = parseEmojiOnlyMessage(body)
@@ -79,7 +79,7 @@ function renderMessageBody(body: string): string {
   const cached = renderedHtmlCache.get(body)
   if (cached !== undefined) return cached
   const html = renderMarkdown(body)
-  const out = customEmojiMap.value.size === 0
+  const out = dm.value || customEmojiMap.value.size === 0
     ? html
     : applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
   if (renderedHtmlCache.size >= MAX_RENDER_CACHE) renderedHtmlCache.clear()

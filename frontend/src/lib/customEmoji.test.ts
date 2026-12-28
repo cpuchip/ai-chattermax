@@ -1,13 +1,16 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import type { CustomEmoji } from '../api'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { api, type CustomEmoji } from '../api'
 import {
   CUSTOM_EMOJI_MAX_BYTES,
   CUSTOM_EMOJI_NAME_RE,
   applyCustomEmojiToHTML,
+  customEmojiListForServer,
   customEmojiUrl,
+  loadCustomEmoji,
   parseStandaloneMixedEmoji,
   prepareCustomEmojiFile,
   resetCustomEmojiCache,
+  setCustomEmojiCache,
 } from './customEmoji'
 
 const FOX: CustomEmoji = {
@@ -128,5 +131,42 @@ describe('customEmoji helpers', () => {
     const map = new Map([['yay-fox', FOX]])
     expect(parseStandaloneMixedEmoji('10:yay-fox:45', map)).toBeNull()
     expect(parseStandaloneMixedEmoji('a:yay-fox:', map)).toBeNull()
+  })
+
+  it('drops an older out-of-order fetch response when a newer force fetch finishes first', async () => {
+    const oldList: CustomEmoji[] = [{ ...FOX, name: 'old-one' }]
+    const newList: CustomEmoji[] = [{ ...FOX, name: 'new-one' }]
+    let resolveFirst!: (v: { policy: 'members'; canAdd: true; canManage: true; emojis: CustomEmoji[] }) => void
+    let resolveSecond!: (v: { policy: 'members'; canAdd: true; canManage: true; emojis: CustomEmoji[] }) => void
+    const spy = vi.spyOn(api, 'listCustomEmoji')
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r }))
+
+    const p1 = loadCustomEmoji('s1', true)
+    const p2 = loadCustomEmoji('s1', true)
+    resolveSecond({ policy: 'members', canAdd: true, canManage: true, emojis: newList })
+    await p2
+    resolveFirst({ policy: 'members', canAdd: true, canManage: true, emojis: oldList })
+    await p1
+
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(customEmojiListForServer('s1').map((e) => e.name)).toEqual(['new-one'])
+    spy.mockRestore()
+  })
+
+  it('refetches previously loaded servers after invalidateCustomEmojiCache without clearing existing cache prematurely', async () => {
+    setCustomEmojiCache('s2', [FOX])
+    const spy = vi.spyOn(api, 'listCustomEmoji').mockResolvedValue({
+      policy: 'members', canAdd: true, canManage: true, emojis: [{ ...FOX, name: 'reloaded' }],
+    })
+    const mod = await import('./customEmoji')
+    expect(typeof (mod as Record<string, unknown>).invalidateCustomEmojiCache).toBe('function')
+    ;(mod as unknown as { invalidateCustomEmojiCache: () => void }).invalidateCustomEmojiCache()
+    // Existing list stays visible while stale so UI does not flicker
+    expect(customEmojiListForServer('s2').map((e) => e.name)).toEqual(['yay-fox'])
+    await loadCustomEmoji('s2')
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(customEmojiListForServer('s2').map((e) => e.name)).toEqual(['reloaded'])
+    spy.mockRestore()
   })
 })

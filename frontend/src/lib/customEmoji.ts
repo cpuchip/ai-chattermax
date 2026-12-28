@@ -32,6 +32,7 @@ export const customEmojiByServer = ref<Record<string, CustomEmoji[]>>({})
 export const customEmojiVersion = ref(0)
 const loadedServers = new Set<string>()
 const inflight = new Map<string, Promise<CustomEmoji[]>>()
+const fetchSeq = new Map<string, number>()
 
 export function customEmojiListForServer(serverId: string): CustomEmoji[] {
   if (!serverId) return []
@@ -52,10 +53,15 @@ export function setCustomEmojiCache(serverId: string, list: CustomEmoji[]): void
   customEmojiVersion.value++
 }
 
+export function invalidateCustomEmojiCache(): void {
+  loadedServers.clear()
+}
+
 export function resetCustomEmojiCache(): void {
   customEmojiByServer.value = {}
   loadedServers.clear()
   inflight.clear()
+  fetchSeq.clear()
   customEmojiVersion.value++
 }
 
@@ -66,8 +72,13 @@ export async function loadCustomEmoji(serverId: string, force = false): Promise<
   }
   const existing = inflight.get(serverId)
   if (!force && existing) return existing
+  const seq = (fetchSeq.get(serverId) ?? 0) + 1
+  fetchSeq.set(serverId, seq)
   const promise = api.listCustomEmoji(serverId)
     .then((res) => {
+      if (fetchSeq.get(serverId) !== seq) {
+        return customEmojiByServer.value[serverId] ?? []
+      }
       const list = Array.isArray(res.emojis) ? res.emojis : []
       setCustomEmojiCache(serverId, list)
       return list
@@ -76,7 +87,9 @@ export async function loadCustomEmoji(serverId: string, force = false): Promise<
       return customEmojiByServer.value[serverId] ?? []
     })
     .finally(() => {
-      inflight.delete(serverId)
+      if (inflight.get(serverId) === promise) {
+        inflight.delete(serverId)
+      }
     })
   inflight.set(serverId, promise)
   return promise
