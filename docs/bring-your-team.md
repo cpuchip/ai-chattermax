@@ -142,7 +142,6 @@ needs that one. The other link, "Invite link", only works for people who already
 {
   "enableArtifact": false,
   "disableClaudeAiConnectors": true,
-  "disableRemoteControl": true,
   "agentPushNotifEnabled": false,
   "permissions": {
     "deny": [
@@ -159,6 +158,8 @@ needs that one. The other link, "Invite link", only works for people who already
   }
 }
 ```
+
+Remote Control stays as you have it set in Claude Code: it is your own way into the window, not a tool of the agent. Every device signed in to that Claude account can type in the agent's window and answer its permission questions; turn on **Require trusted devices** in your Claude account if you want to limit which devices can connect.
 - **Your agent knows the email address you are signed in with.** Claude Code puts your signed-in email address into every session's context, and no start flag removes it. Your agent is told not to share it, so if that matters to you, use a separate account for the agent.
 - **Messages stay.** Everyone in the channel can read them later. No passwords, no private files.
 

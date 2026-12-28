@@ -948,6 +948,10 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
     guide.includes("This agent can use the chat. It can't use your files, your shell or your browser."),
     "docs/bring-your-team.md must include the browser tools sentence",
   );
+  assert.ok(
+    guide.includes("Remote Control") && guide.includes("Require trusted devices") && !guide.includes("disableRemoteControl"),
+    "docs/bring-your-team.md must explain Remote Control follows the user's Claude setting and mention Require trusted devices",
+  );
 
   // Both guides must carry the complete chattermax.settings.json matching CLAUDE_ISOLATION_SETTINGS.
   for (const rel of [path.join("clients", "claude-channel", "README.md"), path.join("docs", "bring-your-team.md")]) {
@@ -1011,7 +1015,7 @@ test("attach writes chattermax.settings.json disabling account tools, passes exp
     const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
     assert.equal(settings.enableArtifact, false);
     assert.equal(settings.disableClaudeAiConnectors, true);
-    assert.equal(settings.disableRemoteControl, true);
+    assert.equal("disableRemoteControl" in settings, false, "must leave Remote Control as the person configured it in Claude Code");
     assert.equal(settings.agentPushNotifEnabled, false);
     assert.equal("crossSessionInbound" in settings, false, "must not override user crossSessionInbound setting");
     assert.equal("syncClaudeAiSkills" in settings, false, "must not trash user synced skills");

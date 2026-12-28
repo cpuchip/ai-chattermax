@@ -37,7 +37,7 @@ import {
   sanitizeField,
   sanitizeTerminalLabel,
 } from "./lib/frame.mjs";
-import { probeConnection } from "./lib/gateway.mjs";
+import { AuthRefusedError, probeConnection } from "./lib/gateway.mjs";
 import { renderQrUnicode } from "./lib/qr.mjs";
 import {
   assertNodeVersion,
@@ -87,16 +87,16 @@ export function claudeFolderTools(platform = process.platform) {
   return platform === "win32" ? CLAUDE_FOLDER_TOOLS_WIN : CLAUDE_FOLDER_TOOLS_POSIX;
 }
 // Per-session isolation settings passed via --settings chattermax.settings.json
-// as a second lock alongside --tools. Disables account-level tools (built-in
-// claude-artifacts publishing server, claude.ai MCP connectors, Remote Control,
+// as a second lock alongside --tools. Disables account-level agent tools
+// (built-in claude-artifacts publishing server, claude.ai MCP connectors,
 // mobile push notifications, cloud scheduled triggers, account plugin saves,
 // cross-project messaging, outbound cross-session listing/messaging, and remote
-// cloud subagents) without touching crossSessionInbound (needed by Way 2) or
-// syncClaudeAiSkills/syncClaudeAiPlugins (which can move user files to .trash/).
+// cloud subagents) without touching Remote Control (the owner's own way in),
+// crossSessionInbound (needed by Way 2), or syncClaudeAiSkills/syncClaudeAiPlugins
+// (which can move user files to .trash/).
 export const CLAUDE_ISOLATION_SETTINGS = Object.freeze({
   enableArtifact: false,
   disableClaudeAiConnectors: true,
-  disableRemoteControl: true,
   agentPushNotifEnabled: false,
   permissions: Object.freeze({
     deny: Object.freeze([
@@ -297,7 +297,10 @@ export function parseAttachArgs(argv) {
     kind: "",
     url: DEFAULT_SERVER_URL,
     dir: "",
+    renew: "",
+    newAgent: false,
     hear: "channel",
+    hearSet: false,
     allowAgentMessages: false,
     allowAgentIds: "",
     workingRooms: false,
@@ -329,10 +332,18 @@ export function parseAttachArgs(argv) {
       opts.dir = argv[++i];
     } else if (a.startsWith("--dir=")) {
       opts.dir = a.slice("--dir=".length);
+    } else if (a === "--renew" && argv[i + 1]) {
+      opts.renew = argv[++i];
+    } else if (a.startsWith("--renew=")) {
+      opts.renew = a.slice("--renew=".length);
+    } else if (a === "--new-agent") {
+      opts.newAgent = true;
     } else if (a === "--hear" && argv[i + 1]) {
       opts.hear = String(argv[++i]).trim().toLowerCase();
+      opts.hearSet = true;
     } else if (a.startsWith("--hear=")) {
       opts.hear = a.slice("--hear=".length).trim().toLowerCase();
+      opts.hearSet = true;
     } else if (a === "--allow-agent-ids" && argv[i + 1]) {
       opts.allowAgentIds = argv[++i];
     } else if (a.startsWith("--allow-agent-ids=")) {
@@ -391,6 +402,15 @@ export function parseAttachArgs(argv) {
         "--hear inbox cannot be combined with --allow-folder-tools (Way 2 requires --tools= so built-in tools stay off). Use Way 1 (--hear channel) if you need folder tools.",
       );
     }
+    if (opts.renew && opts.newAgent) {
+      throw new Error("--renew cannot be combined with --new-agent");
+    }
+    if (opts.renew && opts.dir) {
+      throw new Error("--renew cannot be combined with --dir");
+    }
+    if (opts.renew && opts.keyPrompt) {
+      throw new Error("--renew cannot be combined with --key-prompt");
+    }
     validateServerUrl(opts.url);
     if (opts.workingRooms && !opts.maxTurnsPerHourSet) {
       opts.maxTurnsPerHour = DEFAULT_WORK_MAX_TURNS_PER_HOUR;
@@ -412,6 +432,8 @@ function usageText() {
     "Options:",
     `  --url <url>                 Chattermax server URL (default: ${DEFAULT_SERVER_URL})`,
     "  --dir <folder>              Folder for this agent (default: ~/chattermax-agents/<persona>-<id>)",
+    "  --renew <folder>            Renew an existing agent folder for this chat without creating a new persona",
+    "  --new-agent                 Skip renewing an existing agent and create a new one",
     "  --hear <channel|inbox>      How Claude hears chat messages: channel (default, Way 1) or inbox (Way 2, no channel warning)",
     `  --max-turns-per-hour <n>    Hourly turn ceiling stored on disk (default: ${DEFAULT_MAX_TURNS_PER_HOUR}, or ${DEFAULT_WORK_MAX_TURNS_PER_HOUR} with --working-rooms)`,
     "  --working-rooms             Opt in to multi-hour agent-to-agent coordination in server-marked working rooms (off by default)",
@@ -769,6 +791,489 @@ export async function connectWithCode({
   }
 }
 
+function usesWinPaths(p, platform = process.platform) {
+  return platform === "win32" || /^[a-zA-Z]:[\\/]/.test(String(p || ""));
+}
+
+export function normalizePathForCompare(p, platform = process.platform) {
+  const win = usesWinPaths(p, platform);
+  const pathMod = win ? path.win32 : path.posix;
+  const normalized = win ? String(p).replace(/\//g, "\\") : String(p);
+  const resolved = pathMod.resolve(normalized);
+  return win ? resolved.toLowerCase() : resolved;
+}
+
+function realpathOrResolve(p, platform = process.platform) {
+  if (platform !== process.platform && !fs.existsSync(p)) {
+    return normalizePathForCompare(p, platform);
+  }
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    const parent = path.dirname(p);
+    if (parent !== p) {
+      try {
+        return path.join(fs.realpathSync(parent), path.basename(p));
+      } catch {}
+    }
+    return path.resolve(p);
+  }
+}
+
+export function sameResolvedPath(a, b, platform = process.platform) {
+  const win = usesWinPaths(a, platform) || usesWinPaths(b, platform);
+  const eff = win ? "win32" : platform;
+  return normalizePathForCompare(realpathOrResolve(a, eff), eff) ===
+    normalizePathForCompare(realpathOrResolve(b, eff), eff);
+}
+
+export function isPathStrictlyInside(targetPath, rootPath, platform = process.platform) {
+  const win = usesWinPaths(targetPath, platform) || usesWinPaths(rootPath, platform);
+  const eff = win ? "win32" : platform;
+  const pathMod = win ? path.win32 : path.posix;
+  const normTarget = normalizePathForCompare(targetPath, eff);
+  const normRoot = normalizePathForCompare(rootPath, eff);
+  const rel = pathMod.relative(normRoot, normTarget);
+  return Boolean(rel) && !rel.startsWith("..") && !pathMod.isAbsolute(rel);
+}
+
+function isLinkOrJunction(targetPath, st, { platform = process.platform, realpathFn = fs.realpathSync } = {}) {
+  if (st.isSymbolicLink()) return true;
+  if (platform !== process.platform) return false;
+  try {
+    const realTarget = realpathFn(targetPath);
+    const parent = path.dirname(targetPath);
+    const realParent = realpathFn(parent);
+    const expected = path.join(realParent, path.basename(targetPath));
+    return normalizePathForCompare(realTarget, platform) !== normalizePathForCompare(expected, platform);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuses to write into a symlinked/junctioned agent folder or over any symlinked managed file.
+ */
+export function assertRealDirAndFiles(
+  agentDir,
+  fileNames,
+  { platform = process.platform, lstatFn = fs.lstatSync, realpathFn = fs.realpathSync } = {},
+) {
+  let dirStat = null;
+  try {
+    dirStat = lstatFn(agentDir);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (dirStat) {
+    if (isLinkOrJunction(agentDir, dirStat, { platform, realpathFn })) {
+      throw new Error(`refusing to write through symbolic link or junction: ${agentDir}`);
+    }
+    if (!dirStat.isDirectory()) {
+      throw new Error(`agent folder path is not a directory: ${agentDir}`);
+    }
+  }
+  for (const name of fileNames) {
+    const target = path.join(agentDir, name);
+    let st = null;
+    try {
+      st = lstatFn(target);
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      throw err;
+    }
+    if (isLinkOrJunction(target, st, { platform, realpathFn })) {
+      throw new Error(`refusing to write through symbolic link or junction: ${target}`);
+    }
+    if (!st.isFile()) {
+      throw new Error(`expected a regular file before writing: ${target}`);
+    }
+  }
+}
+
+function isKeyRefused401(err) {
+  if (!err) return false;
+  if (err instanceof AuthRefusedError) {
+    if (err.status === 401) return true;
+    if (err.status && err.status !== 401) return false;
+  }
+  if (err.status === 401) return true;
+  return /\bHTTP 401\b|invalid persona key/i.test(String(err.message || ""));
+}
+
+function parsePriorEnvChoices(env, startScriptPath) {
+  const rawHear = String(env?.CHATTERMAX_HEAR || "").trim().toLowerCase();
+  const hear = rawHear === "inbox" ? "inbox" : "channel";
+  const rawTurns = Number(env?.CHATTERMAX_MAX_TURNS_PER_HOUR);
+  const maxTurnsPerHour = Number.isInteger(rawTurns) && rawTurns >= 1 && rawTurns <= 1000
+    ? rawTurns
+    : null;
+  const workingRooms = String(env?.CHATTERMAX_WORK_ENABLED || "").trim() === "1";
+  const allowAgentMessages = String(env?.CHATTERMAX_ALLOW_AGENT_MESSAGES || "").trim() === "1";
+  const allowAgentIds = String(env?.CHATTERMAX_ALLOW_AGENT_IDS || "").trim() || "";
+
+  let hadFolderTools = false;
+  try {
+    const st = fs.lstatSync(startScriptPath);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      const text = fs.readFileSync(startScriptPath, "utf8");
+      if (text.includes("--strict-mcp-config") && !/(?:^|\s)--tools=(?:\s|$)/.test(text)) {
+        hadFolderTools = true;
+      }
+    }
+  } catch {
+    // start script missing or unreadable
+  }
+
+  return {
+    hear,
+    maxTurnsPerHour,
+    workingRooms,
+    allowAgentMessages,
+    allowAgentIds,
+    hadFolderTools,
+  };
+}
+
+function computeRenewChoices(opts, prior) {
+  const workingRooms = Boolean(opts.workingRooms);
+  const allowAgentMessages = Boolean(opts.allowAgentMessages);
+  const allowAgentIds = String(opts.allowAgentIds || "").trim();
+  const allowFolderTools = Boolean(opts.allowFolderTools);
+  const hearMode = opts.hearSet ? (opts.hear === "inbox" ? "inbox" : "channel") : prior.hear;
+  const defaultCeiling = workingRooms ? DEFAULT_WORK_MAX_TURNS_PER_HOUR : DEFAULT_MAX_TURNS_PER_HOUR;
+
+  let effectiveMaxTurns;
+  if (opts.maxTurnsPerHourSet) {
+    effectiveMaxTurns = opts.maxTurnsPerHour;
+  } else if (prior.maxTurnsPerHour !== null && prior.maxTurnsPerHour <= defaultCeiling) {
+    effectiveMaxTurns = prior.maxTurnsPerHour;
+  } else {
+    effectiveMaxTurns = defaultCeiling;
+  }
+
+  const dropped = [];
+  if (prior.workingRooms && !workingRooms) {
+    dropped.push({ label: "working rooms", flag: "--working-rooms" });
+  }
+  if (prior.allowAgentMessages && !allowAgentMessages) {
+    dropped.push({ label: "agent messages", flag: "--allow-agent-messages" });
+  }
+  if (prior.allowAgentIds && !allowAgentIds) {
+    dropped.push({ label: `specific agent IDs (${prior.allowAgentIds})`, flag: `--allow-agent-ids ${prior.allowAgentIds}` });
+  }
+  if (prior.maxTurnsPerHour !== null && prior.maxTurnsPerHour > effectiveMaxTurns && !opts.maxTurnsPerHourSet) {
+    dropped.push({
+      label: `higher turn ceiling (${prior.maxTurnsPerHour}/hr, now ${effectiveMaxTurns}/hr)`,
+      flag: `--max-turns-per-hour ${prior.maxTurnsPerHour}`,
+    });
+  }
+  if (prior.hadFolderTools && !allowFolderTools) {
+    dropped.push({ label: "folder tools", flag: "--allow-folder-tools" });
+  }
+
+  return {
+    hearMode,
+    workingRooms,
+    allowAgentMessages,
+    allowAgentIds,
+    allowFolderTools,
+    effectiveMaxTurns,
+    dropped,
+  };
+}
+
+function formatPriorSummary(prior, computed) {
+  const parts = [`hear=${computed.hearMode}`, `limit=${computed.effectiveMaxTurns}/hr`];
+  if (computed.workingRooms) parts.push("working rooms=on");
+  if (computed.allowAgentMessages) parts.push("agent messages=all");
+  if (computed.allowAgentIds) parts.push(`agent IDs=${computed.allowAgentIds}`);
+  if (computed.allowFolderTools) parts.push("folder tools=on");
+  if (computed.dropped.length > 0) {
+    parts.push(
+      `not carried over without flag: ${computed.dropped.map((d) => `${d.label} (${d.flag})`).join(", ")}`,
+    );
+  }
+  return parts.join("; ");
+}
+
+/**
+ * Inspects one existing agent folder as a candidate for renewal on baseUrl.
+ * Treats chattermax.mcp.json as untrusted: never trusts command/args, checks
+ * symlinks, enforces key/state containment inside dataHome, probes the server
+ * for the live name/id, and verifies exact host/slug/id path match.
+ */
+export async function inspectRenewCandidate({
+  dir,
+  baseUrl,
+  hostname,
+  dataHome,
+  agentsRoot,
+  platform = process.platform,
+  probe = probeConnection,
+  strict = false,
+}) {
+  const fail = (reason, extra = {}) => {
+    if (strict) throw new Error(reason);
+    return { match: true, ok: false, dir, reason, ...extra };
+  };
+
+  let dirStat;
+  try {
+    dirStat = fs.lstatSync(dir);
+  } catch (err) {
+    if (strict) throw new Error(`agent folder not found: ${dir}`);
+    return { match: false };
+  }
+  if (isLinkOrJunction(dir, dirStat, { platform })) {
+    return fail(`refusing symbolic link or junction folder: ${dir}`);
+  }
+  if (!dirStat.isDirectory()) {
+    if (strict) throw new Error(`agent folder path is not a directory: ${dir}`);
+    return { match: false };
+  }
+
+  const mcpPath = path.join(dir, CLAUDE_MCP_CONFIG_FILE);
+  let mcpStat;
+  try {
+    mcpStat = fs.lstatSync(mcpPath);
+  } catch {
+    if (strict) throw new Error(`missing ${CLAUDE_MCP_CONFIG_FILE} in ${dir}`);
+    return { match: false };
+  }
+  if (isLinkOrJunction(mcpPath, mcpStat, { platform })) {
+    return fail(`refusing symbolic link config file: ${mcpPath}`);
+  }
+  if (!mcpStat.isFile()) {
+    return fail(`${CLAUDE_MCP_CONFIG_FILE} is not a regular file in ${dir}`);
+  }
+
+  let mcpDoc;
+  try {
+    mcpDoc = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+  } catch {
+    return fail(`could not parse ${CLAUDE_MCP_CONFIG_FILE} in ${dir}`);
+  }
+  const env = mcpDoc?.mcpServers?.chattermax?.env;
+  if (!env || typeof env !== "object") {
+    if (strict) throw new Error(`${CLAUDE_MCP_CONFIG_FILE} in ${dir} has no chattermax env block`);
+    return { match: false };
+  }
+
+  let entryUrl;
+  try {
+    entryUrl = validateServerUrl(env.CHATTERMAX_URL).baseUrl;
+  } catch {
+    if (strict) throw new Error(`${CLAUDE_MCP_CONFIG_FILE} in ${dir} has an invalid CHATTERMAX_URL`);
+    return { match: false };
+  }
+  if (entryUrl !== baseUrl) {
+    if (strict) {
+      throw new Error(`folder ${dir} belongs to ${entryUrl}, not ${baseUrl}`);
+    }
+    return { match: false };
+  }
+
+  // Validate keyFile and stateDir lie strictly inside our own keys/ and state/ folders before reading.
+  const keysRoot = realpathOrResolve(path.join(dataHome, "keys"), platform);
+  const stateRoot = realpathOrResolve(path.join(dataHome, "state"), platform);
+
+  const rawKeyFile = String(env.CHATTERMAX_KEY_FILE || "").trim();
+  if (!rawKeyFile) {
+    return fail(`missing CHATTERMAX_KEY_FILE in ${mcpPath}`);
+  }
+  let keyStat;
+  try {
+    keyStat = fs.lstatSync(rawKeyFile);
+  } catch {
+    return fail(`key file listed in ${mcpPath} does not exist (${rawKeyFile})`);
+  }
+  if (isLinkOrJunction(rawKeyFile, keyStat, { platform })) {
+    return fail(`key path is a symbolic link or junction (${rawKeyFile})`);
+  }
+  if (!keyStat.isFile()) {
+    return fail(`key path is not a regular file (${rawKeyFile})`);
+  }
+  const realKeyFile = fs.realpathSync(rawKeyFile);
+  if (!isPathStrictlyInside(realKeyFile, keysRoot, platform)) {
+    return fail(`key path points outside our keys folder (${keysRoot})`);
+  }
+
+  const rawStateDir = String(env.CHATTERMAX_STATE_DIR || "").trim();
+  if (!rawStateDir) {
+    return fail(`missing CHATTERMAX_STATE_DIR in ${mcpPath}`);
+  }
+  try {
+    const stStat = fs.lstatSync(rawStateDir);
+    if (isLinkOrJunction(rawStateDir, stStat, { platform })) {
+      return fail(`state path is a symbolic link or junction (${rawStateDir})`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") return fail(`could not inspect state path (${rawStateDir})`);
+  }
+  const resolvedStateDir = realpathOrResolve(rawStateDir, platform);
+  if (!isPathStrictlyInside(resolvedStateDir, stateRoot, platform)) {
+    return fail(`state path points outside our state folder (${stateRoot})`);
+  }
+
+  // Read and validate key format, then probe the live server.
+  let key;
+  try {
+    key = validateKeyFormat(fs.readFileSync(realKeyFile, "utf8").trim());
+  } catch {
+    return fail(`saved key file in ${dir} is not a valid persona key`);
+  }
+
+  let probed;
+  try {
+    probed = await probe({ baseUrl, key });
+  } catch (err) {
+    if (isKeyRefused401(err)) {
+      return fail(
+        `saved key for ${dir} was refused by ${hostname} (401); that agent appears to be removed`,
+        { auth401: true },
+      );
+    }
+    // Network error or server error must stop rather than silently creating a second agent.
+    throw new Error(
+      `could not reach ${hostname} to check existing agent in ${dir} (${redactSecrets(err?.message || "network error")}); stopping so no second agent is created`,
+    );
+  }
+
+  // Derive name, slug, and expected key/state/folder paths strictly from the server probe.
+  const personaName = sanitizeTerminalLabel(probed.persona?.displayName || probed.session?.name || "Agent", 64, "Agent");
+  const personaSlug = safeSlug(probed.persona?.slug || personaName, "agent");
+  const idTag = derivePersonaIdTag(probed, key);
+  const identitySlug = `${personaSlug}-${idTag}`;
+  const hostSlug = safeSlug(hostname, "server");
+  const expectedKeyFile = path.join(keysRoot, `${hostSlug}-${identitySlug}.key`);
+  const expectedStateDir = path.join(stateRoot, `${hostSlug}-${identitySlug}`);
+
+  if (!sameResolvedPath(realKeyFile, expectedKeyFile, platform)) {
+    return fail(
+      `key path in ${dir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
+    );
+  }
+  if (!sameResolvedPath(resolvedStateDir, expectedStateDir, platform)) {
+    return fail(
+      `state path in ${dir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
+    );
+  }
+  const realDir = fs.realpathSync(dir);
+  const realAgentsRoot = realpathOrResolve(agentsRoot, platform);
+  if (isPathStrictlyInside(realDir, realAgentsRoot, platform)) {
+    const folderBase = path.basename(realDir);
+    const sameFolder = platform === "win32"
+      ? folderBase.toLowerCase() === identitySlug.toLowerCase()
+      : folderBase === identitySlug;
+    if (!sameFolder) {
+      return fail(
+        `folder "${folderBase}" does not match server persona "${personaName}" (${identitySlug}); refusing to renew`,
+      );
+    }
+  }
+
+  const startScriptName = platform === "win32" ? "start.cmd" : "start.sh";
+  const prior = parsePriorEnvChoices(env, path.join(realDir, startScriptName));
+
+  return {
+    match: true,
+    ok: true,
+    dir: realDir,
+    key,
+    keyFile: realKeyFile,
+    stateDir: resolvedStateDir,
+    probed,
+    personaName,
+    personaSlug,
+    idTag,
+    identitySlug,
+    prior,
+  };
+}
+
+export async function scanExistingAgentsForServer({
+  agentsRoot,
+  baseUrl,
+  hostname,
+  dataHome,
+  platform = process.platform,
+  probe = probeConnection,
+}) {
+  const candidates = [];
+  const skipped = [];
+  let entries;
+  try {
+    entries = fs.readdirSync(agentsRoot, { withFileTypes: true });
+  } catch {
+    return { candidates, skipped };
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const ent of entries) {
+    const full = path.join(agentsRoot, ent.name);
+    const res = await inspectRenewCandidate({
+      dir: full,
+      baseUrl,
+      hostname,
+      dataHome,
+      agentsRoot,
+      platform,
+      probe,
+      strict: false,
+    });
+    if (!res.match) continue;
+    if (res.ok) {
+      candidates.push(res);
+    } else {
+      skipped.push(res);
+    }
+  }
+  return { candidates, skipped };
+}
+
+export async function promptRenewChoice(
+  candidates,
+  { promptText, input = process.stdin, output = process.stderr } = {},
+) {
+  if (!input.isTTY) return { action: "cancel" };
+  const rl = readline.createInterface({ input, output, terminal: true });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(val);
+    };
+    rl.once("SIGINT", () => {
+      try { output.write("\n"); } catch {}
+      finish({ action: "cancel" });
+    });
+    rl.once("close", () => finish({ action: "cancel" }));
+    rl.question(promptText, (answer) => {
+      const norm = String(answer || "").trim().toLowerCase();
+      if (norm === "n" || norm === "no") {
+        finish({ action: "new" });
+        return;
+      }
+      if (candidates.length === 1) {
+        if (norm === "" || norm === "y" || norm === "yes" || norm === "1") {
+          finish({ action: "renew", candidate: candidates[0] });
+          return;
+        }
+        finish({ action: "cancel" });
+        return;
+      }
+      const idx = Number(norm);
+      if (Number.isInteger(idx) && idx >= 1 && idx <= candidates.length) {
+        finish({ action: "renew", candidate: candidates[idx - 1] });
+        return;
+      }
+      finish({ action: "cancel" });
+    });
+  });
+}
+
 /**
  * Core setup workflow, exported for testing without spawning a subprocess.
  */
@@ -784,6 +1289,7 @@ export async function runAttach(opts, {
     ),
   confirmReplaceKey = (keyPath) =>
     promptYesNo(`A different key already exists at ${keyPath}. Replace it? [y/N] `),
+  confirmRenew = null,
   probe = probeConnection,
   fetchFn = safeFetch,
   sleep = defaultSleep,
@@ -793,9 +1299,13 @@ export async function runAttach(opts, {
   checkBinary = null,
   output = process.stdout,
   dataHome = defaultDataHome(),
+  agentsRoot = path.join(os.homedir(), "chattermax-agents"),
   platform = process.platform,
+  isTTY = Boolean(process.stdin.isTTY),
 } = {}) {
   const { baseUrl, hostname } = validateServerUrl(opts.url);
+  const isWin = platform === "win32";
+  const startScriptName = isWin ? "start.cmd" : "start.sh";
 
   // If user passed --dir up front, check git-repo rule BEFORE prompting or touching anything.
   if (opts.dir) {
@@ -829,13 +1339,124 @@ export async function runAttach(opts, {
       ? `${requiredBin} found (installed through npm), start it with the line below`
       : `${requiredBin} found on PATH`;
 
-  const workingRooms = Boolean(opts.workingRooms);
-  const hearMode = opts.hear === "inbox" ? "inbox" : "channel";
-  const effectiveMaxTurns = opts.maxTurnsPerHourSet
+  // Before starting a new connect code, check whether we are renewing an existing
+  // agent folder for this chat (via --renew <folder> or scanning agentsRoot).
+  const useKeyPrompt = Boolean(opts.keyPrompt) || typeof readKey === "function";
+  let renewCandidate = null;
+  let scannedCandidates = [];
+
+  if (opts.renew) {
+    renewCandidate = await inspectRenewCandidate({
+      dir: path.resolve(opts.renew),
+      baseUrl,
+      hostname,
+      dataHome,
+      agentsRoot,
+      platform,
+      probe,
+      strict: true,
+    });
+  } else if (!opts.dir && !useKeyPrompt && !opts.newAgent) {
+    const scanned = await scanExistingAgentsForServer({
+      agentsRoot,
+      baseUrl,
+      hostname,
+      dataHome,
+      platform,
+      probe,
+    });
+    for (const sk of scanned.skipped) {
+      output.write(`Note: skipping ${sk.dir}: ${sk.reason}\n`);
+    }
+    scannedCandidates = scanned.candidates;
+    if (scannedCandidates.length === 1) {
+      const c = scannedCandidates[0];
+      const preview = computeRenewChoices(opts, c.prior);
+      if (!isTTY) {
+        output.write(
+          `Renewing existing ${c.personaName} (${c.identitySlug}) in ${c.dir} (pass --new-agent to make a new one).\n`,
+        );
+        renewCandidate = c;
+      } else {
+        output.write([
+          "",
+          `Existing agent found for ${hostname}: ${c.personaName} (${c.identitySlug})`,
+          `  Folder:   ${c.dir}`,
+          `  Settings: ${formatPriorSummary(c.prior, preview)}`,
+          "",
+        ].join("\n"));
+        const promptText = `You already have ${c.personaName} (${c.identitySlug}) here (${c.dir}). Renew it? [Y/n] `;
+        const choice = confirmRenew
+          ? await confirmRenew(scannedCandidates, promptText)
+          : await promptRenewChoice(scannedCandidates, { promptText });
+        if (!choice || choice.action === "cancel") {
+          throw new Error("cancelled before making any changes");
+        }
+        if (choice.action === "renew") {
+          renewCandidate = choice.candidate || c;
+        }
+      }
+    } else if (scannedCandidates.length > 1) {
+      const listLines = ["", `You already have ${scannedCandidates.length} agents for ${hostname} here:`];
+      scannedCandidates.forEach((c, idx) => {
+        const preview = computeRenewChoices(opts, c.prior);
+        listLines.push(`  ${idx + 1}. ${c.personaName} (${c.identitySlug}) - ${c.dir} [${formatPriorSummary(c.prior, preview)}]`);
+      });
+      listLines.push("");
+      output.write(listLines.join("\n"));
+      if (!isTTY) {
+        throw new Error(
+          `found ${scannedCandidates.length} existing agents for ${hostname}; pass --renew <folder> to renew one or --new-agent to make a new one`,
+        );
+      }
+      const promptText = `Renew which one? [1-${scannedCandidates.length} / n for new] `;
+      const choice = confirmRenew
+        ? await confirmRenew(scannedCandidates, promptText)
+        : await promptRenewChoice(scannedCandidates, { promptText });
+      if (!choice || choice.action === "cancel") {
+        throw new Error("cancelled before making any changes");
+      }
+      if (choice.action === "renew") {
+        renewCandidate = choice.candidate;
+      }
+    }
+  }
+
+  let workingRooms = Boolean(opts.workingRooms);
+  let allowAgentMessages = Boolean(opts.allowAgentMessages);
+  let allowAgentIds = String(opts.allowAgentIds || "").trim();
+  let allowFolderTools = Boolean(opts.allowFolderTools);
+  let hearMode = opts.hear === "inbox" ? "inbox" : "channel";
+  let effectiveMaxTurns = opts.maxTurnsPerHourSet
     ? opts.maxTurnsPerHour
     : (workingRooms ? DEFAULT_WORK_MAX_TURNS_PER_HOUR : opts.maxTurnsPerHour);
+  let droppedChoices = [];
 
-  const folderDisplay = opts.dir ? path.resolve(opts.dir) : "~/chattermax-agents";
+  if (renewCandidate) {
+    // Never renew while the agent's window is still connected.
+    if (renewCandidate.probed.alreadyConnected) {
+      throw new Error(
+        `Cannot renew ${renewCandidate.personaName} (${renewCandidate.identitySlug}): it is still connected in another window. Close its window first, then run renew again.`,
+      );
+    }
+    const computed = computeRenewChoices(opts, renewCandidate.prior);
+    if (computed.hearMode === "inbox" && computed.allowFolderTools) {
+      throw new Error(
+        "--hear inbox cannot be combined with --allow-folder-tools (Way 2 requires --tools= so built-in tools stay off). Pass --hear channel --allow-folder-tools to switch this agent to Way 1 with folder tools.",
+      );
+    }
+    hearMode = computed.hearMode;
+    workingRooms = computed.workingRooms;
+    allowAgentMessages = computed.allowAgentMessages;
+    allowAgentIds = computed.allowAgentIds;
+    allowFolderTools = computed.allowFolderTools;
+    effectiveMaxTurns = computed.effectiveMaxTurns;
+    droppedChoices = computed.dropped;
+  }
+
+  const folderDisplay = renewCandidate
+    ? renewCandidate.dir
+    : opts.dir ? path.resolve(opts.dir) : "~/chattermax-agents";
   const pkgCount = countInstallPackages();
   const pkgLine = pkgCount > 0
     ? `  It installs ${pkgCount} small open-source packages into that folder, without running their install scripts.`
@@ -843,28 +1464,28 @@ export async function runAttach(opts, {
   if (opts.details) {
     output.write([
       "",
-      `Chattermax attach (${opts.kind})`,
+      `Chattermax attach (${opts.kind}${renewCandidate ? ", renew" : ""})`,
       `  Server:            ${baseUrl}`,
       `  Hear mode:         ${hearMode === "inbox" ? "inbox (Way 2: session inbox, no channel warning)" : "channel (Way 1: Claude Code channel)"}`,
       `  Private key store: ${path.join(dataHome, "keys")} (user-only permissions)`,
-      `  Agent folder:      ${opts.dir ? path.resolve(opts.dir) : path.join(os.homedir(), "chattermax-agents", "<persona>-<id>")}`,
+      `  Agent folder:      ${renewCandidate ? renewCandidate.dir : opts.dir ? path.resolve(opts.dir) : path.join(agentsRoot, "<persona>-<id>")}`,
       pkgLine,
       `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
-      `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
+      `  Agent messages:    ${allowAgentMessages ? "all agents enabled (opt-in)" : allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
       `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
-      `  Safety:            isolated Claude Code (--setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${opts.allowFolderTools ? ` --tools "${claudeFolderTools(platform)}"` : " --tools="}); key stored outside agent folder`,
+      `  Safety:            isolated Claude Code (--setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${allowFolderTools ? ` --tools "${claudeFolderTools(platform)}"` : " --tools="}); key stored outside agent folder`,
       "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
       `  Binary check:      ${binStatusLine}`,
       "  Admin rights:      none required",
       "",
     ].join("\n"));
-  } else {
+  } else if (!renewCandidate) {
     const summaryLines = [
       "",
       `This connects a Claude agent on this computer to ${hostname}.`,
       `  It gets its own folder: ${folderDisplay}`,
       pkgLine,
-      opts.allowFolderTools
+      allowFolderTools
         ? "  It has chat tools and folder tools under manual prompts (no browser or account tools)."
         : "  It has chat tools only. It can't open your other files, run programs, or use your browser or account tools.",
       workingRooms
@@ -880,7 +1501,7 @@ export async function runAttach(opts, {
     output.write(summaryLines.join("\n"));
   }
 
-  if (!opts.yes && process.stdin.isTTY) {
+  if (!renewCandidate && !opts.yes && isTTY) {
     const ok = await confirmPlan();
     if (!ok) {
       throw new Error("cancelled before making any changes");
@@ -888,92 +1509,117 @@ export async function runAttach(opts, {
   }
 
   let key;
-  const useKeyPrompt = Boolean(opts.keyPrompt) || typeof readKey === "function";
-  if (useKeyPrompt) {
-    const keyReader = typeof readKey === "function"
-      ? readKey
-      : () => promptHidden("Paste persona key (input hidden, starts with cmk_): ");
-    const rawKey = await keyReader();
-    key = validateKeyFormat(rawKey);
+  let probed;
+  let personaName;
+  let personaSlug;
+  let idTag;
+  let identitySlug;
+  let agentDir;
+  let keyFile;
+  let stateDir;
+
+  if (renewCandidate) {
+    key = renewCandidate.key;
+    probed = renewCandidate.probed;
+    personaName = renewCandidate.personaName;
+    personaSlug = renewCandidate.personaSlug;
+    idTag = renewCandidate.idTag;
+    identitySlug = renewCandidate.identitySlug;
+    agentDir = renewCandidate.dir;
+    keyFile = renewCandidate.keyFile;
+    stateDir = renewCandidate.stateDir;
+    const roomList = probed.rooms.map((r) => `#${sanitizeField(r.slug || r.name, 64, "room")}`).join(", ") || "(none yet)";
+    output.write(`Key verified for "${personaName}" (${identitySlug}). Granted channels: ${roomList}\n`);
   } else {
-    const claimed = await connectWithCode({
-      baseUrl,
-      kind: opts.kind,
-      output,
-      confirmApproval,
-      fetchFn,
-      sleep,
-      pollIntervalMs,
-    });
-    key = claimed.key;
-  }
-
-  output.write("Testing connection...\n");
-  const probed = await probe({ baseUrl, key });
-  const personaName = sanitizeTerminalLabel(probed.persona?.displayName || probed.session?.name || "Agent", 64, "Agent");
-  const personaSlug = safeSlug(probed.persona?.slug || personaName, "agent");
-  const idTag = derivePersonaIdTag(probed, key);
-  const identitySlug = `${personaSlug}-${idTag}`;
-  const roomList = probed.rooms.map((r) => `#${sanitizeField(r.slug || r.name, 64, "room")}`).join(", ") || "(none yet)";
-  output.write(`Key verified for "${personaName}" (${identitySlug}). Granted channels: ${roomList}\n`);
-
-  if (probed.alreadyConnected) {
-    const goOn = await confirmAlreadyConnected(personaName);
-    if (!goOn) {
-      throw new Error(`cancelled: ${personaName} is already connected from another window`);
+    if (useKeyPrompt) {
+      const keyReader = typeof readKey === "function"
+        ? readKey
+        : () => promptHidden("Paste persona key (input hidden, starts with cmk_): ");
+      const rawKey = await keyReader();
+      key = validateKeyFormat(rawKey);
+    } else {
+      const claimed = await connectWithCode({
+        baseUrl,
+        kind: opts.kind,
+        output,
+        confirmApproval,
+        fetchFn,
+        sleep,
+        pollIntervalMs,
+      });
+      key = claimed.key;
     }
-  }
 
-  const agentDir = opts.dir
-    ? path.resolve(opts.dir)
-    : path.join(os.homedir(), "chattermax-agents", identitySlug);
+    output.write("Testing connection...\n");
+    probed = await probe({ baseUrl, key });
+    personaName = sanitizeTerminalLabel(probed.persona?.displayName || probed.session?.name || "Agent", 64, "Agent");
+    personaSlug = safeSlug(probed.persona?.slug || personaName, "agent");
+    idTag = derivePersonaIdTag(probed, key);
+    identitySlug = `${personaSlug}-${idTag}`;
+    const roomList = probed.rooms.map((r) => `#${sanitizeField(r.slug || r.name, 64, "room")}`).join(", ") || "(none yet)";
+    output.write(`Key verified for "${personaName}" (${identitySlug}). Granted channels: ${roomList}\n`);
 
-  const gitRoot = findGitRoot(agentDir);
-  if (gitRoot && !opts.allowGitRepo) {
-    throw new Error(
-      `refusing to create agent folder inside git repository (${gitRoot}). Pick a standalone folder outside git, or pass --allow-git-repo.`,
-    );
-  }
+    if (probed.alreadyConnected) {
+      const goOn = await confirmAlreadyConnected(personaName);
+      if (!goOn) {
+        throw new Error(`cancelled: ${personaName} is already connected from another window`);
+      }
+    }
 
-  // Warn and ask before using a folder that already has project Claude config or chattermax.mcp.json.
-  const existingFiles = inspectExistingAgentDir(agentDir);
-  if (existingFiles.length > 0 && !opts.allowExistingDir) {
-    output.write([
-      "",
-      `Warning: ${agentDir} already contains: ${existingFiles.join(", ")}`,
-      "  Claude Code reads .claude/settings.json, .claude/settings.local.json, and CLAUDE.md under --setting-sources project.",
-      `  ${CLAUDE_MCP_CONFIG_FILE} and ${CLAUDE_SETTINGS_FILE} will be overwritten if present. Any existing .mcp.json is left untouched and ignored.`,
-      "",
-    ].join("\n"));
-    const ok = await confirmExistingDir(existingFiles);
-    if (!ok) {
+    agentDir = opts.dir
+      ? path.resolve(opts.dir)
+      : path.join(agentsRoot, identitySlug);
+
+    const gitRoot = findGitRoot(agentDir);
+    if (gitRoot && !opts.allowGitRepo) {
       throw new Error(
-        `refusing to use existing agent folder containing ${existingFiles.join(", ")}; pick an empty folder or pass --allow-existing-dir`,
+        `refusing to create agent folder inside git repository (${gitRoot}). Pick a standalone folder outside git, or pass --allow-git-repo.`,
       );
     }
-  }
 
-  const hostSlug = safeSlug(hostname, "server");
-  const keyFile = path.join(dataHome, "keys", `${hostSlug}-${identitySlug}.key`);
-  const stateDir = path.join(dataHome, "state", `${hostSlug}-${identitySlug}`);
-
-  // Never silently replace a different key already saved at keyFile.
-  if (fs.existsSync(keyFile)) {
-    let existingKey = null;
-    try {
-      existingKey = fs.readFileSync(keyFile, "utf8").trim();
-    } catch {
-      existingKey = null;
-    }
-    if (existingKey !== key && !opts.replaceKey) {
-      const ok = await confirmReplaceKey(keyFile);
+    // Warn and ask before using a folder that already has project Claude config or chattermax.mcp.json.
+    const existingFiles = inspectExistingAgentDir(agentDir);
+    if (existingFiles.length > 0 && !opts.allowExistingDir) {
+      output.write([
+        "",
+        `Warning: ${agentDir} already contains: ${existingFiles.join(", ")}`,
+        "  Claude Code reads .claude/settings.json, .claude/settings.local.json, and CLAUDE.md under --setting-sources project.",
+        `  ${CLAUDE_MCP_CONFIG_FILE} and ${CLAUDE_SETTINGS_FILE} will be overwritten if present. Any existing .mcp.json is left untouched and ignored.`,
+        "",
+      ].join("\n"));
+      const ok = await confirmExistingDir(existingFiles);
       if (!ok) {
         throw new Error(
-          `refusing to overwrite existing different key at ${keyFile}; pass --replace-key to replace it`,
+          `refusing to use existing agent folder containing ${existingFiles.join(", ")}; pick an empty folder or pass --allow-existing-dir`,
         );
       }
     }
+
+    const hostSlug = safeSlug(hostname, "server");
+    keyFile = path.join(dataHome, "keys", `${hostSlug}-${identitySlug}.key`);
+    stateDir = path.join(dataHome, "state", `${hostSlug}-${identitySlug}`);
+
+    // Never silently replace a different key already saved at keyFile.
+    if (fs.existsSync(keyFile)) {
+      let existingKey = null;
+      try {
+        existingKey = fs.readFileSync(keyFile, "utf8").trim();
+      } catch {
+        existingKey = null;
+      }
+      if (existingKey !== key && !opts.replaceKey) {
+        const ok = await confirmReplaceKey(keyFile);
+        if (!ok) {
+          throw new Error(
+            `refusing to overwrite existing different key at ${keyFile}; pass --replace-key to replace it`,
+          );
+        }
+      }
+    }
   }
+
+  // Refuse to write into a symlinked/junctioned folder or over any symlinked managed file.
+  assertRealDirAndFiles(agentDir, [CLAUDE_MCP_CONFIG_FILE, CLAUDE_SETTINGS_FILE, startScriptName, "CLAUDE.md"], { platform });
 
   const permResult = writeSecretFile(keyFile, key);
   ensurePrivateDir(stateDir);
@@ -991,14 +1637,14 @@ export async function runAttach(opts, {
     CHATTERMAX_STATE_DIR: forwardSlashes(stateDir),
     CHATTERMAX_HEAR: hearMode,
     CHATTERMAX_MAX_TURNS_PER_HOUR: String(effectiveMaxTurns),
-    CHATTERMAX_ALLOW_AGENT_MESSAGES: opts.allowAgentMessages ? "1" : "0",
+    CHATTERMAX_ALLOW_AGENT_MESSAGES: allowAgentMessages ? "1" : "0",
     CHATTERMAX_WORK_ENABLED: workingRooms ? "1" : "0",
   };
   if (workingRooms) {
     envBlock.CHATTERMAX_WORK_MAX_AGENT_TURNS_PER_DAY = String(DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY);
   }
-  if (opts.allowAgentIds) {
-    envBlock.CHATTERMAX_ALLOW_AGENT_IDS = String(opts.allowAgentIds).trim();
+  if (allowAgentIds) {
+    envBlock.CHATTERMAX_ALLOW_AGENT_IDS = allowAgentIds;
   }
   const mcpDoc = {
     mcpServers: {
@@ -1024,7 +1670,7 @@ export async function runAttach(opts, {
   const configPath = mcpPath;
   const startCommand = buildClaudeStartCommand({
     agentDir,
-    allowFolderTools: opts.allowFolderTools,
+    allowFolderTools,
     platform,
     bin: binInfo.bin || "claude",
     hear: hearMode,
@@ -1086,8 +1732,6 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   // Write a small next-day start script inside agentDir (never contains any key).
   // Leave any user-authored or hand-edited start.cmd / start.sh untouched; only
   // update when the existing file is byte-for-byte one of our generated scripts.
-  const isWin = platform === "win32";
-  const startScriptName = isWin ? "start.cmd" : "start.sh";
   const startScriptPath = path.join(agentDir, startScriptName);
   let startScriptKeptExisting = false;
   let startScriptUpdated = false;
@@ -1107,7 +1751,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
     const scriptContent = renderStartScript({
       platform,
       bin: scriptBin,
-      allowFolderTools: opts.allowFolderTools,
+      allowFolderTools,
       hear: hearMode,
     });
     if (isWin) {
@@ -1120,7 +1764,11 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
 
   const lines = [
     "",
-    binPresent ? "Setup complete." : `Setup files written, but "${requiredBin}" is not installed or not on PATH.`,
+    !binPresent
+      ? `Setup files written, but "${requiredBin}" is not installed or not on PATH.`
+      : renewCandidate
+        ? `Renewed ${personaName} (${identitySlug}).`
+        : "Setup complete.",
     `  Agent folder: ${agentDir}`,
     startScriptKeptExisting
       ? `  Start file:   left existing ${startScriptName} untouched (make sure it matches ${hearMode} mode).`
@@ -1128,6 +1776,21 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
         ? `  Start file:   Updated ${startScriptName} for ${hearMode} mode (${startScriptPath}).`
         : `  To start it again later: ${startScriptPath}`,
   ];
+  if (droppedChoices.length > 0) {
+    lines.push(
+      `  Changed:      renewed without ${droppedChoices.map((d) => `${d.label} (re-enable with ${d.flag})`).join("; ")}.`,
+    );
+  }
+  if (!renewCandidate && scannedCandidates.length > 0) {
+    const dup = scannedCandidates.find(
+      (c) => c.personaName.toLowerCase() === personaName.toLowerCase() && c.identitySlug !== identitySlug,
+    );
+    if (dup) {
+      lines.push(
+        `  Duplicate:    another "${personaName}" already exists on ${hostname} (${dup.dir}). Use @${personaSlug} to reach this new agent (you can remove the old one in Settings -> Personas).`,
+      );
+    }
+  }
   if (opts.details) {
     lines.push(
       `  Config file:  ${configPath} (contains no raw key; .mcp.json untouched)`,
@@ -1183,6 +1846,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
     canDirectRun: Boolean(binInfo.canDirectRun),
     missingBinary: binPresent ? null : requiredBin,
     startCommand,
+    renewed: Boolean(renewCandidate),
   };
 }
 

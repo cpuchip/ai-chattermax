@@ -8,9 +8,10 @@ import { DEFAULT_MAX_FRAME_BYTES, splitMessageForGateway } from "./frame.mjs";
 import { redactSecrets, safeFetch, validateKeyFormat, validateServerUrl } from "./security.mjs";
 
 export class AuthRefusedError extends Error {
-  constructor(message) {
+  constructor(message, status = 0) {
     super(redactSecrets(message));
     this.name = "AuthRefusedError";
+    this.status = status;
   }
 }
 
@@ -25,7 +26,7 @@ export async function discoverRooms({ baseUrl, key }) {
     headers: { Authorization: `Bearer ${cleanKey}` },
   });
   if (res.status === 401 || res.status === 403) {
-    throw new AuthRefusedError(`server rejected persona key (HTTP ${res.status})`);
+    throw new AuthRefusedError(`server rejected persona key (HTTP ${res.status})`, res.status);
   }
   if (!res.ok) {
     const body = redactSecrets((await res.text()).slice(0, 200));

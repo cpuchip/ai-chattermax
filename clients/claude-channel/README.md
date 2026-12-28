@@ -57,7 +57,6 @@ which writes `chattermax.settings.json` automatically):
 {
   "enableArtifact": false,
   "disableClaudeAiConnectors": true,
-  "disableRemoteControl": true,
   "agentPushNotifEnabled": false,
   "permissions": {
     "deny": [
