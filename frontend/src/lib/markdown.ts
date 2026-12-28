@@ -35,6 +35,22 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   return `<a href="${md.utils.escapeHtml(src)}" target="_blank" rel="noopener noreferrer">${label}</a>`
 }
 
+// Wrap code blocks with a header bar and a thumb-sized Copy button so code
+// stays unobscured on narrow phones and copying grabs exact raw code text.
+function renderCodeBlock(rawCode: string, rawInfo = ''): string {
+  const safeLang = (rawInfo.trim().split(/\s+/)[0] || '').replace(/[^A-Za-z0-9_+.#-]/g, '').slice(0, 24)
+  const langHtml = safeLang ? `<span class="cm-codeblock-lang">${md.utils.escapeHtml(safeLang)}</span>` : '<span class="cm-codeblock-lang"></span>'
+  return (
+    `<div class="cm-codeblock">` +
+    `<div class="cm-codeblock-bar">${langHtml}<button type="button" class="cm-code-copy" aria-label="Copy code">Copy</button></div>` +
+    `<pre><code>${md.utils.escapeHtml(rawCode)}</code></pre>` +
+    `</div>\n`
+  )
+}
+
+md.renderer.rules.fence = (tokens, idx) => renderCodeBlock(tokens[idx].content, tokens[idx].info)
+md.renderer.rules.code_block = (tokens, idx) => renderCodeBlock(tokens[idx].content)
+
 /** Render a chat message body (markdown) to sanitized HTML. */
 export function renderMarkdown(src: string): string {
   return md.render(src || '')

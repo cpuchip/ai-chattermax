@@ -744,6 +744,65 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-primary);
   padding: 0;
 }
+.cm-md .cm-codeblock {
+  margin: 8px 0;
+  border: var(--ship-border-hair);
+  border-radius: var(--ship-radius-sm);
+  background: var(--ship-code-bg);
+  max-width: 100%;
+  overflow: hidden;
+}
+.cm-md .cm-codeblock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 2px 0 8px;
+  min-height: 44px;
+  border-bottom: var(--ship-border-hair);
+  background: rgba(16, 25, 43, 0.55);
+}
+.cm-md .cm-codeblock-lang {
+  font-family: var(--ship-font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ship-text-muted);
+  text-transform: lowercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-md .cm-code-copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ship-radius-sm);
+  background: transparent;
+  color: var(--ship-gold-bright);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cm-md .cm-code-copy:hover,
+.cm-md .cm-code-copy:focus-visible {
+  background: var(--ship-navy-hover);
+  color: var(--ship-text-primary);
+}
+.cm-md .cm-code-copy[data-copied="true"] {
+  color: var(--ship-teal-light);
+}
+.cm-md .cm-codeblock pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
 .cm-md blockquote {
   margin: 8px 0;
   padding: 4px 12px;

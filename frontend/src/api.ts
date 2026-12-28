@@ -94,7 +94,9 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
   })
   if (!res.ok) {
     const msg = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(msg.error || `request failed (${res.status})`)
+    const err = new Error(msg.error || `request failed (${res.status})`) as Error & { status?: number }
+    err.status = res.status
+    throw err
   }
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
@@ -177,6 +179,31 @@ export const api = {
     return res.json()
   },
   removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
+  // Verify a restored waiting attachment still exists on the server. Uses GET
+  // (aborting immediately after headers for non-thumbnails) because the file
+  // route streams the body on any 200 response.
+  async checkFileExists(url: string): Promise<'ok' | 'gone' | 'unknown'> {
+    const isThumb = url.endsWith('/thumb')
+    const ac = !isThumb && typeof AbortController !== 'undefined' ? new AbortController() : null
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        signal: ac?.signal,
+      })
+      if (res.status === 404 || res.status === 410 || res.status === 403) return 'gone'
+      if (res.ok) {
+        if (ac) {
+          try { await res.body?.cancel?.() } catch { /* ignore */ }
+          ac.abort()
+        }
+        return 'ok'
+      }
+      return 'unknown'
+    } catch {
+      return 'unknown'
+    }
+  },
 
   // Server-scoped custom emoji.
   listCustomEmoji: (serverId: string) => req<CustomEmojiListResponse>('GET', `/api/servers/${serverId}/emoji`),
