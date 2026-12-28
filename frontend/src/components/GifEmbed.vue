@@ -2,6 +2,7 @@
 import { ref, computed, watch } from 'vue'
 import {
   GIPHY_API_BASE,
+  clearGiphyCacheEntry,
   lookupGiphyByIds,
   type ResolvedGif,
 } from '../lib/giphy'
@@ -28,13 +29,13 @@ const userTapped = ref(false)
 const localResolved = ref<ResolvedGif | null>(null)
 const loading = ref(false)
 
-const current = computed<ResolvedGif | null>(() => props.resolved ?? localResolved.value)
+const current = computed<ResolvedGif | null>(() => localResolved.value ?? props.resolved)
 const hasKey = computed(() => props.apiKey.trim().length > 0)
 const fallbackTitle = computed(() => props.senderTitle.trim() || 'GIF')
 
-async function load() {
+async function load(ignoreResolvedProp = false) {
   if (!hasKey.value || !props.externalId.trim() || loading.value) return
-  if (props.resolved) return
+  if (props.resolved && !ignoreResolvedProp) return
   loading.value = true
   try {
     const map = await lookupGiphyByIds({
@@ -55,6 +56,13 @@ async function load() {
 function onTapLoad() {
   userTapped.value = true
   void load()
+}
+
+function onRetry() {
+  clearGiphyCacheEntry(props.externalId, props.rating)
+  localResolved.value = null
+  userTapped.value = true
+  void load(true)
 }
 
 watch(
@@ -81,6 +89,12 @@ watch(
 
     <div v-else-if="current?.status === 'rate_limited'" class="cm-gif-plain">
       <span>GIF limit reached. Try again later.</span>
+      <button type="button" class="cm-gif-retry" @click="onRetry">Try again</button>
+    </div>
+
+    <div v-else-if="current?.status === 'unreachable'" class="cm-gif-plain">
+      <span>Couldn't reach GIPHY.</span>
+      <button type="button" class="cm-gif-retry" @click="onRetry">Try again</button>
     </div>
 
     <button
@@ -142,6 +156,17 @@ watch(
 }
 .cm-gif-tap-meta {
   font-size: 12px;
+}
+.cm-gif-retry {
+  margin-top: 4px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: var(--ship-text-primary, #f4f7fb);
+  font-size: 12px;
+  cursor: pointer;
 }
 .cm-gif-figure {
   margin: 0;

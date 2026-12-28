@@ -21,21 +21,50 @@ export type ResolvedGif =
   | { status: 'ok'; externalId: string; title: string; url: string; rating: string }
   | { status: 'blocked'; externalId: string }
   | { status: 'rate_limited'; externalId: string }
+  | { status: 'unreachable'; externalId: string }
 
 export const GIPHY_API_BASE = 'https://api.giphy.com'
 export const GIPHY_SEARCH_DEBOUNCE_MS = 500
 export const GIPHY_SEARCH_LIMIT = 20
 export const GIPHY_MAX_IDS_PER_LOOKUP = 100
 export const GIPHY_MAX_TITLE_CHARS = 100
+export const GIPHY_LOOKUP_COALESCE_MS = 50
+export const GIPHY_RATE_LIMIT_TTL_MS = 10 * 60 * 1000
 const TAP_TO_LOAD_KEY = 'cm.tapToLoadGifs'
 const ALLOWED_MEDIA_HOST_RE = /^(?:media[0-9]?|i)\.giphy\.com$/i
 
+interface CacheEntry {
+  value: ResolvedGif
+  expiresAt: number // 0 = valid for current page visit
+}
+
 // In-memory cache scoped strictly to the current page visit so we never
 // persist GIPHY API responses or URLs and never re-fetch the same id repeatedly.
-const memoryLookupCache = new Map<string, ResolvedGif>()
+const memoryLookupCache = new Map<string, CacheEntry>()
+
+interface PendingBatch {
+  apiKey: string
+  maxRating: GiphyRating
+  apiBase: string
+  fetchImpl: typeof fetch
+  ids: Set<string>
+  timer: ReturnType<typeof setTimeout> | null
+  promise: Promise<Record<string, ResolvedGif>>
+  resolve: (v: Record<string, ResolvedGif>) => void
+}
+
+const pendingBatches = new Map<string, PendingBatch>()
 
 export function resetGiphyMemoryCache(): void {
   memoryLookupCache.clear()
+  for (const b of pendingBatches.values()) {
+    if (b.timer !== null) clearTimeout(b.timer)
+  }
+  pendingBatches.clear()
+}
+
+export function clearGiphyCacheEntry(id: string, maxRating: string): void {
+  memoryLookupCache.delete(`${validGiphyRating(maxRating)}:${id.trim()}`)
 }
 
 export function validGiphyRating(rating: string): GiphyRating {
@@ -44,7 +73,7 @@ export function validGiphyRating(rating: string): GiphyRating {
 
 export function isGiphyRatingAllowed(itemRating: string, maxRating: string): boolean {
   const item = itemRating.trim().toLowerCase()
-  if (item === 'g') return true
+  if (item === 'y' || item === 'g') return true
   return item === 'pg' && validGiphyRating(maxRating) === 'pg'
 }
 
@@ -64,7 +93,7 @@ export function isAllowedGiphyMediaUrl(raw: string): boolean {
 
 export function cleanGifTitle(raw: string): string {
   const cleaned = raw
-    .replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\u0000-\u001f\u007f]|(?!\u200d)\p{Cf}/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
   return [...cleaned].slice(0, GIPHY_MAX_TITLE_CHARS).join('').trim()
@@ -107,15 +136,32 @@ interface RawGiphyItem {
   title?: string
   rating?: string
   images?: {
-    original?: { url?: string }
+    fixed_width_small?: { url?: string }
+    fixed_height_small?: { url?: string }
     fixed_height?: { url?: string }
+    downsized?: { url?: string }
+    original?: { url?: string }
   }
 }
 
-function pickGiphyMediaUrl(item: RawGiphyItem | undefined): string {
+function pickPickerPreviewUrl(item: RawGiphyItem | undefined): string {
+  const imgs = item?.images
   return (
-    (typeof item?.images?.original?.url === 'string' && item.images.original.url) ||
-    (typeof item?.images?.fixed_height?.url === 'string' && item.images.fixed_height.url) ||
+    (typeof imgs?.fixed_width_small?.url === 'string' && imgs.fixed_width_small.url) ||
+    (typeof imgs?.fixed_height_small?.url === 'string' && imgs.fixed_height_small.url) ||
+    (typeof imgs?.fixed_height?.url === 'string' && imgs.fixed_height.url) ||
+    (typeof imgs?.downsized?.url === 'string' && imgs.downsized.url) ||
+    (typeof imgs?.original?.url === 'string' && imgs.original.url) ||
+    ''
+  )
+}
+
+function pickEmbedMediaUrl(item: RawGiphyItem | undefined): string {
+  const imgs = item?.images
+  return (
+    (typeof imgs?.fixed_height?.url === 'string' && imgs.fixed_height.url) ||
+    (typeof imgs?.downsized?.url === 'string' && imgs.downsized.url) ||
+    (typeof imgs?.original?.url === 'string' && imgs.original.url) ||
     ''
   )
 }
@@ -158,7 +204,7 @@ export async function searchGiphy(opts: SearchGiphyOptions): Promise<GifSearchRe
   const out: GifSearchResult[] = []
   for (const item of rows) {
     const id = typeof item?.id === 'string' ? item.id.trim() : ''
-    const previewUrl = pickGiphyMediaUrl(item)
+    const previewUrl = pickPickerPreviewUrl(item)
     if (!id || !previewUrl) continue
     out.push({
       provider: 'giphy',
@@ -179,56 +225,67 @@ export interface LookupGiphyOptions {
   fetchImpl?: typeof fetch
 }
 
-/**
- * Resolve one or more GIPHY ids in batched calls (up to 100 ids per request)
- * and enforce the server's max rating on the reader's side. Missing items or
- * items above maxRating become { status: 'blocked' }. HTTP 429 stops with
- * { status: 'rate_limited' } without retrying. Cached in memory for this visit only.
- */
-export async function lookupGiphyByIds(opts: LookupGiphyOptions): Promise<Record<string, ResolvedGif>> {
-  const maxRating = validGiphyRating(opts.maxRating)
-  const key = opts.apiKey.trim()
-  const out: Record<string, ResolvedGif> = {}
-  const missing: string[] = []
-  const seen = new Set<string>()
-
-  for (const rawId of opts.ids) {
-    const id = rawId.trim()
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    const cacheKey = `${maxRating}:${id}`
-    const cached = memoryLookupCache.get(cacheKey)
-    if (cached) out[id] = cached
-    else missing.push(id)
+function getCachedEntry(cacheKey: string): ResolvedGif | null {
+  const entry = memoryLookupCache.get(cacheKey)
+  if (!entry) return null
+  if (entry.expiresAt > 0 && Date.now() >= entry.expiresAt) {
+    memoryLookupCache.delete(cacheKey)
+    return null
   }
+  return entry.value
+}
 
-  if (!missing.length || !key) return out
+async function flushBatch(batchKey: string): Promise<void> {
+  const batch = pendingBatches.get(batchKey)
+  if (!batch) return
+  pendingBatches.delete(batchKey)
+  batch.timer = null
 
-  const doFetch = opts.fetchImpl ?? fetch
-  for (let i = 0; i < missing.length; i += GIPHY_MAX_IDS_PER_LOOKUP) {
-    const chunk = missing.slice(i, i + GIPHY_MAX_IDS_PER_LOOKUP)
-    const url = buildGiphyLookupUrl(key, chunk, maxRating, opts.apiBase ?? GIPHY_API_BASE)
-    const res = await doFetch(url, {
-      method: 'GET',
-      signal: opts.signal,
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-    })
+  const ids = [...batch.ids]
+  const out: Record<string, ResolvedGif> = {}
+
+  for (let i = 0; i < ids.length; i += GIPHY_MAX_IDS_PER_LOOKUP) {
+    const chunk = ids.slice(i, i + GIPHY_MAX_IDS_PER_LOOKUP)
+    const url = buildGiphyLookupUrl(batch.apiKey, chunk, batch.maxRating, batch.apiBase)
+    let res: Response
+    try {
+      // Invoke detached from `batch` so browsers do not throw Illegal invocation on native window.fetch.
+      const doFetch = batch.fetchImpl
+      res = await doFetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+      })
+    } catch {
+      for (const id of chunk) {
+        out[id] = { status: 'unreachable', externalId: id }
+      }
+      continue
+    }
     if (res.status === 429) {
+      const expiresAt = Date.now() + GIPHY_RATE_LIMIT_TTL_MS
       for (const id of chunk) {
         const entry: ResolvedGif = { status: 'rate_limited', externalId: id }
-        memoryLookupCache.set(`${maxRating}:${id}`, entry)
+        memoryLookupCache.set(`${batch.maxRating}:${id}`, { value: entry, expiresAt })
         out[id] = entry
       }
       break // never retry in a loop against a rate limit
     }
     if (!res.ok) {
       for (const id of chunk) {
-        out[id] = { status: 'blocked', externalId: id }
+        out[id] = { status: 'unreachable', externalId: id }
       }
       continue
     }
-    const json = await res.json() as { data?: RawGiphyItem[] }
+    let json: { data?: RawGiphyItem[] }
+    try {
+      json = await res.json() as { data?: RawGiphyItem[] }
+    } catch {
+      for (const id of chunk) {
+        out[id] = { status: 'unreachable', externalId: id }
+      }
+      continue
+    }
     const byId = new Map<string, RawGiphyItem>()
     for (const item of Array.isArray(json.data) ? json.data : []) {
       const id = typeof item?.id === 'string' ? item.id.trim() : ''
@@ -236,10 +293,10 @@ export async function lookupGiphyByIds(opts: LookupGiphyOptions): Promise<Record
     }
     for (const id of chunk) {
       const item = byId.get(id)
-      const mediaUrl = pickGiphyMediaUrl(item)
+      const mediaUrl = pickEmbedMediaUrl(item)
       const rating = typeof item?.rating === 'string' ? item.rating : ''
       let resolved: ResolvedGif
-      if (item && mediaUrl && isAllowedGiphyMediaUrl(mediaUrl) && isGiphyRatingAllowed(rating, maxRating)) {
+      if (item && mediaUrl && isAllowedGiphyMediaUrl(mediaUrl) && isGiphyRatingAllowed(rating, batch.maxRating)) {
         resolved = {
           status: 'ok',
           externalId: id,
@@ -250,9 +307,62 @@ export async function lookupGiphyByIds(opts: LookupGiphyOptions): Promise<Record
       } else {
         resolved = { status: 'blocked', externalId: id }
       }
-      memoryLookupCache.set(`${maxRating}:${id}`, resolved)
+      memoryLookupCache.set(`${batch.maxRating}:${id}`, { value: resolved, expiresAt: 0 })
       out[id] = resolved
     }
+  }
+  batch.resolve(out)
+}
+
+/**
+ * Resolve one or more GIPHY ids in coalesced batched calls (50 ms window,
+ * up to 100 ids per request) and enforce the server's max rating on the
+ * reader's side. Missing items or items above maxRating become
+ * { status: 'blocked' }. Network/HTTP errors become { status: 'unreachable' }.
+ * HTTP 429 stops with { status: 'rate_limited' } for 10 min without retrying.
+ */
+export async function lookupGiphyByIds(opts: LookupGiphyOptions): Promise<Record<string, ResolvedGif>> {
+  const maxRating = validGiphyRating(opts.maxRating)
+  const key = opts.apiKey.trim()
+  const apiBase = opts.apiBase ?? GIPHY_API_BASE
+  const doFetch = opts.fetchImpl ?? fetch
+  const out: Record<string, ResolvedGif> = {}
+  const missing: string[] = []
+  const seen = new Set<string>()
+
+  for (const rawId of opts.ids) {
+    const id = rawId.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const cached = getCachedEntry(`${maxRating}:${id}`)
+    if (cached) out[id] = cached
+    else missing.push(id)
+  }
+
+  if (!missing.length || !key) return out
+
+  const batchKey = `${apiBase}|${key}|${maxRating}`
+  let batch = pendingBatches.get(batchKey)
+  if (!batch) {
+    let resolveFn!: (v: Record<string, ResolvedGif>) => void
+    const promise = new Promise<Record<string, ResolvedGif>>((res) => { resolveFn = res })
+    batch = {
+      apiKey: key,
+      maxRating,
+      apiBase,
+      fetchImpl: doFetch,
+      ids: new Set(),
+      timer: null,
+      promise,
+      resolve: resolveFn,
+    }
+    pendingBatches.set(batchKey, batch)
+    batch.timer = setTimeout(() => { void flushBatch(batchKey) }, GIPHY_LOOKUP_COALESCE_MS)
+  }
+  for (const id of missing) batch.ids.add(id)
+  const resolved = await batch.promise
+  for (const id of missing) {
+    if (resolved[id]) out[id] = resolved[id]
   }
   return out
 }

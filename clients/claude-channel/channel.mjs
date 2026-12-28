@@ -444,7 +444,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       if (!msgs) return text("history did not return in time", true);
       const lines = msgs.map((m) => {
         const atts = formatAttachmentLines(m.attachments);
-        return `[${m.ts}] ${m.sender} (${m.senderKind}): ${m.body}${atts.length ? " " + atts.join(" ") : ""}`;
+        const bodyText = formatMessageWithGifs(m.body, m.attachments);
+        return `[${m.ts}] ${m.sender} (${m.senderKind}): ${bodyText}${atts.length ? " " + atts.join(" ") : ""}`;
       });
       return text(lines.length ? lines.join("\n") : "(no messages)");
     }

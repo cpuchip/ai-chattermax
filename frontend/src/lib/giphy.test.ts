@@ -40,6 +40,8 @@ describe('giphy browser client', () => {
     expect(validGiphyRating('pg-13')).toBe('g')
     expect(validGiphyRating('r')).toBe('g')
 
+    expect(isGiphyRatingAllowed('y', 'g')).toBe(true)
+    expect(isGiphyRatingAllowed('y', 'pg')).toBe(true)
     expect(isGiphyRatingAllowed('g', 'g')).toBe(true)
     expect(isGiphyRatingAllowed('pg', 'g')).toBe(false)
     expect(isGiphyRatingAllowed('g', 'pg')).toBe(true)
@@ -167,6 +169,60 @@ describe('giphy browser client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(res2.okG.status).toBe('ok')
     expect(res2.sneakyPG13.status).toBe('blocked')
+  })
+
+  it('coalesces 12 concurrent single-id lookups into one batched call and prefers small picker URLs', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: Array.from({ length: 12 }, (_, i) => ({
+          id: `g${i}`,
+          title: `G${i}`,
+          rating: i === 0 ? 'y' : 'g',
+          images: {
+            fixed_width_small: { url: `https://media0.giphy.com/media/g${i}/100w.gif` },
+            fixed_height: { url: `https://media0.giphy.com/media/g${i}/200.gif` },
+            original: { url: `https://media0.giphy.com/media/g${i}/giphy.gif` },
+          },
+        })),
+      }),
+    })
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, i) => lookupGiphyByIds({
+        ids: [`g${i}`],
+        apiKey: 'fake-key',
+        maxRating: 'g',
+        apiBase: 'https://mock-giphy.test',
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      })),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(results[0].g0.status).toBe('ok')
+    if (results[0].g0.status === 'ok') {
+      expect(results[0].g0.url).toBe('https://media0.giphy.com/media/g0/200.gif')
+    }
+
+    const searchRes = await searchGiphy({
+      apiKey: 'fake-key',
+      query: 'cats',
+      rating: 'g',
+      apiBase: 'https://mock-giphy.test',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    expect(searchRes[0].previewUrl).toBe('https://media0.giphy.com/media/g0/100w.gif')
+  })
+
+  it('returns unreachable on network failure so UI can distinguish from blocked', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error('offline'))
+    const res = await lookupGiphyByIds({
+      ids: ['netfail1'],
+      apiKey: 'fake-key',
+      maxRating: 'g',
+      apiBase: 'https://mock-giphy.test',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    expect(res.netfail1.status).toBe('unreachable')
   })
 
   it('persists only the boolean tap-to-load preference', () => {

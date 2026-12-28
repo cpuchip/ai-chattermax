@@ -68,8 +68,8 @@ func TestValidRatingAndAllowed(t *testing.T) {
 		}
 	}
 
-	if !IsRatingAllowed("g", "g") {
-		t.Error("g must be allowed under g")
+	if !IsRatingAllowed("g", "g") || !IsRatingAllowed("y", "g") || !IsRatingAllowed("y", "pg") {
+		t.Error("y and g must be allowed under g and pg")
 	}
 	if IsRatingAllowed("pg", "g") {
 		t.Error("pg must not be allowed under g")
@@ -90,7 +90,7 @@ func TestFormatForAgent(t *testing.T) {
 	if got := FormatForAgent("Happy Cat"); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if got := FormatForAgent("  \u202e\n"); got != "GIF (no description from sender)" {
+	if got := FormatForAgent("  \u202e\n\u200b\U000E0061"); got != "GIF (no description from sender)" {
 		t.Errorf("got %q", got)
 	}
 }

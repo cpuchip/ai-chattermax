@@ -58,13 +58,24 @@ func (a *API) updateServerGiphy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		APIKey string `json:"apiKey"`
-		Rating string `json:"rating"`
+		APIKey *string `json:"apiKey"`
+		Rating string  `json:"rating"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	key := strings.TrimSpace(in.APIKey)
+	var key string
+	if in.APIKey == nil {
+		// Missing apiKey leaves the stored key untouched when changing rating only.
+		cur, err := a.store.GetServerGiphy(r.Context(), serverID)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "server not found")
+			return
+		}
+		key = cur.APIKey
+	} else {
+		key = strings.TrimSpace(*in.APIKey)
+	}
 	if len(key) > giphy.MaxAPIKeyLen || strings.ContainsFunc(key, unicode.IsSpace) || strings.ContainsFunc(key, unicode.IsControl) {
 		writeErr(w, http.StatusBadRequest, "invalid GIPHY API key")
 		return

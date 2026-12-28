@@ -149,6 +149,7 @@ describe('AttachmentList', () => {
         fetchImpl: fetchMock as unknown as typeof fetch,
       },
     })
+    await new Promise((r) => setTimeout(r, 80))
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(String(fetchMock.mock.calls[0][0])).toContain('ids=batchA%2CbatchB')

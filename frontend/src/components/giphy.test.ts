@@ -127,6 +127,7 @@ describe('GifEmbed', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(w.find('img').exists()).toBe(false)
     await w.find('button.cm-gif-tap').trigger('click')
+    await new Promise((r) => setTimeout(r, 80))
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(w.find('img').attributes('src')).toBe('https://media0.giphy.com/media/ok1/giphy.gif')

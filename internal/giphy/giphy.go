@@ -57,10 +57,10 @@ func ValidRating(r string) string {
 }
 
 // IsRatingAllowed reports whether an item's GIPHY rating fits within the
-// server's configured maximum rating ("g" allows only "g"; "pg" allows "g" or "pg").
+// server's configured maximum rating ("g" allows "y" or "g"; "pg" allows "y", "g", or "pg").
 func IsRatingAllowed(itemRating, maxRating string) bool {
 	item := strings.ToLower(strings.TrimSpace(itemRating))
-	if item == RatingG {
+	if item == "y" || item == RatingG {
 		return true
 	}
 	return item == RatingPG && ValidRating(maxRating) == RatingPG
@@ -98,12 +98,9 @@ func isUnsafeRune(r rune) bool {
 	if unicode.IsControl(r) {
 		return true
 	}
-	// Strip Unicode bidi formatting/override controls (U+202A..U+202E, U+2066..U+2069, U+200E..U+200F, U+061C).
-	switch r {
-	case 0x061C, 0x200E, 0x200F:
-		return true
-	}
-	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+	// Strip Unicode format characters (Cf: bidi overrides, zero-width, tag chars U+E0000..)
+	// except U+200D (zero-width joiner used in legitimate emoji sequences).
+	return unicode.Is(unicode.Cf, r) && r != 0x200D
 }
 
 // ValidateGIF checks that a GIF attachment references GIPHY only and uses a
