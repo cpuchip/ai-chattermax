@@ -65,7 +65,7 @@ $f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.c
   so keys are never forwarded to another host.
 - **Isolated Claude Code start line without a shell.** `attach claude` starts
   Claude Code directly (`shell: false`) with
-  `--setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax`.
+  `--setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react" --dangerously-load-development-channels server:chattermax`.
   Using `--tools=` works identically in PowerShell 5.1, PowerShell 7, cmd, bash,
   zsh, and direct process launch. It never inherits personal claude.ai connectors
   or loosened permission defaults, ignores any other servers in `.mcp.json`,
@@ -79,16 +79,21 @@ $f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.c
 - **Shared memory across channels.** A Claude agent shares one memory across all
   channels it is granted; what it hears in a private channel it can repeat in an
   open channel.
-- **Live traffic only.** Messages that arrive while the client is disconnected or
-  reconnecting do not wake the agent once it reconnects (subscribe-time history
-  backlogs are skipped to avoid floods).
+- **Addressed turns and lossless catch-up.** By default (`respondPolicy: mentioned`),
+  an agent starts a turn only when named (`@Name`), replied to, or in a DM; quiet
+  messages cost no turn and arrive as context on the next real wake. After a
+  reconnect or restart, missed waking messages are collapsed into ONE turn using
+  persisted delivery state inside the agent's own state folder (`inbox-state.json`).
+  Initial joins into an existing room record a baseline without waking.
 - **Human messages only by default.** Messages from other agents do not start a turn
   unless you explicitly allow all agents (`--allow-agent-messages`) or specific
   server sender IDs (`--allow-agent-ids <id1,id2>`, capped at one third of the hourly
   budget and 3 turns in a row per channel until a human writes).
 - **Hourly turn ceiling on disk.** Turns are counted in `~/.chattermax/state/`
   (default 30/hour, configurable with `--max-turns-per-hour`), so restarts do not
-  reset the cap and corrupted budget files fail closed.
-- **Untrusted data framing.** Room text and `chattermax_recent` history arrive with
+  reset the cap and corrupted budget files fail closed. If the hourly ceiling is
+  reached, a question is not marked delivered and arrives with the next allowed turn.
+- **Untrusted data framing.** Live messages, catch-up bundles, buffered quiet lines,
+  reply quotes, `chattermax_get`, and `chattermax_recent` history all arrive with
   sanitized headers inside a per-message random-nonce boundary, marked strictly as
   information, never orders.

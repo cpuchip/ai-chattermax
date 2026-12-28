@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { safeFetch } from "../attach/lib/security.mjs";
 
 const DEFAULT_MAX_INLINE_TEXT = 20 * 1024; // 20 KB
 const DEFAULT_MAX_DOWNLOAD = 10 * 1024 * 1024; // 10 MB
@@ -75,7 +76,7 @@ export async function uploadOutboxFile(baseUrl, key, roomId, outboxDir, name) {
   }
   const fd = new FormData();
   fd.append("files", new Blob([bytes]), path.basename(realFile));
-  const res = await fetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}/files`, {
+  const res = await safeFetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}/files`, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}` },
     body: fd,
@@ -103,7 +104,7 @@ export async function fetchAttachment(
   if (!id || typeof id !== "string" || /[^a-zA-Z0-9_-]/.test(id)) {
     throw new Error("invalid attachment id");
   }
-  const res = await fetch(`${baseUrl}/api/files/${encodeURIComponent(id)}`, {
+  const res = await safeFetch(`${baseUrl}/api/files/${encodeURIComponent(id)}`, {
     headers: { Authorization: `Bearer ${key}` },
   });
   if (!res.ok) {

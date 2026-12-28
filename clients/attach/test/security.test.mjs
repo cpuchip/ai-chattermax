@@ -161,6 +161,22 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   assert.ok(withFolder.args.includes("manual"));
 });
 
+test("CLAUDE_ALLOWED_TOOLS includes chattermax_get and chattermax_react and matches both READMEs", () => {
+  for (const tool of [
+    "mcp__chattermax__chattermax_send",
+    "mcp__chattermax__chattermax_rooms",
+    "mcp__chattermax__chattermax_recent",
+    "mcp__chattermax__chattermax_get",
+    "mcp__chattermax__chattermax_react",
+  ]) {
+    assert.ok(CLAUDE_ALLOWED_TOOLS.split(",").includes(tool), `CLAUDE_ALLOWED_TOOLS missing ${tool}`);
+  }
+  const attachReadme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const chanReadme = fs.readFileSync(new URL("../../claude-channel/README.md", import.meta.url), "utf8");
+  assert.ok(attachReadme.includes(`--allowedTools "${CLAUDE_ALLOWED_TOOLS}"`), "clients/attach/README.md must match CLAUDE_ALLOWED_TOOLS");
+  assert.ok(chanReadme.includes(`--allowedTools "${CLAUDE_ALLOWED_TOOLS}"`), "clients/claude-channel/README.md must match CLAUDE_ALLOWED_TOOLS");
+});
+
 test("findClaudeBinary locates npm claude.cmd on PATH without searching cwd, and runAttach handles npm-cmd cleanly even with --run", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-find-claude-"));
   const cwdDir = path.join(tmp, "cwd");

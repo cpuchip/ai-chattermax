@@ -281,30 +281,98 @@ export function createInboundGate({
     maxPerHour: Math.max(1, Math.floor(turnBudget.limit / 3)),
     now,
   });
-  const agentRun = new Map(); // channelId -> consecutive agent turns since last human message
+  const streakFile = path.resolve(path.join(stateDir, "agent-streak.json"));
+
+  function readStreaks() {
+    let rawText;
+    try {
+      rawText = fs.readFileSync(streakFile, "utf8");
+    } catch (err) {
+      if (err && err.code === "ENOENT") return { ok: true, streaks: {} };
+      return { ok: false, error: `could not read agent streak file: ${err.code || err.message}` };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return { ok: false, error: "agent streak file is corrupted (invalid JSON)" };
+    }
+    if (!parsed || typeof parsed !== "object" || typeof parsed.streaks !== "object" || Array.isArray(parsed.streaks)) {
+      return { ok: false, error: "agent streak file is corrupted (missing streaks map)" };
+    }
+    const clean = {};
+    for (const [ch, val] of Object.entries(parsed.streaks)) {
+      if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
+        return { ok: false, error: "agent streak file is corrupted (invalid streak count)" };
+      }
+      if (val > 0) clean[ch] = val;
+    }
+    return { ok: true, streaks: clean };
+  }
+
+  function writeStreaks(streaks) {
+    const dir = path.dirname(streakFile);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = path.join(dir, `.streak-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+    fs.writeFileSync(tmp, JSON.stringify({ streaks, updatedAt: new Date(now()).toISOString() }) + "\n", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmp, streakFile);
+  }
+
+  function isSenderAllowed(senderKind, senderId) {
+    if (isHumanSender(senderKind)) return true;
+    return Boolean(allowAgentMessages || (senderKind === "persona" && idSet.has(String(senderId || ""))));
+  }
+
+  function noteHuman(channelId) {
+    if (!channelId) return;
+    const st = readStreaks();
+    if (!st.ok) return;
+    if (st.streaks[channelId]) {
+      delete st.streaks[channelId];
+      writeStreaks(st.streaks);
+    }
+  }
 
   function check({ channelId, senderKind, senderId }) {
     const human = isHumanSender(senderKind);
-    if (!human && !allowAgentMessages && !(senderKind === "persona" && idSet.has(String(senderId || "")))) {
+    if (!isSenderAllowed(senderKind, senderId)) {
       return { allowed: false, reason: "non_human_ignored" };
     }
 
-    if (human) {
-      agentRun.delete(channelId);
-    } else {
-      const run = agentRun.get(channelId) || 0;
+    // Check total hourly ceiling before spending agent budget or changing streak.
+    const totalPeek = turnBudget.peek();
+    if (!totalPeek.allowed) {
+      return {
+        allowed: false,
+        reason: totalPeek.corrupted ? "budget_corrupted" : "hourly_limit",
+        count: totalPeek.count,
+        limit: totalPeek.limit,
+        retryAfterMs: totalPeek.retryAfterMs,
+        error: totalPeek.error,
+      };
+    }
+
+    const st = readStreaks();
+    if (!human) {
+      if (!st.ok) {
+        return { allowed: false, reason: "agent_budget_corrupted", error: st.error };
+      }
+      const run = st.streaks[channelId] || 0;
       if (run >= agentTurnsInARow) {
         return { allowed: false, reason: "agent_streak_limit" };
       }
-      const agentCheck = agentBudget.spend();
-      if (!agentCheck.allowed) {
+      const agentPeek = agentBudget.peek();
+      if (!agentPeek.allowed) {
         return {
           allowed: false,
-          reason: agentCheck.corrupted ? "agent_budget_corrupted" : "agent_hourly_limit",
-          error: agentCheck.error,
+          reason: agentPeek.corrupted ? "agent_budget_corrupted" : "agent_hourly_limit",
+          retryAfterMs: agentPeek.retryAfterMs,
+          error: agentPeek.error,
         };
       }
-      agentRun.set(channelId, run + 1);
     }
 
     const totalCheck = turnBudget.spend();
@@ -314,12 +382,32 @@ export function createInboundGate({
         reason: totalCheck.corrupted ? "budget_corrupted" : "hourly_limit",
         count: totalCheck.count,
         limit: totalCheck.limit,
+        retryAfterMs: totalCheck.retryAfterMs,
         error: totalCheck.error,
       };
+    }
+
+    if (human) {
+      if (st.ok && st.streaks[channelId]) {
+        delete st.streaks[channelId];
+        writeStreaks(st.streaks);
+      }
+    } else {
+      const agentCheck = agentBudget.spend();
+      if (!agentCheck.allowed) {
+        return {
+          allowed: false,
+          reason: agentCheck.corrupted ? "agent_budget_corrupted" : "agent_hourly_limit",
+          retryAfterMs: agentCheck.retryAfterMs,
+          error: agentCheck.error,
+        };
+      }
+      st.streaks[channelId] = (st.streaks[channelId] || 0) + 1;
+      writeStreaks(st.streaks);
     }
 
     return { allowed: true, count: totalCheck.count, limit: totalCheck.limit };
   }
 
-  return { check, turnBudget, agentBudget, allowAgentIds: idSet };
+  return { check, isSenderAllowed, noteHuman, turnBudget, agentBudget, allowAgentIds: idSet, streakFile };
 }

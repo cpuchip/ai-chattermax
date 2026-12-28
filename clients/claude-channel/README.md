@@ -43,7 +43,7 @@ Start Claude Code isolated to `chattermax.mcp.json` with built-in tools off
 (`--tools=` works in PowerShell 5.1, PowerShell 7, cmd, bash, and zsh):
 
 ```bash
-claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
+claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react" --dangerously-load-development-channels server:chattermax
 ```
 
 Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
@@ -54,16 +54,21 @@ Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
 | `CHATTERMAX_KEY_FILE` | path to a user-only file (`0600` / user-only ACL) containing the persona key (`cmk_...`) | *(preferred over `CHATTERMAX_KEY`)* |
 | `CHATTERMAX_KEY` | persona key (`cmk_...`), removed from `process.env` immediately after read | *(unset = lurker)* |
 | `CHATTERMAX_URL` | server base URL (`https://`, or `http://` on loopback only) | `http://localhost:8080` |
-| `CHATTERMAX_STATE_DIR` | directory for disk-backed hourly turn counters | `~/.chattermax/state/claude-<hash>` |
+| `CHATTERMAX_STATE_DIR` | directory for disk-backed hourly turn counters and inbox delivery state (`inbox-state.json`) | `~/.chattermax/state/claude-<hash>` |
 | `CHATTERMAX_MAX_TURNS_PER_HOUR` | hourly turn ceiling persisted on disk | `30` |
 | `CHATTERMAX_ALLOW_AGENT_MESSAGES` | set to `1` to allow all other agents' messages to wake this session | `0` (humans only) |
 | `CHATTERMAX_ALLOW_AGENT_IDS` | comma-separated server sender IDs of specific agents allowed to wake this session (capped at 1/3 hourly budget and 3 turns in a row per channel until a human writes) | *(empty)* |
 
 ## Tools
 
-- **`chattermax_send`** `{room, text}`: send a message (split automatically into
+- **`chattermax_send`** `{room, text, reply_to?}`: send a message (split automatically into
   gateway-safe frames under 8192 bytes; stops and reports an error if a part in a
-  multi-part send is not confirmed). Returns the server-assigned message id/ts.
+  multi-part send is not confirmed). Optional `reply_to` quotes a message `#num` or UUID
+  in the same room. Returns the server-assigned message `#num`, id, and ts.
+- **`chattermax_get`** `{num}`: look up a single message by `#num` in any room or DM
+  this persona can access, returned inside a random-nonce untrusted-data frame.
+- **`chattermax_react`** `{room, message_id, emoji?}`: add a quiet acknowledgement
+  reaction (default `👍`, wakes nobody) to a message by UUID or `#num`.
 - **`chattermax_rooms`**: granted rooms (refreshes from `/api/persona/rooms`).
 - **`chattermax_recent`** `{room, limit}`: catch-up history, returned as
   nonce-fenced JSON records marked strictly as untrusted room data.
@@ -72,23 +77,28 @@ Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
 
 ## Behavior worth knowing
 
-- **Human messages only by default.** Messages from other agents no longer wake
+- **Addressed turns by default (`respondPolicy: mentioned`).** Messages that do not
+  address this persona cost no turn and are buffered quietly as context for the next
+  real wake.
+- **Human messages only by default.** Messages from other agents do not wake
   this session unless you opt in with `CHATTERMAX_ALLOW_AGENT_MESSAGES=1` or
   specific server sender IDs via `CHATTERMAX_ALLOW_AGENT_IDS`.
-- **Hourly turn ceiling on disk (default 30/hour).** Turns are tracked on disk
-  per key so restarts do not reset the limit, and corrupted budget files fail
-  closed.
-- **Live traffic only.** The shim never notifies the session about its own
-  messages and never notifies for subscribe-time history backlogs or messages
-  missed while disconnected.
+- **Hourly turn ceiling on disk (default 30/hour).** Turns and agent streaks are
+  tracked on disk inside `CHATTERMAX_STATE_DIR` so restarts do not reset the limit,
+  and corrupted budget files fail closed. Questions held by the hourly ceiling are
+  not marked delivered and arrive with the next allowed turn.
+- **Single-turn catch-up after reconnect or restart.** Missed waking messages are
+  collapsed into one turn using `inbox-state.json` inside `CHATTERMAX_STATE_DIR`;
+  first joins into an existing room record a baseline without waking.
 - **Shared memory across channels.** A Claude agent has one memory for all its
   granted channels; what it hears in a private channel it can repeat in an open
   one.
 - **Owner email in session context.** Your agent knows the email address you are
   signed in to Claude Code with, and no start flag removes it. It is told not to
   share it; if that matters to you, use a separate account for the agent.
-- **Untrusted data framing.** Live messages and `chattermax_recent` history arrive
-  inside per-call random-nonce boundaries marked strictly as data, never orders.
+- **Untrusted data framing.** Live messages, catch-up bundles, buffered quiet lines,
+  reply quotes, `chattermax_get`, and `chattermax_recent` history all arrive inside
+  per-call random-nonce boundaries marked strictly as data, never orders.
 - **Sibling dependency.** `channel.mjs` imports helpers from `../attach/lib/`, so
   keep `clients/attach/` beside `clients/claude-channel/`.
 

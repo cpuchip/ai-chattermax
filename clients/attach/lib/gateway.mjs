@@ -109,22 +109,28 @@ export function createGatewayClient({
   let backoff = 500;
   let authFailures = 0;
   const rooms = new Map(); // roomId -> { id, slug, name }
+  const subscribed = new Set();
+  const unsubscribedAt = new Map(); // roomId -> monotonic seq of last server unsubscribed frame
+  let unsubscribeSeq = 0;
   const pendingEcho = [];
   // Unconfirmed or disconnected sends queued for at most one retry after reconnect.
   const retryAfterReconnect = [];
   const MAX_RETRY_QUEUE = 20;
 
   function subscribeAll() {
-    const ids = [...rooms.keys()];
+    const ids = [...rooms.keys()].filter((id) => !subscribed.has(id));
     if (!ids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "subscribe", channels: ids }));
+    for (const id of ids) subscribed.add(id);
   }
 
   async function refreshRooms() {
+    const seqBefore = unsubscribeSeq;
     const { persona, rooms: list } = await discoverRooms({ baseUrl: cleanBase, key: cleanKey });
     let changed = false;
     const seen = new Set();
     for (const r of list) {
+      if ((unsubscribedAt.get(r.id) || 0) > seqBefore) continue;
       seen.add(r.id);
       if (!rooms.has(r.id)) changed = true;
       rooms.set(r.id, r);
@@ -132,6 +138,7 @@ export function createGatewayClient({
     for (const id of [...rooms.keys()]) {
       if (!seen.has(id)) {
         rooms.delete(id);
+        subscribed.delete(id);
         changed = true;
       }
     }
@@ -228,6 +235,14 @@ export function createGatewayClient({
       flushRetryQueue().catch(() => {});
       return;
     }
+    if (f.type === "unsubscribed" && f.channel) {
+      unsubscribeSeq += 1;
+      unsubscribedAt.set(f.channel, unsubscribeSeq);
+      rooms.delete(f.channel);
+      subscribed.delete(f.channel);
+      log(`unsubscribed from ${f.channel} by server`);
+      return;
+    }
     if (f.type === "message") {
       const m = f.message || {};
       if (me && m.senderId === me.id) {
@@ -267,14 +282,8 @@ export function createGatewayClient({
         };
         poll = setInterval(async () => {
           try {
-            const before = new Set(rooms.keys());
             await refreshRooms();
-            for (const id of rooms.keys()) {
-              if (!before.has(id)) {
-                subscribeAll();
-                break;
-              }
-            }
+            subscribeAll();
           } catch (err) {
             if (err instanceof AuthRefusedError) {
               try { ws?.close(); } catch {}
@@ -285,6 +294,8 @@ export function createGatewayClient({
         await closed;
         clearInterval(poll);
         poll = null;
+        subscribed.clear();
+        unsubscribedAt.clear();
         if (stopped) break;
         throw new Error("gateway connection closed");
       } catch (err) {
