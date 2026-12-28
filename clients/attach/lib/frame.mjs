@@ -22,6 +22,9 @@ const DAY_MS = 86_400_000;
 // Strips ASCII control chars, line breaks, Unicode line/paragraph separators,
 // Unicode bidirectional override/isolate controls, quotes, and framing punctuation.
 const UNSAFE_FIELD_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>'"]/g;
+// Terminal display labels preserve plain ASCII apostrophes (e.g. "Alice's Server")
+// while stripping control chars, line breaks, bidi overrides, brackets, and double quotes.
+const UNSAFE_TERMINAL_LABEL_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>"]/g;
 
 /**
  * Reduces a sender name, room name, or id to a single safe display token that
@@ -30,6 +33,20 @@ const UNSAFE_FIELD_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u20
 export function sanitizeField(value, maxLen = 64, fallback = "unknown") {
   const cleaned = String(value ?? "")
     .replace(UNSAFE_FIELD_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+  return cleaned || fallback;
+}
+
+/**
+ * Sanitizes a human-facing label printed to the terminal (such as a server or
+ * person name), keeping apostrophes intact while stripping all control, bidi,
+ * and bracket characters.
+ */
+export function sanitizeTerminalLabel(value, maxLen = 64, fallback = "unknown") {
+  const cleaned = String(value ?? "")
+    .replace(UNSAFE_TERMINAL_LABEL_RE, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLen);

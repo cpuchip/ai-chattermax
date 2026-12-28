@@ -1449,6 +1449,9 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-more-item {
   width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   text-align: left;
   background: transparent;
   border: none;
@@ -1457,6 +1460,11 @@ input, textarea, select { font-family: inherit; }
   padding: 8px 10px;
   font-size: 13px;
   cursor: pointer;
+}
+.cm-menu-icon {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
 }
 .cm-more-item:hover,
 .cm-more-item:focus-visible {

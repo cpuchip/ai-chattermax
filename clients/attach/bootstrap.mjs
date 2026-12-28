@@ -257,12 +257,21 @@ async function main() {
   const child = spawn(process.execPath, [attachEntry, ...passThrough], {
     stdio: "inherit",
   });
+  const forwardSigInt = () => {
+    if (!child.killed && child.exitCode === null) {
+      try { child.kill("SIGINT"); } catch {}
+    }
+  };
+  process.on("SIGINT", forwardSigInt);
+  const cleanupSignal = () => process.off("SIGINT", forwardSigInt);
   child.on("error", (err) => {
+    cleanupSignal();
     console.error(`[bootstrap] ${err.message}`);
     process.exitCode = 1;
   });
-  child.on("exit", (code) => {
-    process.exitCode = code ?? 0;
+  child.on("exit", (code, signal) => {
+    cleanupSignal();
+    process.exitCode = code ?? (signal ? 130 : 0);
   });
 }
 

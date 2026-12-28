@@ -13,6 +13,7 @@ import {
   isHumanSender,
   isRoomActiveWorking,
   sanitizeField,
+  sanitizeTerminalLabel,
   splitMessageForGateway,
 } from "../lib/frame.mjs";
 
@@ -21,6 +22,14 @@ test("sanitizeField strips newlines, brackets, quotes, control chars, and bidi o
   const safe = sanitizeField(evil);
   assert.ok(!/[\r\n\x00-\x1f\u202e[\]<>'"]/.test(safe), `unsafe chars survived: ${JSON.stringify(safe)}`);
   assert.equal(sanitizeField("   \n\t  "), "unknown");
+});
+
+test("sanitizeTerminalLabel preserves apostrophes while stripping control chars, bidi, and brackets", () => {
+  assert.equal(sanitizeTerminalLabel("Alice's Server"), "Alice's Server");
+  const evil = `Alice's \n[Server]\r\u202e<ok>"\x1b[31m`;
+  const safe = sanitizeTerminalLabel(evil);
+  assert.ok(safe.includes("'"), `apostrophe lost: ${JSON.stringify(safe)}`);
+  assert.ok(!/[\r\n\x00-\x1f\u202e[\]<>"]/.test(safe), `unsafe chars survived: ${JSON.stringify(safe)}`);
 });
 
 test("formatRoomMessage prevents header forgery and uses unique per-message random nonces", () => {

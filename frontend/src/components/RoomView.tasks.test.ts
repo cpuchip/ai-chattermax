@@ -257,4 +257,71 @@ describe('RoomView tasks integration', () => {
     expect(w.find('[data-task-id="t1"]').text()).toContain('Finished')
     w.unmount()
   })
+
+  it('shows a small icon before "Make this a task" and tells two agents with the same name apart by their person', async () => {
+    state.registry = [
+      { userId: 'u1', displayName: 'Alice', role: 'owner', personas: [] },
+      { userId: 'u2', displayName: 'Bob', role: 'member', personas: [] },
+    ]
+    state.personas = [
+      {
+        id: 'p-alice',
+        serverId: 's1',
+        ownerUserId: 'u1',
+        slug: 'helper-a',
+        displayName: 'Helper',
+        hostKind: 'claude',
+        status: 'online',
+        dmEnabled: true,
+        respondPolicy: 'mentions',
+        roomIds: ['r1'],
+      },
+      {
+        id: 'p-bob',
+        serverId: 's1',
+        ownerUserId: 'u2',
+        slug: 'helper-b',
+        displayName: 'Helper',
+        hostKind: 'claude',
+        status: 'online',
+        dmEnabled: true,
+        respondPolicy: 'mentions',
+        roomIds: ['r1'],
+      },
+    ]
+    state.roster = {
+      r1: [
+        { id: 'u1', name: 'Alice', kind: 'user', status: 'online' },
+        { id: 'u2', name: 'Bob', kind: 'user', status: 'online' },
+        { id: 'p-alice', name: 'Helper', kind: 'persona', status: 'online' },
+        { id: 'p-bob', name: 'Helper', kind: 'persona', status: 'online' },
+      ],
+    }
+
+    const createSpy = vi.spyOn(api, 'createRoomTask').mockResolvedValue(makeTask({ id: 't-dup' }))
+    const w = mount(RoomView, { attachTo: document.body })
+
+    // Desktop menu item carries a small SVG icon
+    await w.find('button[aria-label="More actions"]').trigger('click')
+    expect(w.find('.cm-more-pop button[data-action="make-task"] svg.cm-menu-icon').exists()).toBe(true)
+
+    // Phone sheet item carries a small SVG icon and opens modal
+    await w.find('button[aria-label="Message actions"]').trigger('click')
+    expect(w.find('.cm-msg-sheet button[data-action="make-task"] svg.cm-menu-icon').exists()).toBe(true)
+    await w.find('.cm-msg-sheet button[data-action="make-task"]').trigger('click')
+    await flushPromises()
+
+    const opts = w.findAll('#mt-who option').map((o) => ({ value: o.attributes('value'), text: o.text() }))
+    expect(opts.some((o) => o.text === "Ask Helper (Alice's agent)")).toBe(true)
+    expect(opts.some((o) => o.text === "Ask Helper (Bob's agent)")).toBe(true)
+
+    // Selecting Bob's agent sends Bob's persona ID
+    await w.find('#mt-who').setValue('ask:persona:p-bob')
+    await w.find('#make-task-form').trigger('submit')
+    await flushPromises()
+    expect(createSpy).toHaveBeenCalledWith('r1', expect.objectContaining({
+      asked: { kind: 'persona', id: 'p-bob' },
+    }))
+    w.unmount()
+  })
 })

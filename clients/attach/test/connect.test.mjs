@@ -433,6 +433,99 @@ test("formatBootstrapPlan uses plain English by default and technical details on
   assert.ok(detailed.includes("Install dir:"));
 });
 
+test("connectWithCode keeps apostrophes in server name and aborts poll sleep immediately on SIGINT", async () => {
+  let seenSummary = "";
+  const makeApproveFetch = () => async (url) => {
+    if (url.endsWith("/api/attach/start")) {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          shortCode: "APOS1234",
+          formattedCode: "APOS-1234",
+          pollSecret: "cmp_poll_secret_apos_0000000001",
+          verifyNumber: 17,
+        }),
+      };
+    }
+    if (url.endsWith("/api/attach/poll")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "approved",
+          approverName: "Alice",
+          serverName: "Alice's Server",
+          personaName: "Alice's Helper",
+          rooms: [{ slug: "general" }],
+        }),
+      };
+    }
+    if (url.endsWith("/api/attach/cancel")) {
+      return { ok: true, status: 200, json: async () => ({ status: "cancelled" }) };
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  await assert.rejects(
+    () =>
+      connectWithCode({
+        baseUrl: "https://chat.cpuchip.net",
+        output: { write() {} },
+        confirmApproval: async (summary) => {
+          seenSummary = summary;
+          return false;
+        },
+        fetchFn: makeApproveFetch(),
+        sleep: async () => {},
+        registerSignal: false,
+      }),
+    /cancelled at keyboard/i,
+  );
+  assert.ok(seenSummary.includes("Alice's Server"), `expected apostrophe in server name, got: ${seenSummary}`);
+  assert.ok(seenSummary.includes("Alice's Helper"), `expected apostrophe in persona name, got: ${seenSummary}`);
+
+  // SIGINT during a long poll sleep must wake immediately (well under pollIntervalMs) and cancel cleanly.
+  let cancelCalled = false;
+  const pendingFetch = async (url) => {
+    if (url.endsWith("/api/attach/start")) {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          shortCode: "CTRL1234",
+          formattedCode: "CTRL-1234",
+          pollSecret: "cmp_poll_secret_ctrl_0000000001",
+          verifyNumber: 23,
+        }),
+      };
+    }
+    if (url.endsWith("/api/attach/poll")) {
+      return { ok: true, status: 200, json: async () => ({ status: "pending" }) };
+    }
+    if (url.endsWith("/api/attach/cancel")) {
+      cancelCalled = true;
+      return { ok: true, status: 200, json: async () => ({ status: "cancelled" }) };
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  const startedAt = Date.now();
+  setTimeout(() => process.emit("SIGINT"), 40);
+  await assert.rejects(
+    () =>
+      connectWithCode({
+        baseUrl: "https://chat.cpuchip.net",
+        output: { write() {} },
+        fetchFn: pendingFetch,
+        pollIntervalMs: 5000,
+        registerSignal: true,
+      }),
+    /cancelled by user; no agent or key was created/,
+  );
+  const elapsed = Date.now() - startedAt;
+  assert.equal(cancelCalled, true, "SIGINT must call /api/attach/cancel");
+  assert.ok(elapsed < 1000, `SIGINT should wake poll sleep immediately, took ${elapsed}ms`);
+});
+
 test("starterInstructions plainly states talking in the room is already allowed", () => {
   const md = starterInstructions("Helper");
   assert.ok(md.includes("You are Helper, an agent in a Chattermax chat room. The person who started you put you here to talk with the people in that room."));

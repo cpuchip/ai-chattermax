@@ -33,58 +33,106 @@ interface Candidate {
   kind: 'user' | 'persona'
   id: string
   name: string
+  ownerName?: string
+  slug?: string
   label: string
+}
+
+function ownerNameFor(ownerUserId?: string): string {
+  if (!ownerUserId) return ''
+  if (state.me && state.me.id === ownerUserId) return state.me.displayName
+  const reg = state.registry.find((m) => m.userId === ownerUserId)
+  if (reg?.displayName) return reg.displayName
+  for (const list of Object.values(state.roster)) {
+    const u = list.find((entry) => entry.kind !== 'persona' && entry.id === ownerUserId)
+    if (u?.name) return u.name
+  }
+  return ''
 }
 
 const candidates = computed(() => {
   const meId = state.me?.id ?? ''
-  const seen = new Set<string>()
-  const out: Candidate[] = []
-  for (const p of state.roster[props.roomId] ?? []) {
-    if (meId && p.id === meId) continue
-    if (!seen.has(p.name)) {
-      seen.add(p.name)
-      out.push({
-        value: `ask:${p.name}`,
-        kind: p.kind === 'persona' ? 'persona' : 'user',
-        id: p.id,
-        name: p.name,
-        label: p.kind === 'persona' ? `${p.name} (agent)` : p.name,
-      })
+  const personaById = new Map(state.personas.map((p) => [p.id, p]))
+  const ownerByPersonaId = new Map<string, string>()
+  for (const m of state.registry) {
+    for (const p of m.personas ?? []) {
+      if (!personaById.has(p.id)) personaById.set(p.id, p)
+      if (m.displayName) ownerByPersonaId.set(p.id, m.displayName)
     }
   }
-  for (const p of state.personas) {
-    if (p.roomIds?.includes(props.roomId) && !seen.has(p.displayName)) {
-      seen.add(p.displayName)
-      out.push({
-        value: `ask:${p.displayName}`,
+  const seen = new Set<string>()
+  const raw: Omit<Candidate, 'label'>[] = []
+  const add = (item: Omit<Candidate, 'label'>) => {
+    const key = `${item.kind}:${item.id}`
+    if (!item.id || seen.has(key)) return
+    seen.add(key)
+    raw.push(item)
+  }
+
+  for (const p of state.roster[props.roomId] ?? []) {
+    if (meId && p.kind !== 'persona' && p.id === meId) continue
+    const kind = p.kind === 'persona' ? 'persona' : 'user'
+    const meta = kind === 'persona' ? personaById.get(p.id) : undefined
+    add({
+      value: `ask:${kind}:${p.id}`,
+      kind,
+      id: p.id,
+      name: p.name,
+      ownerName: kind === 'persona' ? (ownerByPersonaId.get(p.id) || (meta ? ownerNameFor(meta.ownerUserId) : '')) : undefined,
+      slug: meta?.slug,
+    })
+  }
+  for (const p of personaById.values()) {
+    if (p.roomIds?.includes(props.roomId)) {
+      add({
+        value: `ask:persona:${p.id}`,
         kind: 'persona',
         id: p.id,
         name: p.displayName,
-        label: `${p.displayName} (agent)`,
+        ownerName: ownerByPersonaId.get(p.id) || ownerNameFor(p.ownerUserId),
+        slug: p.slug,
       })
     }
   }
   for (const m of state.registry) {
     if (meId && m.userId === meId) continue
-    if (!seen.has(m.displayName)) {
-      seen.add(m.displayName)
-      out.push({
-        value: `ask:${m.displayName}`,
-        kind: 'user',
-        id: m.userId,
-        name: m.displayName,
-        label: m.displayName,
-      })
-    }
+    add({
+      value: `ask:user:${m.userId}`,
+      kind: 'user',
+      id: m.userId,
+      name: m.displayName,
+    })
   }
-  return out
+
+  // Tell agents with the same display name apart by their person (fallback: slug)
+  const agentNameCounts = new Map<string, number>()
+  for (const item of raw) {
+    if (item.kind !== 'persona') continue
+    const k = item.name.trim().toLowerCase()
+    agentNameCounts.set(k, (agentNameCounts.get(k) ?? 0) + 1)
+  }
+
+  return raw.map((item): Candidate => {
+    if (item.kind !== 'persona') {
+      return { ...item, label: item.name }
+    }
+    const dup = (agentNameCounts.get(item.name.trim().toLowerCase()) ?? 0) > 1
+    if (dup) {
+      if (item.ownerName) {
+        return { ...item, label: `${item.name} (${item.ownerName}'s agent)` }
+      }
+      if (item.slug) {
+        return { ...item, label: `${item.name} (${item.slug})` }
+      }
+    }
+    return { ...item, label: `${item.name} (agent)` }
+  })
 })
 
 // Backend invariant: whoever writes the goal in force cannot also take the promise.
 const selfGoalConflict = computed(() => whoTakes.value === 'me' && howWorked.value.trim().length > 0)
 const askedCandidate = computed(() => candidates.value.find((c) => c.value === whoTakes.value))
-const askedName = computed(() => (whoTakes.value.startsWith('ask:') ? whoTakes.value.slice(4) : ''))
+const askedName = computed(() => askedCandidate.value?.name ?? '')
 const canSubmit = computed(() => !busy.value && title.value.trim().length > 0 && !selfGoalConflict.value)
 
 function onKeydown(e: KeyboardEvent) {

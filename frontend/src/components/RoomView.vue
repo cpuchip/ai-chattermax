@@ -1926,7 +1926,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                 <button v-for="e in PALETTE" :key="e" class="cm-react-opt" @click.stop="pick(item.message.id, e)">{{ e }}</button>
               </div>
               <div v-if="menuFor === item.message.id" class="cm-more-pop" role="menu" aria-label="Message actions">
-                <button v-if="!dm && state.me" type="button" class="cm-more-item" role="menuitem" data-action="make-task" @click.stop="openMakeTask(item.message)">Make this a task</button>
+                <button v-if="!dm && state.me" type="button" class="cm-more-item" role="menuitem" data-action="make-task" @click.stop="openMakeTask(item.message)"><svg class="cm-menu-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M5 8.2L7.1 10.3L11.2 5.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>Make this a task</button>
                 <button v-if="canEditMessage(item.message)" type="button" class="cm-more-item" role="menuitem" data-action="edit" @click.stop="startEdit(item.message)">Edit</button>
                 <button v-if="!dm" type="button" class="cm-more-item" role="menuitem" :data-action="pinnedIdSet.has(item.message.id) ? 'unpin' : 'pin'" @click.stop="togglePinAction(item.message)">
                   {{ pinnedIdSet.has(item.message.id) ? 'Unpin' : 'Pin' }}
@@ -1971,7 +1971,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         <div class="cm-sheet-list">
           <button type="button" class="cm-sheet-item" @click="sheetAction((m) => startReply(m))">↩ Reply</button>
           <button v-if="!dm" type="button" class="cm-sheet-item" @click="sheetAction((m) => actions.openThread(activeCh, m))">💬 Thread</button>
-          <button v-if="!dm && state.me" type="button" class="cm-sheet-item" data-action="make-task" @click="sheetAction((m) => openMakeTask(m))">Make this a task</button>
+          <button v-if="!dm && state.me" type="button" class="cm-sheet-item" data-action="make-task" @click="sheetAction((m) => openMakeTask(m))"><svg class="cm-menu-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M5 8.2L7.1 10.3L11.2 5.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>Make this a task</button>
           <button v-if="canEditMessage(sheetMsg)" type="button" class="cm-sheet-item" @click="sheetAction((m) => startEdit(m))">✏️ Edit</button>
           <button v-if="!dm" type="button" class="cm-sheet-item" @click="sheetAction((m) => togglePinAction(m))">
             📌 {{ pinnedIdSet.has(sheetMsg.id) ? 'Unpin' : 'Pin' }}

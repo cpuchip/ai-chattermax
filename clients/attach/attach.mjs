@@ -34,6 +34,7 @@ import {
   DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY,
   DEFAULT_WORK_MAX_TURNS_PER_HOUR,
   sanitizeField,
+  sanitizeTerminalLabel,
 } from "./lib/frame.mjs";
 import { probeConnection } from "./lib/gateway.mjs";
 import { renderQrUnicode } from "./lib/qr.mjs";
@@ -613,10 +614,17 @@ export async function connectWithCode({
   };
 
   let aborted = false;
+  let wakeSleep = null;
+  const waitPoll = () => new Promise((resolve) => {
+    if (aborted) { resolve(); return; }
+    const timer = setTimeout(() => { wakeSleep = null; resolve(); }, pollIntervalMs);
+    wakeSleep = () => { clearTimeout(timer); wakeSleep = null; resolve(); };
+  });
   const onSigInt = () => {
     aborted = true;
+    if (wakeSleep) wakeSleep();
   };
-  if (registerSignal) process.once("SIGINT", onSigInt);
+  if (registerSignal) process.on("SIGINT", onSigInt);
 
   const deadline = Date.now() + maxWaitMs;
   let approved = null;
@@ -631,7 +639,7 @@ export async function connectWithCode({
         throw new Error("connect request expired or was not found");
       }
       if (!pollCall.res.ok) {
-        await sleep(pollIntervalMs);
+        await waitPoll();
         continue;
       }
       const st = pollCall.data?.status;
@@ -648,7 +656,7 @@ export async function connectWithCode({
       if (st === "expired") {
         throw new Error("connect request expired before approval");
       }
-      await sleep(pollIntervalMs);
+      await waitPoll();
     }
 
     if (aborted) {
@@ -660,9 +668,9 @@ export async function connectWithCode({
       throw new Error("timed out waiting for approval");
     }
 
-    const approver = sanitizeField(approved.approverName, 64, "someone");
-    const serverName = sanitizeField(approved.serverName, 64, "a server");
-    const personaName = sanitizeField(approved.personaName, 64, "Agent");
+    const approver = sanitizeTerminalLabel(approved.approverName, 64, "someone");
+    const serverName = sanitizeTerminalLabel(approved.serverName, 64, "a server");
+    const personaName = sanitizeTerminalLabel(approved.personaName, 64, "Agent");
     const roomLabels = (Array.isArray(approved.rooms) ? approved.rooms : [])
       .map((r) => `#${sanitizeField(r?.slug || r?.name, 64, "room")}`);
     const channelsText = roomLabels.length ? roomLabels.join(", ") : "(none)";
@@ -832,7 +840,7 @@ export async function runAttach(opts, {
 
   output.write("Testing connection...\n");
   const probed = await probe({ baseUrl, key });
-  const personaName = sanitizeField(probed.persona?.displayName || probed.session?.name || "Agent", 64, "Agent");
+  const personaName = sanitizeTerminalLabel(probed.persona?.displayName || probed.session?.name || "Agent", 64, "Agent");
   const personaSlug = safeSlug(probed.persona?.slug || personaName, "agent");
   const idTag = derivePersonaIdTag(probed, key);
   const identitySlug = `${personaSlug}-${idTag}`;

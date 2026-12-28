@@ -2,7 +2,7 @@
  * Native task record helpers for the chattermax channel MCP client.
  *
  * Security notes:
- * - A wake message in chat carries only the task id and title; always read the
+ * - A wake message in chat carries only the task id (never the title); always read the
  *   authoritative goal, hand-in, checks, and back via chattermax_task_read.
  * - Every task title, goal, hand-in answer, evidence, check note, and back line
  *   is returned inside a fresh 128-bit random-nonce untrusted-data boundary.

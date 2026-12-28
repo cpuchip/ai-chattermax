@@ -30,7 +30,7 @@ const reloadPage = () => window.location.reload()
 </script>
 
 <template>
-  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activePicture || !!state.activeThread }">
+  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activeThread }">
     <header class="cm-topbar">
       <button type="button" class="cm-iconbtn" @click="actions.toggleDrawer()" aria-label="Menu">☰</button>
 
