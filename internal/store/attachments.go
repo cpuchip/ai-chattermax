@@ -54,6 +54,21 @@ func populateAttachmentURLs(a *Attachment, thumbKey string) {
 	}
 }
 
+// attachmentUsage counts one uploader's bytes, their files since $3, and the
+// bytes of the whole server. A removed file gives its space back but still
+// counts for the hour, or uploading and removing in turns would never end.
+const attachmentUsage = `
+	SELECT
+		COALESCE(SUM(size_bytes) FILTER (WHERE mine AND removed_at IS NULL), 0),
+		COUNT(*) FILTER (WHERE mine AND created_at >= $3),
+		COALESCE(SUM(size_bytes) FILTER (WHERE removed_at IS NULL), 0)
+	FROM (
+		SELECT size_bytes, created_at, removed_at,
+			COALESCE(uploader_user_id = $1::uuid, false) OR COALESCE(uploader_persona_id = $2::uuid, false) AS mine
+		FROM message_attachments
+		WHERE kind IN ('image', 'file')
+	) a`
+
 // ReservePendingAttachment checks hourly/storage quotas and inserts a pending
 // attachment row atomically inside a single transaction so concurrent uploads
 // cannot overshoot limits.
@@ -71,20 +86,7 @@ func (s *Store) ReservePendingAttachment(ctx context.Context, in PendingAttachme
 	var userBytes, serverBytes int64
 	var userHourlyCount int
 	since := time.Now().Add(-time.Hour)
-	err = tx.QueryRow(ctx, `
-		SELECT
-			COALESCE(SUM(CASE
-				WHEN ($1::uuid IS NOT NULL AND uploader_user_id = $1::uuid)
-				  OR ($2::uuid IS NOT NULL AND uploader_persona_id = $2::uuid)
-				THEN size_bytes ELSE 0 END), 0),
-			COALESCE(COUNT(*) FILTER (WHERE created_at >= $3 AND (
-				($1::uuid IS NOT NULL AND uploader_user_id = $1::uuid)
-				OR ($2::uuid IS NOT NULL AND uploader_persona_id = $2::uuid)
-			)), 0),
-			COALESCE(SUM(size_bytes), 0)
-		FROM message_attachments
-		WHERE removed_at IS NULL AND kind IN ('image', 'file')
-	`, in.UploaderUserID, in.UploaderPersonaID, since).Scan(&userBytes, &userHourlyCount, &serverBytes)
+	err = tx.QueryRow(ctx, attachmentUsage, in.UploaderUserID, in.UploaderPersonaID, since).Scan(&userBytes, &userHourlyCount, &serverBytes)
 	if err != nil {
 		return Attachment{}, fmt.Errorf("check upload quotas: %w", err)
 	}
@@ -446,20 +448,7 @@ func (s *Store) CanUserRemoveAttachment(ctx context.Context, userID string, att 
 // AttachmentUsageTotals returns active bytes for the uploader, uploader's upload
 // count since the given timestamp, and total active bytes across the server.
 func (s *Store) AttachmentUsageTotals(ctx context.Context, uploaderUserID, uploaderPersonaID *string, since time.Time) (userBytes int64, userHourlyCount int, serverBytes int64, err error) {
-	err = s.pool.QueryRow(ctx, `
-		SELECT
-			COALESCE(SUM(CASE
-				WHEN ($1::uuid IS NOT NULL AND uploader_user_id = $1::uuid)
-				  OR ($2::uuid IS NOT NULL AND uploader_persona_id = $2::uuid)
-				THEN size_bytes ELSE 0 END), 0),
-			COALESCE(COUNT(*) FILTER (WHERE created_at >= $3 AND (
-				($1::uuid IS NOT NULL AND uploader_user_id = $1::uuid)
-				OR ($2::uuid IS NOT NULL AND uploader_persona_id = $2::uuid)
-			)), 0),
-			COALESCE(SUM(size_bytes), 0)
-		FROM message_attachments
-		WHERE removed_at IS NULL AND kind IN ('image', 'file')
-	`, uploaderUserID, uploaderPersonaID, since).Scan(&userBytes, &userHourlyCount, &serverBytes)
+	err = s.pool.QueryRow(ctx, attachmentUsage, uploaderUserID, uploaderPersonaID, since).Scan(&userBytes, &userHourlyCount, &serverBytes)
 	return
 }
 
@@ -470,7 +459,7 @@ func (s *Store) SweepExpiredPendingAttachments(ctx context.Context, olderThan ti
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, storage_key, thumb_key, removed_at
 		FROM message_attachments
-		WHERE (message_id IS NULL AND created_at < $1)
+		WHERE (message_id IS NULL AND removed_at IS NULL AND created_at < $1)
 		   OR (removed_at IS NOT NULL AND (storage_key <> '' OR thumb_key <> ''))
 		ORDER BY created_at ASC
 		LIMIT 200
