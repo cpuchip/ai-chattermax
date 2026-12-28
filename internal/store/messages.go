@@ -89,6 +89,9 @@ func (s *Store) ListRoomMessages(ctx context.Context, roomID string, limit int) 
 	if err := s.attachReactions(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachAttachments(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

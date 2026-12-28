@@ -97,16 +97,66 @@ type Member struct {
 	Role        string `json:"role"`
 }
 
+// Attachment is a public wire representation of a file, image, or GIF attached
+// to a message.
+type Attachment struct {
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"` // image | file | gif
+	Name       string     `json:"name,omitempty"`
+	MIME       string     `json:"mime,omitempty"`
+	Size       int64      `json:"size,omitempty"`
+	URL        string     `json:"url,omitempty"`
+	ThumbURL   string     `json:"thumbUrl,omitempty"`
+	Width      int        `json:"width,omitempty"`
+	Height     int        `json:"height,omitempty"`
+	RemovedAt  *time.Time `json:"removedAt,omitempty"`
+	Provider   string     `json:"provider,omitempty"`
+	ExternalID string     `json:"externalId,omitempty"`
+	Title      string     `json:"title,omitempty"`
+}
+
+// StoredAttachment includes server-only fields (storage keys, uploader IDs).
+type StoredAttachment struct {
+	Attachment
+	RoomID            string
+	MessageID         *string
+	UploaderUserID    *string
+	UploaderPersonaID *string
+	StorageKey        string
+	ThumbKey          string
+	ThumbMIME         string
+	SHA256            string
+	CreatedAt         time.Time
+}
+
+// PendingAttachmentInput holds validated upload metadata before a message binds it.
+type PendingAttachmentInput struct {
+	RoomID            string
+	UploaderUserID    *string
+	UploaderPersonaID *string
+	Kind              string
+	Name              string
+	MIME              string
+	SizeBytes         int64
+	StorageKey        string
+	ThumbKey          string
+	ThumbMIME         string
+	SHA256            string
+	Width             int
+	Height            int
+}
+
 // Message is a stored message with its sender resolved for rendering.
 type Message struct {
-	ID         string    `json:"id"`
-	RoomID     string    `json:"roomId,omitempty"`
-	DMID       string    `json:"dmId,omitempty"`
-	SenderID   string    `json:"senderId"`
-	SenderName string    `json:"sender"`
-	SenderKind string    `json:"senderKind"` // human | persona
-	SenderAvatar string  `json:"senderAvatar,omitempty"`
-	Body       string    `json:"body"`
-	CreatedAt  time.Time `json:"ts"`
-	Reactions  []Reaction `json:"reactions,omitempty"`
+	ID           string       `json:"id"`
+	RoomID       string       `json:"roomId,omitempty"`
+	DMID         string       `json:"dmId,omitempty"`
+	SenderID     string       `json:"senderId"`
+	SenderName   string       `json:"sender"`
+	SenderKind   string       `json:"senderKind"` // human | persona
+	SenderAvatar string       `json:"senderAvatar,omitempty"`
+	Body         string       `json:"body"`
+	CreatedAt    time.Time    `json:"ts"`
+	Reactions    []Reaction   `json:"reactions,omitempty"`
+	Attachments  []Attachment `json:"attachments,omitempty"`
 }

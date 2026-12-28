@@ -5,6 +5,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -22,6 +23,18 @@ type Config struct {
 	GoogleLinkBecomingEmails string // comma-separated allowlist for one-time becoming:<id> linking (empty by default)
 	DNDURL                   string // dnd-tools service base URL ("" disables D&D commands)
 	DNDAPIKey                string // bearer key for the dnd-tools service
+	FileStoreMode            string // "disk" | "s3"
+	FileStoreDir             string // local directory when FileStoreMode == "disk"
+	FileStoreMinFreeMB       int64
+	FileMaxBytes             int64
+	FileUserQuotaBytes       int64
+	FileUserHourlyLimit      int
+	FileServerQuotaBytes     int64
+	S3Endpoint               string
+	S3Region                 string
+	S3Bucket                 string
+	S3AccessKey              string
+	S3SecretKey              string
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -42,6 +55,18 @@ func Load() Config {
 		GoogleLinkBecomingEmails: strings.TrimSpace(os.Getenv("GOOGLE_LINK_BECOMING_EMAILS")),
 		DNDURL:                   strings.TrimRight(os.Getenv("DND_URL"), "/"),
 		DNDAPIKey:                os.Getenv("DND_API_KEY"),
+		FileStoreMode:            strings.ToLower(envOr("FILE_STORE_MODE", "disk")),
+		FileStoreDir:             envOr("FILE_STORE_DIR", "./data/files"),
+		FileStoreMinFreeMB:       envInt64("FILE_STORE_MIN_FREE_MB", 512),
+		FileMaxBytes:             envInt64("FILE_MAX_BYTES", 10*1024*1024),
+		FileUserQuotaBytes:       envInt64("FILE_USER_QUOTA_BYTES", 100*1024*1024),
+		FileUserHourlyLimit:      int(envInt64("FILE_USER_HOURLY_LIMIT", 20)),
+		FileServerQuotaBytes:     envInt64("FILE_SERVER_QUOTA_BYTES", 2*1024*1024*1024),
+		S3Endpoint:               strings.TrimRight(strings.TrimSpace(os.Getenv("S3_ENDPOINT")), "/"),
+		S3Region:                 envOr("S3_REGION", "us-east-1"),
+		S3Bucket:                 strings.TrimSpace(os.Getenv("S3_BUCKET")),
+		S3AccessKey:              strings.TrimSpace(os.Getenv("S3_ACCESS_KEY")),
+		S3SecretKey:              strings.TrimSpace(os.Getenv("S3_SECRET_KEY")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()
@@ -67,6 +92,15 @@ func buildDSN() string {
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return def
+}
+
+func envInt64(key string, def int64) int64 {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
 	}
 	return def
 }

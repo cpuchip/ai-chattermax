@@ -38,6 +38,9 @@ type clientFrame struct {
 	// Cast attribution (type == "message", personas only): speak as a named
 	// cast member — auto-created on first use (DH-2).
 	SubPersona string `json:"subPersona,omitempty"`
+	// AttachmentIDs (type == "message", room channels): pending uploaded file
+	// IDs to bind atomically to the new message.
+	AttachmentIDs []string `json:"attachmentIds,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).
@@ -115,6 +118,14 @@ type reactionFrame struct {
 	Emoji     string      `json:"emoji"`
 	Op        string      `json:"op"` // add | remove
 	Who       Participant `json:"who"`
+}
+
+type attachmentRemovedFrame struct {
+	Type         string `json:"type"` // "attachment.removed"
+	Channel      string `json:"channel"`
+	MessageID    string `json:"messageId"`
+	AttachmentID string `json:"attachmentId"`
+	RemovedAt    string `json:"removedAt"`
 }
 
 type errorFrame struct {

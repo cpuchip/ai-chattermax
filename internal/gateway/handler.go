@@ -203,12 +203,19 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 }
 
 func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
-	if f.Channel == "" || f.Body == "" {
+	if f.Channel == "" || (f.Body == "" && len(f.AttachmentIDs) == 0) {
 		return
 	}
 	kind, ok := h.channelKind(c, f.Channel, human, persona)
 	if !ok {
 		return
+	}
+	// Attachments are channel-scoped only (no DM attachments yet).
+	if kind == "dm" && len(f.AttachmentIDs) > 0 {
+		f.AttachmentIDs = nil
+		if f.Body == "" {
+			return
+		}
 	}
 	// Slash commands (DH-1/D3): same surface for humans and personas. A
 	// command either transforms the body (e.g. /roll → the rolled result,
@@ -262,6 +269,20 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		log.Printf("gateway persist message: %v", err)
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "could not send message"}))
 		return
+	}
+	if kind == "room" && len(f.AttachmentIDs) > 0 {
+		var uid, pid *string
+		if human != nil {
+			uid = &human.ID
+		} else if persona != nil {
+			pid = &persona.ID
+		}
+		if bound, berr := h.store.BindAttachmentsToMessage(ctx, f.Channel, msg.ID, uid, pid, f.AttachmentIDs); berr != nil {
+			log.Printf("gateway bind attachments: %v", berr)
+		} else if len(bound) > 0 {
+			msg.Attachments = bound
+			transformed = true // echo authoritative message with resolved attachment URLs to sender
+		}
 	}
 	h.hub.broadcast(f.Channel, marshal(messageFrame{Type: "message", Channel: f.Channel, Message: msg}), broadcastExcept(c, transformed, f.Echo))
 	if kind == "room" {

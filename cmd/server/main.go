@@ -20,6 +20,7 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/config"
 	"github.com/cpuchip/ai-chattermax/internal/db"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
+	"github.com/cpuchip/ai-chattermax/internal/filestore"
 	"github.com/cpuchip/ai-chattermax/internal/gateway"
 	"github.com/cpuchip/ai-chattermax/internal/httpapi"
 	"github.com/cpuchip/ai-chattermax/internal/seed"
@@ -28,7 +29,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "pictures-as-links-2026-12-28"
+const buildTag = "file-attachments-2026-12-28"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -105,6 +106,69 @@ func main() {
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 
+	var fstore filestore.Store
+	switch cfg.FileStoreMode {
+	case "s3":
+		s3st, ferr := filestore.NewS3(filestore.S3Config{
+			Endpoint:  cfg.S3Endpoint,
+			Region:    cfg.S3Region,
+			Bucket:    cfg.S3Bucket,
+			AccessKey: cfg.S3AccessKey,
+			SecretKey: cfg.S3SecretKey,
+		})
+		if ferr != nil {
+			log.Printf("file store (s3) disabled: %v", ferr)
+		} else {
+			fstore = s3st
+			log.Printf("file store enabled (s3 bucket=%s)", cfg.S3Bucket)
+		}
+	default:
+		dst, ferr := filestore.NewDisk(cfg.FileStoreDir, uint64(cfg.FileStoreMinFreeMB)*1024*1024)
+		if ferr != nil {
+			log.Printf("file store (disk) disabled: %v", ferr)
+		} else {
+			fstore = dst
+			log.Printf("file store enabled (disk dir=%s)", cfg.FileStoreDir)
+		}
+	}
+	fileHandlers := httpapi.NewFileHandlers(st, fstore, authService.UserFromRequest, httpapi.FileLimits{
+		MaxFileBytes:       cfg.FileMaxBytes,
+		UserQuotaBytes:     cfg.FileUserQuotaBytes,
+		UserHourlyLimit:    cfg.FileUserHourlyLimit,
+		ServerQuotaBytes:   cfg.FileServerQuotaBytes,
+		StrictOriginChecks: cfg.AuthMode == "google",
+	})
+	fileHandlers.SetBroadcaster(hub)
+
+	// Sweep unattached pending uploads older than 1 hour every 10 minutes.
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if fstore == nil {
+					continue
+				}
+				expired, serr := st.SweepExpiredPendingAttachments(ctx, time.Now().Add(-time.Hour))
+				if serr != nil {
+					log.Printf("sweep pending attachments: %v", serr)
+					continue
+				}
+				for _, att := range expired {
+					if att.StorageKey != "" {
+						_ = fstore.Delete(ctx, att.StorageKey)
+					}
+					if att.ThumbKey != "" {
+						_ = fstore.Delete(ctx, att.ThumbKey)
+					}
+				}
+			}
+		}
+	}()
+
 	// Protected API routes (the user is required + placed in context).
 	protected := http.NewServeMux()
 	api.Register(protected)
@@ -126,9 +190,10 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"build":"` + buildTag + `"}`))
 	})
-	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)      // persona-key auth
-	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)          // persona-key auth
+	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)       // persona-key auth
+	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)           // persona-key auth
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler) // persona-key auth
+	fileHandlers.Register(root)                                              // dual cookie + persona-key auth
 	root.HandleFunc("POST /api/auth/login", authService.LoginHandler)
 	root.HandleFunc("POST /api/auth/logout", authService.LogoutHandler)
 	root.HandleFunc("GET /auth/google/login", authService.GoogleLoginHandler)

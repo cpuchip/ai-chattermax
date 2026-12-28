@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -158,6 +159,18 @@ func (h *Hub) UnsubscribePersonaChannel(personaID, channel string) {
 	if leftWho != nil {
 		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
 	}
+}
+
+// BroadcastAttachmentRemoved notifies every client in roomID that an attachment
+// was removed so live views replace it with "File removed".
+func (h *Hub) BroadcastAttachmentRemoved(roomID, messageID, attachmentID string, removedAt time.Time) {
+	h.broadcast(roomID, marshal(attachmentRemovedFrame{
+		Type:         "attachment.removed",
+		Channel:      roomID,
+		MessageID:    messageID,
+		AttachmentID: attachmentID,
+		RemovedAt:    removedAt.UTC().Format(time.RFC3339),
+	}), nil)
 }
 
 // subscribe adds a client to a channel. Returns false if it was already subscribed.
