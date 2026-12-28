@@ -1620,12 +1620,7 @@ input, textarea, select { font-family: inherit; }
   .cm-composer .cm-emoji-btn { display: none !important; }
   .cm-composer .cm-gif-wrap,
   .cm-composer .cm-emoji-wrap {
-    position: absolute !important;
-    left: 0;
-    bottom: 0;
-    width: 0;
-    height: 0;
-    overflow: visible;
+    display: contents !important;
   }
   .cm-plus-btn { display: inline-flex; }
   .cm-input { flex: 1 1 auto; width: auto; min-width: 0; padding: 10px 8px; }

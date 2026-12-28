@@ -52,6 +52,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'select', emoji: string): void
   (e: 'clear'): void
+  (e: 'closed'): void
 }>()
 
 const open = ref(false)
@@ -128,7 +129,13 @@ function close(restoreFocus = true) {
   query.value = ''
   detachDocListener()
   if (restoreFocus) {
-    nextTick(() => triggerRef.value?.focus({ preventScroll: true }))
+    nextTick(() => {
+      if (triggerRef.value && triggerRef.value.offsetParent !== null) {
+        triggerRef.value.focus({ preventScroll: true })
+      } else {
+        emit('closed')
+      }
+    })
   }
 }
 
@@ -140,7 +147,7 @@ function toggle() {
 function chooseEmoji(emoji: string) {
   recordRecentEmoji(emoji)
   emit('select', emoji)
-  if (props.closeOnSelect) close(true)
+  if (props.closeOnSelect) close(false)
 }
 
 function chooseClear() {

@@ -47,15 +47,24 @@ describe('RoomView T641 narrow composer, + menu, and auto-grow', () => {
     const items = w.findAll('[role="menuitem"]').map((b) => b.text().trim())
     expect(items).toEqual(['Photo or file', 'GIF', 'Emoji'])
 
-    // When GIPHY is disabled, GIF is omitted from the + menu.
+    // When files are unavailable, Photo or file is omitted from the + menu.
+    await plus.trigger('click') // close
+    state.filesAvailable = false
+    await flushPromises()
+    await plus.trigger('click')
+    await flushPromises()
+    expect(w.findAll('[role="menuitem"]').map((b) => b.text().trim())).toEqual(['GIF', 'Emoji'])
+
+    // When GIPHY is disabled too, only Emoji remains.
     await plus.trigger('click') // close
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
     await flushPromises()
     await plus.trigger('click')
     await flushPromises()
-    expect(w.findAll('[role="menuitem"]').map((b) => b.text().trim())).toEqual(['Photo or file', 'Emoji'])
+    expect(w.findAll('[role="menuitem"]').map((b) => b.text().trim())).toEqual(['Emoji'])
 
-    // In a DM, Photo or file is also omitted, leaving only Emoji.
+    // Restore filesAvailable and switch to DM -> still only Emoji.
+    state.filesAvailable = true
     state.currentDMId = 'dm1'
     await flushPromises()
     await plus.trigger('click')

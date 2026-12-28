@@ -808,8 +808,8 @@ watch(resolvedGifs, async () => {
               title="Add photo, GIF, or emoji" aria-label="Add photo, GIF, or emoji"
               @mousedown.prevent @click="togglePlusMenu">+</button>
       <div v-if="plusOpen" ref="plusMenuRef" class="cm-plus-menu" role="menu" aria-label="Add to message">
-        <button v-if="canAttach" type="button" class="cm-plus-item" role="menuitem"
-                :disabled="!state.filesAvailable || uploading" @click="pickMenuFile">
+        <button v-if="canAttach && state.filesAvailable" type="button" class="cm-plus-item" role="menuitem"
+                :disabled="uploading" @click="pickMenuFile">
           Photo or file
         </button>
         <button v-if="canGif" type="button" class="cm-plus-item" role="menuitem" @click="pickMenuGif">
@@ -836,6 +836,7 @@ watch(resolvedGifs, async () => {
         button-title="Emoji"
         dialog-label="Insert emoji"
         @select="onEmojiSelect"
+        @closed="restoreSelection(true)"
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
                 @keydown="onKeydown" @paste="onPaste" @input="updateToken(); resizeComposer()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
