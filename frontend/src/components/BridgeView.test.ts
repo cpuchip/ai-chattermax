@@ -1,10 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import BridgeView from './BridgeView.vue'
 import * as bridge from '../lib/bridge'
 
 const AS_OF = '2026-01-02T03:04:05Z'
+enableAutoUnmount(afterEach)
 beforeEach(() => vi.restoreAllMocks())
+afterEach(() => vi.useRealTimers())
 async function show(raw?: unknown) {
   if (raw !== undefined) vi.spyOn(bridge, 'loadBridge').mockResolvedValue(bridge.parseBridge(raw))
   const w = mount(BridgeView)
@@ -81,6 +83,56 @@ describe('BridgeView', () => {
     }
     expect(await mine('ok')).toContain('Nothing waits for you')
     expect(await mine('unknown')).not.toContain('Nothing waits for you')
+  })
+
+  it('reads again every minute, and drops old good news when a read fails or hangs', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const calm = bridge.parseBridge({ as_of: AS_OF, status: 'ok', items: [] })
+    const w = await show({ as_of: AS_OF, status: 'ok', items: [] })
+    expect(w.text()).toContain('All calm')
+    const load = vi.mocked(bridge.loadBridge)
+    load.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(w.text()).not.toContain('All calm')
+    expect(w.text()).toContain("We can't read the list")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(w.text()).toContain('All calm')
+    let late = (_: bridge.BridgeList) => {}
+    load.mockReturnValueOnce(new Promise((done) => { late = done }))
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(w.text()).toContain("We can't read the list")
+    late(calm)
+    await flushPromises()
+    expect(w.text()).toContain("We can't read the list")
+  })
+
+  it('rests while nobody can see it, and reads at once when they come back', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    await show({ as_of: AS_OF, status: 'ok', items: [] })
+    const load = vi.mocked(bridge.loadBridge)
+    const seen = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(load).toHaveBeenCalledTimes(1)
+    seen.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps your card open when the list is read again', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const w = await show()
+    await row(w, 'Roadblocks').trigger('click')
+    await row(w, 'final light').trigger('click')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(w.find('.cm-bridge-panel').text()).toContain("The video can't be put together")
+  })
+
+  it('never says all calm when there are more cards than it was sent', async () => {
+    const w = await show({ as_of: AS_OF, status: 'ok', has_more: true, items: [] })
+    expect(w.text()).not.toContain('All calm')
+    expect(w.text()).toContain('There are more cards than you see here')
+    const some = await show({ as_of: AS_OF, status: 'ok', has_more: true, items: [{ id: 1, title: 'Stuck', level: 'roadblock' }] })
+    expect(some.text()).toContain('At least 1 roadblock')
   })
 
   it('says the cards are made up only when they are', async () => {

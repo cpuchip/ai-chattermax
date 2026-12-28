@@ -24,6 +24,8 @@ export interface BridgeList {
   me: string
   /** True only for the made-up cards, so the page can say so. */
   sample: boolean
+  /** There are more cards than these, so the room can't say all is calm. */
+  hasMore: boolean
   items: BridgeItem[]
 }
 
@@ -61,7 +63,7 @@ function parseItem(raw: unknown): BridgeItem | null {
   }
 }
 
-export const UNREADABLE: BridgeList = { asOf: '', status: 'unknown', me: '', sample: false, items: [] }
+export const UNREADABLE: BridgeList = { asOf: '', status: 'unknown', me: '', sample: false, hasMore: false, items: [] }
 
 /** Anything we can't fully read makes the whole list 'unknown', never 'ok'. */
 export function parseBridge(raw: unknown): BridgeList {
@@ -73,12 +75,13 @@ export function parseBridge(raw: unknown): BridgeList {
   const items = parsed.filter((i): i is BridgeItem => i !== null)
   const readable = rows !== null && items.length === parsed.length && asOf !== ''
   const status = readable && (r.status === 'ok' || r.status === 'stale') ? r.status : 'unknown'
-  return { asOf, status, me: str(r.me), sample: r.sample === true, items }
+  const hasMore = r.has_more !== undefined && r.has_more !== null && r.has_more !== false
+  return { asOf, status, me: str(r.me), sample: r.sample === true, hasMore, items }
 }
 
-/** Calm only when we can read the list, it is current, and nobody is needed. */
+/** Calm only when we can read the whole list, it is current, and nobody is needed. */
 export function isCalm(list: BridgeList): boolean {
-  return list.status === 'ok' && list.items.every((i) => i.level === 'none' && !i.waitingOn)
+  return list.status === 'ok' && !list.hasMore && list.items.every((i) => i.level === 'none' && !i.waitingOn)
 }
 
 /** Who the cards wait for. You come first, even when nothing waits for you. */

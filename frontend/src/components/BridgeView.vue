@@ -64,7 +64,7 @@ const shown = computed(() => {
   return placeId.value ? at(placeId.value) : []
 })
 const title = computed(() => {
-  if (waiter.value) return waiter.value.me ? 'Your chair' : `${waiter.value.name}'s chair`
+  if (waiterName.value) return waiter.value?.me ? 'Your chair' : `${waiterName.value}'s chair`
   return crewName.value || place.value?.name || headline.value
 })
 const hint = computed(() => {
@@ -95,14 +95,17 @@ const headline = computed(() => {
     at('roadblock').length && count(at('roadblock').length, 'roadblock'),
     at('needs_answer').length && count(at('needs_answer').length, 'question'),
   ].filter(Boolean)
-  return parts.length ? parts.join(', ') : count(at('waiting').length, 'card') + ' waiting for someone'
+  if (!parts.length && at('waiting').length) parts.push(count(at('waiting').length, 'card') + ' waiting for someone')
+  if (!parts.length) return 'More cards than we can show'
+  return (l.hasMore ? 'At least ' : '') + parts.join(', ')
 })
 const footnote = computed(() => {
   const l = list.value
   if (!l) return ''
   if (l.status === 'unknown') return "So we can't tell how things stand. What you see may be missing something."
-  if (l.status === 'stale') return `This is the last list we had. It is ${age(l.asOf)} old.`
-  return `As of ${when(l.asOf)}`
+  const more = l.hasMore ? ' There are more cards than you see here.' : ''
+  if (l.status === 'stale') return `This is the last list we had. It is ${age(l.asOf)} old.${more}`
+  return `As of ${when(l.asOf)}${more && '.' + more}`
 })
 const site = (link: string) => new URL(link).host
 const flag = (id: PlaceId) => (id === 'screen' ? '' : at(id).length ? String(at(id).length) : '')
@@ -143,21 +146,47 @@ async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: 
 }
 const open = (i: BridgeItem) => go({ place: placeId.value || (crewName.value ? undefined : i.level), crew: crewName.value, waiter: waiterName.value, item: i.id })
 function back() {
-  if (itemId.value) go({ place: placeId.value || undefined, crew: crewName.value, waiter: waiterName.value })
+  if (item.value) go({ place: placeId.value || undefined, crew: crewName.value, waiter: waiterName.value })
   else if (waiterName.value) go({ place: 'waiting' })
   else if (placeId.value || crewName.value) go()
 }
 
+// --- staying current ------------------------------------------------------
+// A room left open must not keep saying what was true an hour ago. So it reads
+// again every minute while someone can see it, and at once when they come back.
+const EVERY = 60_000
+const PATIENCE = 20_000
+let reads = 0
+async function read() {
+  const mine = ++reads
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooSlow = new Promise<BridgeList>((done) => { timer = setTimeout(() => done(UNREADABLE), PATIENCE) })
+  const next = await Promise.race([loadBridge().catch(() => UNREADABLE), tooSlow])
+  clearTimeout(timer)
+  if (mine !== reads) return // a newer read has started
+  list.value = next
+  if (crewName.value) camera()
+}
+const readIfSeen = () => { if (document.visibilityState === 'visible') read() }
+
+let clock: ReturnType<typeof setInterval> | undefined
 let sizes: ResizeObserver | undefined
-onMounted(async () => {
+onMounted(() => {
   camera()
   if (typeof ResizeObserver !== 'undefined' && room.value) {
     sizes = new ResizeObserver(camera)
     sizes.observe(room.value)
   }
-  try { list.value = await loadBridge() } catch { list.value = UNREADABLE }
+  read()
+  clock = setInterval(readIfSeen, EVERY)
+  document.addEventListener('visibilitychange', readIfSeen)
 })
-onBeforeUnmount(() => sizes?.disconnect())
+onBeforeUnmount(() => {
+  reads++
+  clearInterval(clock)
+  document.removeEventListener('visibilitychange', readIfSeen)
+  sizes?.disconnect()
+})
 </script>
 
 <template>
@@ -234,7 +263,7 @@ onBeforeUnmount(() => sizes?.disconnect())
             <button v-for="i in shown" :key="i.id" type="button" class="cm-bridge-row" :class="[i.level, 'some']" @click="open(i)">
               <strong>{{ i.title }}</strong><span v-if="i.waitingOn && !waiterName">waiting for {{ i.waitingOn === list?.me ? 'you' : i.waitingOn }}</span><span v-else-if="i.owner">{{ i.owner }}</span><span v-else>free to take</span>
             </button>
-            <p v-if="!shown.length && placeId !== 'screen'" class="cm-hint">{{ list?.status !== 'ok' ? 'Nothing here that we can read.' : waiter?.me ? 'Nothing waits for you.' : 'Nothing here.' }}</p>
+            <p v-if="!shown.length && placeId !== 'screen'" class="cm-hint">{{ list?.status !== 'ok' ? 'Nothing here that we can read.' : list.hasMore ? 'Nothing here among the cards we can show.' : waiter?.me ? 'Nothing waits for you.' : 'Nothing here.' }}</p>
           </template>
         </template>
       </div>
