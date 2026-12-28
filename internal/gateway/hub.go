@@ -18,6 +18,7 @@ type Client struct {
 	closed     bool
 	subs       map[string]bool      // channels this client is subscribed to
 	lastTyping map[string]time.Time // channel -> last typing frame timestamp
+	lastStatus time.Time            // last non-clear persona status frame timestamp
 }
 
 // Hub fans messages out to the clients subscribed to each channel.

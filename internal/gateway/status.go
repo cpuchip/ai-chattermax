@@ -9,13 +9,16 @@ import (
 const (
 	personaStatusTTL   = 120 * time.Second
 	typingRateInterval = 3 * time.Second
+	statusRateInterval = 5 * time.Second
 	maxStatusNoteRunes = 60
 )
 
 type personaStatusRec struct {
-	state     string
-	notes     map[string]string // channelID -> cleaned plain-text note (never shared across rooms)
-	expiresAt time.Time
+	state       string
+	note        string
+	noteChannel string
+	since       time.Time
+	expiresAt   time.Time
 }
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
@@ -67,28 +70,36 @@ func (h *Hub) hasPersonaConnectionLocked(personaID string) bool {
 	return false
 }
 
-func (h *Hub) personaStatusLocked(personaID, channel string, now time.Time) (string, string) {
+func (h *Hub) personaStatusLocked(personaID, channel string, now time.Time) (string, string, string) {
 	rec, ok := h.statuses[personaID]
 	if !ok {
-		return "", ""
+		return "", "", ""
 	}
 	if !rec.expiresAt.IsZero() && now.After(rec.expiresAt) {
 		delete(h.statuses, personaID)
-		return "", ""
+		return "", "", ""
 	}
 	note := ""
-	if channel != "" && rec.notes != nil {
-		note = rec.notes[channel]
+	if channel != "" && rec.noteChannel == channel {
+		note = rec.note
 	}
-	return rec.state, note
+	since := ""
+	if !rec.since.IsZero() {
+		since = rec.since.UTC().Format(time.RFC3339)
+	}
+	return rec.state, note, since
 }
 
 func (h *Hub) personaStatus(personaID, channel string) (string, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.personaStatusLocked(personaID, channel, h.now())
+	st, note, _ := h.personaStatusLocked(personaID, channel, h.now())
+	return st, note
 }
 
+// setPersonaStatus stores one active status and at most one room-scoped note
+// per persona. A new note replaces any previous note in another room; refreshing
+// "working" preserves the original start timestamp (since).
 func (h *Hub) setPersonaStatus(personaID, state, channel, note string) {
 	if personaID == "" || !ValidPersonaStatus(state) {
 		return
@@ -107,31 +118,23 @@ func (h *Hub) setPersonaStatus(personaID, state, channel, note string) {
 		delete(h.statuses, personaID)
 		return
 	}
+	now := h.now()
 	var exp time.Time
+	var since time.Time
 	if state == "working" {
-		exp = h.now().Add(personaStatusTTL)
-	}
-	var notes map[string]string
-	if state == "working" {
-		if prev, ok := h.statuses[personaID]; ok && prev.notes != nil {
-			notes = make(map[string]string, len(prev.notes)+1)
-			for k, v := range prev.notes {
-				notes[k] = v
-			}
+		exp = now.Add(personaStatusTTL)
+		if prev, ok := h.statuses[personaID]; ok && prev.state == "working" && !prev.since.IsZero() && (prev.expiresAt.IsZero() || !now.After(prev.expiresAt)) {
+			since = prev.since
+		} else {
+			since = now
 		}
-	}
-	if noteCh != "" {
-		if notes == nil {
-			notes = make(map[string]string, 1)
-		}
-		notes[noteCh] = cleanNote
-	} else if channel != "" && notes != nil {
-		delete(notes, channel)
 	}
 	h.statuses[personaID] = personaStatusRec{
-		state:     state,
-		notes:     notes,
-		expiresAt: exp,
+		state:       state,
+		note:        cleanNote,
+		noteChannel: noteCh,
+		since:       since,
+		expiresAt:   exp,
 	}
 }
 
@@ -149,8 +152,9 @@ func (h *Hub) rosterFor(channel, viewerKind string) []Participant {
 			seen[c.who.ID] = true
 			p := c.who
 			if p.Kind == "persona" {
-				st, note := h.personaStatusLocked(p.ID, channel, now)
+				st, note, since := h.personaStatusLocked(p.ID, channel, now)
 				p.Status = st
+				p.StatusSince = since
 				if viewerKind == "human" {
 					p.StatusNote = note
 				}
@@ -163,12 +167,14 @@ func (h *Hub) rosterFor(channel, viewerKind string) []Participant {
 
 // broadcastPersonaStatus pushes a status frame to every channel where personaID
 // is currently subscribed. Room-scoped notes go ONLY to human subscribers of
-// each channel's own note (never to other channels and never to persona clients).
+// noteChannel (other channels receive an empty note, clearing any older note).
 func (h *Hub) broadcastPersonaStatus(personaID, state, noteChannel, note string) {
 	h.mu.RLock()
 	chans := make(map[string][]*Client)
-	notesByCh := make(map[string]string)
-	rec, hasRec := h.statuses[personaID]
+	since := ""
+	if rec, ok := h.statuses[personaID]; ok && !rec.since.IsZero() {
+		since = rec.since.UTC().Format(time.RFC3339)
+	}
 	for ch, set := range h.subs {
 		hasPersona := false
 		for c := range set {
@@ -185,20 +191,14 @@ func (h *Hub) broadcastPersonaStatus(personaID, state, noteChannel, note string)
 			list = append(list, c)
 		}
 		chans[ch] = list
-		if hasRec && rec.notes != nil {
-			notesByCh[ch] = rec.notes[ch]
-		} else if ch == noteChannel && note != "" {
-			notesByCh[ch] = note
-		}
 	}
 	h.mu.RUnlock()
 
 	for ch, list := range chans {
-		chNote := notesByCh[ch]
-		withNote := marshal(statusFrame{Type: "status", Channel: ch, WhoID: personaID, State: state, Note: chNote})
-		noNote := marshal(statusFrame{Type: "status", Channel: ch, WhoID: personaID, State: state})
+		withNote := marshal(statusFrame{Type: "status", Channel: ch, WhoID: personaID, State: state, Note: note, Since: since})
+		noNote := marshal(statusFrame{Type: "status", Channel: ch, WhoID: personaID, State: state, Since: since})
 		for _, c := range list {
-			if c.who.Kind == "human" && chNote != "" {
+			if c.who.Kind == "human" && ch == noteChannel && note != "" {
 				c.enqueue(withNote)
 			} else {
 				c.enqueue(noNote)
@@ -222,5 +222,20 @@ func (c *Client) allowTyping(channel string, stop bool, now time.Time) bool {
 		return false
 	}
 	c.lastTyping[channel] = now
+	return true
+}
+
+// allowStatus enforces a 5-second server-side rate limit on persona status
+// frames while always permitting clear (state == "") frames immediately.
+func (c *Client) allowStatus(state string, now time.Time) bool {
+	if state == "" {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.lastStatus.IsZero() && now.Sub(c.lastStatus) < statusRateInterval {
+		return false
+	}
+	c.lastStatus = now
 	return true
 }

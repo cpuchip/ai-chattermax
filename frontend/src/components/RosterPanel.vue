@@ -20,26 +20,38 @@ const workingNames = computed(() => {
 })
 
 // All agents in this channel: connected ones plus granted-but-offline ones.
-// Honest status words: working, free, not here, or blank when unknown (never guessed).
+// Honest status words: working (with elapsed minutes when known), free, not here,
+// or blank when unknown/expired (never guessed).
 const agents = computed(() => {
   type AgentStatus = 'working' | 'free' | '' | 'not here'
-  const byId = new Map<string, { id: string; name: string; status: AgentStatus; note: string }>()
+  const byId = new Map<string, { id: string; name: string; status: AgentStatus; label: string; note: string }>()
   for (const p of roster.value) {
     if (p.kind !== 'persona') continue
+    const workingExpired = p.status === 'working' && p.statusExpiresAt != null && p.statusExpiresAt <= nowTick.value
+    const explicitWorking = p.status === 'working' && !workingExpired
     let status: AgentStatus = ''
-    if (p.status === 'working' || workingNames.value.has(p.name)) status = 'working'
+    if (explicitWorking || workingNames.value.has(p.name)) status = 'working'
     else if (p.status === 'free') status = 'free'
+    let label: string = status
+    if (status === 'working' && p.statusSince) {
+      const sinceMs = Date.parse(p.statusSince)
+      if (!Number.isNaN(sinceMs)) {
+        const mins = Math.floor((nowTick.value - sinceMs) / 60_000)
+        if (mins >= 1) label = `working, ${mins} min`
+      }
+    }
     byId.set(p.id, {
       id: p.id,
       name: p.name,
       status,
-      note: p.statusNote?.trim() ?? '',
+      label,
+      note: status === '' ? '' : (p.statusNote?.trim() ?? ''),
     })
   }
   for (const p of state.personas) {
     if (!p.roomIds?.includes(state.currentRoomId)) continue
     if (!byId.has(p.id)) {
-      byId.set(p.id, { id: p.id, name: p.displayName, status: 'not here', note: '' })
+      byId.set(p.id, { id: p.id, name: p.displayName, status: 'not here', label: 'not here', note: '' })
     }
   }
   return [...byId.values()].sort((a, b) => {
@@ -96,7 +108,7 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
           <div class="cm-rrow" :class="{ offline: p.status === 'not here', 'has-note': !!(p.note && p.status !== 'not here') }">
             <span class="ico" :class="p.status === 'not here' ? 'off' : ''">◆</span>
             <span class="cm-rname">{{ p.name }}</span>
-            <span v-if="p.status" class="cm-agent-state" :class="p.status === 'working' ? 'working' : p.status === 'free' ? 'free' : 'offline'">{{ p.status }}</span>
+            <span v-if="p.status" class="cm-agent-state" :class="p.status === 'working' ? 'working' : p.status === 'free' ? 'free' : 'offline'">{{ p.label }}</span>
             <button v-if="dmEnabled(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message agent" @click="actions.openDMWithPersona(p.id)">✉</button>
             <div v-if="p.note && p.status !== 'not here'" class="cm-agent-note">{{ p.note }}</div>
           </div>

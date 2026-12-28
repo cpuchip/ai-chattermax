@@ -1,8 +1,10 @@
 // Client-side persona status helper for chattermax MCP clients.
 // Keeps "working" alive by sending a lightweight WebSocket refresh frame every
-// 60s (server TTL is 120s) without waking the model or burning tokens.
+// 60s (server TTL is 120s) without waking the model, up to 30 minutes since
+// the model's last chattermax tool call, then clears itself automatically.
 
 export const STATUS_REFRESH_MS = 60_000;
+export const STATUS_MAX_IDLE_MS = 30 * 60_000;
 export const MAX_STATUS_NOTE_CHARS = 60;
 
 export function normalizeStatusState(raw) {
@@ -21,9 +23,17 @@ export function trimStatusNote(raw) {
     : clean;
 }
 
-export function createStatusKeeper({ sendFrame, intervalMs = STATUS_REFRESH_MS, setIntervalFn = setInterval, clearIntervalFn = clearInterval }) {
+export function createStatusKeeper({
+  sendFrame,
+  nowFn = () => Date.now(),
+  intervalMs = STATUS_REFRESH_MS,
+  maxIdleMs = STATUS_MAX_IDLE_MS,
+  setIntervalFn = setInterval,
+  clearIntervalFn = clearInterval,
+}) {
   let timer = null;
   let active = null; // { state, note, channel }
+  let lastActivityMs = 0;
 
   function stopTimer() {
     if (timer !== null) {
@@ -36,34 +46,57 @@ export function createStatusKeeper({ sendFrame, intervalMs = STATUS_REFRESH_MS, 
     const frame = { type: "status", state: entry.state };
     if (entry.note) frame.note = entry.note;
     if (entry.channel) frame.channel = entry.channel;
-    return sendFrame(frame);
+    return Boolean(sendFrame(frame));
+  }
+
+  function touchActivity() {
+    lastActivityMs = nowFn();
   }
 
   function setStatus({ state, note = "", channel = "" }) {
     const norm = normalizeStatusState(state);
     if (norm === null) {
-      return { ok: false, error: 'state must be "working", "free", or ""' };
+      return { ok: false, sent: false, error: 'state must be "working", "free", or ""' };
     }
     const cleanNote = norm === "" ? "" : trimStatusNote(note);
     const cleanChannel = cleanNote ? String(channel || "").trim() : "";
     if (cleanNote && !cleanChannel) {
-      return { ok: false, error: "room is required when setting a status note" };
+      return { ok: false, sent: false, error: "room is required when setting a status note" };
     }
     stopTimer();
     const entry = { state: norm, note: cleanNote, channel: cleanChannel };
-    active = norm ? entry : null;
     const sent = emit(entry);
+    if (!sent) {
+      active = null;
+      return { ok: true, sent: false, state: norm, note: cleanNote, channel: cleanChannel };
+    }
+    active = norm ? entry : null;
+    lastActivityMs = nowFn();
     if (norm === "working") {
       timer = setIntervalFn(() => {
         if (!active || active.state !== "working") {
           stopTimer();
           return;
         }
+        if (nowFn() - lastActivityMs >= maxIdleMs) {
+          stopTimer();
+          active = null;
+          emit({ state: "", note: "", channel: "" });
+          return;
+        }
         emit(active);
       }, intervalMs);
       if (timer && typeof timer.unref === "function") timer.unref();
     }
-    return { ok: true, sent, state: norm, note: cleanNote, channel: cleanChannel };
+    return { ok: true, sent: true, state: norm, note: cleanNote, channel: cleanChannel };
+  }
+
+  function clearIfFree() {
+    if (!active || active.state !== "free") return false;
+    stopTimer();
+    active = null;
+    emit({ state: "", note: "", channel: "" });
+    return true;
   }
 
   function onDisconnect() {
@@ -75,5 +108,5 @@ export function createStatusKeeper({ sendFrame, intervalMs = STATUS_REFRESH_MS, 
     return active ? { ...active } : null;
   }
 
-  return { setStatus, onDisconnect, current };
+  return { setStatus, touchActivity, clearIfFree, onDisconnect, current };
 }

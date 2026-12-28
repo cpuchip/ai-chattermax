@@ -439,6 +439,7 @@ function enrichMsg(m) {
 }
 
 function deliverWake(res, roomLabel, m) {
+  statusKeeper.clearIfFree();
   if (notifySession) {
     notifySession({
       content: res.content,
@@ -918,8 +919,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
       description:
         "Optionally tell humans in the roster whether you are working or free, or clear " +
         "your status. While working, this client refreshes the 120s server TTL automatically " +
-        "without waking the model. An optional short plain-text note (<= 60 chars) requires " +
-        "a room and is shown only to humans in that room.",
+        "for up to 30 minutes since your last chattermax tool call (zero model tokens), then " +
+        "clears itself. An optional short plain-text note (<= 60 chars) requires a room and is " +
+        "shown only to humans in that room.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1001,7 +1003,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   const text = (s, isError = false) => ({ content: [{ type: "text", text: s }], isError });
   try {
     if (LURKER) return text("not joined: CHATTERMAX_KEY is unset (see /mcp instructions)", true);
-    if (!connected()) return text("gateway not connected yet; retrying in the background, try again shortly", true);
+    if (!connected()) return text(name === "chattermax_status" ? "not sent, no connection right now" : "gateway not connected yet; retrying in the background, try again shortly", true);
+    statusKeeper.touchActivity();
 
     if (name === "chattermax_send" || name === "chattermax_selftest") {
       const room = roomByRef(args.room);
@@ -1100,6 +1103,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         channel: channelId,
       });
       if (!res.ok) return text(res.error, true);
+      if (!res.sent) return text("not sent, no connection right now", true);
       if (!res.state) return text("status cleared");
       return text(
         `status set to ${res.state}` +

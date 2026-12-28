@@ -2,16 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createStatusKeeper, trimStatusNote } from "./status.mjs";
 
-test("createStatusKeeper refreshes working automatically without model tokens and clears on free/disconnect", () => {
+test("createStatusKeeper refreshes working up to 30m since last tool call, clears free on wake, and reports offline", () => {
   const frames = [];
   let tick = null;
   let cleared = 0;
+  let nowMs = Date.parse("2026-12-28T06:00:00Z");
+  let online = true;
 
   const keeper = createStatusKeeper({
     sendFrame: (f) => {
+      if (!online) return false;
       frames.push(f);
       return true;
     },
+    nowFn: () => nowMs,
     intervalMs: 60_000,
     setIntervalFn: (fn) => {
       tick = fn;
@@ -28,27 +32,54 @@ test("createStatusKeeper refreshes working automatically without model tokens an
   assert.equal(bad.ok, false);
   assert.equal(frames.length, 0);
 
+  // Offline send reports sent: false (caller must not claim "status set").
+  online = false;
+  const offRes = keeper.setStatus({ state: "working" });
+  assert.equal(offRes.ok, true);
+  assert.equal(offRes.sent, false);
+  assert.equal(tick, null);
+  online = true;
+
   // Working with room-scoped note sends immediately and schedules 60s refresh.
   const res = keeper.setStatus({ state: "working", note: "rendering\nshot 4", channel: "r-1" });
   assert.equal(res.ok, true);
+  assert.equal(res.sent, true);
   assert.deepEqual(frames[0], { type: "status", state: "working", note: "rendering shot 4", channel: "r-1" });
   assert.ok(tick, "expected refresh interval to be scheduled");
 
-  // Client-side refresh re-sends the same frame without waking any model.
+  // Minute 29: still working and refreshes.
+  nowMs += 29 * 60_000;
   tick();
   assert.equal(frames.length, 2);
   assert.deepEqual(frames[1], frames[0]);
 
-  // Setting free stops the refresh timer immediately.
-  const freeRes = keeper.setStatus({ state: "free" });
-  assert.equal(freeRes.ok, true);
-  assert.equal(cleared, 1);
+  // Tool call at minute 29 resets the 30-minute idle window -> carries to minute 59.
+  keeper.touchActivity();
+  nowMs += 25 * 60_000; // minute 54 (25 min since tool call)
+  tick();
+  assert.equal(frames.length, 3);
+  assert.equal(frames[2].state, "working");
+
+  // Advance another 6 minutes -> 31 min since last tool call -> auto-clears by itself!
+  nowMs += 6 * 60_000;
+  tick();
+  assert.equal(frames.length, 4);
+  assert.deepEqual(frames[3], { type: "status", state: "" });
   assert.equal(tick, null);
-  assert.deepEqual(frames[2], { type: "status", state: "free" });
+  assert.equal(keeper.current(), null);
+
+  // Free is cleared when a waking message arrives; working is NOT cleared by clearIfFree.
+  keeper.setStatus({ state: "free" });
+  assert.equal(frames[frames.length - 1].state, "free");
+  assert.equal(keeper.clearIfFree(), true);
+  assert.deepEqual(frames[frames.length - 1], { type: "status", state: "" });
+  assert.equal(keeper.current(), null);
+
+  keeper.setStatus({ state: "working" });
+  assert.equal(keeper.clearIfFree(), false);
+  assert.equal(keeper.current().state, "working");
 
   // Disconnect clears any active working timer.
-  keeper.setStatus({ state: "working" });
-  assert.ok(tick);
   keeper.onDisconnect();
   assert.equal(tick, null);
   assert.equal(keeper.current(), null);

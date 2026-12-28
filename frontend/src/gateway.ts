@@ -17,7 +17,7 @@ export interface GatewayHandlers {
   onPresenceSnapshot?: (channel: string, roster: Participant[]) => void
   onPresence?: (channel: string, state: string, who: Participant) => void
   onTyping?: (channel: string, who: string, stop?: boolean) => void
-  onPersonaStatus?: (channel: string, whoId: string, status: string, note: string) => void
+  onPersonaStatus?: (channel: string, whoId: string, status: string, note: string, since: string) => void
   onReaction?: (channel: string, messageId: string, emoji: string, op: string, who: Participant) => void
   onNotification?: (n: Notification) => void
   onMood?: (channel: string, who: Participant) => void
@@ -126,6 +126,7 @@ export class Gateway {
             whoId,
             typeof f.state === 'string' ? f.state : '',
             typeof f.note === 'string' ? f.note : '',
+            typeof f.since === 'string' ? f.since : '',
           )
         }
         break

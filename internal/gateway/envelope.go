@@ -70,6 +70,7 @@ type Participant struct {
 	RespondPolicy string `json:"respondPolicy,omitempty"` // personas: mentioned | all | judgment
 	Status        string `json:"status,omitempty"`        // personas: working | free | "" (unknown)
 	StatusNote    string `json:"statusNote,omitempty"`    // room-scoped plain note (humans only)
+	StatusSince   string `json:"statusSince,omitempty"`   // RFC3339 start time of current working stretch
 }
 
 // Outbound frame shapes.
@@ -136,6 +137,7 @@ type statusFrame struct {
 	WhoID   string `json:"whoId"`
 	State   string `json:"state"`
 	Note    string `json:"note,omitempty"`
+	Since   string `json:"since,omitempty"`
 }
 
 type notificationFrame struct {

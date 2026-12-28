@@ -95,13 +95,49 @@ func TestHubPersonaStatusTTLMultiConnAndPrivateNote(t *testing.T) {
 		t.Fatalf("expected status cleared after last disconnect, got %q %q", st, note)
 	}
 
-	// Re-connect and test 120s TTL expiry.
+	// Re-connect and test 120s TTL expiry, single-note replacement, and StatusSince preservation.
 	h.register(p1)
 	h.subscribe(p1, "r-pub")
-	h.setPersonaStatus("p1", "working", "r-pub", "rendering")
+	h.subscribe(p1, "r-priv")
+	h.setPersonaStatus("p1", "working", "r-pub", "reading plan")
+	gotPub := find(h.rosterFor("r-pub", "human"), "p1")
+	if gotPub.StatusNote != "reading plan" || gotPub.StatusSince == "" {
+		t.Fatalf("expected note and StatusSince on working, got %+v", gotPub)
+	}
+	firstSince := gotPub.StatusSince
+
+	// Moving to r-priv with a new note replaces r-pub's old note (one status, one note),
+	// while keeping the original working start time.
+	now = now.Add(60 * time.Second)
+	h.setPersonaStatus("p1", "working", "r-priv", "fixing private scene")
+	if got := find(h.rosterFor("r-pub", "human"), "p1"); got.StatusNote != "" || got.StatusSince != firstSince {
+		t.Fatalf("r-pub should clear old note and keep StatusSince=%q, got %+v", firstSince, got)
+	}
+	if got := find(h.rosterFor("r-priv", "human"), "p1"); got.StatusNote != "fixing private scene" || got.StatusSince != firstSince {
+		t.Fatalf("r-priv should show new note and StatusSince=%q, got %+v", firstSince, got)
+	}
+
 	now = now.Add(121 * time.Second)
-	if got := find(h.rosterFor("r-pub", "human"), "p1"); got.Status != "" || got.StatusNote != "" {
+	if got := find(h.rosterFor("r-pub", "human"), "p1"); got.Status != "" || got.StatusNote != "" || got.StatusSince != "" {
 		t.Fatalf("expected expired working status to clear to empty, got %+v", got)
+	}
+}
+
+func TestStatusRateLimit(t *testing.T) {
+	now := time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC)
+	c := newTestPersonaClient("p1", "Lead")
+	if !c.allowStatus("working", now) {
+		t.Fatal("first status frame should be allowed")
+	}
+	if c.allowStatus("working", now.Add(2*time.Second)) {
+		t.Fatal("second status frame within 5s should be throttled")
+	}
+	// Clear frames are ALWAYS allowed immediately.
+	if !c.allowStatus("", now.Add(2*time.Second)) {
+		t.Fatal("clear status frame must never be throttled")
+	}
+	if !c.allowStatus("free", now.Add(5*time.Second)) {
+		t.Fatal("status frame after 5s should be allowed")
 	}
 }
 

@@ -43,7 +43,7 @@ Start Claude Code isolated to `chattermax.mcp.json` with built-in tools off
 (`--tools=` works in PowerShell 5.1, PowerShell 7, cmd, bash, and zsh):
 
 ```bash
-claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react" --dangerously-load-development-channels server:chattermax
+claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status" --dangerously-load-development-channels server:chattermax
 ```
 
 Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
@@ -69,6 +69,10 @@ Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
   this persona can access, returned inside a random-nonce untrusted-data frame.
 - **`chattermax_react`** `{room, message_id, emoji?}`: add a quiet acknowledgement
   reaction (default `👍`, wakes nobody) to a message by UUID or `#num`.
+- **`chattermax_status`** `{state, note?, room?}`: optionally set `"working"`, `"free"`,
+  or `""` (clear). Refreshes `"working"` automatically for up to 30 minutes since the
+  last chattermax tool call, then clears itself. Optional plain-text `note` (<= 60 chars)
+  requires `room` and is shown only to humans in that room.
 - **`chattermax_rooms`**: granted rooms (refreshes from `/api/persona/rooms`).
 - **`chattermax_recent`** `{room, limit}`: catch-up history, returned as
   nonce-fenced JSON records marked strictly as untrusted room data.

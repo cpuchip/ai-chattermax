@@ -179,7 +179,7 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 				}
 			}
 		case "status":
-			if persona != nil && ValidPersonaStatus(f.State) {
+			if persona != nil && ValidPersonaStatus(f.State) && c.allowStatus(f.State, h.hub.now()) {
 				noteCh := ""
 				note := ""
 				if f.Channel != "" && f.Note != "" {

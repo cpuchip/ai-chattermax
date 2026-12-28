@@ -239,11 +239,13 @@ function ensureGateway() {
       }
       ;(state.typing[ch] ||= {})[who] = Date.now() + 6000
     },
-    onPersonaStatus: (ch, whoId, status, note) => {
+    onPersonaStatus: (ch, whoId, status, note, since) => {
       const p = state.roster[ch]?.find((x) => x.id === whoId)
       if (!p) return
       p.status = status || undefined
       p.statusNote = note || undefined
+      p.statusSince = since || undefined
+      p.statusExpiresAt = status === 'working' ? Date.now() + 150_000 : undefined
     },
     onReaction: (ch, messageId, emoji, op, who) => {
       const msg = state.messages[ch]?.find((m) => m.id === messageId)
@@ -283,7 +285,15 @@ function ensureGateway() {
       if (p) p.mood = who.mood
       if (state.me && who.id === state.me.id) state.me.mood = who.mood
     },
-    onPresenceSnapshot: (ch, roster) => { state.roster[ch] = roster },
+    onPresenceSnapshot: (ch, roster) => {
+      const exp = Date.now() + 150_000
+      for (const p of roster) {
+        if (p.kind === 'persona' && p.status === 'working') {
+          p.statusExpiresAt = exp
+        }
+      }
+      state.roster[ch] = roster
+    },
     onPresence: (ch, st, who) => {
       const list = state.roster[ch] ||= []
       if (st === 'join') {
