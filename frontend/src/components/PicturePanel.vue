@@ -10,6 +10,7 @@ const notes = computed<PictureNote[]>(() => {
 })
 const removed = computed(() => Boolean(pic.value?.attachment.removedAt))
 
+const overlayRef = ref<HTMLElement | null>(null)
 const viewportRef = ref<HTMLElement | null>(null)
 const topbarRef = ref<HTMLElement | null>(null)
 const imgRef = ref<HTMLImageElement | null>(null)
@@ -52,10 +53,45 @@ let prevPinchMidY = 0
 let gestureMoved = false
 let suppressClickUntil = 0
 
-// History state for mobile Back button closing only the picture overlay
-let historyToken = 0
-let historyPushed = false
-let ignoreNextPop = false
+// History state for mobile Back button closing only the picture overlay.
+// Uses a random token per open so a page reload never collides with a prior entry,
+// and pushes a second step on first typed character (real user activation) so
+// Back 2 without a tap never leaves the chat.
+let overlayToken = ''
+let historyDepth = 0
+let ignorePopCount = 0
+let previouslyFocused: HTMLElement | null = null
+let activeSubmitToken = 0
+
+function makeHistoryToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function pushHistoryStep(step: 1 | 2) {
+  try {
+    window.history.pushState(
+      { ...(window.history.state ?? {}), cmPictureOverlay: overlayToken, cmPictureStep: step },
+      '',
+    )
+    historyDepth = step
+  } catch { /* ignore history restrictions */ }
+}
+
+function popHistorySteps(steps: number) {
+  if (steps <= 0) return
+  const n = Math.min(steps, historyDepth)
+  if (n <= 0) return
+  historyDepth -= n
+  ignorePopCount += 1
+  try {
+    window.history.go(-n)
+  } catch {
+    ignorePopCount = Math.max(0, ignorePopCount - 1)
+  }
+}
 
 const isPhone = computed(() => vw.value < 768)
 const hasUnsavedDraft = computed(() => Boolean(draftSpot.value && draftBody.value.trim().length > 0))
@@ -299,6 +335,9 @@ function zoomOut() {
 
 function onWheel(e: WheelEvent) {
   if (!pic.value || removed.value) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.cm-pic-popover, .cm-pic-sheet, .cm-pic-confirm')) return
+  e.preventDefault()
   const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18
   setZoomAround(zoom.value * factor, e.clientX, e.clientY)
 }
@@ -383,6 +422,10 @@ function onViewportPointerDown(e: PointerEvent) {
 
 function onViewportPointerMove(e: PointerEvent) {
   if (!activePointers.has(e.pointerId)) return
+  if (e.pointerType === 'mouse' && e.buttons === 0) {
+    onViewportPointerCancel(e)
+    return
+  }
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
   if (activePointers.size >= 2) {
@@ -540,6 +583,8 @@ function toggleHideNumbers() {
 }
 
 function clearDraftNow() {
+  activeSubmitToken += 1
+  posting.value = false
   draftSpot.value = null
   draftBody.value = ''
   postError.value = ''
@@ -563,6 +608,9 @@ function requestCancelDraft() {
 
 function closeOverlayNow() {
   clearPointerState()
+  if (historyDepth > 0) {
+    popHistorySteps(historyDepth)
+  }
   clearDraftNow()
   selectedNoteId.value = ''
   hideNumbers.value = false
@@ -601,6 +649,11 @@ function confirmDiscardYes() {
 function confirmDiscardNo() {
   confirmDiscard.value = false
   pendingOpenNoteId.value = ''
+  // Real button tap: restore the draft-guard history step(s) if Back popped them
+  if (pic.value && hasUnsavedDraft.value) {
+    if (historyDepth < 1) pushHistoryStep(1)
+    if (historyDepth < 2) pushHistoryStep(2)
+  }
   nextTick(() => noteInputRef.value?.focus())
 }
 
@@ -608,26 +661,44 @@ async function submitNote() {
   if (!pic.value || !draftSpot.value || posting.value || removed.value) return
   const body = draftBody.value.trim()
   if (!body) return
+  const sentRoomId = pic.value.roomId
+  const sentAttId = pic.value.attachment.id
+  const sentX = draftSpot.value.xPct
+  const sentY = draftSpot.value.yPct
+  const myToken = ++activeSubmitToken
   posting.value = true
   postError.value = ''
   try {
     const created = await actions.addPictureNote(
-      pic.value.roomId,
-      pic.value.attachment.id,
-      draftSpot.value.xPct,
-      draftSpot.value.yPct,
+      sentRoomId,
+      sentAttId,
+      sentX,
+      sentY,
       body,
     )
+    const sameDraftStillOpen =
+      activeSubmitToken === myToken &&
+      pic.value?.roomId === sentRoomId &&
+      pic.value?.attachment.id === sentAttId &&
+      draftSpot.value?.xPct === sentX &&
+      draftSpot.value?.yPct === sentY &&
+      draftBody.value.trim() === body
+    if (!sameDraftStillOpen) return
     hideNumbers.value = false
     draftSpot.value = null
     draftBody.value = ''
     confirmDiscard.value = false
+    pendingOpenNoteId.value = ''
     selectedNoteId.value = created.id
     ensureSpotVisibleOnPhone({ xPct: created.xPct, yPct: created.yPct })
   } catch (e: unknown) {
-    postError.value = e instanceof Error ? e.message : 'Could not save note.'
+    if (activeSubmitToken === myToken && pic.value?.attachment.id === sentAttId && draftSpot.value?.xPct === sentX && draftSpot.value?.yPct === sentY) {
+      postError.value = e instanceof Error ? e.message : 'Could not save note.'
+    }
   } finally {
-    posting.value = false
+    if (activeSubmitToken === myToken) {
+      posting.value = false
+    }
   }
 }
 
@@ -655,8 +726,53 @@ function onNoteKeydown(e: KeyboardEvent) {
   }
 }
 
+function getOverlayFocusables(root: HTMLElement): HTMLElement[] {
+  const nodes = Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  )
+  return nodes.filter((el) => {
+    if (el.getAttribute('aria-hidden') === 'true') return false
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const st = window.getComputedStyle(el)
+      if (st.display === 'none' || st.visibility === 'hidden') return false
+    }
+    return true
+  })
+}
+
 function onDocKeydown(e: KeyboardEvent) {
   if (!pic.value) return
+
+  if (e.key === 'Tab') {
+    const root = confirmDiscard.value
+      ? overlayRef.value?.querySelector<HTMLElement>('.cm-pic-confirm')
+      : overlayRef.value
+    if (!root) return
+    const focusables = getOverlayFocusables(root)
+    if (!focusables.length) {
+      e.preventDefault()
+      root.focus()
+      return
+    }
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const active = document.activeElement as HTMLElement | null
+    if (e.shiftKey) {
+      if (!active || !root.contains(active) || active === first) {
+        e.preventDefault()
+        last.focus()
+      }
+    } else {
+      if (!active || !root.contains(active) || active === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    return
+  }
+
   if (confirmDiscard.value) {
     if (e.key === 'Escape') {
       e.preventDefault()
@@ -678,7 +794,7 @@ function onDocKeydown(e: KeyboardEvent) {
     }
     return
   }
-  if (typing) return
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) return
   if (e.key === '+' || e.key === '=') {
     e.preventDefault()
     zoomIn()
@@ -698,22 +814,33 @@ function onDocKeydown(e: KeyboardEvent) {
 }
 
 function onPopState() {
-  if (ignoreNextPop) {
-    ignoreNextPop = false
+  if (ignorePopCount > 0) {
+    ignorePopCount -= 1
     return
   }
-  if (!pic.value || !historyPushed) return
-  if (window.history.state?.cmPictureOverlay === historyToken) return
+  if (!pic.value) return
+  const st = window.history.state as { cmPictureOverlay?: string; cmPictureStep?: number } | null
+  if (st?.cmPictureOverlay === overlayToken) {
+    // Stepped from draft guard (step 2) back to overlay entry (step 1)
+    if (st.cmPictureStep === 1 && historyDepth > 1) {
+      historyDepth = 1
+      if (hasUnsavedDraft.value) {
+        pendingDiscardAction.value = 'close-overlay'
+        pendingOpenNoteId.value = ''
+        confirmDiscard.value = true
+      }
+    }
+    return
+  }
+  if (historyDepth <= 0) return
+  historyDepth = 0
   if (hasUnsavedDraft.value) {
-    // Keep the overlay open and ask before discarding the half-written note
-    try {
-      window.history.pushState({ ...(window.history.state ?? {}), cmPictureOverlay: historyToken }, '')
-    } catch { /* ignore */ }
+    // Back 2 with nothing tapped: stay on the chat entry and keep asking (never pushState without a tap)
     pendingDiscardAction.value = 'close-overlay'
+    pendingOpenNoteId.value = ''
     confirmDiscard.value = true
     return
   }
-  historyPushed = false
   closeOverlayNow()
 }
 
@@ -736,42 +863,66 @@ watch(
   () => Boolean(pic.value),
   (open, wasOpen) => {
     if (open && !wasOpen) {
-      historyToken += 1
-      try {
-        window.history.pushState({ ...(window.history.state ?? {}), cmPictureOverlay: historyToken }, '')
-        historyPushed = true
-      } catch {
-        historyPushed = false
-      }
+      previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      overlayToken = makeHistoryToken()
+      historyDepth = 0
+      pushHistoryStep(1)
       nextTick(() => {
         measureViewport()
+        if (overlayRef.value && !overlayRef.value.contains(document.activeElement)) {
+          overlayRef.value.focus({ preventScroll: true })
+        }
         if (selectedNote.value) {
           ensureSpotVisibleOnPhone({ xPct: selectedNote.value.xPct, yPct: selectedNote.value.yPct })
         }
       })
     } else if (!open && wasOpen) {
       clearPointerState()
-      if (historyPushed && window.history.state?.cmPictureOverlay === historyToken) {
-        historyPushed = false
-        ignoreNextPop = true
-        try {
-          window.history.back()
-        } catch {
-          ignoreNextPop = false
-        }
-      } else {
-        historyPushed = false
+      if (historyDepth > 0) {
+        popHistorySteps(historyDepth)
       }
+      const prev = previouslyFocused
+      previouslyFocused = null
+      nextTick(() => {
+        if (prev && prev.isConnected) {
+          try { prev.focus({ preventScroll: true }) } catch { /* ignore */ }
+        }
+      })
     }
   },
   { immediate: true },
 )
+
+watch(hasUnsavedDraft, (has, had) => {
+  if (!pic.value) return
+  if (has && !had) {
+    // First non-empty character typed (real user activation): push draft-guard step 2
+    if (historyDepth === 1) {
+      pushHistoryStep(2)
+    }
+  } else if (!has && had) {
+    // Draft cleared, cancelled, or posted: remove draft-guard step 2 while keeping overlay step 1
+    if (historyDepth === 2) {
+      popHistorySteps(1)
+    }
+  }
+})
+
+watch(confirmDiscard, (open) => {
+  if (!open) return
+  nextTick(() => {
+    const keepBtn = overlayRef.value?.querySelector<HTMLElement>('[data-action="keep-note"]')
+    keepBtn?.focus({ preventScroll: true })
+  })
+})
 
 watch(
   () => [pic.value?.attachment.id, pic.value?.selectNoteId] as const,
   ([attId, sel], [prevAttId]) => {
     if (attId !== prevAttId) {
       clearPointerState()
+      activeSubmitToken += 1
+      posting.value = false
       draftSpot.value = null
       draftBody.value = ''
       postError.value = ''
@@ -805,6 +956,13 @@ watch(removed, (isRemoved) => {
 let resizeObs: ResizeObserver | null = null
 
 onMounted(() => {
+  // Scrub any stale overlay marker left in history.state from a page reload while a picture was open
+  if (!pic.value && typeof window !== 'undefined' && window.history.state?.cmPictureOverlay) {
+    const { cmPictureOverlay: _o, cmPictureStep: _s, ...rest } = window.history.state
+    try {
+      window.history.replaceState(rest, '')
+    } catch { /* ignore */ }
+  }
   measureViewport()
   document.addEventListener('keydown', onDocKeydown)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -839,14 +997,8 @@ onUnmounted(() => {
   window.visualViewport?.removeEventListener('scroll', onViewportMetricsChange)
   resizeObs?.disconnect()
   resizeObs = null
-  if (historyPushed && window.history.state?.cmPictureOverlay === historyToken) {
-    historyPushed = false
-    ignoreNextPop = true
-    try {
-      window.history.back()
-    } catch {
-      ignoreNextPop = false
-    }
+  if (historyDepth > 0) {
+    popHistorySteps(historyDepth)
   }
 })
 </script>
@@ -854,9 +1006,11 @@ onUnmounted(() => {
 <template>
   <div
     v-if="pic"
+    ref="overlayRef"
     class="cm-pic-overlay"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
     :aria-label="pic.attachment.name || 'Picture'"
   >
     <header ref="topbarRef" class="cm-pic-bar">
@@ -933,7 +1087,7 @@ onUnmounted(() => {
       ref="viewportRef"
       class="cm-pic-viewport"
       :class="{ dragging: isDragging, zoomed: zoom > 1.001 }"
-      @wheel.prevent="onWheel"
+      @wheel="onWheel"
       @pointerdown="onViewportPointerDown"
       @pointermove="onViewportPointerMove"
       @pointerup="onViewportPointerUp"
@@ -1078,6 +1232,7 @@ onUnmounted(() => {
 .cm-pic-overlay {
   position: fixed;
   inset: 0;
+  outline: none;
   z-index: 80;
   display: flex;
   flex-direction: column;

@@ -258,7 +258,9 @@ async function main() {
     stdio: "inherit",
   });
   const forwardSigInt = () => {
-    if (!child.killed && child.exitCode === null) {
+    // On Windows, child.kill("SIGINT") terminates the child abruptly instead of
+    // delivering Ctrl-C, and console Ctrl-C already reaches the child directly.
+    if (process.platform !== "win32" && !child.killed && child.exitCode === null) {
       try { child.kill("SIGINT"); } catch {}
     }
   };

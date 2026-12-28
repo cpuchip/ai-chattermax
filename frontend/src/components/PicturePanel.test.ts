@@ -213,9 +213,9 @@ describe('PicturePanel', () => {
     await vp.trigger('pointerup', { pointerId: 1, pointerType: 'mouse', clientX: 520, clientY: 320 })
     expect(captureSpy).not.toHaveBeenCalled()
     // Drag (> 6px) DOES capture pointer and suppresses note pinning
-    await vp.trigger('pointerdown', { pointerId: 2, pointerType: 'mouse', button: 0, clientX: 520, clientY: 320 })
-    await vp.trigger('pointermove', { pointerId: 2, pointerType: 'mouse', clientX: 545, clientY: 320 })
-    await vp.trigger('pointerup', { pointerId: 2, pointerType: 'mouse', clientX: 545, clientY: 320 })
+    await vp.trigger('pointerdown', { pointerId: 2, pointerType: 'mouse', button: 0, buttons: 1, clientX: 520, clientY: 320 })
+    await vp.trigger('pointermove', { pointerId: 2, pointerType: 'mouse', buttons: 1, clientX: 545, clientY: 320 })
+    await vp.trigger('pointerup', { pointerId: 2, pointerType: 'mouse', buttons: 0, clientX: 545, clientY: 320 })
     expect(captureSpy).toHaveBeenCalledWith(2)
     await img.trigger('click', { clientX: 545, clientY: 320 })
     await nextTick()
@@ -450,5 +450,129 @@ describe('PicturePanel', () => {
     expect(w.find('.cm-pic-note-card').exists()).toBe(true)
     expect(w.find('.cm-pic-note-card').text()).toContain('Should this railing be warmer?')
     w.unmount()
+  })
+
+  it('guards reload token collision, slow post race, focus trap, note wheel, modifier keys, and mouse released outside', async () => {
+    const pushSpy = vi.spyOn(window.history, 'pushState')
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {})
+    try {
+      // 1. Random history token: an existing state token from before reload must never match a newly opened overlay
+      window.history.replaceState({ cmPictureOverlay: 1 }, '')
+      const triggerBtn = document.createElement('button')
+      triggerBtn.textContent = 'Open pic'
+      document.body.appendChild(triggerBtn)
+      triggerBtn.focus()
+
+      const w = mount(PicturePanel, { attachTo: document.body })
+      await nextTick()
+
+      // Token pushed on open must not equal numeric 1 (or any previous static counter)
+      const openPush = pushSpy.mock.calls.at(-1)?.[0] as { cmPictureOverlay?: unknown; cmPictureStep?: number } | undefined
+      expect(typeof openPush?.cmPictureOverlay).toBe('string')
+      expect(openPush?.cmPictureStep).toBe(1)
+
+      // 2. Focus moved inside overlay on open and Tab stays trapped inside overlay
+      const overlayEl = w.find('.cm-pic-overlay').element as HTMLElement
+      expect(overlayEl.contains(document.activeElement)).toBe(true)
+      const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      document.dispatchEvent(tabEv)
+      expect(overlayEl.contains(document.activeElement)).toBe(true)
+
+      // 3. Modifier keys (Ctrl+, Ctrl0, Alt+ArrowLeft) must NOT be preventDefault'd
+      for (const init of [
+        { key: '+', ctrlKey: true },
+        { key: '0', ctrlKey: true },
+        { key: 'ArrowLeft', altKey: true },
+      ]) {
+        const ev = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+        document.dispatchEvent(ev)
+        expect(ev.defaultPrevented).toBe(false)
+      }
+
+      // 4. Wheel over a note card must NOT preventDefault or zoom the picture
+      await w.findAll('button.cm-pic-pin')[0].trigger('click')
+      await nextTick()
+      const noteText = w.find('.cm-pic-note-text').element as HTMLElement
+      const wheelOnNote = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true })
+      noteText.dispatchEvent(wheelOnNote)
+      await nextTick()
+      expect(wheelOnNote.defaultPrevented).toBe(false)
+      expect(w.find('.cm-pic-zoom-readout').text()).toBe('100%')
+
+      // 5. Mouse released outside window (e.buttons === 0 on return) ends drag immediately
+      const vp = w.find('.cm-pic-viewport')
+      await vp.trigger('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 8, clientY: 300 })
+      await vp.trigger('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, clientX: 250, clientY: 300 })
+      await nextTick()
+      expect(vp.classes()).not.toContain('dragging')
+
+      // 6. Typing first character pushes step 2 (draft guard) with no pushState in popstate
+      const img = w.find('img.cm-pic-img')
+      img.element.getBoundingClientRect = () => ({ left: 200, top: 100, width: 800, height: 600, right: 1000, bottom: 700, x: 200, y: 100, toJSON() {} }) as DOMRect
+      await img.trigger('click', { clientX: 500, clientY: 350 })
+      await nextTick()
+      const pushesBeforeType = pushSpy.mock.calls.length
+      await w.find('textarea.cm-pic-note-input').setValue('draft text')
+      await nextTick()
+      expect(pushSpy.mock.calls.length).toBe(pushesBeforeType + 1)
+      const draftPush = pushSpy.mock.calls.at(-1)?.[0] as { cmPictureStep?: number } | undefined
+      expect(draftPush?.cmPictureStep).toBe(2)
+
+      // Back 1 (step 2 -> step 1) asks without calling pushState
+      const pushesBeforeBack = pushSpy.mock.calls.length
+      window.history.replaceState({ cmPictureOverlay: openPush?.cmPictureOverlay, cmPictureStep: 1 }, '')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+      await nextTick()
+      expect(w.find('.cm-pic-confirm').exists()).toBe(true)
+      expect(pushSpy.mock.calls.length).toBe(pushesBeforeBack)
+
+      // 7. Slow post that resolves after user discarded and started a new note must NOT wipe the new note
+      await w.findAll('.cm-pic-confirm button').find((b) => b.text() === 'Keep writing')!.trigger('click')
+      await nextTick()
+      let resolvePost!: (v: unknown) => void
+      const addSpy = vi.spyOn(actions, 'addPictureNote').mockImplementation(
+        () => new Promise<unknown>((res) => { resolvePost = res }) as ReturnType<typeof actions.addPictureNote>,
+      )
+      await w.find('form.cm-pic-note-form').trigger('submit')
+      await nextTick()
+      // Discard & switch picture while slow post is in flight
+      await w.find('button[aria-label="Close picture"]').trigger('click')
+      await nextTick()
+      await w.findAll('.cm-pic-confirm button').find((b) => b.text() === 'Discard note')!.trigger('click')
+      await nextTick()
+      // Focus returns to trigger button on close
+      expect(document.activeElement).toBe(triggerBtn)
+
+      // Open another picture and begin typing a new note
+      state.activePicture = {
+        roomId: 'r1',
+        messageId: 'm9',
+        sender: 'Alice',
+        attachment: { id: 'att-2', kind: 'image', name: 'second.png', url: '/api/files/att-2', width: 800, height: 600 },
+      }
+      await nextTick()
+      const img2 = w.find('img.cm-pic-img')
+      img2.element.getBoundingClientRect = () => ({ left: 200, top: 100, width: 800, height: 600, right: 1000, bottom: 700, x: 200, y: 100, toJSON() {} }) as DOMRect
+      await img2.trigger('click', { clientX: 500, clientY: 350 })
+      await nextTick()
+      await w.find('textarea.cm-pic-note-input').setValue('half a thought')
+      await nextTick()
+
+      // Now the slow earlier post resolves
+      resolvePost({
+        id: 'n-late', roomId: 'r1', attachmentId: 'att-1', messageId: 'm-late', messageNum: 99,
+        authorId: 'u1', authorName: 'Alice', spotNum: 3, xPct: 37.5, yPct: 41.7, body: 'draft text',
+      })
+      await nextTick()
+      await nextTick()
+      expect((w.find('textarea.cm-pic-note-input').element as HTMLTextAreaElement).value).toBe('half a thought')
+
+      addSpy.mockRestore()
+      w.unmount()
+      triggerBtn.remove()
+    } finally {
+      pushSpy.mockRestore()
+      goSpy.mockRestore()
+    }
   })
 })

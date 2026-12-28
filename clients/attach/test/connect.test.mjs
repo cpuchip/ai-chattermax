@@ -526,6 +526,17 @@ test("connectWithCode keeps apostrophes in server name and aborts poll sleep imm
   assert.ok(elapsed < 1000, `SIGINT should wake poll sleep immediately, took ${elapsed}ms`);
 });
 
+test("bootstrap.mjs waits on win32 without calling child.kill(SIGINT)", () => {
+  const bsPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bootstrap.mjs");
+  const src = fs.readFileSync(bsPath, "utf8");
+  assert.ok(src.includes('process.on("SIGINT"'), "bootstrap must install a SIGINT listener so it waits for attach");
+  assert.match(
+    src,
+    /process\.platform\s*!==\s*["']win32["'][\s\S]{0,160}child\.kill\(["']SIGINT["']\)/,
+    "bootstrap must guard child.kill('SIGINT') with process.platform !== 'win32'",
+  );
+});
+
 test("starterInstructions plainly states talking in the room is already allowed", () => {
   const md = starterInstructions("Helper");
   assert.ok(md.includes("You are Helper, an agent in a Chattermax chat room. The person who started you put you here to talk with the people in that room."));
