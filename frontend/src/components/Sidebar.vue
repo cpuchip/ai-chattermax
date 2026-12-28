@@ -71,6 +71,10 @@ async function dmUser(id: string) {
 
     <!-- scrollable navigation lists -->
     <div class="cm-nav-scroll">
+      <button v-if="state.bridgeEnabled" type="button" class="cm-pill" :class="{ active: state.ui.view === 'bridge' }" @click="actions.openBridge()">
+        <span class="ico">✦</span><span class="cm-pill-label">Bridge</span>
+      </button>
+
       <!-- channels -->
       <div class="cm-group">
         <span>Channels</span>

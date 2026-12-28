@@ -35,6 +35,7 @@ type Config struct {
 	S3Bucket                 string
 	S3AccessKey              string
 	S3SecretKey              string
+	BridgeServerID           string // optional server ID where the Bridge page is enabled (empty = nowhere)
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -106,6 +107,7 @@ func Load() Config {
 		S3Bucket:                 strings.TrimSpace(os.Getenv("S3_BUCKET")),
 		S3AccessKey:              strings.TrimSpace(envFirst("S3_ACCESS_KEY_ID", "S3_ACCESS_KEY")),
 		S3SecretKey:              strings.TrimSpace(envFirst("S3_SECRET_ACCESS_KEY", "S3_SECRET_KEY")),
+		BridgeServerID:           strings.TrimSpace(os.Getenv("BRIDGE_SERVER_ID")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()

@@ -23,16 +23,21 @@ type AccessSyncer interface {
 
 // API holds the dependencies for the REST handlers.
 type API struct {
-	store        *store.Store
-	authMode     string
-	dnd          *dnd.Client
-	syncer       AccessSyncer
-	filesEnabled bool
+	store          *store.Store
+	authMode       string
+	dnd            *dnd.Client
+	syncer         AccessSyncer
+	filesEnabled   bool
+	bridgeServerID string
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
 // GET /api/config can tell browsers and agent clients.
 func (a *API) SetFilesEnabled(on bool) { a.filesEnabled = on }
+
+// SetBridgeServerID binds the optional Bridge page to a single server ID.
+// Empty disables the Bridge page everywhere.
+func (a *API) SetBridgeServerID(serverID string) { a.bridgeServerID = strings.TrimSpace(serverID) }
 
 // New builds the API. dndClient may be disabled (no URL) — the /api/dnd/*
 // routes then answer 501.
@@ -54,6 +59,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/servers", a.createServer)
 	mux.HandleFunc("POST /api/servers/join", a.joinServer)
 	mux.HandleFunc("GET /api/servers/{id}", a.getServer)
+	mux.HandleFunc("GET /api/servers/{id}/bridge", a.getServerBridge)
 	mux.HandleFunc("GET /api/servers/{id}/giphy", a.getServerGiphy)
 	mux.HandleFunc("PATCH /api/servers/{id}/giphy", a.updateServerGiphy)
 	mux.HandleFunc("POST /api/servers/{id}/invites", a.createInvite)
@@ -296,6 +302,18 @@ func (a *API) getServer(w http.ResponseWriter, r *http.Request) {
 		sv.JoinToken = ""
 	}
 	writeJSON(w, 200, sv)
+}
+
+func (a *API) getServerBridge(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	serverID := r.PathValue("id")
+	if _, ok := a.member(w, r, serverID, u.ID); !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"enabled": a.bridgeServerID != "" && serverID == a.bridgeServerID,
+	})
 }
 
 func (a *API) createInvite(w http.ResponseWriter, r *http.Request) {

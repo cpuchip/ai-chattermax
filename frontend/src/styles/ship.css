@@ -1621,3 +1621,62 @@ input, textarea, select { font-family: inherit; }
   display: flex; gap: 14px; align-items: center; font-size: 14px; color: var(--ship-text-secondary);
 }
 .cm-lightbox-bar a { color: var(--ship-gold-bright); font-weight: 700; }
+
+/* --- The Bridge ----------------------------------------------------------- */
+.cm-bridge { container-type: inline-size; }
+.cm-bridge-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
+.cm-bridge-room { position: relative; overflow: hidden; }
+.cm-bridge-room.unknown .cm-bridge-pic, .cm-bridge-room.unknown .cm-bridge-who { filter: grayscale(1) brightness(0.55); }
+.cm-bridge-stage { position: absolute; top: 0; left: 0; width: 1600px; height: 1080px; transform-origin: 0 0; transition: transform 0.6s ease; }
+.cm-bridge-stage > * { position: absolute; }
+.cm-bridge-stage svg, .cm-bridge-pic { inset: 0; width: 1600px; height: 1080px; }
+.cm-bridge-stage polygon { fill: transparent; cursor: pointer; }
+.cm-bridge-stage polygon:hover { fill: rgba(240, 201, 107, 0.14); }
+.cm-bridge-flat { top: 0; left: 0; transform-origin: 0 0; cursor: pointer; overflow: hidden; }
+.cm-bridge-flat.screen { background: #0a1a30; padding: 44px 52px; display: flex; flex-direction: column; justify-content: center; gap: 18px; font-size: 32px; line-height: 1.3; color: var(--ship-text-secondary); }
+.cm-bridge-flat.screen strong { font-size: 76px; line-height: 1.05; color: var(--ship-gold-bright); }
+.cm-bridge-flat.screen.calm strong { color: var(--ship-teal-light); }
+.unknown .cm-bridge-flat.screen { background: #4c1212; }
+.unknown .cm-bridge-flat.screen strong { color: #fff; }
+.cm-bridge-flat.board { background: var(--ship-navy-panel); padding: 24px; display: grid; grid-template: 1fr 1fr / 1fr 1fr; gap: 18px; }
+.cm-bridge-flat.needs_answer.some { box-shadow: inset 0 0 0 10px var(--ship-gold-bright); }
+.cm-bridge-flat.roadblock.some { border: 20px solid; border-image: repeating-linear-gradient(135deg, #091322 0 20px, #ffce2e 20px 40px) 20; padding: 14px; }
+.cm-bridge-note { min-width: 0; padding: 16px; text-align: start; font-size: 29px; font-weight: 700; line-height: 1.15; overflow: hidden; background: #cfe9ea; color: var(--ship-text-on-gold); display: block; }
+.cm-bridge-note.needs_answer { background: var(--ship-gold-glow); }
+.cm-bridge-note.roadblock { background: #ffd9c7; }
+.cm-bridge-who { cursor: pointer; }
+.cm-bridge-name, .cm-bridge-tag { transform: translate(-50%, 0) scale(var(--k)); transform-origin: 50% 0; white-space: nowrap; }
+.cm-bridge-name { pointer-events: none; padding: 1px 8px; border-radius: 999px; background: var(--ship-navy-deep); font-size: 14px; font-weight: 700; }
+.cm-bridge-name.up { background: var(--ship-gold-bright); color: var(--ship-text-on-gold); }
+.cm-bridge-tag { min-height: var(--ship-touch-min); padding: 6px 12px; border-radius: var(--ship-radius-sm); background: var(--ship-navy-elev); border: var(--ship-border); color: var(--ship-text-primary); font-size: 14px; font-weight: 700; }
+.cm-bridge-tag b { line-height: 1.6; margin-inline-start: 8px; padding: 1px 8px; border-radius: 999px; background: var(--ship-teal-fill); }
+.cm-bridge-tag.roadblock b { background: var(--ship-danger-fill); }
+.cm-bridge-tag.needs_answer b, .cm-bridge-tag.waiting b { background: var(--ship-gold-bright); color: var(--ship-text-on-gold); }
+.near .cm-bridge-tag { display: none; }
+.cm-bridge-panel { overflow-y: auto; padding: 18px; border-inline-start: 1px solid rgba(212, 168, 83, 0.42); overflow-wrap: anywhere; }
+.cm-bridge-panel h2 { margin: 10px 0 8px; font-size: 22px; line-height: 1.2; color: var(--ship-gold-bright); outline: none; }
+.cm-bridge-panel h3 { margin: 20px 0 8px; font-size: 16px; }
+.cm-bridge-panel p { margin-bottom: 12px; }
+.cm-bridge-panel dl { margin: 14px 0; }
+.cm-bridge-panel dt { color: var(--ship-text-muted); font-size: 14px; }
+.cm-bridge-panel dd { margin-bottom: 8px; font-weight: 700; }
+.cm-bridge-panel a { display: inline-flex; align-items: center; min-height: var(--ship-touch-min); color: var(--ship-teal-light); font-weight: 700; }
+.cm-bridge-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; width: 100%; min-height: var(--ship-touch-min); margin-bottom: 8px; padding: 9px 14px; text-align: start; border: var(--ship-border-subtle); border-radius: var(--ship-radius-sm); background: var(--ship-navy-card); color: var(--ship-text-primary); font-size: 15px; }
+.cm-bridge-row:hover { background: var(--ship-navy-hover); }
+.cm-bridge-row span { color: var(--ship-text-secondary); font-size: 14px; }
+.cm-bridge-row.needs_answer.some { border-color: var(--ship-gold-bright); box-shadow: 0 0 10px rgba(240, 201, 107, 0.35); }
+.cm-bridge-row.roadblock.some, .cm-bridge-stop { border-style: solid; border-width: 10px 0 0; border-image: repeating-linear-gradient(135deg, #091322 0 10px, #ffce2e 10px 20px) 10; }
+.cm-bridge-stop { background: var(--ship-navy-card); padding: 12px 14px; }
+.cm-bridge-level { font-weight: 700; color: var(--ship-teal-light); }
+.cm-bridge-level.needs_answer { color: var(--ship-gold-bright); }
+.cm-bridge-level.roadblock { color: var(--ship-danger); }
+/* Not enough room for labels: keep only the counts, on their boards. */
+@container (max-width: 1100px) {
+  .cm-bridge-tag { min-height: 0; padding: 0; border: 0; background: none; font-size: 0; }
+  .cm-bridge-tag b { margin: 0; font-size: 14px; }
+}
+@container (max-width: 700px) {
+  .cm-bridge-grid { grid-template: minmax(0, 40%) minmax(0, 1fr) / minmax(0, 1fr); }
+  .cm-bridge-panel { border-inline-start: 0; border-top: 1px solid rgba(212, 168, 83, 0.42); }
+  .cm-bridge-tag, .cm-bridge-name { display: none; }
+}

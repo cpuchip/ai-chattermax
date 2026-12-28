@@ -101,6 +101,7 @@ func main() {
 		log.Printf("dnd-tools integration enabled: %s", cfg.DNDURL)
 	}
 	api := httpapi.New(st, cfg.AuthMode, dndClient)
+	api.SetBridgeServerID(cfg.BridgeServerID)
 	hub := gateway.NewHub()
 	api.SetAccessSyncer(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)

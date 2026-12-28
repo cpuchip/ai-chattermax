@@ -31,9 +31,10 @@ interface State {
   dndCampaign: Record<string, string> // room → bound campaign name ('' = D&D off)
   filesEnabled: boolean
   filesAvailable: boolean
+  bridgeEnabled: boolean
   giphy: GiphyConfig
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' }
+  ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' }
 }
 
 export const state = reactive<State>({
@@ -61,6 +62,7 @@ export const state = reactive<State>({
   dndCampaign: {},
   filesEnabled: false,
   filesAvailable: false,
+  bridgeEnabled: false,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   error: '',
   ui: { drawer: false, rosterOpen: false, view: 'chat' },
@@ -176,6 +178,7 @@ export const actions = {
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.messages = {}; state.roster = {}
+    state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
 
@@ -206,11 +209,16 @@ export const actions = {
     try { localStorage.setItem('cm.lastServerId', id) } catch { /* private mode */ }
     state.currentServerToken = ''
     state.currentDMId = ''
+    state.bridgeEnabled = false
+    if (state.ui.view === 'bridge') state.ui.view = 'chat'
     state.rooms = await api.rooms(id)
     try { state.personas = await api.personas(id) } catch { state.personas = [] }
     try { state.registry = await api.registry(id) } catch { state.registry = [] }
     try { state.dms = await api.listDMs() } catch { state.dms = [] }
     try { state.currentServerToken = (await api.server(id)).joinToken ?? '' } catch { /* non-admin */ }
+    void api.bridgeConfig(id)
+      .then((cfg) => { if (state.currentServerId === id) state.bridgeEnabled = !!cfg.enabled })
+      .catch(() => { if (state.currentServerId === id) state.bridgeEnabled = false })
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
     void api.giphyConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.giphy = cfg })
@@ -312,6 +320,11 @@ export const actions = {
   toggleRoster() { state.ui.rosterOpen = !state.ui.rosterOpen; if (state.ui.rosterOpen) state.ui.drawer = false },
   closeDrawers() { state.ui.drawer = false; state.ui.rosterOpen = false },
   openSettings() { state.ui.view = 'settings'; state.ui.drawer = false },
+  openBridge() {
+    if (!state.bridgeEnabled) return
+    state.ui.view = 'bridge'
+    state.ui.drawer = false
+  },
   openChat() { state.ui.view = 'chat' },
 
   // Toggle my reaction on a message. The server broadcasts back to everyone

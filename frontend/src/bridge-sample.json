@@ -1,0 +1,12 @@
+{
+  "as_of": "2026-12-28T03:00:00Z",
+  "status": "ok",
+  "items": [
+    { "id": 42, "title": "Pick the final light for scene 3", "level": "roadblock", "stopped": "The video can't be put together until the light is picked.", "text": "Three versions are ready to look at: morning, noon and dusk. Pick one, or say what is missing.", "owner": "alice", "waiting_on": "bob", "link": "https://github.com/example/repo/issues/42", "updated_at": "2026-12-28T02:41:10Z" },
+    { "id": 38, "title": "Is the second verse too long?", "level": "needs_answer", "text": "It runs 40 seconds. We could cut two lines, or let the picture carry it.", "owner": "carol", "waiting_on": "dave", "link": "https://github.com/example/repo/issues/38", "updated_at": "2026-12-28T01:12:00Z" },
+    { "id": 40, "title": "Who draws the map?", "level": "needs_answer", "text": "The opening needs a simple map. Nobody has taken it yet.", "owner": "", "waiting_on": "", "link": "https://github.com/example/repo/issues/40", "updated_at": "2026-12-28T00:30:00Z" },
+    { "id": 35, "title": "Clean up the train sounds", "level": "none", "text": "Take out the hiss and make all six clips equally loud.", "owner": "erin", "waiting_on": "", "link": "https://github.com/example/repo/issues/35", "updated_at": "2026-12-27T22:05:00Z" },
+    { "id": 36, "title": "Try a slower opening", "level": "none", "text": "Hold the first shot for four seconds and see if it still feels alive.", "owner": "frank", "waiting_on": "", "link": "https://github.com/example/repo/issues/36", "updated_at": "2026-12-27T21:40:00Z" },
+    { "id": 31, "title": "Write the end credits", "level": "none", "text": "Everyone who helped, in the order of the alphabet.", "owner": "carol", "waiting_on": "", "link": "https://github.com/example/repo/issues/31", "updated_at": "2026-12-27T20:15:00Z" }
+  ]
+}

@@ -34,6 +34,7 @@ export interface GifSendItem {
   title: string
 }
 export interface GiphyConfig { enabled: boolean; apiKey?: string; rating: 'g' | 'pg' }
+export interface BridgeConfig { enabled: boolean }
 export interface CustomEmoji {
   id: string
   serverId: string
@@ -97,6 +98,7 @@ export const api = {
 
   servers: () => req<Server[]>('GET', '/api/servers'),
   server: (id: string) => req<Server>('GET', `/api/servers/${id}`),
+  bridgeConfig: (serverId: string) => req<BridgeConfig>('GET', `/api/servers/${serverId}/bridge`),
   giphyConfig: (serverId: string) => req<GiphyConfig>('GET', `/api/servers/${serverId}/giphy`),
   updateGiphyConfig: (serverId: string, apiKey: string, rating: 'g' | 'pg') =>
     req<GiphyConfig>('PATCH', `/api/servers/${serverId}/giphy`, { apiKey, rating }),
