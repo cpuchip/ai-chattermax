@@ -639,6 +639,17 @@ input, textarea, select { font-family: inherit; }
   border-left: 3.5px solid var(--ship-teal);
   color: var(--ship-text-primary);
 }
+.cm-emoji-jumbo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  line-height: 1;
+}
+.cm-emoji-jumbo.mine {
+  justify-content: flex-end;
+}
 
 /* Markdown-rendered message bodies (.cm-md) */
 .cm-md { white-space: normal; }

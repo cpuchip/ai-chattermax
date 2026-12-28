@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { state, actions } from '../store'
 import type { Attachment } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
+import AnimatedEmoji from './AnimatedEmoji.vue'
 import AttachmentList from './AttachmentList.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
 import { insertAtCursor } from '../lib/emoji'
+import { parseEmojiOnlyMessage } from '../lib/animatedEmoji'
 
 const { openDirect } = useScripturePanel()
 // Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
@@ -21,6 +23,10 @@ function onBodyClick(e: MouseEvent) {
 
 const text = ref('')
 const scroller = ref<HTMLDivElement | null>(null)
+provide('emojiScrollRoot', scroller)
+function jumboEmojis(body: string | undefined): string[] | null {
+  return body ? parseEmojiOnlyMessage(body) : null
+}
 const stickToBottom = ref(true)
 const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
@@ -395,7 +401,16 @@ watch(resolvedGifs, async () => {
             <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
             <span class="cm-time">{{ timeOf(m.ts) }}</span>
           </div>
-          <div v-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
+          <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
+            <AnimatedEmoji
+              v-for="(g, gi) in jumboEmojis(m.body)"
+              :key="gi"
+              :emoji="g"
+              :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+              :lazy-animate="true"
+            />
+          </div>
+          <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
           <AttachmentList
             v-if="m.attachments?.length"
             :attachments="m.attachments"

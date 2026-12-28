@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import {
   EMOJI_CATEGORIES,
   emojiByCategory,
@@ -11,6 +11,19 @@ import {
   searchEmoji,
   type EmojiEntry,
 } from '../lib/emoji'
+import {
+  ANIMATED_EMOJI,
+  ensureMotionListener,
+  osReducedMotion,
+  searchAnimatedEmoji,
+  setMotionOff,
+  useStillEmoji,
+  userMotionOff,
+} from '../lib/animatedEmoji'
+import AnimatedEmoji from './AnimatedEmoji.vue'
+
+const TAB_RECENT = -1
+const TAB_ANIMATED = -2
 
 const props = withDefaults(defineProps<{
   placement?: 'up' | 'overlay'
@@ -48,10 +61,13 @@ const searchRef = ref<HTMLInputElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const wrapRef = ref<HTMLElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
+const bodyRef = ref<HTMLElement | null>(null)
+provide('emojiScrollRoot', bodyRef)
 
 const recent = computed<EmojiEntry[]>(() => getRecentEmoji())
 const isSearching = computed(() => query.value.trim().length > 0)
 const searchResults = computed<EmojiEntry[]>(() => searchEmoji(query.value))
+const animatedSearchResults = computed(() => searchAnimatedEmoji(query.value))
 
 const activeCategoryMeta = computed(() =>
   EMOJI_CATEGORIES.find((c) => c.id === activeCat.value) ?? EMOJI_CATEGORIES[0],
@@ -61,10 +77,11 @@ const activeCategoryItems = computed<EmojiEntry[]>(() =>
   emojiByCategory(activeCategoryMeta.value.id),
 )
 
-// On initial open, show the top two rows of recently used emojis above the
-// active category (or all of them when the user switches to the Recent tab).
-const showRecentSection = computed(() => !isSearching.value && recent.value.length > 0 && activeCat.value !== -1)
-const showOnlyRecent = computed(() => !isSearching.value && activeCat.value === -1)
+const showRecentSection = computed(
+  () => !isSearching.value && recent.value.length > 0 && activeCat.value >= 0,
+)
+const showOnlyRecent = computed(() => !isSearching.value && activeCat.value === TAB_RECENT)
+const showAnimatedTab = computed(() => !isSearching.value && activeCat.value === TAB_ANIMATED)
 
 function onDocPointerDown(e: MouseEvent) {
   if (!open.value || props.placement !== 'up') return
@@ -94,6 +111,7 @@ function openPicker() {
   open.value = true
   query.value = ''
   activeCat.value = 0
+  ensureMotionListener()
   if (props.placement === 'up') attachDocListener()
   void ensureEmojiLoaded()
   // On touch screens, avoid popping the virtual keyboard over half the emoji grid.
@@ -119,9 +137,9 @@ function toggle() {
   else openPicker()
 }
 
-function choose(entry: EmojiEntry) {
-  recordRecentEmoji(entry.emoji)
-  emit('select', entry.emoji)
+function chooseEmoji(emoji: string) {
+  recordRecentEmoji(emoji)
+  emit('select', emoji)
   if (props.closeOnSelect) close(true)
 }
 
@@ -130,9 +148,19 @@ function chooseClear() {
   if (props.closeOnSelect) close(true)
 }
 
+function toggleMotion() {
+  if (osReducedMotion.value) return
+  setMotionOff(!userMotionOff.value)
+}
+
 function onSearchEnter() {
-  if (!emojiReady.value || !isSearching.value || !searchResults.value.length) return
-  choose(searchResults.value[0])
+  if (!isSearching.value) return
+  if (animatedSearchResults.value.length && !emojiReady.value) {
+    chooseEmoji(animatedSearchResults.value[0].emoji)
+    return
+  }
+  if (!emojiReady.value || !searchResults.value.length) return
+  chooseEmoji(searchResults.value[0].emoji)
 }
 
 function reloadPage() {
@@ -153,6 +181,7 @@ watch(() => props.placement, (next) => {
   else detachDocListener()
 })
 
+onMounted(() => ensureMotionListener())
 onUnmounted(() => detachDocListener())
 </script>
 
@@ -172,168 +201,18 @@ onUnmounted(() => detachDocListener())
       {{ buttonText }}
     </button>
 
-    <template v-if="open && placement === 'up'">
+    <Teleport v-if="open" to="body" :disabled="placement !== 'overlay'">
       <div
-        ref="panelRef"
-        class="cm-emoji-panel cm-emoji-up"
-        role="dialog"
-        :aria-label="dialogLabel"
+        :class="placement === 'overlay' ? 'cm-emoji-backdrop' : 'cm-emoji-anchor'"
+        @click.self="placement === 'overlay' && close(true)"
+        @keydown="onKeydown"
       >
-        <div class="cm-emoji-head">
-          <input
-            ref="searchRef"
-            v-model="query"
-            type="text"
-            inputmode="search"
-            class="cm-emoji-search"
-            placeholder="Search emoji…"
-            autocomplete="off"
-            aria-label="Search emoji"
-            @keydown.enter.prevent="onSearchEnter"
-          />
-          <button
-            type="button"
-            class="cm-emoji-close"
-            aria-label="Close emoji picker"
-            @click="close(true)"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div v-if="!isSearching" class="cm-emoji-tabs" role="tablist" aria-label="Emoji categories">
-          <button
-            v-if="recent.length"
-            type="button"
-            role="tab"
-            class="cm-emoji-tab"
-            :class="{ on: activeCat === -1 }"
-            :aria-selected="activeCat === -1"
-            aria-label="Recently used"
-            title="Recently used"
-            @click="activeCat = -1"
-          >
-            🕒
-          </button>
-          <button
-            v-for="cat in EMOJI_CATEGORIES"
-            :key="cat.id"
-            type="button"
-            role="tab"
-            class="cm-emoji-tab"
-            :class="{ on: activeCat === cat.id }"
-            :aria-selected="activeCat === cat.id"
-            :aria-label="cat.name"
-            :title="cat.name"
-            @click="activeCat = cat.id"
-          >
-            {{ cat.icon }}
-          </button>
-        </div>
-
-        <div class="cm-emoji-body">
-          <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
-          <div v-else-if="emojiLoadError" class="cm-emoji-empty">
-            <p>Could not load emoji list.</p>
-            <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
-          </div>
-          <template v-else-if="isSearching">
-            <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
-            <template v-else>
-              <div class="cm-emoji-section-label">Results ({{ searchResults.length }})</div>
-              <div class="cm-emoji-grid">
-                <button
-                  v-for="entry in searchResults"
-                  :key="entry.emoji"
-                  type="button"
-                  class="cm-emoji-cell"
-                  :class="{ on: activeEmoji === entry.emoji }"
-                  :aria-label="entry.name"
-                  :title="entry.name"
-                  @click="choose(entry)"
-                >
-                  {{ entry.emoji }}
-                </button>
-              </div>
-            </template>
-          </template>
-
-          <template v-else-if="showOnlyRecent">
-            <div class="cm-emoji-section-label">Recently used</div>
-            <div class="cm-emoji-grid">
-              <button
-                v-for="entry in recent"
-                :key="'r-' + entry.emoji"
-                type="button"
-                class="cm-emoji-cell"
-                :class="{ on: activeEmoji === entry.emoji }"
-                :aria-label="entry.name"
-                :title="entry.name"
-                @click="choose(entry)"
-              >
-                {{ entry.emoji }}
-              </button>
-            </div>
-          </template>
-
-          <template v-else>
-            <template v-if="showRecentSection">
-              <div class="cm-emoji-section-label">Recently used</div>
-              <div class="cm-emoji-grid cm-emoji-recent">
-                <button
-                  v-for="entry in recent"
-                  :key="'t-' + entry.emoji"
-                  type="button"
-                  class="cm-emoji-cell"
-                  :class="{ on: activeEmoji === entry.emoji }"
-                  :aria-label="entry.name"
-                  :title="entry.name"
-                  @click="choose(entry)"
-                >
-                  {{ entry.emoji }}
-                </button>
-              </div>
-            </template>
-
-            <div class="cm-emoji-section-label">{{ activeCategoryMeta.name }}</div>
-            <div class="cm-emoji-grid">
-              <button
-                v-for="entry in activeCategoryItems"
-                :key="entry.emoji"
-                type="button"
-                class="cm-emoji-cell"
-                :class="{ on: activeEmoji === entry.emoji }"
-                :aria-label="entry.name"
-                :title="entry.name"
-                @click="choose(entry)"
-              >
-                {{ entry.emoji }}
-              </button>
-            </div>
-          </template>
-        </div>
-
-        <div class="cm-emoji-foot">
-          <button
-            v-if="showClear && activeEmoji"
-            type="button"
-            class="cm-emoji-clear"
-            @click="chooseClear"
-          >
-            {{ clearLabel }}
-          </button>
-          <span class="cm-emoji-attr">Unicode Emoji 16.0</span>
-        </div>
-      </div>
-    </template>
-
-    <Teleport v-if="open && placement === 'overlay'" to="body">
-      <div class="cm-emoji-backdrop" @click.self="close(true)" @keydown="onKeydown">
         <div
           ref="panelRef"
-          class="cm-emoji-panel cm-emoji-overlay"
+          class="cm-emoji-panel"
+          :class="placement === 'overlay' ? 'cm-emoji-overlay' : 'cm-emoji-up'"
           role="dialog"
-          aria-modal="true"
+          :aria-modal="placement === 'overlay' ? 'true' : undefined"
           :aria-label="dialogLabel"
         >
           <div class="cm-emoji-head">
@@ -364,13 +243,25 @@ onUnmounted(() => detachDocListener())
               type="button"
               role="tab"
               class="cm-emoji-tab"
-              :class="{ on: activeCat === -1 }"
-              :aria-selected="activeCat === -1"
+              :class="{ on: activeCat === TAB_RECENT }"
+              :aria-selected="activeCat === TAB_RECENT"
               aria-label="Recently used"
               title="Recently used"
-              @click="activeCat = -1"
+              @click="activeCat = TAB_RECENT"
             >
               🕒
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="cm-emoji-tab"
+              :class="{ on: activeCat === TAB_ANIMATED }"
+              :aria-selected="activeCat === TAB_ANIMATED"
+              aria-label="Animated"
+              title="Animated emoji"
+              @click="activeCat = TAB_ANIMATED"
+            >
+              ✨
             </button>
             <button
               v-for="cat in EMOJI_CATEGORIES"
@@ -388,12 +279,33 @@ onUnmounted(() => detachDocListener())
             </button>
           </div>
 
-          <div class="cm-emoji-body">
-            <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
+          <div ref="bodyRef" class="cm-emoji-body">
+            <template v-if="showAnimatedTab">
+              <div class="cm-emoji-section-label">
+                Animated ({{ ANIMATED_EMOJI.length }})
+              </div>
+              <div class="cm-emoji-grid cm-emoji-animated-grid">
+                <button
+                  v-for="entry in ANIMATED_EMOJI"
+                  :key="'a-' + entry.slug"
+                  type="button"
+                  class="cm-emoji-cell"
+                  :class="{ on: activeEmoji === entry.emoji }"
+                  :aria-label="entry.name"
+                  :title="entry.name"
+                  @click="chooseEmoji(entry.emoji)"
+                >
+                  <AnimatedEmoji :emoji="entry.emoji" :size="32" :alt="entry.name" :lazy-animate="true" />
+                </button>
+              </div>
+            </template>
+
+            <p v-else-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
             <div v-else-if="emojiLoadError" class="cm-emoji-empty">
               <p>Could not load emoji list.</p>
               <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
             </div>
+
             <template v-else-if="isSearching">
               <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
               <template v-else>
@@ -407,7 +319,7 @@ onUnmounted(() => detachDocListener())
                     :class="{ on: activeEmoji === entry.emoji }"
                     :aria-label="entry.name"
                     :title="entry.name"
-                    @click="choose(entry)"
+                    @click="chooseEmoji(entry.emoji)"
                   >
                     {{ entry.emoji }}
                   </button>
@@ -426,7 +338,7 @@ onUnmounted(() => detachDocListener())
                   :class="{ on: activeEmoji === entry.emoji }"
                   :aria-label="entry.name"
                   :title="entry.name"
-                  @click="choose(entry)"
+                  @click="chooseEmoji(entry.emoji)"
                 >
                   {{ entry.emoji }}
                 </button>
@@ -445,7 +357,7 @@ onUnmounted(() => detachDocListener())
                     :class="{ on: activeEmoji === entry.emoji }"
                     :aria-label="entry.name"
                     :title="entry.name"
-                    @click="choose(entry)"
+                    @click="chooseEmoji(entry.emoji)"
                   >
                     {{ entry.emoji }}
                   </button>
@@ -462,7 +374,7 @@ onUnmounted(() => detachDocListener())
                   :class="{ on: activeEmoji === entry.emoji }"
                   :aria-label="entry.name"
                   :title="entry.name"
-                  @click="choose(entry)"
+                  @click="chooseEmoji(entry.emoji)"
                 >
                   {{ entry.emoji }}
                 </button>
@@ -479,7 +391,17 @@ onUnmounted(() => detachDocListener())
             >
               {{ clearLabel }}
             </button>
-            <span class="cm-emoji-attr">Unicode Emoji 16.0</span>
+            <button
+              type="button"
+              class="cm-emoji-motion-btn"
+              :aria-pressed="useStillEmoji"
+              :disabled="osReducedMotion"
+              :title="osReducedMotion ? 'System reduced motion is enabled' : 'Switch animated emoji movement off or on'"
+              @click="toggleMotion"
+            >
+              {{ osReducedMotion ? 'Still (system)' : (userMotionOff ? 'Motion: Off' : 'Motion: On') }}
+            </button>
+            <span class="cm-emoji-attr">Unicode 16.0 · Fluent MIT</span>
           </div>
         </div>
       </div>
@@ -492,6 +414,9 @@ onUnmounted(() => detachDocListener())
   position: static;
   display: inline-flex;
   align-items: center;
+}
+.cm-emoji-anchor {
+  display: contents;
 }
 .cm-emoji-btn {
   flex: none;
@@ -696,9 +621,10 @@ onUnmounted(() => detachDocListener())
   padding: 6px 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
 }
 .cm-emoji-clear {
   min-height: 36px;
@@ -710,6 +636,25 @@ onUnmounted(() => detachDocListener())
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+}
+.cm-emoji-motion-btn {
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: var(--ship-navy-card, #122139);
+  color: var(--ship-text-secondary, #c6d4e6);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cm-emoji-motion-btn[aria-pressed='true'] {
+  border-color: var(--ship-gold, #d4a853);
+  color: var(--ship-gold-bright, #f0c96b);
+}
+.cm-emoji-motion-btn:disabled {
+  opacity: 0.75;
+  cursor: default;
 }
 .cm-emoji-attr {
   margin-left: auto;

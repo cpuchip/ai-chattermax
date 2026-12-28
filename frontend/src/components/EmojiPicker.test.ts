@@ -2,12 +2,15 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import EmojiPicker from './EmojiPicker.vue'
 import { emojiLoadError, emojiReady, ensureEmojiLoaded, recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
+import { osReducedMotion, setMotionOff } from '../lib/animatedEmoji'
 
 describe('EmojiPicker', () => {
   beforeEach(async () => {
     await ensureEmojiLoaded()
     window.localStorage.clear()
     document.body.innerHTML = ''
+    osReducedMotion.value = false
+    setMotionOff(false)
     vi.restoreAllMocks()
   })
 
@@ -165,5 +168,41 @@ describe('EmojiPicker', () => {
     expect(w.find('button.cm-emoji-reload').text()).toBe('Reload the page')
     emojiLoadError.value = false
     emojiReady.value = true
+  })
+
+  it('opens the Animated tab with still-first local WebP assets, toggles motion, and emits the Unicode glyph', async () => {
+    const cbs: Array<(entries: Partial<IntersectionObserverEntry>[]) => void> = []
+    const origIO = globalThis.IntersectionObserver
+    class MockIO {
+      constructor(fn: (entries: Partial<IntersectionObserverEntry>[]) => void) { cbs.push(fn) }
+      observe() {}
+      disconnect() {}
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver
+    try {
+      const w = mount(EmojiPicker, { props: { placement: 'up' } })
+      await w.find('button.cm-emoji-btn').trigger('click')
+      await flushPromises()
+
+      await w.find('button[aria-label="Animated"]').trigger('click')
+      await flushPromises()
+
+      // Still picture loads first until IntersectionObserver reports visibility.
+      expect(w.find('button[aria-label="fox"] img').attributes('src')).toBe('/animated-emoji/fox-still.webp')
+      for (const fn of cbs) fn([{ isIntersecting: true }])
+      await flushPromises()
+      expect(w.find('button[aria-label="fox"] img').attributes('src')).toBe('/animated-emoji/fox.webp')
+
+      await w.find('button.cm-emoji-motion-btn').trigger('click')
+      await flushPromises()
+      expect(w.find('button[aria-label="fox"] img').attributes('src')).toBe('/animated-emoji/fox-still.webp')
+      expect(w.find('button.cm-emoji-motion-btn').text()).toBe('Motion: Off')
+
+      await w.find('button[aria-label="fox"]').trigger('click')
+      await flushPromises()
+      expect(w.emitted('select')).toEqual([['🦊']])
+    } finally {
+      globalThis.IntersectionObserver = origIO
+    }
   })
 })
