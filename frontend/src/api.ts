@@ -83,12 +83,13 @@ export interface DndCharacter {
   features: string[]; notes: string
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
     credentials: 'include',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   })
   if (!res.ok) {
     const msg = await res.json().catch(() => ({ error: res.statusText }))
@@ -106,7 +107,7 @@ export const api = {
 
   servers: () => req<Server[]>('GET', '/api/servers'),
   server: (id: string) => req<Server>('GET', `/api/servers/${id}`),
-  bridgeConfig: (serverId: string) => req<BridgeConfig>('GET', `/api/servers/${serverId}/bridge`),
+  bridgeConfig: (serverId: string, signal?: AbortSignal) => req<BridgeConfig>('GET', `/api/servers/${serverId}/bridge`, undefined, signal),
   giphyConfig: (serverId: string) => req<GiphyConfig>('GET', `/api/servers/${serverId}/giphy`),
   updateGiphyConfig: (serverId: string, apiKey: string, rating: 'g' | 'pg') =>
     req<GiphyConfig>('PATCH', `/api/servers/${serverId}/giphy`, { apiKey, rating }),

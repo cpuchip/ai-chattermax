@@ -2,11 +2,15 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import BridgeView from './BridgeView.vue'
 import * as bridge from '../lib/bridge'
+import { state } from '../store'
 import sample from '../bridge-sample.json'
 
 const AS_OF = '2026-01-02T03:04:05Z'
 enableAutoUnmount(afterEach)
-beforeEach(() => vi.restoreAllMocks())
+beforeEach(() => {
+  vi.restoreAllMocks()
+  state.currentServerId = 'srv-a'
+})
 afterEach(() => vi.useRealTimers())
 async function show(raw: unknown = sample) {
   vi.spyOn(bridge, 'loadBridge').mockResolvedValue(bridge.parseBridge(raw))
@@ -159,5 +163,38 @@ describe('BridgeView', () => {
     await row(w, '<img src=x>').trigger('click')
     expect(w.find('.cm-bridge-panel b').exists()).toBe(false)
     expect(w.find('.cm-bridge-panel').text()).toContain('<b>hi</b>')
+  })
+
+  it('drops an in-flight read and reads again at once when the server changes', async () => {
+    let finishA!: (v: bridge.BridgeList) => void
+    let signalA: AbortSignal | undefined
+    const load = vi.spyOn(bridge, 'loadBridge')
+      .mockImplementationOnce((signal) => {
+        signalA = signal
+        return new Promise((done) => { finishA = done })
+      })
+      .mockResolvedValueOnce(bridge.parseBridge({
+        as_of: AS_OF,
+        status: 'ok',
+        items: [{ id: 9, title: 'Card from B', level: 'roadblock' }],
+      }))
+    const w = mount(BridgeView)
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(1)
+
+    state.currentServerId = 'srv-b'
+    await flushPromises()
+    expect(signalA?.aborted).toBe(true)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(w.text()).toContain('1 roadblock')
+
+    finishA(bridge.parseBridge({
+      as_of: AS_OF,
+      status: 'ok',
+      items: [{ id: 1, title: 'Stale from A', level: 'needs_answer' }],
+    }))
+    await flushPromises()
+    expect(w.text()).toContain('1 roadblock')
+    expect(w.text()).not.toContain('question')
   })
 })

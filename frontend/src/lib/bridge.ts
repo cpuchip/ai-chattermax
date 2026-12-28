@@ -45,6 +45,20 @@ const LEVELS: BridgeLevel[] = ['roadblock', 'needs_answer', 'none']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const date = (v: unknown) => (Number.isNaN(Date.parse(str(v))) ? '' : str(v))
 
+export const BRIDGE_FETCH_TIMEOUT_MS = 20_000
+
+function safeHttpsLink(raw: unknown): string {
+  const s = str(raw)
+  if (!s.startsWith('https://')) return ''
+  if (typeof URL.canParse === 'function') return URL.canParse(s) ? s : ''
+  try {
+    new URL(s)
+    return s
+  } catch {
+    return ''
+  }
+}
+
 function parseItem(raw: unknown): BridgeItem | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
@@ -59,7 +73,7 @@ function parseItem(raw: unknown): BridgeItem | null {
     text: str(r.text),
     owner: str(r.owner),
     waitingOn: str(r.waiting_on),
-    link: str(r.link).startsWith('https://') ? str(r.link) : '',
+    link: safeHttpsLink(r.link),
     updatedAt: date(r.updated_at),
   }
 }
@@ -111,10 +125,18 @@ export function crewOf(items: BridgeItem[]): CrewMember[] {
 }
 
 /** Reads the signed, plain-text Bridge list from Chattermax for the active server. */
-export async function loadBridge(): Promise<BridgeList> {
+export async function loadBridge(signal?: AbortSignal): Promise<BridgeList> {
   const serverId = state.currentServerId
   if (!serverId) return UNREADABLE
-  const data = await api.bridgeConfig(serverId)
+  const timeoutSignal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(BRIDGE_FETCH_TIMEOUT_MS)
+    : undefined
+  const reqSignal = signal && timeoutSignal && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([signal, timeoutSignal])
+    : (signal ?? timeoutSignal)
+  const data = await api.bridgeConfig(serverId, reqSignal)
+  if (signal?.aborted || state.currentServerId !== serverId) return UNREADABLE
   if (!data.enabled) return UNREADABLE
-  return parseBridge(data)
+  // Never let a server response claim to be the made-up sample file.
+  return { ...parseBridge(data), sample: false }
 }

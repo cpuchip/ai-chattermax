@@ -2,8 +2,9 @@
 // The Bridge: a room that draws the shared list. Every place in it has a job:
 // the boards hold the cards, the chairs show who is being waited for, the
 // characters show who owns what, and the big screen says how things stand.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { crewOf, isCalm, loadBridge, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
+import { state } from '../store'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
 import leftUp from '../assets/bridge/left-up.webp'
@@ -158,17 +159,37 @@ function back() {
 const EVERY = 60_000
 const PATIENCE = 20_000
 let reads = 0
+let activeController: AbortController | null = null
 async function read() {
   const mine = ++reads
+  const serverId = state.currentServerId
+  activeController?.abort()
+  const controller = new AbortController()
+  activeController = controller
   let timer: ReturnType<typeof setTimeout> | undefined
-  const tooSlow = new Promise<BridgeList>((done) => { timer = setTimeout(() => done(UNREADABLE), PATIENCE) })
-  const next = await Promise.race([loadBridge().catch(() => UNREADABLE), tooSlow])
+  const tooSlow = new Promise<BridgeList>((done) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      done(UNREADABLE)
+    }, PATIENCE)
+  })
+  const next = await Promise.race([loadBridge(controller.signal).catch(() => UNREADABLE), tooSlow])
   clearTimeout(timer)
-  if (mine !== reads) return // a newer read has started
+  if (mine !== reads || state.currentServerId !== serverId) return // a newer read or server switch won
   list.value = next
   if (crewName.value) camera()
 }
 const readIfSeen = () => { if (document.visibilityState === 'visible') read() }
+
+watch(() => state.currentServerId, () => {
+  list.value = null
+  placeId.value = ''
+  crewName.value = ''
+  waiterName.value = ''
+  itemId.value = ''
+  camera()
+  read()
+})
 
 let clock: ReturnType<typeof setInterval> | undefined
 let sizes: ResizeObserver | undefined
@@ -184,6 +205,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   reads++
+  activeController?.abort()
+  activeController = null
   clearInterval(clock)
   document.removeEventListener('visibilitychange', readIfSeen)
   sizes?.disconnect()

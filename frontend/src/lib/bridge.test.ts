@@ -71,7 +71,35 @@ describe('the bridge list', () => {
     expect(waitersOf(list(cards)).some((w) => w.me)).toBe(false)
   })
 
-  it('keeps only https links', () => {
+  it('keeps only valid https links', () => {
     expect(list([card({ link: 'javascript:alert(1)' })]).items[0].link).toBe('')
+    expect(list([card({ link: 'https://[not-a-host' })]).items[0].link).toBe('')
+    expect(list([card({ link: 'https://github.com/org/repo/issues/1' })]).items[0].link).toBe('https://github.com/org/repo/issues/1')
+  })
+
+  it('forces sample false for server responses, passes an AbortSignal, and drops stale server switches', async () => {
+    state.currentServerId = 'srv-a'
+    let seenSignal: AbortSignal | undefined
+    vi.spyOn(api, 'bridgeConfig').mockImplementationOnce(async (_id, signal) => {
+      seenSignal = signal
+      return {
+        enabled: true,
+        as_of: '2026-01-02T03:04:05Z',
+        status: 'ok',
+        sample: true,
+        items: [card()],
+      } as never
+    })
+    const live = await loadBridge()
+    expect(live.status).toBe('ok')
+    expect(live.sample).toBe(false)
+    expect(seenSignal).toBeDefined()
+
+    let resolveOld!: (v: never) => void
+    vi.spyOn(api, 'bridgeConfig').mockImplementationOnce(() => new Promise((r) => { resolveOld = r }))
+    const pending = loadBridge()
+    state.currentServerId = 'srv-b'
+    resolveOld({ enabled: true, as_of: '2026-01-02T03:04:05Z', status: 'ok', items: [card({ title: 'From A' })] } as never)
+    expect((await pending).status).toBe('unknown')
   })
 })
