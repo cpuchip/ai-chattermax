@@ -3,6 +3,9 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
   EMOJI_CATEGORIES,
   emojiByCategory,
+  emojiLoadError,
+  emojiReady,
+  ensureEmojiLoaded,
   getRecentEmoji,
   recordRecentEmoji,
   searchEmoji,
@@ -79,14 +82,26 @@ function detachDocListener() {
   document.removeEventListener('mousedown', onDocPointerDown)
 }
 
+function isTouchDevice(): boolean {
+  try {
+    return window.matchMedia?.('(pointer: coarse)').matches ?? false
+  } catch {
+    return false
+  }
+}
+
 function openPicker() {
   open.value = true
   query.value = ''
   activeCat.value = 0
   if (props.placement === 'up') attachDocListener()
-  nextTick(() => {
-    searchRef.value?.focus({ preventScroll: true })
-  })
+  void ensureEmojiLoaded()
+  // On touch screens, avoid popping the virtual keyboard over half the emoji grid.
+  if (!isTouchDevice()) {
+    nextTick(() => {
+      searchRef.value?.focus({ preventScroll: true })
+    })
+  }
 }
 
 function close(restoreFocus = true) {
@@ -207,7 +222,9 @@ onUnmounted(() => detachDocListener())
         </div>
 
         <div class="cm-emoji-body">
-          <template v-if="isSearching">
+          <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
+          <p v-else-if="emojiLoadError" class="cm-emoji-empty">Could not load emoji list.</p>
+          <template v-else-if="isSearching">
             <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
             <template v-else>
               <div class="cm-emoji-section-label">Results ({{ searchResults.length }})</div>
@@ -358,7 +375,9 @@ onUnmounted(() => detachDocListener())
           </div>
 
           <div class="cm-emoji-body">
-            <template v-if="isSearching">
+            <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
+            <p v-else-if="emojiLoadError" class="cm-emoji-empty">Could not load emoji list.</p>
+            <template v-else-if="isSearching">
               <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
               <template v-else>
                 <div class="cm-emoji-section-label">Results ({{ searchResults.length }})</div>

@@ -2,10 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import RosterPanel from './RosterPanel.vue'
 import { state, actions } from '../store'
-import { getRecentEmoji } from '../lib/emoji'
+import { ensureEmojiLoaded, getRecentEmoji } from '../lib/emoji'
 
 describe('RosterPanel emoji mood picker', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await ensureEmojiLoaded()
     window.localStorage.clear()
     document.body.innerHTML = ''
     state.me = { id: 'u1', displayName: 'Alice', mood: '' }

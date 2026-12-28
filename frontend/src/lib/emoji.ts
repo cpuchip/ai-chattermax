@@ -1,9 +1,8 @@
 // Standard Unicode 16.0 emoji dataset and search helpers.
 // Data derived from Unicode emoji-test.txt (16.0) and CLDR English annotations.
-// SPDX-License-Identifier: Unicode-3.0 (see emojiData.license.txt).
+// SPDX-License-Identifier: Unicode-3.0 (see emojiData.license.txt and /licenses/unicode-emoji-license.txt).
 
 import { ref } from 'vue'
-import rawData from './emojiData.json'
 
 export interface EmojiEntry {
   emoji: string
@@ -20,42 +19,80 @@ export interface EmojiCategory {
   icon: string
 }
 
-const CATEGORY_ICONS: Record<string, string> = {
-  'Smileys & Emotion': '😀',
-  'People & Body': '👋',
-  'Animals & Nature': '🦊',
-  'Food & Drink': '🍕',
-  'Travel & Places': '🚀',
-  'Activities': '🎲',
-  'Objects': '💡',
-  'Symbols': '❤️',
-  'Flags': '🚩',
-}
+const CATEGORY_DEFS: [string, string][] = [
+  ['Smileys & Emotion', '😀'],
+  ['People & Body', '👋'],
+  ['Animals & Nature', '🦊'],
+  ['Food & Drink', '🍕'],
+  ['Travel & Places', '🚀'],
+  ['Activities', '🎲'],
+  ['Objects', '💡'],
+  ['Symbols', '❤️'],
+  ['Flags', '🚩'],
+]
 
-type RawTuple = [string, string, number] | [string, string, number, string]
-const typedRaw = rawData as { categories: string[]; items: RawTuple[] }
-
-export const EMOJI_CATEGORIES: EmojiCategory[] = typedRaw.categories.map((name, id) => ({
+export const EMOJI_CATEGORIES: EmojiCategory[] = CATEGORY_DEFS.map(([name, icon], id) => ({
   id,
   name,
-  icon: CATEGORY_ICONS[name] ?? '•',
+  icon,
 }))
 
-export const EMOJI_LIST: EmojiEntry[] = typedRaw.items.map((tuple) => {
-  const [emoji, name, category, kwStr] = tuple
-  const keywords = kwStr ? kwStr.split('|').filter(Boolean) : []
-  const nameLower = name.toLowerCase()
-  const searchText = keywords.length ? `${nameLower} ${keywords.join(' ')}` : nameLower
-  return { emoji, name, category, keywords, searchText, nameLower }
-})
+type RawTuple = [string, string, number] | [string, string, number, string]
+interface RawEmojiDataset {
+  categories: string[]
+  items: RawTuple[]
+}
 
-const BY_EMOJI = new Map<string, EmojiEntry>()
-const BY_CATEGORY = new Map<number, EmojiEntry[]>()
-for (const entry of EMOJI_LIST) {
-  if (!BY_EMOJI.has(entry.emoji)) BY_EMOJI.set(entry.emoji, entry)
-  const list = BY_CATEGORY.get(entry.category)
-  if (list) list.push(entry)
-  else BY_CATEGORY.set(entry.category, [entry])
+export const emojiReady = ref(false)
+export const emojiLoadError = ref(false)
+
+let emojiList: EmojiEntry[] = []
+const byEmoji = new Map<string, EmojiEntry>()
+const byCategory = new Map<number, EmojiEntry[]>()
+let loadPromise: Promise<void> | null = null
+
+function hydrate(raw: RawEmojiDataset): void {
+  const nextList: EmojiEntry[] = []
+  byEmoji.clear()
+  byCategory.clear()
+  for (const tuple of raw.items) {
+    const [emoji, name, category, kwStr] = tuple
+    const keywords = kwStr ? kwStr.split('|').filter(Boolean) : []
+    const nameLower = name.toLowerCase()
+    const searchText = keywords.length ? `${nameLower} ${keywords.join(' ')}` : nameLower
+    const entry: EmojiEntry = { emoji, name, category, keywords, searchText, nameLower }
+    nextList.push(entry)
+    if (!byEmoji.has(emoji)) byEmoji.set(emoji, entry)
+    const bucket = byCategory.get(category)
+    if (bucket) bucket.push(entry)
+    else byCategory.set(category, [entry])
+  }
+  emojiList = nextList
+  emojiLoadError.value = false
+  emojiReady.value = true
+}
+
+// Loads emojiData.json in a separate bundle chunk the first time the picker opens,
+// keeping the initial app download unaffected.
+export function ensureEmojiLoaded(): Promise<void> {
+  if (emojiReady.value) return Promise.resolve()
+  if (loadPromise) return loadPromise
+  emojiLoadError.value = false
+  loadPromise = import('./emojiData.json')
+    .then((mod) => {
+      const data = (mod.default ?? mod) as RawEmojiDataset
+      hydrate(data)
+    })
+    .catch(() => {
+      emojiLoadError.value = true
+      loadPromise = null
+    })
+  return loadPromise
+}
+
+export function getEmojiList(): EmojiEntry[] {
+  void emojiReady.value
+  return emojiList
 }
 
 export const RECENT_EMOJI_KEY = 'chattermax.emoji.recent.v1'
@@ -93,10 +130,11 @@ function writeStoredRecent(list: string[]): void {
 
 export function getRecentEmoji(): EmojiEntry[] {
   void recentEmojiVersion.value
+  void emojiReady.value
   const stored = readStoredRecent()
   const out: EmojiEntry[] = []
   for (const ch of stored) {
-    const known = BY_EMOJI.get(ch)
+    const known = byEmoji.get(ch)
     out.push(known ?? {
       emoji: ch,
       name: ch,
@@ -118,11 +156,13 @@ export function recordRecentEmoji(emoji: string): void {
 }
 
 export function emojiByCategory(categoryId: number): EmojiEntry[] {
-  return BY_CATEGORY.get(categoryId) ?? []
+  void emojiReady.value
+  return byCategory.get(categoryId) ?? []
 }
 
 export function findEmoji(emoji: string): EmojiEntry | undefined {
-  return BY_EMOJI.get(emoji)
+  void emojiReady.value
+  return byEmoji.get(emoji)
 }
 
 function rankMatch(entry: EmojiEntry, q: string): number {
@@ -136,12 +176,13 @@ function rankMatch(entry: EmojiEntry, q: string): number {
 }
 
 export function searchEmoji(query: string, limit = 160): EmojiEntry[] {
+  void emojiReady.value
   const q = query.trim().toLowerCase()
-  if (!q) return EMOJI_LIST
+  if (!q) return emojiList
   const tokens = q.split(/\s+/).filter(Boolean)
   const hits: { entry: EmojiEntry; rank: number; idx: number }[] = []
-  for (let i = 0; i < EMOJI_LIST.length; i++) {
-    const entry = EMOJI_LIST[i]
+  for (let i = 0; i < emojiList.length; i++) {
+    const entry = emojiList[i]
     const allMatch = tokens.every((tok) => entry.emoji === tok || entry.searchText.includes(tok))
     if (!allMatch) continue
     hits.push({ entry, rank: rankMatch(entry, q), idx: i })

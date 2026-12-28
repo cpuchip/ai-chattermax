@@ -1,12 +1,14 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import EmojiPicker from './EmojiPicker.vue'
-import { recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
+import { ensureEmojiLoaded, recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
 
 describe('EmojiPicker', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await ensureEmojiLoaded()
     window.localStorage.clear()
     document.body.innerHTML = ''
+    vi.restoreAllMocks()
   })
 
   it('opens on button click, searches by keyword, selects an emoji, records recent, and closes', async () => {
@@ -89,5 +91,46 @@ describe('EmojiPicker', () => {
     expect(w.emitted('clear')).toHaveLength(1)
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     w.unmount()
+  })
+
+  it('skips search auto-focus on touch screens and focuses search on desktop', async () => {
+    const origMatchMedia = window.matchMedia
+    try {
+      window.matchMedia = vi.fn().mockImplementation((q: string) => ({
+        matches: q === '(pointer: coarse)',
+        media: q,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }))
+      const touchW = mount(EmojiPicker, { props: { placement: 'up' }, attachTo: document.body })
+      await touchW.find('button.cm-emoji-btn').trigger('click')
+      await flushPromises()
+      const touchInput = touchW.find('input.cm-emoji-search').element
+      expect(document.activeElement).not.toBe(touchInput)
+      touchW.unmount()
+
+      window.matchMedia = vi.fn().mockImplementation((q: string) => ({
+        matches: false,
+        media: q,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }))
+      const deskW = mount(EmojiPicker, { props: { placement: 'up' }, attachTo: document.body })
+      await deskW.find('button.cm-emoji-btn').trigger('click')
+      await flushPromises()
+      const deskInput = deskW.find('input.cm-emoji-search').element
+      expect(document.activeElement).toBe(deskInput)
+      deskW.unmount()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
   })
 })

@@ -1,11 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import {
   EMOJI_CATEGORIES,
-  EMOJI_LIST,
   MAX_RECENT_EMOJI,
   RECENT_EMOJI_KEY,
   emojiByCategory,
+  ensureEmojiLoaded,
   findEmoji,
+  getEmojiList,
   getRecentEmoji,
   insertAtCursor,
   recordRecentEmoji,
@@ -13,15 +14,20 @@ import {
 } from './emoji'
 
 describe('emoji dataset and search', () => {
+  beforeAll(async () => {
+    await ensureEmojiLoaded()
+  })
+
   beforeEach(() => {
     window.localStorage.clear()
   })
 
-  it('contains the full base Unicode 16.0 set across all 9 categories within 32 UTF-8 bytes', () => {
+  it('loads the full base Unicode 16.0 set across all 9 categories within 32 UTF-8 bytes', () => {
     expect(EMOJI_CATEGORIES).toHaveLength(9)
-    expect(EMOJI_LIST.length).toBeGreaterThanOrEqual(1900)
+    const list = getEmojiList()
+    expect(list.length).toBeGreaterThanOrEqual(1900)
     const enc = new TextEncoder()
-    for (const entry of EMOJI_LIST) {
+    for (const entry of list) {
       expect(entry.emoji.length).toBeGreaterThan(0)
       expect(entry.name.length).toBeGreaterThan(0)
       expect(enc.encode(entry.emoji).length).toBeLessThanOrEqual(32)
@@ -55,11 +61,12 @@ describe('emoji dataset and search', () => {
     recordRecentEmoji('🔥')
     expect(getRecentEmoji().map((e) => e.emoji)).toEqual(['🔥', '🎉', '🦊'])
 
+    const list = getEmojiList()
     for (let i = 0; i < MAX_RECENT_EMOJI + 5; i++) {
-      recordRecentEmoji(EMOJI_LIST[i].emoji)
+      recordRecentEmoji(list[i].emoji)
     }
     expect(getRecentEmoji()).toHaveLength(MAX_RECENT_EMOJI)
-    expect(getRecentEmoji()[0].emoji).toBe(EMOJI_LIST[MAX_RECENT_EMOJI + 4].emoji)
+    expect(getRecentEmoji()[0].emoji).toBe(list[MAX_RECENT_EMOJI + 4].emoji)
   })
 
   it('tolerates corrupt or blocked localStorage gracefully', () => {
