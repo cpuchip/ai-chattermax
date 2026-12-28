@@ -1,7 +1,7 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
-import { api, type Command, type DndCharacter, type InitiativeRound, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
+import { api, type Command, type DndCharacter, type GifSendItem, type GiphyConfig, type InitiativeRound, type SubPersona, type User, type Server, type Room, type Persona, type Message, type Notification, type Participant, type RegistryMember, type DMSummary } from './api'
 import { Gateway } from './gateway'
 import { useCharacterPanel } from './composables/useCharacterPanel'
 
@@ -30,6 +30,7 @@ interface State {
   dndCampaign: Record<string, string> // room → bound campaign name ('' = D&D off)
   filesEnabled: boolean
   filesAvailable: boolean
+  giphy: GiphyConfig
   error: string
   ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' }
 }
@@ -59,6 +60,7 @@ export const state = reactive<State>({
   dndCampaign: {},
   filesEnabled: false,
   filesAvailable: false,
+  giphy: { enabled: false, apiKey: '', rating: 'g' },
   error: '',
   ui: { drawer: false, rosterOpen: false, view: 'chat' },
 })
@@ -158,6 +160,7 @@ export const actions = {
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.messages = {}; state.roster = {}
+    state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
 
   async afterAuth() {
@@ -192,6 +195,10 @@ export const actions = {
     try { state.registry = await api.registry(id) } catch { state.registry = [] }
     try { state.dms = await api.listDMs() } catch { state.dms = [] }
     try { state.currentServerToken = (await api.server(id)).joinToken ?? '' } catch { /* non-admin */ }
+    state.giphy = { enabled: false, apiKey: '', rating: 'g' }
+    void api.giphyConfig(id)
+      .then((cfg) => { if (state.currentServerId === id) state.giphy = cfg })
+      .catch(() => { if (state.currentServerId === id) state.giphy = { enabled: false, apiKey: '', rating: 'g' } })
     if (state.rooms.length) this.selectRoom(state.rooms[0].id)
     else state.currentRoomId = ''
   },
@@ -339,10 +346,15 @@ export const actions = {
     await api.removeFile(id)
   },
 
-  send(body: string, attachmentIds?: string[]) {
+  setGiphyConfig(cfg: GiphyConfig) {
+    state.giphy = cfg
+  },
+
+  send(body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
     const ch = state.currentDMId || state.currentRoomId
     const hasAtts = !!(attachmentIds && attachmentIds.length)
-    if (!ch || (!body.trim() && !hasAtts) || !state.me) return
+    const hasGifs = !!(gifs && gifs.length)
+    if (!ch || (!body.trim() && !hasAtts && !hasGifs) || !state.me) return
     // /char is a client command: it opens the sheet panel, posts nothing.
     const charCmd = body.trim().match(/^\/char(?:\s+(.+))?$/i)
     if (charCmd) {
@@ -350,15 +362,15 @@ export const actions = {
       return
     }
     // optimistic — the server broadcasts to everyone except us. Slash commands
-    // and messages with attachments are the exception: the server echoes the
-    // authoritative message back with resolved URLs, so no optimistic copy.
-    if (!body.startsWith('/') && !hasAtts) {
+    // and messages with attachments or GIFs are the exception: the server echoes
+    // the authoritative message back with resolved URLs/ids, so no optimistic copy.
+    if (!body.startsWith('/') && !hasAtts && !hasGifs) {
       ;(state.messages[ch] ||= []).push({
         id: 'local-' + Date.now(), senderId: state.me.id,
         sender: state.me.displayName, senderKind: 'human', body, ts: new Date().toISOString(),
       })
     }
-    gateway?.send(ch, body, attachmentIds)
+    gateway?.send(ch, body, attachmentIds, gifs)
   },
 
   async createServer(name: string) {

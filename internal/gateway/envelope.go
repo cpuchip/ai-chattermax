@@ -3,7 +3,10 @@
 // earlier per-room socket (AX3-2) into a typed envelope with a channel field.
 package gateway
 
-import "github.com/cpuchip/ai-chattermax/internal/store"
+import (
+	"github.com/cpuchip/ai-chattermax/internal/giphy"
+	"github.com/cpuchip/ai-chattermax/internal/store"
+)
 
 // Client→server frame types: "subscribe", "message", "history", "typing",
 // "reaction", "mood". Server→client frame types: "ready", "message", "history",
@@ -41,6 +44,9 @@ type clientFrame struct {
 	// AttachmentIDs (type == "message", room channels): pending uploaded file
 	// IDs to bind atomically to the new message.
 	AttachmentIDs []string `json:"attachmentIds,omitempty"`
+	// Gifs (type == "message", room channels): external GIF id references
+	// (no media URLs are ever stored; readers resolve ids directly).
+	Gifs []giphy.GIF `json:"gifs,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).

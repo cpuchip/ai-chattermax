@@ -4,7 +4,9 @@ import { state, actions } from '../store'
 import type { Attachment } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
+import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
 import AttachmentList from './AttachmentList.vue'
+import GifPicker from './GifPicker.vue'
 
 const { openDirect } = useScripturePanel()
 // Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
@@ -43,6 +45,41 @@ const isServerOwner = computed(() => {
   return !!(sv && state.me && sv.ownerUserId === state.me.id)
 })
 const canRemoveAtt = (senderId: string) => isMine(senderId) || isServerOwner.value
+const tapToLoadGifs = ref(getTapToLoadGifs())
+const resolvedGifs = ref<Record<string, ResolvedGif>>({})
+const visibleGifIds = computed(() => {
+  const seen = new Set<string>()
+  for (const m of messages.value) {
+    for (const a of m.attachments ?? []) {
+      if (!a.removedAt && a.kind === 'gif' && a.externalId) seen.add(a.externalId)
+    }
+  }
+  return [...seen]
+})
+watch(
+  () => [visibleGifIds.value.join(','), state.giphy.apiKey || '', state.giphy.rating, tapToLoadGifs.value] as const,
+  async () => {
+    const key = (state.giphy.apiKey || '').trim()
+    const ids = visibleGifIds.value
+    if (!key || !ids.length || tapToLoadGifs.value) return
+    const missing = ids.filter((id) => !resolvedGifs.value[id])
+    if (!missing.length) return
+    try {
+      const map = await lookupGiphyByIds({ ids: missing, apiKey: key, maxRating: state.giphy.rating })
+      resolvedGifs.value = { ...resolvedGifs.value, ...map }
+    } catch {
+      const fallback: Record<string, ResolvedGif> = {}
+      for (const id of missing) fallback[id] = { status: 'blocked', externalId: id }
+      resolvedGifs.value = { ...resolvedGifs.value, ...fallback }
+    }
+  },
+  { immediate: true },
+)
+watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value = {} })
+watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
+function onGifSelect(gif: GifSelection) {
+  actions.send('', undefined, [gif])
+}
 const timeOf = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
 
@@ -310,7 +347,16 @@ watch(() => messages.value.length, async () => {
             <span class="cm-time">{{ timeOf(m.ts) }}</span>
           </div>
           <div v-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
-          <AttachmentList v-if="m.attachments?.length" :attachments="m.attachments" :can-remove="canRemoveAtt(m.senderId)" @remove="removeSentAttachment" />
+          <AttachmentList
+            v-if="m.attachments?.length"
+            :attachments="m.attachments"
+            :can-remove="canRemoveAtt(m.senderId)"
+            :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
+            :giphy-rating="state.giphy.rating"
+            :tap-to-load="tapToLoadGifs"
+            :resolved-gifs="resolvedGifs"
+            @remove="removeSentAttachment"
+          />
           <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
             <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
                     :title="c.names.join(', ')" @click="actions.toggleReaction(m.id, c.emoji)">
@@ -365,6 +411,13 @@ watch(() => messages.value.length, async () => {
              @change="onFileChange" />
       <button v-if="!dm && state.filesEnabled" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
               title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
+      <GifPicker
+        v-if="!dm && state.giphy.enabled && state.giphy.apiKey"
+        :api-key="state.giphy.apiKey"
+        :rating="state.giphy.rating"
+        :tap-to-load="tapToLoadGifs"
+        @select="onGifSelect"
+      />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
                 @keydown="onKeydown" @paste="onPaste" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
       <button type="submit" class="cm-send" :disabled="uploading">Send</button>

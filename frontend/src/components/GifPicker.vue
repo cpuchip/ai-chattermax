@@ -219,7 +219,7 @@ onUnmounted(() => clearPending())
 
 <style scoped>
 .cm-gif-wrap {
-  position: relative;
+  position: static;
   display: inline-flex;
   align-items: center;
 }
@@ -241,9 +241,10 @@ onUnmounted(() => clearPending())
 }
 .cm-gif-panel {
   position: absolute;
-  right: 0;
+  left: 8px;
+  right: 8px;
   bottom: calc(100% + 8px);
-  width: min(calc(100vw - 16px), 380px);
+  max-width: 380px;
   max-height: min(50dvh, 420px);
   display: flex;
   flex-direction: column;

@@ -53,6 +53,7 @@ loadGiphy()
 watch(() => state.currentServerId, () => { void loadGiphy() })
 function onGiphyUpdated(cfg: { enabled: boolean; apiKey: string; rating: 'g' | 'pg' }) {
   giphyCfg.value = cfg
+  actions.setGiphyConfig(cfg)
 }
 
 const newName = ref('')

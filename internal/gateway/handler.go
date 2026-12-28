@@ -11,17 +11,19 @@ import (
 	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
+	"github.com/cpuchip/ai-chattermax/internal/giphy"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 	"github.com/gorilla/websocket"
 )
 
 const (
-	writeWait      = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 8 << 10
-	sendBuffer     = 256
-	historyOnJoin  = 50
+	writeWait         = 10 * time.Second
+	pongWait          = 60 * time.Second
+	pingPeriod        = (pongWait * 9) / 10
+	maxMessageSize    = 8 << 10
+	sendBuffer        = 256
+	historyOnJoin     = 50
+	maxGIFsPerMessage = 4
 )
 
 // originChecker returns a WebSocket Origin verifier. In strict mode (google auth),
@@ -203,17 +205,35 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 }
 
 func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
-	if f.Channel == "" || (f.Body == "" && len(f.AttachmentIDs) == 0) {
+	if f.Channel == "" || (f.Body == "" && len(f.AttachmentIDs) == 0 && len(f.Gifs) == 0) {
 		return
 	}
 	kind, ok := h.channelKind(c, f.Channel, human, persona)
 	if !ok {
 		return
 	}
-	// Attachments are channel-scoped only (no DM attachments yet).
-	if kind == "dm" && len(f.AttachmentIDs) > 0 {
+	// Attachments and GIFs are channel-scoped only (no DM attachments yet).
+	if kind == "dm" && (len(f.AttachmentIDs) > 0 || len(f.Gifs) > 0) {
 		f.AttachmentIDs = nil
+		f.Gifs = nil
 		if f.Body == "" {
+			return
+		}
+	}
+	var validGIFs []giphy.GIF
+	if kind == "room" && len(f.Gifs) > 0 {
+		for _, raw := range f.Gifs {
+			if len(validGIFs) >= maxGIFsPerMessage {
+				break
+			}
+			g, err := giphy.ValidateGIF(raw)
+			if err != nil {
+				continue
+			}
+			validGIFs = append(validGIFs, g)
+		}
+		if len(validGIFs) == 0 && f.Body == "" && len(f.AttachmentIDs) == 0 {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid GIF attachment"}))
 			return
 		}
 	}
@@ -270,18 +290,28 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "could not send message"}))
 		return
 	}
-	if kind == "room" && len(f.AttachmentIDs) > 0 {
+	if kind == "room" && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0) {
 		var uid, pid *string
 		if human != nil {
 			uid = &human.ID
 		} else if persona != nil {
 			pid = &persona.ID
 		}
-		if bound, berr := h.store.BindAttachmentsToMessage(ctx, f.Channel, msg.ID, uid, pid, f.AttachmentIDs); berr != nil {
-			log.Printf("gateway bind attachments: %v", berr)
-		} else if len(bound) > 0 {
-			msg.Attachments = bound
-			transformed = true // echo authoritative message with resolved attachment URLs to sender
+		if len(f.AttachmentIDs) > 0 {
+			if bound, berr := h.store.BindAttachmentsToMessage(ctx, f.Channel, msg.ID, uid, pid, f.AttachmentIDs); berr != nil {
+				log.Printf("gateway bind attachments: %v", berr)
+			} else if len(bound) > 0 {
+				msg.Attachments = append(msg.Attachments, bound...)
+				transformed = true // echo authoritative message with resolved attachment URLs to sender
+			}
+		}
+		if len(validGIFs) > 0 {
+			if saved, gerr := h.store.InsertGIFAttachments(ctx, f.Channel, msg.ID, uid, pid, validGIFs); gerr != nil {
+				log.Printf("gateway insert gifs: %v", gerr)
+			} else if len(saved) > 0 {
+				msg.Attachments = append(msg.Attachments, saved...)
+				transformed = true // echo authoritative message with stored GIF ids to sender
+			}
 		}
 	}
 	h.hub.broadcast(f.Channel, marshal(messageFrame{Type: "message", Channel: f.Channel, Message: msg}), broadcastExcept(c, transformed, f.Echo))

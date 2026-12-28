@@ -1,17 +1,64 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed, watch } from 'vue'
 import type { Attachment } from '../api'
+import { lookupGiphyByIds, type ResolvedGif } from '../lib/giphy'
+import GifEmbed from './GifEmbed.vue'
 
-defineProps<{
+const props = withDefaults(defineProps<{
   attachments: Attachment[]
   canRemove?: boolean
-}>()
+  giphyKey?: string
+  giphyRating?: string
+  tapToLoad?: boolean
+  resolvedGifs?: Record<string, ResolvedGif>
+  apiBase?: string
+  fetchImpl?: typeof fetch
+}>(), {
+  giphyKey: '',
+  giphyRating: 'g',
+  tapToLoad: false,
+})
 
 const emit = defineEmits<{
   (e: 'remove', id: string): void
 }>()
 
 const lightbox = ref<Attachment | null>(null)
+const batchResolved = ref<Record<string, ResolvedGif>>({})
+
+const activeResolved = computed<Record<string, ResolvedGif>>(() => props.resolvedGifs ?? batchResolved.value)
+const gifIds = computed(() =>
+  props.attachments
+    .filter((a) => !a.removedAt && a.kind === 'gif' && a.externalId)
+    .map((a) => a.externalId!),
+)
+
+watch(
+  () => [gifIds.value.join(','), props.giphyKey, props.giphyRating, props.tapToLoad, !!props.resolvedGifs] as const,
+  async () => {
+    if (props.resolvedGifs || props.tapToLoad) return
+    const key = props.giphyKey.trim()
+    const ids = gifIds.value
+    if (!key || !ids.length) return
+    try {
+      const map = await lookupGiphyByIds({
+        ids,
+        apiKey: key,
+        maxRating: props.giphyRating,
+        apiBase: props.apiBase,
+        fetchImpl: props.fetchImpl,
+      })
+      batchResolved.value = { ...batchResolved.value, ...map }
+    } catch {
+      const fallback: Record<string, ResolvedGif> = {}
+      for (const id of ids) fallback[id] = { status: 'blocked', externalId: id }
+      batchResolved.value = { ...batchResolved.value, ...fallback }
+    }
+  },
+  { immediate: true },
+)
+
+const shouldDeferLookup = computed(() => !props.tapToLoad && !!props.giphyKey.trim())
 
 function formatSize(bytes?: number): string {
   if (!bytes) return ''
@@ -59,6 +106,21 @@ function fileBadge(a: Attachment): string {
           <div class="cm-att-sub">{{ formatSize(a.size) }}<template v-if="a.mime"> · {{ a.mime }}</template></div>
         </div>
         <a class="cm-att-save" :href="a.url" :download="a.name || 'file'" rel="noopener noreferrer">Save</a>
+        <button v-if="canRemove" type="button" class="cm-att-rm" @click="emit('remove', a.id)">Remove</button>
+      </div>
+
+      <div v-else-if="a.kind === 'gif' && a.externalId" class="cm-att-gif">
+        <GifEmbed
+          :external-id="a.externalId"
+          :sender-title="a.title || ''"
+          :api-key="giphyKey"
+          :rating="giphyRating"
+          :tap-to-load="tapToLoad"
+          :resolved="activeResolved[a.externalId] ?? null"
+          :defer-lookup="shouldDeferLookup"
+          :api-base="apiBase"
+          :fetch-impl="fetchImpl"
+        />
         <button v-if="canRemove" type="button" class="cm-att-rm" @click="emit('remove', a.id)">Remove</button>
       </div>
     </div>

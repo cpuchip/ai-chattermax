@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { InitiativeRound, Message, Notification, Participant, SubPersona } from './api'
+import type { GifSendItem, InitiativeRound, Message, Notification, Participant, SubPersona } from './api'
 
 export interface GatewayHandlers {
   onReady?: (who: Participant) => void
@@ -55,9 +55,10 @@ export class Gateway {
     this.rawSubscribe(channel)
   }
 
-  send(channel: string, body: string, attachmentIds?: string[]) {
+  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
     const frame: Record<string, unknown> = { type: 'message', channel, body }
     if (attachmentIds && attachmentIds.length) frame.attachmentIds = attachmentIds
+    if (gifs && gifs.length) frame.gifs = gifs
     this.rawSend(frame)
   }
 

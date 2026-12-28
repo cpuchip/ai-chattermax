@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cpuchip/ai-chattermax/internal/giphy"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -91,6 +92,36 @@ func (s *Store) BindAttachmentsToMessage(ctx context.Context, roomID, messageID 
 		if a, ok := byID[id]; ok {
 			out = append(out, a)
 		}
+	}
+	return out, nil
+}
+
+// InsertGIFAttachments persists external GIF references (provider, GIPHY id,
+// and optional cleaned sender description) bound to messageID. Media URLs and
+// storage keys are never stored.
+func (s *Store) InsertGIFAttachments(ctx context.Context, roomID, messageID string, uploaderUserID, uploaderPersonaID *string, gifs []giphy.GIF) ([]Attachment, error) {
+	if len(gifs) == 0 {
+		return nil, nil
+	}
+	out := make([]Attachment, 0, len(gifs))
+	for _, raw := range gifs {
+		g, err := giphy.ValidateGIF(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid gif attachment: %w", err)
+		}
+		var a Attachment
+		err = s.pool.QueryRow(ctx, `
+			INSERT INTO message_attachments (
+				room_id, message_id, uploader_user_id, uploader_persona_id,
+				kind, provider, external_id, title
+			) VALUES ($1, $2, $3, $4, 'gif', $5, $6, $7)
+			RETURNING id::text, kind, provider, external_id, title, removed_at
+		`, roomID, messageID, uploaderUserID, uploaderPersonaID, g.Provider, g.ExternalID, g.Title).
+			Scan(&a.ID, &a.Kind, &a.Provider, &a.ExternalID, &a.Title, &a.RemovedAt)
+		if err != nil {
+			return nil, fmt.Errorf("insert gif attachment: %w", err)
+		}
+		out = append(out, a)
 	}
 	return out, nil
 }

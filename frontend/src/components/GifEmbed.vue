@@ -13,12 +13,14 @@ const props = withDefaults(defineProps<{
   rating: string
   tapToLoad?: boolean
   resolved?: ResolvedGif | null
+  deferLookup?: boolean
   apiBase?: string
   fetchImpl?: typeof fetch
 }>(), {
   senderTitle: '',
   tapToLoad: false,
   resolved: null,
+  deferLookup: false,
   apiBase: GIPHY_API_BASE,
 })
 
@@ -56,9 +58,9 @@ function onTapLoad() {
 }
 
 watch(
-  () => [props.externalId, props.apiKey, props.rating, props.tapToLoad, props.resolved] as const,
+  () => [props.externalId, props.apiKey, props.rating, props.tapToLoad, props.resolved, props.deferLookup] as const,
   () => {
-    if (!hasKey.value || props.resolved) return
+    if (!hasKey.value || props.resolved || props.deferLookup) return
     if (!props.tapToLoad || userTapped.value) {
       void load()
     }
