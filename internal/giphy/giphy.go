@@ -1,12 +1,11 @@
-// Package giphy validates GIPHY GIF attachments and settings for browser-direct
+// Package giphy validates GIPHY GIF references and settings for browser-direct
 // GIF search. Requests and media go straight from browsers to GIPHY; the server
-// stores only the server's key/rating setting and each message's id, title, and
-// validated GIPHY media URL.
+// stores only the server's key/rating setting and each message's GIPHY id plus
+// an optional sender-supplied description. Media URLs are never stored.
 package giphy
 
 import (
 	"errors"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
@@ -24,43 +23,32 @@ const (
 	// MaxAPIKeyLen bounds the stored GIPHY API key length.
 	MaxAPIKeyLen = 128
 
-	// MaxTitleRunes bounds the cleaned title stored alongside a GIF reference.
-	MaxTitleRunes = 200
-
-	// MaxURLLen bounds the stored GIPHY media URL length.
-	MaxURLLen = 1024
+	// MaxTitleRunes bounds the cleaned sender-supplied description stored alongside a GIF id.
+	MaxTitleRunes = 100
 )
 
-var (
-	// GIPHY serves GIF media from media.giphy.com, i.giphy.com, and media0..9.giphy.com.
-	allowedHostRe = regexp.MustCompile(`^(?:media[0-9]?|i)\.giphy\.com$`)
-	externalIDRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-)
+var externalIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // GIF holds the minimal reference stored for a GIF message attachment:
-// provider ("giphy"), GIPHY's id, cleaned title, and exact validated media URL.
+// provider ("giphy"), GIPHY's id, and an optional cleaned sender description.
+// Media URLs are never stored; readers resolve ids directly with GIPHY under
+// the server's configured rating.
 type GIF struct {
 	Provider   string `json:"provider"`
 	ExternalID string `json:"externalId"`
-	Title      string `json:"title"`
-	URL        string `json:"url"`
+	Title      string `json:"title,omitempty"`
 }
 
-// Config is the per-server GIPHY configuration exposed to server members so
-// browsers can query GIPHY directly without proxying through this server.
+// Config is the per-server GIPHY configuration exposed to authenticated server
+// members so browsers can query GIPHY directly without proxying through this server.
 type Config struct {
 	Enabled bool   `json:"enabled"`
 	APIKey  string `json:"apiKey,omitempty"`
 	Rating  string `json:"rating"`
 }
 
-// IsAllowedMediaHost reports whether host is one of GIPHY's own media CDN hosts.
-func IsAllowedMediaHost(host string) bool {
-	return allowedHostRe.MatchString(strings.ToLower(strings.TrimSpace(host)))
-}
-
 // ValidRating normalizes a requested rating to "pg" when explicitly set, and
-// "g" for every other value (including empty or stricter/looser inputs).
+// "g" for every other value (including empty or looser ratings).
 func ValidRating(r string) string {
 	if strings.EqualFold(strings.TrimSpace(r), RatingPG) {
 		return RatingPG
@@ -68,8 +56,18 @@ func ValidRating(r string) string {
 	return RatingG
 }
 
+// IsRatingAllowed reports whether an item's GIPHY rating fits within the
+// server's configured maximum rating ("g" allows only "g"; "pg" allows "g" or "pg").
+func IsRatingAllowed(itemRating, maxRating string) bool {
+	item := strings.ToLower(strings.TrimSpace(itemRating))
+	if item == RatingG {
+		return true
+	}
+	return item == RatingPG && ValidRating(maxRating) == RatingPG
+}
+
 // CleanTitle strips control characters, bidi override/isolate codepoints, and
-// collapses surrounding/internal whitespace while keeping human-readable text.
+// collapses whitespace onto a single line capped at MaxTitleRunes runes.
 func CleanTitle(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -108,9 +106,8 @@ func isUnsafeRune(r rune) bool {
 	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
 }
 
-// ValidateGIF checks that a GIF attachment references GIPHY only, uses a valid
-// GIPHY id, and points to an HTTPS URL on one of GIPHY's own media hosts with
-// no userinfo or custom port. The URL itself is preserved verbatim.
+// ValidateGIF checks that a GIF attachment references GIPHY only and uses a
+// valid GIPHY id, then cleans the optional sender description.
 func ValidateGIF(in GIF) (GIF, error) {
 	prov := strings.ToLower(strings.TrimSpace(in.Provider))
 	if prov == "" {
@@ -125,34 +122,19 @@ func ValidateGIF(in GIF) (GIF, error) {
 		return GIF{}, errors.New("invalid GIPHY id")
 	}
 
-	rawURL := in.URL
-	if rawURL == "" || len(rawURL) > MaxURLLen || strings.TrimSpace(rawURL) != rawURL {
-		return GIF{}, errors.New("invalid GIPHY media URL")
-	}
-	if strings.ContainsFunc(rawURL, isUnsafeRune) {
-		return GIF{}, errors.New("invalid GIPHY media URL")
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return GIF{}, errors.New("invalid GIPHY media URL")
-	}
-	if u.Scheme != "https" || u.User != nil || u.Port() != "" || !IsAllowedMediaHost(u.Hostname()) {
-		return GIF{}, errors.New("GIF media URL must use https on a GIPHY media host")
-	}
-
 	return GIF{
 		Provider:   ProviderGiphy,
 		ExternalID: id,
 		Title:      CleanTitle(in.Title),
-		URL:        rawURL, // preserve GIPHY's exact address unchanged
 	}, nil
 }
 
-// FormatForAgent renders a GIF attachment as plain text for agent clients.
+// FormatForAgent renders a GIF attachment as framed sender-supplied text for
+// agent clients (never presenting sender words as GIPHY's verified label).
 func FormatForAgent(title string) string {
 	clean := CleanTitle(title)
 	if clean == "" {
-		return "GIF: (untitled)"
+		return "GIF (no description from sender)"
 	}
-	return "GIF: " + clean
+	return "GIF, described by the sender as: " + clean
 }
