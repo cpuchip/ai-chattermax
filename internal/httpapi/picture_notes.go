@@ -12,11 +12,13 @@ import (
 )
 
 // PictureNoteBroadcaster pushes live spot-pin notes, their paired reply messages,
-// and human mention notifications.
+// human mention notifications, and sender-only offline-agent notices.
 type PictureNoteBroadcaster interface {
 	BroadcastPictureNote(roomID, attachmentID string, note store.PictureNote)
 	BroadcastRoomMessage(roomID string, msg store.Message, addressed []string)
 	SendNotification(userID string, n store.Notification)
+	IsSubscribed(channel, whoID string) bool
+	SendNotice(userID, channel, code, message string, names []string)
 }
 
 // SetPictureNoteBroadcaster attaches the live gateway hub for picture note events.
@@ -28,7 +30,7 @@ func (a *API) listRoomPictureNotes(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	roomID := r.PathValue("id")
 	attID := r.PathValue("attachmentId")
-	notes, err := a.store.ListPictureNotesForUser(r.Context(), u.ID, roomID, attID)
+	pic, notes, err := a.store.ListPictureNotesForUser(r.Context(), u.ID, roomID, attID)
 	if errors.Is(err, store.ErrPictureNoteNotFound) {
 		writeErr(w, http.StatusNotFound, "picture not found")
 		return
@@ -38,7 +40,15 @@ func (a *API) listRoomPictureNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+	writeJSON(w, http.StatusOK, map[string]any{"picture": pic, "notes": notes})
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
@@ -77,10 +87,12 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.pictureNoteBroadcaster != nil {
-		var addressed []string
-		if personas, perr := a.store.PersonasForRoom(r.Context(), roomID); perr == nil && len(personas) > 0 {
+		var addressed, ambiguous []string
+		var personas []store.Persona
+		if ps, perr := a.store.PersonasForRoom(r.Context(), roomID); perr == nil && len(ps) > 0 {
+			personas = ps
 			cast, _ := a.store.RoomCast(r.Context(), roomID)
-			addressed, _ = store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
+			addressed, ambiguous = store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
 			if msg.ReplyTo != nil && msg.ReplyTo.SenderKind == "persona" && msg.ReplyTo.SenderID != "" {
 				found := false
 				for _, id := range addressed {
@@ -102,6 +114,39 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		msg.Addressed = addressed
 		a.pictureNoteBroadcaster.BroadcastRoomMessage(roomID, msg, addressed)
 		a.pictureNoteBroadcaster.BroadcastPictureNote(roomID, attID, note)
+
+		if len(ambiguous) > 0 {
+			a.pictureNoteBroadcaster.SendNotice(
+				u.ID, roomID, "ambiguous_mention",
+				"More than one agent in this room is named "+strings.Join(ambiguous, ", ")+" — nobody was woken; use their @slug instead.",
+				ambiguous,
+			)
+		}
+		if len(addressed) > 0 {
+			var offline []string
+			for _, pid := range addressed {
+				if a.pictureNoteBroadcaster.IsSubscribed(roomID, pid) {
+					continue
+				}
+				for _, p := range personas {
+					if p.ID == pid && p.DisplayName != "" {
+						offline = append(offline, p.DisplayName)
+						break
+					}
+				}
+			}
+			if len(offline) > 0 {
+				verb := "is"
+				if len(offline) > 1 {
+					verb = "are"
+				}
+				a.pictureNoteBroadcaster.SendNotice(
+					u.ID, roomID, "agent_offline",
+					strings.Join(offline, ", ")+" "+verb+" not connected right now — your message is saved and they will catch up on reconnect.",
+					offline,
+				)
+			}
+		}
 	}
 	if members, merr := a.store.MembersForRoom(r.Context(), roomID); merr == nil {
 		for _, uid := range store.MentionedUserIDs(msg.Body, msg.SenderID, members) {
@@ -109,10 +154,7 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 			if nerr != nil {
 				continue
 			}
-			snippet := msg.Body
-			if len(snippet) > 120 {
-				snippet = snippet[:120]
-			}
+			snippet := truncateRunes(msg.Body, 120)
 			if a.pictureNoteBroadcaster != nil {
 				a.pictureNoteBroadcaster.SendNotification(uid, store.Notification{
 					ID: nid, Kind: "mention", RoomID: roomID, MessageID: msg.ID,
@@ -136,7 +178,7 @@ func (a *API) PersonaListPictureNotesHandler(w http.ResponseWriter, r *http.Requ
 	}
 	roomID := r.PathValue("id")
 	attID := r.PathValue("attachmentId")
-	notes, err := a.store.ListPictureNotesForPersona(r.Context(), p.ID, roomID, attID)
+	pic, notes, err := a.store.ListPictureNotesForPersona(r.Context(), p.ID, roomID, attID)
 	if errors.Is(err, store.ErrPictureNoteNotFound) {
 		writeErr(w, http.StatusNotFound, "picture not found")
 		return
@@ -146,5 +188,5 @@ func (a *API) PersonaListPictureNotesHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"notes": notes})
+	writeJSON(w, http.StatusOK, map[string]any{"picture": pic, "notes": notes})
 }

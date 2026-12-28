@@ -289,6 +289,17 @@ func (h *Hub) SendNotification(userID string, n store.Notification) {
 	h.sendToUser(userID, marshal(notificationFrame{Type: "notification", Notification: n}))
 }
 
+// SendNotice delivers a sender-only channel notice (e.g. agent_offline) to userID.
+func (h *Hub) SendNotice(userID, channel, code, message string, names []string) {
+	h.sendToUser(userID, marshal(noticeFrame{
+		Type:    "notice",
+		Code:    code,
+		Channel: channel,
+		Names:   names,
+		Message: message,
+	}))
+}
+
 // BroadcastCardChanged sends a room-scoped card.changed frame to subscribers of
 // roomID, delivering distinct human vs persona views so pending or partial
 // answers are never pushed to agent connections before the 60 s undo window

@@ -57,4 +57,7 @@ func TestSpotRegionLabel(t *testing.T) {
 			t.Fatalf("SpotRegionLabel(%v, %v) = %q, want %q", tc.x, tc.y, got, tc.want)
 		}
 	}
+	if !IsValidUUID("11111111-2222-3333-4444-555555555555") || IsValidUUID("not-a-uuid") || IsValidUUID("") {
+		t.Fatal("IsValidUUID failed")
+	}
 }

@@ -36,10 +36,18 @@ export interface PictureNote {
   messageNum?: number
   authorId: string
   authorName: string
+  spotNum: number
   xPct: number
   yPct: number
   body: string
   createdAt: string
+}
+export interface PictureInfo {
+  id: string
+  name?: string
+  sender?: string
+  url?: string
+  removedAt?: string
 }
 export interface GifSendItem {
   provider: 'giphy'
@@ -84,6 +92,7 @@ export interface PictureSpotRef {
   xPct: number
   yPct: number
   region: string
+  removed?: boolean
 }
 export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string }
 export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; replyTo?: ReplyQuote; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef }
@@ -202,7 +211,7 @@ export const api = {
   },
   removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
   listPictureNotes: (roomId: string, attachmentId: string) =>
-    req<{ notes: PictureNote[] }>('GET', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`),
+    req<{ picture?: PictureInfo; notes: PictureNote[] }>('GET', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`),
   createPictureNote: (roomId: string, attachmentId: string, xPct: number, yPct: number, body: string) =>
     req<{ note: PictureNote; message: Message }>('POST', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`, { xPct, yPct, body }),
   // Verify a restored waiting attachment still exists on the server. Uses GET

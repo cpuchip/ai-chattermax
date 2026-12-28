@@ -85,6 +85,7 @@ async function submitNote() {
 function onNoteKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.preventDefault()
+    e.stopPropagation()
     cancelDraft()
     return
   }
@@ -128,8 +129,8 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   >
     <header class="cm-pic-head">
       <div class="cm-pic-title-wrap">
-        <div class="cm-pic-title">{{ pic.attachment.name || 'Picture' }}</div>
-        <div class="cm-pic-sub">Made by {{ pic.sender }}</div>
+        <div class="cm-pic-title">{{ removed ? 'Picture' : (pic.attachment.name || 'Picture') }}</div>
+        <div v-if="!removed && pic.sender" class="cm-pic-sub">Made by {{ pic.sender }}</div>
       </div>
       <div class="cm-pic-head-acts">
         <a
@@ -153,21 +154,22 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
           <div class="cm-pic-stage">
             <img
               class="cm-pic-img"
+              :class="{ 'with-draft': !!draftSpot }"
               :src="pic.attachment.url"
               :alt="pic.attachment.name || 'Channel picture'"
               @click="onImageClick"
             />
             <button
-              v-for="(n, idx) in notes"
+              v-for="n in notes"
               :key="n.id"
               type="button"
               class="cm-pic-pin"
               :class="{ active: selectedNoteId === n.id }"
               :style="{ left: `${n.xPct}%`, top: `${n.yPct}%` }"
-              :aria-label="`Note ${idx + 1} by ${n.authorName}`"
+              :aria-label="`Note ${n.spotNum} by ${n.authorName}`"
               :title="`${n.authorName}: ${n.body}`"
               @click.stop="selectedNoteId = n.id"
-            >{{ idx + 1 }}</button>
+            >{{ n.spotNum }}</button>
             <span
               v-if="draftSpot"
               class="cm-pic-pin draft"
@@ -201,13 +203,13 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
         <div class="cm-pic-notes-head">Notes ({{ notes.length }})</div>
         <p v-if="!notes.length" class="cm-pic-notes-empty">No notes on this picture yet.</p>
         <div
-          v-for="(n, idx) in notes"
+          v-for="n in notes"
           :key="n.id"
           class="cm-pic-note-row"
           :class="{ active: selectedNoteId === n.id }"
           @click="selectedNoteId = n.id"
         >
-          <span class="cm-pic-note-num">{{ idx + 1 }}</span>
+          <span class="cm-pic-note-num">{{ n.spotNum }}</span>
           <div class="cm-pic-note-main">
             <div class="cm-pic-note-meta">
               <span class="cm-pic-note-who">{{ n.authorName }}</span>
@@ -351,6 +353,14 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   cursor: crosshair;
   user-select: none;
 }
+@media (max-width: 1023px) {
+  .cm-pic-img {
+    max-height: 70vh;
+  }
+  .cm-pic-img.with-draft {
+    max-height: 42vh;
+  }
+}
 .cm-pic-pin {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -399,7 +409,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   background: rgba(8, 14, 26, 0.9);
   color: var(--ship-text, #f1f5f9);
   font: inherit;
-  font-size: 13px;
+  font-size: 16px;
 }
 .cm-pic-err {
   font-size: 12px;

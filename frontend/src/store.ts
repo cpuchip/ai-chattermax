@@ -296,7 +296,10 @@ function ensureGateway() {
     },
     onPictureNote: (_ch, attachmentId, note) => {
       const list = (state.pictureNotes[attachmentId] ||= [])
-      if (!list.some((n) => n.id === note.id)) list.push(note)
+      if (!list.some((n) => n.id === note.id)) {
+        list.push(note)
+        list.sort((a, b) => (a.spotNum ?? 0) - (b.spotNum ?? 0))
+      }
     },
     onCustomEmojiChanged: (serverId) => {
       if (state.filesEnabled && serverId) {
@@ -624,12 +627,25 @@ export const actions = {
     state.activePicture = { roomId, messageId, sender, attachment: { ...attachment }, selectNoteId }
     try {
       const res = await api.listPictureNotes(roomId, attachment.id)
-      state.pictureNotes[attachment.id] = res.notes ?? []
+      const sorted = [...(res.notes ?? [])].sort((a, b) => (a.spotNum ?? 0) - (b.spotNum ?? 0))
+      state.pictureNotes[attachment.id] = sorted
+      if (res.picture && state.activePicture?.attachment.id === attachment.id) {
+        if (res.picture.removedAt) {
+          state.activePicture.attachment.removedAt = res.picture.removedAt
+          state.activePicture.attachment.url = undefined
+          state.activePicture.attachment.name = undefined
+          state.activePicture.sender = ''
+        } else {
+          if (res.picture.name) state.activePicture.attachment.name = res.picture.name
+          if (res.picture.url) state.activePicture.attachment.url = res.picture.url
+          if (res.picture.sender) state.activePicture.sender = res.picture.sender
+        }
+      }
     } catch {
       if (!state.pictureNotes[attachment.id]) state.pictureNotes[attachment.id] = []
     }
   },
-  openPictureByAttachmentId(roomId: string, attachmentId: string, selectNoteId?: string) {
+  openPictureByAttachmentId(roomId: string, attachmentId: string, selectNoteId?: string, removed?: boolean) {
     if (!roomId || !attachmentId) return
     const msgs = state.messages[roomId] ?? []
     for (const m of msgs) {
@@ -639,7 +655,10 @@ export const actions = {
         return
       }
     }
-    void this.openPicture(roomId, '', '', { id: attachmentId, kind: 'image', url: `/api/files/${attachmentId}` }, selectNoteId)
+    const stub: Attachment = removed
+      ? { id: attachmentId, kind: 'image', removedAt: new Date().toISOString() }
+      : { id: attachmentId, kind: 'image', url: `/api/files/${attachmentId}` }
+    void this.openPicture(roomId, '', '', stub, selectNoteId)
   },
   closePicture() {
     state.activePicture = null
@@ -647,7 +666,10 @@ export const actions = {
   async addPictureNote(roomId: string, attachmentId: string, xPct: number, yPct: number, body: string): Promise<PictureNote> {
     const res = await api.createPictureNote(roomId, attachmentId, xPct, yPct, body)
     const list = (state.pictureNotes[attachmentId] ||= [])
-    if (!list.some((n) => n.id === res.note.id)) list.push(res.note)
+    if (!list.some((n) => n.id === res.note.id)) {
+      list.push(res.note)
+      list.sort((a, b) => (a.spotNum ?? 0) - (b.spotNum ?? 0))
+    }
     if (res.message) {
       const msgs = (state.messages[roomId] ||= [])
       if (!msgs.some((m) => m.id === res.message.id)) msgs.push(res.message)

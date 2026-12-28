@@ -33,6 +33,7 @@ describe('PicturePanel T647 Slice 1', () => {
           messageNum: 12,
           authorId: 'u2',
           authorName: 'Bob',
+          spotNum: 1,
           xPct: 25,
           yPct: 40,
           body: 'Should this railing be warmer?',
@@ -52,6 +53,7 @@ describe('PicturePanel T647 Slice 1', () => {
         messageNum: 13,
         authorId: 'u1',
         authorName: 'Alice',
+        spotNum: 2,
         xPct,
         yPct,
         body,
@@ -78,6 +80,16 @@ describe('PicturePanel T647 Slice 1', () => {
     img.element.getBoundingClientRect = () => ({
       left: 100, top: 200, width: 400, height: 200, right: 500, bottom: 400, x: 100, y: 200, toJSON() {},
     }) as DOMRect
+    // Escape in the note input cancels only the draft, NOT the whole picture panel
+    await img.trigger('click', { clientX: 340, clientY: 260 })
+    await nextTick()
+    const draftBox = w.find('textarea.cm-pic-note-input')
+    await draftBox.trigger('keydown', { key: 'Escape' })
+    await nextTick()
+    expect(state.activePicture).not.toBeNull()
+    expect(w.find('textarea.cm-pic-note-input').exists()).toBe(false)
+
+    // Tap again and post note
     await img.trigger('click', { clientX: 340, clientY: 260 })
     await nextTick()
 

@@ -1201,7 +1201,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
               type="button"
               class="cm-spot-tag"
               :title="`Open picture at spot ${m.pictureSpot.spotNum} (${m.pictureSpot.region})`"
-              @click="actions.openPictureByAttachmentId(activeCh, m.pictureSpot.attachmentId, m.pictureSpot.noteId)"
+              @click="actions.openPictureByAttachmentId(activeCh, m.pictureSpot.attachmentId, m.pictureSpot.noteId, m.pictureSpot.removed)"
             >
               on the picture, spot {{ m.pictureSpot.spotNum }}
             </button>
