@@ -54,6 +54,8 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/servers", a.createServer)
 	mux.HandleFunc("POST /api/servers/join", a.joinServer)
 	mux.HandleFunc("GET /api/servers/{id}", a.getServer)
+	mux.HandleFunc("GET /api/servers/{id}/giphy", a.getServerGiphy)
+	mux.HandleFunc("PATCH /api/servers/{id}/giphy", a.updateServerGiphy)
 	mux.HandleFunc("POST /api/servers/{id}/invites", a.createInvite)
 	mux.HandleFunc("GET /api/servers/{id}/invites", a.listInvites)
 	mux.HandleFunc("DELETE /api/servers/{id}/invites/{inviteId}", a.revokeInvite)

@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+
+	"github.com/cpuchip/ai-chattermax/internal/giphy"
 )
 
 // CreateServer creates a server and adds the owner as a member with role=owner,
@@ -132,4 +135,55 @@ func (s *Store) ListServerMembers(ctx context.Context, serverID string) ([]Membe
 		out = append(out, mb)
 	}
 	return out, rows.Err()
+}
+
+// GetServerGiphy reads a server's GIPHY settings from servers.settings jsonb.
+// Requests and media go straight from browsers to GIPHY; the server stores only
+// the optional key and rating cap ("g" by default, or "pg").
+func (s *Store) GetServerGiphy(ctx context.Context, serverID string) (giphy.Config, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT settings FROM servers WHERE id = $1`, serverID).Scan(&raw)
+	if err != nil {
+		return giphy.Config{}, err
+	}
+	var obj struct {
+		GiphyAPIKey string `json:"giphyApiKey"`
+		GiphyRating string `json:"giphyRating"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &obj)
+	}
+	return giphy.Config{
+		Enabled: obj.GiphyAPIKey != "",
+		APIKey:  obj.GiphyAPIKey,
+		Rating:  giphy.ValidRating(obj.GiphyRating),
+	}, nil
+}
+
+// SetServerGiphy updates the server's GIPHY API key and rating inside
+// servers.settings without clobbering unrelated keys.
+func (s *Store) SetServerGiphy(ctx context.Context, serverID, apiKey, rating string) (giphy.Config, error) {
+	cleanRating := giphy.ValidRating(rating)
+	patch, err := json.Marshal(map[string]string{
+		"giphyApiKey": apiKey,
+		"giphyRating": cleanRating,
+	})
+	if err != nil {
+		return giphy.Config{}, err
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE servers
+		SET settings = COALESCE(settings, '{}'::jsonb) || $2::jsonb
+		WHERE id = $1`, serverID, patch)
+	if err != nil {
+		return giphy.Config{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return giphy.Config{}, fmt.Errorf("server not found")
+	}
+	return giphy.Config{
+		Enabled: apiKey != "",
+		APIKey:  apiKey,
+		Rating:  cleanRating,
+	}, nil
 }
