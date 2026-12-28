@@ -67,6 +67,19 @@ describe('RosterPanel T649 honest agent status', () => {
     expect(expiredRow.find('.cm-agent-state').exists()).toBe(false)
     expect(expiredRow.text()).not.toContain('rendering shot 4')
 
+    // A human typing with the same display name as an agent must NOT make the agent look "working".
+    state.typing.r1 = { QuietBot: Date.now() + 5000 }
+    await nextTick()
+    expect(rowFor('QuietBot').find('.cm-agent-state').exists()).toBe(false)
+
+    // After 150s expiry, if the agent later emits persona typing, it must NOT reuse the old start time or old note.
+    state.typingPersonas = { r1: { 'p-work': Date.now() + 5000 } }
+    await nextTick()
+    const typingRow = rowFor('Builder')
+    expect(typingRow.find('.cm-agent-state').text()).toBe('working')
+    expect(typingRow.text()).not.toContain('12 min')
+    expect(typingRow.text()).not.toContain('rendering shot 4')
+
     w.unmount()
   })
 })

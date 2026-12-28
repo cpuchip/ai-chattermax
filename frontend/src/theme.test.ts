@@ -160,7 +160,7 @@ describe('Ship bridge branding', () => {
       { id: 'p2', name: 'Beta Bot', kind: 'persona' },
       { id: 'p4', name: 'Delta Bot', kind: 'persona' },
     ]
-    state.typing.r1 = { 'Beta Bot': Date.now() + 5000 }
+    state.typingPersonas.r1 = { p2: Date.now() + 5000 }
     const wrapper = mount(RosterPanel)
     const text = wrapper.text()
     expect(text).toContain('Alpha Bot')
@@ -172,7 +172,7 @@ describe('Ship bridge branding', () => {
     expect(text).toContain('Delta Bot')
     expect(text).not.toContain('reachable')
     state.roster.r1 = []
-    state.typing.r1 = {}
+    state.typingPersonas.r1 = {}
   })
 
   it('RoomView @ autocomplete excludes self, clears stale channel notices on switch/send, and keeps scroll pinned on notice', async () => {

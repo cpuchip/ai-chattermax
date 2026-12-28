@@ -13,10 +13,10 @@ onUnmounted(() => { if (tickTimer) clearInterval(tickTimer) })
 const roster = computed(() => state.roster[state.currentRoomId] ?? [])
 const humans = computed(() => roster.value.filter((p) => p.kind === 'human'))
 const onlinePersonaIds = computed(() => new Set(roster.value.filter((p) => p.kind === 'persona').map((p) => p.id)))
-const workingNames = computed(() => {
-  const m = state.typing[state.currentRoomId]
+const workingPersonaIds = computed(() => {
+  const m = state.typingPersonas[state.currentRoomId]
   if (!m) return new Set<string>()
-  return new Set(Object.entries(m).filter(([, exp]) => exp > nowTick.value).map(([who]) => who))
+  return new Set(Object.entries(m).filter(([, exp]) => exp > nowTick.value).map(([id]) => id))
 })
 
 // All agents in this channel: connected ones plus granted-but-offline ones.
@@ -29,23 +29,25 @@ const agents = computed(() => {
     if (p.kind !== 'persona') continue
     const workingExpired = p.status === 'working' && p.statusExpiresAt != null && p.statusExpiresAt <= nowTick.value
     const explicitWorking = p.status === 'working' && !workingExpired
+    const typingWorking = workingPersonaIds.value.has(p.id)
     let status: AgentStatus = ''
-    if (explicitWorking || workingNames.value.has(p.name)) status = 'working'
+    if (explicitWorking || typingWorking) status = 'working'
     else if (p.status === 'free') status = 'free'
     let label: string = status
-    if (status === 'working' && p.statusSince) {
+    if (explicitWorking && p.statusSince) {
       const sinceMs = Date.parse(p.statusSince)
       if (!Number.isNaN(sinceMs)) {
         const mins = Math.floor((nowTick.value - sinceMs) / 60_000)
         if (mins >= 1) label = `working, ${mins} min`
       }
     }
+    const note = (explicitWorking || status === 'free') ? (p.statusNote?.trim() ?? '') : ''
     byId.set(p.id, {
       id: p.id,
       name: p.name,
       status,
       label,
-      note: status === '' ? '' : (p.statusNote?.trim() ?? ''),
+      note,
     })
   }
   for (const p of state.personas) {

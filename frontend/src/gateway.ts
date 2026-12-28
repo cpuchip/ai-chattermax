@@ -16,7 +16,7 @@ export interface GatewayHandlers {
   onHistory?: (channel: string, msgs: Message[]) => void
   onPresenceSnapshot?: (channel: string, roster: Participant[]) => void
   onPresence?: (channel: string, state: string, who: Participant) => void
-  onTyping?: (channel: string, who: string, stop?: boolean) => void
+  onTyping?: (channel: string, who: string, stop?: boolean, whoId?: string, whoKind?: string) => void
   onPersonaStatus?: (channel: string, whoId: string, status: string, note: string, since: string) => void
   onReaction?: (channel: string, messageId: string, emoji: string, op: string, who: Participant) => void
   onNotification?: (n: Notification) => void
@@ -117,7 +117,17 @@ export class Gateway {
         if (f.roster) this.handlers.onPresenceSnapshot?.(f.channel, f.roster)
         else if (f.state && f.who) this.handlers.onPresence?.(f.channel, f.state, f.who)
         break
-      case 'typing': if (f.who) this.handlers.onTyping?.(f.channel, f.who, Boolean(f.stop)); break
+      case 'typing':
+        if (f.who) {
+          this.handlers.onTyping?.(
+            f.channel,
+            f.who,
+            Boolean(f.stop),
+            typeof f.whoId === 'string' ? f.whoId : undefined,
+            typeof f.whoKind === 'string' ? f.whoKind : undefined,
+          )
+        }
+        break
       case 'status': {
         const whoId = typeof f.whoId === 'string' ? f.whoId : f.who?.id
         if (whoId) {

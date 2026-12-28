@@ -87,3 +87,74 @@ test("createStatusKeeper refreshes working up to 30m since last tool call, clear
   // Long notes are capped at 60 Unicode characters.
   assert.equal([...trimStatusNote("a".repeat(80))].length, 60);
 });
+
+test("createStatusKeeper holds non-clear changes inside 5s and sends the latest when 5s elapse; clear goes immediately", () => {
+  const frames = [];
+  let nowMs = Date.parse("2026-12-28T06:00:00Z");
+  let deferredFn = null;
+  let deferredDelay = null;
+  let deferredCleared = 0;
+
+  const keeper = createStatusKeeper({
+    sendFrame: (f) => {
+      frames.push(f);
+      return true;
+    },
+    isConnected: () => true,
+    nowFn: () => nowMs,
+    intervalMs: 60_000,
+    minIntervalMs: 5_000,
+    setIntervalFn: () => ({ unref() {} }),
+    clearIntervalFn: () => {},
+    setTimeoutFn: (fn, ms) => {
+      deferredFn = fn;
+      deferredDelay = ms;
+      return { id: 1, unref() {} };
+    },
+    clearTimeoutFn: () => {
+      deferredCleared++;
+      deferredFn = null;
+    },
+  });
+
+  // t=0: working goes out immediately.
+  const r1 = keeper.setStatus({ state: "working", note: "plan", channel: "r-1" });
+  assert.equal(r1.sent, true);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].state, "working");
+
+  // t=2s: free inside 5s clears working immediately and defers "free" for 3s.
+  nowMs += 2_000;
+  const r2 = keeper.setStatus({ state: "free" });
+  assert.equal(r2.sent, true);
+  assert.equal(frames[frames.length - 1].state, "");
+  assert.ok(deferredFn, "expected deferred timer for free");
+  assert.equal(deferredDelay, 3_000);
+
+  // t=3s: another change ("working") replaces the held "free" so ONLY the latest goes out at t=5s.
+  nowMs += 1_000;
+  keeper.setStatus({ state: "working", note: "new task", channel: "r-1" });
+  assert.equal(deferredDelay, 2_000);
+
+  // t=5s: deferred timer fires and sends ONLY the latest ("working", "new task").
+  nowMs += 2_000;
+  const fn = deferredFn;
+  deferredFn = null;
+  fn();
+  assert.deepEqual(frames[frames.length - 1], {
+    type: "status",
+    state: "working",
+    note: "new task",
+    channel: "r-1",
+  });
+
+  // t=6s: defer a change, then explicit clear cancels the held change and sends "" immediately.
+  nowMs += 1_000;
+  keeper.setStatus({ state: "free" });
+  assert.ok(deferredFn);
+  const beforeClear = frames.length;
+  keeper.setStatus({ state: "" });
+  assert.equal(deferredFn, null);
+  assert.equal(frames.length, beforeClear + 1);
+  assert.deepEqual(frames[frames.length - 1], { type: "status", state: "" });
+});

@@ -128,6 +128,8 @@ type typingFrame struct {
 	Type    string `json:"type"` // "typing"
 	Channel string `json:"channel"`
 	Who     string `json:"who"`
+	WhoID   string `json:"whoId,omitempty"`
+	WhoKind string `json:"whoKind,omitempty"`
 	Stop    bool   `json:"stop,omitempty"`
 }
 

@@ -152,6 +152,7 @@ let nextRetryMs = null; // set briefly when server announces a planned restart
 let notifySession = null; // set once MCP is connected (null in --probe mode)
 let stateLoaded = false;
 const statusKeeper = createStatusKeeper({
+  isConnected: () => Boolean(connected()),
   sendFrame: (frame) => {
     if (!connected()) return false;
     try {

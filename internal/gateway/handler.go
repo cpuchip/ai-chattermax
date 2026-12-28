@@ -174,7 +174,7 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			if f.Channel != "" {
 				if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
 					if c.allowTyping(f.Channel, f.Stop, h.hub.now()) {
-						h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name, Stop: f.Stop}), c)
+						h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name, WhoID: c.who.ID, WhoKind: c.who.Kind, Stop: f.Stop}), c)
 					}
 				}
 			}
