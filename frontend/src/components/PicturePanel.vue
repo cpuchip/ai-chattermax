@@ -23,7 +23,8 @@ const postError = ref('')
 const selectedNoteId = ref(pic.value?.selectNoteId || '')
 const hideNumbers = ref(false)
 const confirmDiscard = ref(false)
-const pendingDiscardAction = ref<'close-overlay' | 'cancel-draft'>('close-overlay')
+const pendingDiscardAction = ref<'close-overlay' | 'cancel-draft' | 'open-note'>('close-overlay')
+const pendingOpenNoteId = ref('')
 
 // Layout & zoom/pan state
 const vw = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
@@ -193,8 +194,12 @@ function clampPan(nextX: number, nextY: number, z = zoom.value): { x: number; y:
   const vpH = stageBoxH.value || Math.max(200, vh.value - barH.value)
   const w = fitDims.value.ready ? fitDims.value.baseW * z : vpW
   const h = fitDims.value.ready ? fitDims.value.baseH * z : vpH
-  // Allow modest vertical pan on phone when bottom sheet is open so the tapped spot stays visible
-  const extraPhoneY = isPhone.value && (draftSpot.value || selectedNote.value) ? Math.round(vpH * 0.45) : 0
+  // Allow enough vertical pan on phone to lift any spot above the bottom sheet and virtual keyboard
+  let extraPhoneY = 0
+  if (isPhone.value && (draftSpot.value || selectedNote.value)) {
+    const sheetH = sheetRef.value?.getBoundingClientRect().height || 210
+    extraPhoneY = Math.max(Math.round(vpH * 0.45), kbOffset.value + sheetH + Math.round(h * 0.5) + 32)
+  }
   const maxX = Math.max(0, (w - vpW) / 2 + (z > 1 ? 48 : 0))
   const maxY = Math.max(extraPhoneY, (h - vpH) / 2 + (z > 1 ? 48 : 0))
   return {
@@ -217,6 +222,36 @@ function measureViewport() {
     const r = viewportRef.value.getBoundingClientRect()
     if (r.width > 0) stageBoxW.value = r.width
     if (r.height > 0) stageBoxH.value = r.height
+  }
+}
+
+function activePhoneSpot(): { xPct: number; yPct: number } | null {
+  if (draftSpot.value) return draftSpot.value
+  if (selectedNote.value) return { xPct: selectedNote.value.xPct, yPct: selectedNote.value.yPct }
+  return null
+}
+
+function onViewportMetricsChange() {
+  measureViewport()
+  const spot = activePhoneSpot()
+  if (spot) ensureSpotVisibleOnPhone(spot)
+}
+
+function clearPointerState() {
+  activePointers.clear()
+  gestureMoved = false
+  isDragging.value = false
+  prevPinchDist = 0
+  suppressClickUntil = 0
+}
+
+function onWindowBlur() {
+  clearPointerState()
+}
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    clearPointerState()
   }
 }
 
@@ -275,7 +310,7 @@ function onImageLoad(e: Event) {
     natW.value = img.naturalWidth
     natH.value = img.naturalHeight
   }
-  measureViewport()
+  onViewportMetricsChange()
 }
 
 function ensureSpotVisibleOnPhone(spot: { xPct: number; yPct: number }) {
@@ -286,12 +321,21 @@ function ensureSpotVisibleOnPhone(spot: { xPct: number; yPct: number }) {
     if (!vp || !fitDims.value.ready) return
     const vpRect = vp.getBoundingClientRect()
     const sheetH = sheetRef.value?.getBoundingClientRect().height || 210
-    const safeBottom = vh.value - sheetH - 28
-    const safeTop = barH.value + 24
+    const vvpTop = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.offsetTop : 0
+    const visibleBottom = vvpTop + vh.value
+    const measuredTop = sheetRef.value ? sheetRef.value.getBoundingClientRect().top : 0
+    const sheetTop = measuredTop > 0 ? Math.min(measuredTop, visibleBottom - sheetH) : (visibleBottom - sheetH)
+    const safeBottom = sheetTop - 24
+    const safeTop = Math.max(barH.value + 20, vvpTop + 20)
     const h = dispH.value
     const imgTop = vpRect.top + (vpRect.height - h) / 2 + panY.value
     const spotY = imgTop + (spot.yPct / 100) * h
-    if (spotY > safeBottom) {
+    if (safeBottom < safeTop) {
+      const targetY = Math.max(barH.value + 12, Math.round((barH.value + sheetTop) / 2))
+      const c = clampPan(panX.value, panY.value + (targetY - spotY))
+      panX.value = c.x
+      panY.value = c.y
+    } else if (spotY > safeBottom) {
       const shift = spotY - safeBottom
       const c = clampPan(panX.value, panY.value - shift)
       panX.value = c.x
@@ -405,6 +449,27 @@ function onViewportPointerUp(e: PointerEvent) {
   }
 }
 
+function onViewportPointerCancel(e: PointerEvent) {
+  if (!activePointers.has(e.pointerId)) return
+  activePointers.delete(e.pointerId)
+  try {
+    viewportRef.value?.releasePointerCapture?.(e.pointerId)
+  } catch { /* ignore */ }
+  if (activePointers.size === 0) {
+    gestureMoved = false
+    isDragging.value = false
+    prevPinchDist = 0
+    suppressClickUntil = 0
+  } else if (activePointers.size === 1) {
+    const rem = Array.from(activePointers.values())[0]
+    downClientX = rem.x
+    downClientY = rem.y
+    startPanX = panX.value
+    startPanY = panY.value
+    prevPinchDist = 0
+  }
+}
+
 function onImageClick(e: MouseEvent) {
   if (!pic.value || removed.value) return
   if (gestureMoved || Date.now() < suppressClickUntil) {
@@ -444,7 +509,8 @@ function onBackdropClick(e: MouseEvent) {
 
 function openNote(note: PictureNote) {
   if (hasUnsavedDraft.value) {
-    pendingDiscardAction.value = 'cancel-draft'
+    pendingDiscardAction.value = 'open-note'
+    pendingOpenNoteId.value = note.id
     confirmDiscard.value = true
     return
   }
@@ -478,6 +544,7 @@ function clearDraftNow() {
   draftBody.value = ''
   postError.value = ''
   confirmDiscard.value = false
+  pendingOpenNoteId.value = ''
   if (zoom.value <= 1.001) {
     panX.value = 0
     panY.value = 0
@@ -487,6 +554,7 @@ function clearDraftNow() {
 function requestCancelDraft() {
   if (hasUnsavedDraft.value) {
     pendingDiscardAction.value = 'cancel-draft'
+    pendingOpenNoteId.value = ''
     confirmDiscard.value = true
     return
   }
@@ -494,6 +562,7 @@ function requestCancelDraft() {
 }
 
 function closeOverlayNow() {
+  clearPointerState()
   clearDraftNow()
   selectedNoteId.value = ''
   hideNumbers.value = false
@@ -504,6 +573,7 @@ function closeOverlayNow() {
 function requestCloseOverlay() {
   if (hasUnsavedDraft.value) {
     pendingDiscardAction.value = 'close-overlay'
+    pendingOpenNoteId.value = ''
     confirmDiscard.value = true
     return
   }
@@ -512,9 +582,17 @@ function requestCloseOverlay() {
 
 function confirmDiscardYes() {
   const act = pendingDiscardAction.value
+  const targetNoteId = pendingOpenNoteId.value
+  pendingOpenNoteId.value = ''
   confirmDiscard.value = false
   if (act === 'close-overlay') {
     closeOverlayNow()
+  } else if (act === 'open-note' && targetNoteId) {
+    clearDraftNow()
+    hideNumbers.value = false
+    selectedNoteId.value = targetNoteId
+    const target = notes.value.find((n) => n.id === targetNoteId)
+    if (target) ensureSpotVisibleOnPhone({ xPct: target.xPct, yPct: target.yPct })
   } else {
     clearDraftNow()
   }
@@ -522,6 +600,7 @@ function confirmDiscardYes() {
 
 function confirmDiscardNo() {
   confirmDiscard.value = false
+  pendingOpenNoteId.value = ''
   nextTick(() => noteInputRef.value?.focus())
 }
 
@@ -671,6 +750,7 @@ watch(
         }
       })
     } else if (!open && wasOpen) {
+      clearPointerState()
       if (historyPushed && window.history.state?.cmPictureOverlay === historyToken) {
         historyPushed = false
         ignoreNextPop = true
@@ -691,19 +771,30 @@ watch(
   () => [pic.value?.attachment.id, pic.value?.selectNoteId] as const,
   ([attId, sel], [prevAttId]) => {
     if (attId !== prevAttId) {
+      clearPointerState()
       draftSpot.value = null
       draftBody.value = ''
       postError.value = ''
       confirmDiscard.value = false
+      pendingOpenNoteId.value = ''
       hideNumbers.value = false
       natW.value = pic.value?.attachment.width || 0
       natH.value = pic.value?.attachment.height || 0
       resetView()
     }
     selectedNoteId.value = sel || ''
-    nextTick(() => measureViewport())
+    nextTick(() => onViewportMetricsChange())
   },
 )
+
+watch(selectedNote, (note, prev) => {
+  if (note) {
+    ensureSpotVisibleOnPhone({ xPct: note.xPct, yPct: note.yPct })
+  } else if (prev && !draftSpot.value && zoom.value <= 1.001) {
+    panX.value = 0
+    panY.value = 0
+  }
+})
 
 watch(removed, (isRemoved) => {
   if (isRemoved) {
@@ -716,11 +807,14 @@ let resizeObs: ResizeObserver | null = null
 onMounted(() => {
   measureViewport()
   document.addEventListener('keydown', onDocKeydown)
-  window.addEventListener('resize', measureViewport)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('resize', onViewportMetricsChange)
   window.addEventListener('popstate', onPopState)
-  window.visualViewport?.addEventListener('resize', measureViewport)
+  window.addEventListener('blur', onWindowBlur)
+  window.visualViewport?.addEventListener('resize', onViewportMetricsChange)
+  window.visualViewport?.addEventListener('scroll', onViewportMetricsChange)
   if (typeof ResizeObserver !== 'undefined') {
-    resizeObs = new ResizeObserver(() => measureViewport())
+    resizeObs = new ResizeObserver(() => onViewportMetricsChange())
     if (viewportRef.value) resizeObs.observe(viewportRef.value)
   }
 })
@@ -735,10 +829,14 @@ watch(viewportRef, (el) => {
 })
 
 onUnmounted(() => {
+  clearPointerState()
   document.removeEventListener('keydown', onDocKeydown)
-  window.removeEventListener('resize', measureViewport)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('resize', onViewportMetricsChange)
   window.removeEventListener('popstate', onPopState)
-  window.visualViewport?.removeEventListener('resize', measureViewport)
+  window.removeEventListener('blur', onWindowBlur)
+  window.visualViewport?.removeEventListener('resize', onViewportMetricsChange)
+  window.visualViewport?.removeEventListener('scroll', onViewportMetricsChange)
   resizeObs?.disconnect()
   resizeObs = null
   if (historyPushed && window.history.state?.cmPictureOverlay === historyToken) {
@@ -839,7 +937,8 @@ onUnmounted(() => {
       @pointerdown="onViewportPointerDown"
       @pointermove="onViewportPointerMove"
       @pointerup="onViewportPointerUp"
-      @pointercancel="onViewportPointerUp"
+      @pointercancel="onViewportPointerCancel"
+      @lostpointercapture="onViewportPointerCancel"
       @click="onBackdropClick"
     >
       <div v-if="removed" class="cm-pic-removed">
@@ -1386,26 +1485,36 @@ onUnmounted(() => {
 }
 @media (max-width: 767px) {
   .cm-pic-bar {
-    padding: 8px 10px;
-    gap: 6px;
+    padding: 6px 8px;
+    gap: 4px;
   }
   .cm-pic-bar-top {
     flex: 1 0 100%;
   }
   .cm-pic-tools {
     width: 100%;
+    flex-wrap: nowrap;
     justify-content: space-between;
-    gap: 6px;
+    gap: 4px;
+  }
+  .cm-pic-zoom-group,
+  .cm-pic-note-tools {
+    gap: 4px;
+  }
+  .cm-pic-zoom-readout {
+    min-width: 32px;
+    font-size: 11px;
   }
   .cm-pic-quiet {
-    min-height: 44px;
-    padding: 4px 10px;
+    min-height: 40px;
+    padding: 4px 7px;
+    font-size: 12px;
   }
   .cm-pic-zoom-btn,
   .cm-pic-close,
   .cm-pic-nav-btn {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: 36px;
+    min-height: 40px;
   }
   .cm-pic-jump,
   .cm-pic-submit {

@@ -247,4 +247,208 @@ describe('PicturePanel', () => {
 
     w.unmount()
   })
+
+  it('keeps a bottom spot on a tall picture visible above a 300px phone keyboard and when opened from a chat spot tag', async () => {
+    setViewportSize(360, 780)
+    const vvpListeners: Record<string, Array<() => void>> = {}
+    const fakeVvp = {
+      height: 780,
+      offsetTop: 0,
+      addEventListener: (ev: string, fn: () => void) => {
+        ;(vvpListeners[ev] ||= []).push(fn)
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        vvpListeners[ev] = (vvpListeners[ev] || []).filter((f) => f !== fn)
+      },
+    }
+    const origVvp = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVvp })
+
+    try {
+      state.activePicture = {
+        roomId: 'r1',
+        messageId: 'm1',
+        sender: 'Alice',
+        attachment: { id: 'att-tall', kind: 'image', name: 'tall.png', url: '/api/files/att-tall', width: 400, height: 2400 },
+      }
+      state.pictureNotes = {
+        'att-tall': [
+          {
+            id: 'n-bot',
+            roomId: 'r1',
+            attachmentId: 'att-tall',
+            messageId: 'm-note-1',
+            messageNum: 2,
+            authorId: 'u2',
+            authorName: 'Bob',
+            spotNum: 1,
+            xPct: 50,
+            yPct: 92,
+            body: 'Bottom pin note',
+            createdAt: '2026-12-28T06:01:00Z',
+          },
+        ],
+      }
+
+      const w = mount(PicturePanel)
+      await nextTick()
+
+      const topbar = w.find('.cm-pic-bar').element as HTMLElement
+      topbar.getBoundingClientRect = () => ({ left: 0, top: 0, width: 360, height: 96, right: 360, bottom: 96, x: 0, y: 0, toJSON() {} }) as DOMRect
+      const vp = w.find('.cm-pic-viewport')
+      ;(vp.element as HTMLElement).getBoundingClientRect = () => ({ left: 0, top: 96, width: 360, height: 684, right: 360, bottom: 780, x: 0, y: 96, toJSON() {} }) as DOMRect
+      window.dispatchEvent(new Event('resize'))
+      await nextTick()
+
+      // Tap near bottom edge (50%, 95%) of tall.png, then open a 300px virtual keyboard
+      const img = w.find('img.cm-pic-img')
+      img.element.getBoundingClientRect = () => ({ left: 125, top: 112, width: 109, height: 653, right: 234, bottom: 765, x: 125, y: 112, toJSON() {} }) as DOMRect
+      await img.trigger('click', { clientX: 180, clientY: 112 + 653 * 0.95 })
+      await nextTick()
+      const sheet = w.find('form.cm-pic-note-form')
+      expect(sheet.exists()).toBe(true)
+      ;(sheet.element as HTMLElement).getBoundingClientRect = () => ({ left: 0, top: 285, width: 360, height: 195, right: 360, bottom: 480, x: 0, y: 285, toJSON() {} }) as DOMRect
+
+      fakeVvp.height = 480
+      for (const fn of vvpListeners.resize || []) fn()
+      await nextTick()
+      await nextTick()
+
+      const stageStyle = w.find('.cm-pic-stage').attributes('style') || ''
+      const m = stageStyle.match(/translate3d\([^,]+,\s*([-\d.]+)px/)
+      const panY = m ? Number(m[1]) : 0
+      const dispHMatch = stageStyle.match(/height:\s*([\d.]+)px/)
+      const dispH = dispHMatch ? Number(dispHMatch[1]) : 653
+      const imgTop = 96 + (684 - dispH) / 2 + panY
+      const spotY = imgTop + 0.95 * dispH
+      expect(spotY).toBeLessThanOrEqual(285 - 16)
+      expect(spotY).toBeGreaterThanOrEqual(96)
+
+      // Also check opening from a chat spot tag before notes arrive
+      fakeVvp.height = 780
+      for (const fn of vvpListeners.resize || []) fn()
+      await nextTick()
+      state.pictureNotes = {}
+      state.activePicture = {
+        roomId: 'r1',
+        messageId: 'm1',
+        sender: 'Alice',
+        selectNoteId: 'n-late',
+        attachment: { id: 'att-tall-2', kind: 'image', name: 'tall2.png', url: '/api/files/att-tall-2', width: 400, height: 2400 },
+      }
+      await nextTick()
+      state.pictureNotes = {
+        'att-tall-2': [
+          {
+            id: 'n-late',
+            roomId: 'r1',
+            attachmentId: 'att-tall-2',
+            messageId: 'm-note-2',
+            messageNum: 3,
+            authorId: 'u2',
+            authorName: 'Bob',
+            spotNum: 1,
+            xPct: 50,
+            yPct: 95,
+            body: 'Late loaded note',
+            createdAt: '2026-12-28T06:02:00Z',
+          },
+        ],
+      }
+      await nextTick()
+      await nextTick()
+      await nextTick()
+      const lateStyle = w.find('.cm-pic-stage').attributes('style') || ''
+      const lateM = lateStyle.match(/translate3d\([^,]+,\s*([-\d.]+)px/)
+      const latePanY = lateM ? Number(lateM[1]) : 0
+      expect(latePanY).toBeLessThan(-100)
+
+      w.unmount()
+    } finally {
+      if (origVvp) Object.defineProperty(window, 'visualViewport', origVvp)
+      else delete (window as unknown as { visualViewport?: unknown }).visualViewport
+    }
+  })
+
+  it('recovers from stale touch pointers after window blur, pointercancel, lostpointercapture, or switching picture', async () => {
+    setViewportSize(360, 780)
+    const w = mount(PicturePanel)
+    await nextTick()
+    const vp = w.find('.cm-pic-viewport')
+    const img = w.find('img.cm-pic-img')
+    img.element.getBoundingClientRect = () => ({ left: 10, top: 200, width: 340, height: 255, right: 350, bottom: 455, x: 10, y: 200, toJSON() {} }) as DOMRect
+
+    // 1. Interrupted touch followed by window blur
+    await vp.trigger('pointerdown', { pointerId: 10, pointerType: 'touch', clientX: 180, clientY: 300 })
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    await vp.trigger('pointerdown', { pointerId: 11, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await vp.trigger('pointerup', { pointerId: 11, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await img.trigger('click', { clientX: 180, clientY: 300 })
+    await nextTick()
+    expect(w.find('form.cm-pic-note-form').exists()).toBe(true)
+    await w.find('button[aria-label="Cancel note"]').trigger('click')
+    await nextTick()
+
+    // 2. Interrupted touch followed by pointercancel
+    await vp.trigger('pointerdown', { pointerId: 12, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await vp.trigger('pointercancel', { pointerId: 12, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await nextTick()
+    await vp.trigger('pointerdown', { pointerId: 13, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await vp.trigger('pointerup', { pointerId: 13, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await img.trigger('click', { clientX: 180, clientY: 300 })
+    await nextTick()
+    expect(w.find('form.cm-pic-note-form').exists()).toBe(true)
+    await w.find('button[aria-label="Cancel note"]').trigger('click')
+    await nextTick()
+
+    // 3. Interrupted touch followed by lostpointercapture
+    await vp.trigger('pointerdown', { pointerId: 14, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await vp.trigger('lostpointercapture', { pointerId: 14, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await nextTick()
+    await vp.trigger('pointerdown', { pointerId: 15, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await vp.trigger('pointerup', { pointerId: 15, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await img.trigger('click', { clientX: 180, clientY: 300 })
+    await nextTick()
+    expect(w.find('form.cm-pic-note-form').exists()).toBe(true)
+    await w.find('button[aria-label="Cancel note"]').trigger('click')
+    await nextTick()
+
+    // 4. Interrupted touch followed by switching picture
+    await vp.trigger('pointerdown', { pointerId: 16, pointerType: 'touch', clientX: 180, clientY: 300 })
+    state.activePicture = {
+      roomId: 'r1',
+      messageId: 'm1',
+      sender: 'Alice',
+      attachment: { id: 'att-other', kind: 'image', name: 'other.png', url: '/api/files/att-other', width: 400, height: 400 },
+    }
+    await nextTick()
+    const img2 = w.find('img.cm-pic-img')
+    img2.element.getBoundingClientRect = () => ({ left: 10, top: 200, width: 340, height: 340, right: 350, bottom: 540, x: 10, y: 200, toJSON() {} }) as DOMRect
+    await vp.trigger('pointerdown', { pointerId: 17, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await vp.trigger('pointerup', { pointerId: 17, pointerType: 'touch', clientX: 180, clientY: 300 })
+    await img2.trigger('click', { clientX: 180, clientY: 300 })
+    await nextTick()
+    expect(w.find('form.cm-pic-note-form').exists()).toBe(true)
+
+    w.unmount()
+  })
+
+  it('opens the clicked pin after confirming Discard on an unsaved note', async () => {
+    const w = mount(PicturePanel)
+    await nextTick()
+    const img = w.find('img.cm-pic-img')
+    img.element.getBoundingClientRect = () => ({ left: 200, top: 100, width: 800, height: 600, right: 1000, bottom: 700, x: 200, y: 100, toJSON() {} }) as DOMRect
+    await img.trigger('click', { clientX: 600, clientY: 400 })
+    await nextTick()
+    await w.find('textarea.cm-pic-note-input').setValue('half written')
+    await w.findAll('button.cm-pic-pin')[0].trigger('click')
+    await nextTick()
+    expect(w.find('.cm-pic-confirm').exists()).toBe(true)
+    await w.findAll('.cm-pic-confirm button').find((b) => b.text() === 'Discard note')!.trigger('click')
+    await nextTick()
+    expect(w.find('.cm-pic-note-card').exists()).toBe(true)
+    expect(w.find('.cm-pic-note-card').text()).toContain('Should this railing be warmer?')
+    w.unmount()
+  })
 })
