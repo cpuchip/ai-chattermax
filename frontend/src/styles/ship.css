@@ -1594,6 +1594,31 @@ input, textarea, select { font-family: inherit; }
 .cm-reply-bar-quote { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-msg.cm-flash { background: rgba(212, 168, 83, 0.14); border-radius: 10px; }
 .cm-msg.cm-flash .cm-bubble { box-shadow: 0 0 0 2px var(--ship-gold); }
+.cm-unsent-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.cm-unsent-label {
+  color: #f4a460;
+  font-weight: 600;
+}
+.cm-unsent-btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 168, 83, 0.55);
+  background: rgba(212, 168, 83, 0.14);
+  color: var(--ship-gold-light);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cm-unsent-btn:hover {
+  background: rgba(212, 168, 83, 0.24);
+}
 .cm-bubble.folded {
   max-height: 220px;
   overflow: hidden;

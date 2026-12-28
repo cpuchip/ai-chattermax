@@ -130,10 +130,16 @@ function consumePendingFocus() {
   if (!state.pendingComposerFocus) return
   state.pendingComposerFocus = false
   const id = activeChannelId.value
-  if (id) text.value = state.drafts[id] ?? ''
+  if (id) {
+    text.value = state.drafts[id] ?? ''
+    if (taRef.value && taRef.value.value !== text.value) {
+      taRef.value.value = text.value
+    }
+  }
+  nextTick(resizeComposer)
   focusComposerAtEnd()
 }
-watch(() => state.pendingComposerFocus, consumePendingFocus)
+watch(() => [state.pendingComposerFocus, state.composerSyncSeq], consumePendingFocus)
 onMounted(consumePendingFocus)
 const scroller = ref<HTMLDivElement | null>(null)
 const gifPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
@@ -1957,7 +1963,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
     </div>
 
     <div v-if="state.restarting && !state.connected" class="cm-notice-bar" role="status" aria-live="polite">
-      {{ state.restartNote || 'Back in a minute' }} — reconnecting automatically and catching up.
+      {{ state.restartNote || 'Back in a minute' }}, reconnecting automatically and catching up.
     </div>
 
     <div v-if="state.sendError" class="cm-notice-bar error" role="alert">
@@ -2097,16 +2103,20 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                 <AttachmentList
                   v-if="item.message.attachments?.length"
                   :attachments="item.message.attachments"
-                  :can-remove="canRemoveAtt(item.message.senderId)"
+                  :can-remove="!item.message.id.startsWith('local-') && canRemoveAtt(item.message.senderId)"
                   :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
                   :giphy-rating="state.giphy.rating"
                   :tap-to-load="tapToLoadGifs"
-                  :interactive-open="!dm"
+                  :interactive-open="!dm && !item.message.id.startsWith('local-')"
                   :resolved-gifs="resolvedGifs"
                   @remove="removeSentAttachment"
                   @media-load="onMediaLoad"
                   @open-picture="(att) => actions.openPicture(state.currentRoomId, item.message.id, item.message.sender, att)"
                 />
+                <div v-if="state.unsentIds[item.message.id]" class="cm-unsent-bar" role="status">
+                  <span class="cm-unsent-label">Not sent</span>
+                  <button type="button" class="cm-unsent-btn" @click.stop="actions.putBackUnsent(item.message.id)">Put it back</button>
+                </div>
                 <div v-if="chips(item.message).length || pickerFor === item.message.id" class="cm-reactions">
                   <button v-for="c in chips(item.message)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
                           :title="c.names.join(', ')" @click="actions.toggleReaction(item.message.id, c.emoji)">

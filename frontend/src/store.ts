@@ -31,6 +31,8 @@ import {
 } from './api'
 import { Gateway } from './gateway'
 export const OFFLINE_SEND_NOTICE = "No connection right now. Your text is still here, send it when you're back online."
+export const UNCONFIRMED_SEND_TIMEOUT_MS = 10_000
+export const SENT_AFTER_ALL_NOTICE = 'It was sent after all.'
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
 import {
@@ -79,6 +81,8 @@ interface State {
   filesAvailable: boolean
   bridgeEnabled: boolean
   drafts: Record<string, string>
+  threadDrafts: Record<string, string>
+  unsentIds: Record<string, boolean>
   pendingAttachments: Record<string, Attachment[]>
   expiredPictureNotice: Record<string, string>
   activePicture: { roomId: string; messageId: string; sender: string; attachment: Attachment; selectNoteId?: string } | null
@@ -96,6 +100,7 @@ interface State {
   threadMessages: Record<string, Message[]>
   threadLoading: boolean
   pendingComposerFocus: boolean
+  composerSyncSeq: number
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
@@ -138,6 +143,8 @@ export const state = reactive<State>({
   filesAvailable: false,
   bridgeEnabled: false,
   drafts: {},
+  threadDrafts: {},
+  unsentIds: {},
   pendingAttachments: {},
   expiredPictureNotice: {},
   activePicture: null,
@@ -155,6 +162,7 @@ export const state = reactive<State>({
   threadMessages: {},
   threadLoading: false,
   pendingComposerFocus: false,
+  composerSyncSeq: 0,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   attachInitialCode: '',
   error: '',
@@ -163,6 +171,230 @@ export const state = reactive<State>({
 
 let gateway: Gateway | null = null
 let sendErrorTimer: ReturnType<typeof setTimeout> | undefined
+
+interface PendingSendRecord {
+  localId: string
+  channel: string
+  threadRootId?: string
+  body: string
+  attachments: Attachment[]
+  replyTarget: { channel: string; id: string; num?: number; sender: string; quote: string } | null
+  knownIds: Set<string>
+  sentAt: number
+  notSent: boolean
+}
+
+let localMsgSeq = 0
+const pendingSends = new Map<string, PendingSendRecord>()
+const pendingSendTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const putBackSends = new Map<string, PendingSendRecord>()
+const claimedServerIds = new Set<string>()
+
+function clearPendingSendTimer(localId: string) {
+  const t = pendingSendTimers.get(localId)
+  if (t !== undefined) {
+    clearTimeout(t)
+    pendingSendTimers.delete(localId)
+  }
+}
+
+function clearPendingSend(localId: string) {
+  clearPendingSendTimer(localId)
+  pendingSends.delete(localId)
+  delete state.unsentIds[localId]
+}
+
+function resetAllPendingSends() {
+  for (const t of pendingSendTimers.values()) clearTimeout(t)
+  pendingSendTimers.clear()
+  pendingSends.clear()
+  putBackSends.clear()
+  claimedServerIds.clear()
+  state.unsentIds = {}
+}
+
+function registerPendingSend(rec: PendingSendRecord) {
+  pendingSends.set(rec.localId, rec)
+  const timer = setTimeout(() => {
+    pendingSendTimers.delete(rec.localId)
+    const cur = pendingSends.get(rec.localId)
+    if (!cur) return
+    cur.notSent = true
+    state.unsentIds[rec.localId] = true
+  }, UNCONFIRMED_SEND_TIMEOUT_MS)
+  pendingSendTimers.set(rec.localId, timer)
+}
+
+function matchesPendingRecord(rec: PendingSendRecord, ch: string, msg: Message): boolean {
+  if (rec.channel !== ch) return false
+  if ((rec.threadRootId || '') !== (msg.threadRootId || '')) return false
+  if (!state.me || msg.senderId !== state.me.id) return false
+  if (rec.knownIds.has(msg.id) || claimedServerIds.has(msg.id)) return false
+  if (rec.attachments.length > 0) {
+    const serverAttIds = new Set((msg.attachments ?? []).map((a) => a.id))
+    if (!rec.attachments.every((a) => serverAttIds.has(a.id))) return false
+  }
+  if (msg.body === rec.body) return true
+  if (/\/roll\b/i.test(rec.body) && msg.body.includes('🎲')) return true
+  return false
+}
+
+function findMatchingRecord(map: Map<string, PendingSendRecord>, ch: string, msg: Message, maxAgeMs?: number): PendingSendRecord | undefined {
+  const now = Date.now()
+  for (const [id, rec] of map.entries()) {
+    if (maxAgeMs !== undefined && now - rec.sentAt > maxAgeMs) {
+      map.delete(id)
+      continue
+    }
+    if (matchesPendingRecord(rec, ch, msg)) return rec
+  }
+  return undefined
+}
+
+function appendBehindDraft(existing: string, added: string): string {
+  if (!added) return existing
+  if (!existing) return added
+  if (/\s$/.test(existing)) return existing + added
+  return `${existing}\n${added}`
+}
+
+function reconcileIncomingMessage(ch: string, msg: Message) {
+  if (msg.threadRootId) {
+    const rootId = msg.threadRootId
+    const tlist = (state.threadMessages[rootId] ||= [])
+    let replacedLocal = false
+    if (state.me && msg.senderId === state.me.id) {
+      const pending = findMatchingRecord(pendingSends, ch, msg)
+      if (pending) {
+        claimedServerIds.add(msg.id)
+        clearPendingSend(pending.localId)
+        const localIdx = tlist.findIndex((m) => m.id === pending.localId)
+        if (localIdx !== -1) {
+          tlist.splice(localIdx, 1, msg)
+          replacedLocal = true
+        }
+      } else {
+        const localIdx = tlist.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
+        if (localIdx !== -1) {
+          const oldId = tlist[localIdx].id
+          claimedServerIds.add(msg.id)
+          clearPendingSend(oldId)
+          tlist.splice(localIdx, 1, msg)
+          replacedLocal = true
+        } else {
+          const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
+          if (putBack) {
+            claimedServerIds.add(msg.id)
+            putBackSends.delete(putBack.localId)
+            if (state.activeThread?.rootId === rootId) {
+              state.threadNotice = SENT_AFTER_ALL_NOTICE
+            } else {
+              state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
+            }
+          }
+        }
+      }
+    }
+    const alreadyKnown = !replacedLocal && tlist.some((m) => m.id === msg.id)
+    if (!replacedLocal && !alreadyKnown) {
+      tlist.push(msg)
+    }
+    if (!replacedLocal && !alreadyKnown) {
+      const isOpen = state.activeThread?.rootId === rootId
+      const liveCount = tlist.filter((m) => !m.deletedAt).length
+      const bumpRoot = (r: Message | undefined) => {
+        if (!r) return
+        const nextCount = isOpen ? liveCount : (r.thread?.count ?? 0) + 1
+        r.thread = {
+          count: nextCount,
+          lastAt: msg.ts,
+          lastSender: msg.sender,
+          lastSenderKind: msg.senderKind,
+        }
+      }
+      const mainMsg = state.messages[ch]?.find((m) => m.id === rootId)
+      bumpRoot(mainMsg)
+      if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
+        bumpRoot(state.threadRoots[rootId])
+      }
+    }
+    if (state.typing[ch]) delete state.typing[ch][msg.sender]
+    if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
+    return
+  }
+  const list = (state.messages[ch] ||= [])
+  // Reconcile optimistic own echo: replace matching local-* message with the
+  // authoritative server message (carrying its real id, #num, and replyTo).
+  if (state.me && msg.senderId === state.me.id) {
+    const pending = findMatchingRecord(pendingSends, ch, msg)
+    if (pending) {
+      claimedServerIds.add(msg.id)
+      clearPendingSend(pending.localId)
+      const localIdx = list.findIndex((m) => m.id === pending.localId)
+      if (localIdx !== -1) {
+        list.splice(localIdx, 1, msg)
+        return
+      }
+      if (!list.some((m) => m.id === msg.id)) list.push(msg)
+      return
+    }
+    const localIdx = list.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
+    if (localIdx !== -1) {
+      const oldId = list[localIdx].id
+      claimedServerIds.add(msg.id)
+      clearPendingSend(oldId)
+      list.splice(localIdx, 1, msg)
+      return
+    }
+    const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
+    if (putBack) {
+      claimedServerIds.add(msg.id)
+      putBackSends.delete(putBack.localId)
+      state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
+    }
+    if (list.some((m) => m.id === msg.id)) return
+  }
+  list.push(msg)
+  // A real message from a sender clears their "typing…" immediately.
+  if (state.typing[ch]) delete state.typing[ch][msg.sender]
+  if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
+  // DH-4: command results that change sheets refresh the HP chips.
+  if (/^(🩸|💚|⚔️|✨|📼|▶️)/u.test(msg.body)) actions.loadDndRoster(ch)
+}
+
+function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
+  if (!changeOnly && !state.viewingAround[ch]) {
+    const topMsgs = msgs.filter((m) => !m.threadRootId)
+    if (state.me) {
+      for (const m of topMsgs) {
+        if (m.senderId !== state.me.id) continue
+        const pending = findMatchingRecord(pendingSends, ch, m)
+        if (pending) {
+          claimedServerIds.add(m.id)
+          clearPendingSend(pending.localId)
+          continue
+        }
+        const putBack = findMatchingRecord(putBackSends, ch, m, 5 * 60_000)
+        if (putBack) {
+          claimedServerIds.add(m.id)
+          putBackSends.delete(putBack.localId)
+          state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
+        }
+      }
+    }
+    const prevLocals = (state.messages[ch] ?? []).filter((m) => m.id.startsWith('local-') && pendingSends.has(m.id))
+    state.messages[ch] = [...topMsgs, ...prevLocals]
+  }
+  if (updated?.length) {
+    for (const u of updated) {
+      if (u.deletedAt) {
+        applyMessageDeleteToState(ch, u.id, u.deletedAt, undefined, undefined, u.threadRootId, u.thread)
+      } else {
+        applyMessageEditToState(ch, u)
+      }
+    }
+  }
+}
 let lastVersionCheckMs = 0
 let visibilityHooked = false
 let draftStorageHooked = false
@@ -486,25 +718,15 @@ function ensureGateway() {
       const ch = state.currentDMId || state.currentRoomId
       const list = state.messages[ch]
       if (list && list.length && list[list.length - 1].id.startsWith('local-')) {
-        list.pop()
+        const removed = list.pop()!
+        clearPendingSend(removed.id)
       }
       state.sendError = msg
       if (sendErrorTimer) clearTimeout(sendErrorTimer)
       sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
     },
     onHistory: (ch, msgs, updated, _seq, changeOnly) => {
-      if (!changeOnly && !state.viewingAround[ch]) {
-        state.messages[ch] = msgs.filter((m) => !m.threadRootId)
-      }
-      if (updated?.length) {
-        for (const u of updated) {
-          if (u.deletedAt) {
-            applyMessageDeleteToState(ch, u.id, u.deletedAt, undefined, undefined, u.threadRootId, u.thread)
-          } else {
-            applyMessageEditToState(ch, u)
-          }
-        }
-      }
+      reconcileHistory(ch, msgs, updated, changeOnly)
     },
     onMessageEdited: (ch, msg) => {
       applyMessageEditToState(ch, msg)
@@ -527,61 +749,7 @@ function ensureGateway() {
       state.pictureNotes[attachmentId] = list.filter((n) => n.id !== noteId)
     },
     onMessage: (ch, msg) => {
-      if (msg.threadRootId) {
-        const rootId = msg.threadRootId
-        const tlist = (state.threadMessages[rootId] ||= [])
-        let replacedLocal = false
-        if (state.me && msg.senderId === state.me.id) {
-          const localIdx = tlist.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
-          if (localIdx !== -1) {
-            tlist.splice(localIdx, 1, msg)
-            replacedLocal = true
-          }
-        }
-        const alreadyKnown = !replacedLocal && tlist.some((m) => m.id === msg.id)
-        if (!replacedLocal && !alreadyKnown) {
-          tlist.push(msg)
-        }
-        if (!replacedLocal && !alreadyKnown) {
-          const isOpen = state.activeThread?.rootId === rootId
-          const liveCount = tlist.filter((m) => !m.deletedAt).length
-          const bumpRoot = (r: Message | undefined) => {
-            if (!r) return
-            const nextCount = isOpen ? liveCount : (r.thread?.count ?? 0) + 1
-            r.thread = {
-              count: nextCount,
-              lastAt: msg.ts,
-              lastSender: msg.sender,
-              lastSenderKind: msg.senderKind,
-            }
-          }
-          const mainMsg = state.messages[ch]?.find((m) => m.id === rootId)
-          bumpRoot(mainMsg)
-          if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
-            bumpRoot(state.threadRoots[rootId])
-          }
-        }
-        if (state.typing[ch]) delete state.typing[ch][msg.sender]
-        if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
-        return
-      }
-      const list = (state.messages[ch] ||= [])
-      // Reconcile optimistic own echo: replace matching local-* message with the
-      // authoritative server message (carrying its real id, #num, and replyTo).
-      if (state.me && msg.senderId === state.me.id) {
-        const localIdx = list.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
-        if (localIdx !== -1) {
-          list.splice(localIdx, 1, msg)
-          return
-        }
-        if (list.some((m) => m.id === msg.id)) return
-      }
-      list.push(msg)
-      // A real message from a sender clears their "typing…" immediately.
-      if (state.typing[ch]) delete state.typing[ch][msg.sender]
-      if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
-      // DH-4: command results that change sheets refresh the HP chips.
-      if (/^(🩸|💚|⚔️|✨|📼|▶️)/u.test(msg.body)) actions.loadDndRoster(ch)
+      reconcileIncomingMessage(ch, msg)
     },
     // "<who> is typing…" — refreshed every ~3s while active; stop=true clears
     // immediately, and a 6s expiry clears on its own if a turn ends quietly.
@@ -826,7 +994,8 @@ export const actions = {
     state.me = null
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
-    state.drafts = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
+    state.drafts = {}; state.threadDrafts = {}; state.unsentIds = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
+    resetAllPendingSends()
     state.activePicture = null; state.pictureNotes = {}
     state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.highlightMessageId = ''; state.highlightChannelId = ''; state.highlightThreadMessageId = ''; state.threadNotice = ''; state.linkError = ''
     state.activeThread = null; state.threadRoots = {}; state.threadMessages = {}; state.threadLoading = false
@@ -1583,10 +1752,28 @@ export const actions = {
       if (res.root?.id) {
         const canonicalId = res.root.id
         const serverMsgs = res.messages ?? []
+        if (state.me) {
+          for (const sm of serverMsgs) {
+            if (sm.senderId !== state.me.id) continue
+            const pending = findMatchingRecord(pendingSends, t.roomId, sm)
+            if (pending) {
+              claimedServerIds.add(sm.id)
+              clearPendingSend(pending.localId)
+              continue
+            }
+            const putBack = findMatchingRecord(putBackSends, t.roomId, sm, 5 * 60_000)
+            if (putBack) {
+              claimedServerIds.add(sm.id)
+              putBackSends.delete(putBack.localId)
+              state.threadNotice = SENT_AFTER_ALL_NOTICE
+            }
+          }
+        }
         const serverIds = new Set(serverMsgs.map((m) => m.id))
         const maxServerNum = serverMsgs.reduce((acc, m) => Math.max(acc, m.num ?? 0), 0)
         const extras = (state.threadMessages[canonicalId] ?? []).filter((m) => {
           if (m.id.startsWith('local-')) {
+            if (pendingSends.has(m.id)) return true
             return !serverMsgs.some((s) => s.senderId === m.senderId && s.body === m.body)
           }
           return !serverIds.has(m.id) && (m.num ?? 0) > maxServerNum
@@ -1631,8 +1818,11 @@ export const actions = {
       return
     }
     const now = new Date().toISOString()
+    const localId = `local-${Date.now()}-${++localMsgSeq}`
+    const existingList = state.threadMessages[rootId] ?? []
+    const knownIds = new Set(existingList.filter((m) => !m.id.startsWith('local-')).map((m) => m.id))
     const localMsg: Message = {
-      id: `local-${Date.now()}-${Math.random()}`,
+      id: localId,
       roomId,
       threadRootId: rootId,
       senderId: state.me.id,
@@ -1642,6 +1832,17 @@ export const actions = {
       ts: now,
     }
     ;(state.threadMessages[rootId] ||= []).push(localMsg)
+    registerPendingSend({
+      localId,
+      channel: roomId,
+      threadRootId: rootId,
+      body: text,
+      attachments: [],
+      replyTarget: null,
+      knownIds,
+      sentAt: Date.now(),
+      notSent: false,
+    })
     const bump = (r: Message | undefined) => {
       if (!r) return
       r.thread = {
@@ -1657,6 +1858,64 @@ export const actions = {
       bump(state.threadRoots[rootId])
     }
     gateway?.send(roomId, text, undefined, undefined, { threadRootId: rootId, echo: true })
+  },
+  putBackUnsent(localId: string) {
+    const rec = pendingSends.get(localId)
+    if (!rec) return
+    clearPendingSend(localId)
+    putBackSends.set(localId, rec)
+
+    if (rec.threadRootId) {
+      const rootId = rec.threadRootId
+      const tlist = state.threadMessages[rootId]
+      if (tlist) {
+        const idx = tlist.findIndex((m) => m.id === localId)
+        if (idx !== -1) tlist.splice(idx, 1)
+        const liveCount = tlist.filter((m) => !m.deletedAt).length
+        const syncCount = (r: Message | undefined) => {
+          if (!r?.thread) return
+          r.thread = { ...r.thread, count: liveCount }
+        }
+        const mainMsg = state.messages[rec.channel]?.find((m) => m.id === rootId)
+        syncCount(mainMsg)
+        if (state.threadRoots[rootId] && state.threadRoots[rootId] !== mainMsg) {
+          syncCount(state.threadRoots[rootId])
+        }
+      }
+      state.threadDrafts[rootId] = appendBehindDraft(state.threadDrafts[rootId] ?? '', rec.body)
+      return
+    }
+
+    const list = state.messages[rec.channel]
+    if (list) {
+      const idx = list.findIndex((m) => m.id === localId)
+      if (idx !== -1) list.splice(idx, 1)
+    }
+    if (rec.body) {
+      state.drafts[rec.channel] = appendBehindDraft(state.drafts[rec.channel] ?? '', rec.body)
+    }
+    if (rec.attachments.length > 0) {
+      const curAtts = (state.pendingAttachments[rec.channel] ||= [])
+      const existingAttIds = new Set(curAtts.map((a) => a.id))
+      for (const att of rec.attachments) {
+        if (!existingAttIds.has(att.id)) curAtts.push(att)
+      }
+    }
+    if (rec.replyTarget && (!state.replyTarget || state.replyTarget.channel !== rec.channel)) {
+      state.replyTarget = { ...rec.replyTarget }
+    }
+    this.persistChannelDraft(rec.channel)
+    state.pendingComposerFocus = true
+    state.composerSyncSeq++
+  },
+  handleIncomingMessageForTest(ch: string, msg: Message) {
+    reconcileIncomingMessage(ch, msg)
+  },
+  handleHistoryForTest(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
+    reconcileHistory(ch, msgs, updated, changeOnly)
+  },
+  resetPendingSendsForTest() {
+    resetAllPendingSends()
   },
   async addPictureNote(roomId: string, attachmentId: string, xPct: number, yPct: number, body: string): Promise<PictureNote> {
     const res = await api.createPictureNote(roomId, attachmentId, xPct, yPct, body)
@@ -1790,14 +2049,33 @@ export const actions = {
     }
     const rep = state.replyTarget && state.replyTarget.channel === ch ? state.replyTarget : null
     state.replyTarget = null
+    const snapshotAtts: Attachment[] = hasAtts
+      ? (attachmentIds ?? [])
+          .map((id) => (state.pendingAttachments[ch] ?? []).find((a) => a.id === id))
+          .filter((a): a is Attachment => Boolean(a))
+      : []
     // Optimistic insert + echo:true so the server replaces local-* with the
-    // authoritative id/#num right away. Messages with attachments or GIFs wait
-    // for the authoritative echo with resolved URLs/ids instead of duplicating.
-    if (!text.startsWith('/') && !hasAtts && !hasGifs) {
+    // authoritative id/#num right away (and unconfirmed sends surface "Not sent"
+    // with "Put it back" after 10s). GIF-only sends still wait for resolved echo.
+    if (!text.startsWith('/') && !hasGifs) {
+      const localId = `local-${Date.now()}-${++localMsgSeq}`
+      const existingList = state.messages[ch] ?? []
+      const knownIds = new Set(existingList.filter((m) => !m.id.startsWith('local-')).map((m) => m.id))
       ;(state.messages[ch] ||= []).push({
-        id: 'local-' + Date.now(), senderId: state.me.id,
+        id: localId, senderId: state.me.id,
         sender: state.me.displayName, senderKind: 'human', body: text, ts: new Date().toISOString(),
+        attachments: snapshotAtts.length ? snapshotAtts : undefined,
         replyTo: rep ? { id: rep.id, num: rep.num ?? 0, sender: rep.sender, senderKind: 'human', quote: rep.quote } : undefined,
+      })
+      registerPendingSend({
+        localId,
+        channel: ch,
+        body: text,
+        attachments: snapshotAtts,
+        replyTarget: rep ? { ...rep } : null,
+        knownIds,
+        sentAt: Date.now(),
+        notSent: false,
       })
     }
     gateway?.send(ch, text, attachmentIds, gifs, { replyTo: rep?.id, echo: true })

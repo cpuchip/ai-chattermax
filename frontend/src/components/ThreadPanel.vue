@@ -126,13 +126,37 @@ async function deleteReply(m: Message) {
   }
 }
 
-const draft = ref('')
+const draft = ref(active.value?.rootId ? (state.threadDrafts[active.value.rootId] ?? '') : '')
 const replyError = ref('')
 const checkingReply = ref(false)
 const showCheckingReply = ref(false)
 let replyWaitSeq = 0
 const listRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
+
+watch(draft, (val) => {
+  const rid = active.value?.rootId
+  if (!rid) return
+  if ((state.threadDrafts[rid] ?? '') === val) return
+  if (val) state.threadDrafts[rid] = val
+  else delete state.threadDrafts[rid]
+})
+
+watch(
+  () => (active.value?.rootId ? (state.threadDrafts[active.value.rootId] ?? '') : ''),
+  (storeVal) => {
+    if (storeVal === draft.value) return
+    draft.value = storeVal
+    nextTick(() => {
+      const el = inputRef.value
+      if (!el) return
+      if (el.value !== storeVal) el.value = storeVal
+      const end = storeVal.length
+      el.focus()
+      el.setSelectionRange?.(end, end)
+    })
+  },
+)
 
 watch(
   () => state.connected,
@@ -207,8 +231,8 @@ async function tryScrollToHighlightedThreadMsg() {
 
 watch(
   () => active.value?.rootId,
-  () => {
-    draft.value = ''
+  (rid) => {
+    draft.value = rid ? (state.threadDrafts[rid] ?? '') : ''
     replyWaitSeq++
     checkingReply.value = false
     showCheckingReply.value = false
@@ -252,6 +276,7 @@ function performReplySubmit(roomId: string, rootId: string) {
   jumpedInThread.value = false
   actions.sendThreadReply(roomId, rootId, text)
   draft.value = ''
+  delete state.threadDrafts[rootId]
   if (inputRef.value) inputRef.value.value = ''
   scrollToEnd()
 }
@@ -434,6 +459,10 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
             :interactive-open="true"
             @open-picture="(att) => actions.openPicture(active!.roomId, m.id, m.sender, att)"
           />
+          <div v-if="state.unsentIds[m.id]" class="cm-unsent-bar" role="status">
+            <span class="cm-unsent-label">Not sent</span>
+            <button type="button" class="cm-unsent-btn" @click.stop="actions.putBackUnsent(m.id)">Put it back</button>
+          </div>
         </template>
       </div>
     </div>
@@ -540,6 +569,31 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   box-shadow: 0 0 0 2px var(--ship-gold, #d4a853);
   background: rgba(212, 168, 83, 0.14);
   border-radius: 10px;
+}
+.cm-unsent-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.cm-unsent-label {
+  color: #f4a460;
+  font-weight: 600;
+}
+.cm-unsent-btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 168, 83, 0.55);
+  background: rgba(212, 168, 83, 0.14);
+  color: var(--ship-gold-light, #f3d286);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cm-unsent-btn:hover {
+  background: rgba(212, 168, 83, 0.24);
 }
 .cm-thread-root {
   padding: 10px 12px;
