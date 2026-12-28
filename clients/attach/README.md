@@ -30,13 +30,13 @@ and write, and asks for confirmation before touching disk.
 macOS / Linux:
 
 ```bash
-d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/<COMMIT_SHA>/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref <COMMIT_SHA> claude; rm -rf "$d"
+d=$(mktemp -d) && curl -fsSL "https://raw.githubusercontent.com/cpuchip/ai-chattermax/0e946416edb44c0f99ba834075bbe2ac8307f3ba/clients/attach/bootstrap.mjs" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref 0e946416edb44c0f99ba834075bbe2ac8307f3ba claude; rm -rf "$d"
 ```
 
 Windows PowerShell (5.1 and 7):
 
 ```powershell
-$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/<COMMIT_SHA>/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref <COMMIT_SHA> claude; rm $f }
+$f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/0e946416edb44c0f99ba834075bbe2ac8307f3ba/clients/attach/bootstrap.mjs" -OutFile $f; if ($?) { node $f --ref 0e946416edb44c0f99ba834075bbe2ac8307f3ba claude; rm $f }
 ```
 
 ## Safety defaults
