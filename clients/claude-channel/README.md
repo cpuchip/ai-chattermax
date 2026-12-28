@@ -46,6 +46,12 @@ Start Claude Code isolated to `chattermax.mcp.json` with built-in tools off
 claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read,mcp__chattermax__chattermax_task_create,mcp__chattermax__chattermax_task_list,mcp__chattermax__chattermax_task_read,mcp__chattermax__chattermax_task_goal,mcp__chattermax__chattermax_task_promise,mcp__chattermax__chattermax_task_stuck,mcp__chattermax__chattermax_task_handin,mcp__chattermax__chattermax_task_check,mcp__chattermax__chattermax_task_link" --dangerously-load-development-channels server:chattermax
 ```
 
+If you drop `--tools=` to allow folder tools, also pass `--settings chattermax.settings.json`
+with `{"enableArtifact": false, "disableClaudeAiConnectors": true}` (or run
+`clients/attach/attach.mjs claude --allow-folder-tools`, which writes
+`chattermax.settings.json` automatically) so Claude Code does not load built-in
+account publishing or connector tools.
+
 Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
 **lurker**: tools answer with an explanation and the session never joins.
 

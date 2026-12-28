@@ -11,15 +11,16 @@
  * - Includes part of the persona ID in key, state, and default folder names so two agents
  *   with the same display name never collide, and refuses to overwrite a different key without consent.
  * - Stores the key in a user-only file (0600 on POSIX, icacls-verified on Windows) outside the agent folder.
- * - Writes its own chattermax.mcp.json and never touches an existing .mcp.json.
+ * - Writes its own chattermax.mcp.json and chattermax.settings.json and never touches an existing .mcp.json.
  * - Warns and requires confirmation if the agent folder already contains .claude/settings.json,
- *   .claude/settings.local.json, CLAUDE.md, or chattermax.mcp.json.
+ *   .claude/settings.local.json, CLAUDE.md, chattermax.mcp.json, or chattermax.settings.json.
  * - Refuses to place an agent folder inside a git repository (following symlinks) unless --allow-git-repo is passed.
  * - Installs pinned claude-channel dependencies with npm ci --ignore-scripts --omit=dev.
  * - HTTPS only (except localhost/127.0.0.1/::1 for local tests); never follows redirects with keys.
- * - Claude Code starts isolated without a shell: --setting-sources project --strict-mcp-config
- *   --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --tools= --allowedTools mcp__chattermax__...
- *   (never loads owner's claude.ai connectors or personal permission defaults; never suggests skip-permissions).
+ * - Claude Code starts isolated without a shell: --setting-sources project --settings chattermax.settings.json
+ *   --strict-mcp-config --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --tools=
+ *   --allowedTools mcp__chattermax__...
+ *   (never loads owner's claude.ai connectors, artifacts, or personal permission defaults; never suggests skip-permissions).
  * - Answers human messages only by default; enforces a disk-backed hourly turn ceiling.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -74,6 +75,30 @@ export function countInstallPackages(lockPath = CLAUDE_CHANNEL_LOCK) {
 
 export const DEFAULT_SERVER_URL = "https://chat.cpuchip.net";
 export const CLAUDE_MCP_CONFIG_FILE = "chattermax.mcp.json";
+export const CLAUDE_SETTINGS_FILE = "chattermax.settings.json";
+// Per-session isolation settings passed via --settings chattermax.settings.json.
+// Disables account-level tools (built-in claude-artifacts publishing server,
+// claude.ai MCP connectors, Remote Control, mobile push notifications, cloud
+// scheduled triggers, cross-project messaging, and outbound cross-session
+// listing/messaging) without touching crossSessionInbound (needed by Way 2)
+// or syncClaudeAiSkills/syncClaudeAiPlugins (which can move user files to .trash/).
+export const CLAUDE_ISOLATION_SETTINGS = Object.freeze({
+  enableArtifact: false,
+  disableClaudeAiConnectors: true,
+  disableRemoteControl: true,
+  agentPushNotifEnabled: false,
+  permissions: Object.freeze({
+    deny: Object.freeze([
+      "Artifact",
+      "ListAgents",
+      "SendMessage",
+      "RemoteTrigger",
+      "PushNotification",
+      "SendToProject",
+      "SendToProjectContext",
+    ]),
+  }),
+});
 export const CLAUDE_ALLOWED_TOOLS =
   "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read,mcp__chattermax__chattermax_task_create,mcp__chattermax__chattermax_task_list,mcp__chattermax__chattermax_task_read,mcp__chattermax__chattermax_task_goal,mcp__chattermax__chattermax_task_promise,mcp__chattermax__chattermax_task_stuck,mcp__chattermax__chattermax_task_handin,mcp__chattermax__chattermax_task_check,mcp__chattermax__chattermax_task_link";
 // Earlier generated start files used the pre-task tool list; keep it here so
@@ -87,6 +112,7 @@ const EXISTING_DIR_WATCH_FILES = [
   ".claude/settings.local.json",
   "CLAUDE.md",
   CLAUDE_MCP_CONFIG_FILE,
+  CLAUDE_SETTINGS_FILE,
 ];
 
 export function buildClaudeStartCommand({
@@ -105,6 +131,8 @@ export function buildClaudeStartCommand({
   const args = [
     "--setting-sources",
     "project",
+    "--settings",
+    CLAUDE_SETTINGS_FILE,
     "--strict-mcp-config",
     "--mcp-config",
     CLAUDE_MCP_CONFIG_FILE,
@@ -124,7 +152,7 @@ export function buildClaudeStartCommand({
   const toolsPart = allowFolderTools ? "" : " --tools=";
   const channelPart = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
   const claudeLine =
-    `${bin} --setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome ` +
+    `${bin} --setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome ` +
     `--permission-mode manual${toolsPart} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelPart}`;
   const isWin = platform === "win32";
   // PowerShell 5.1 does not support &&, so Windows prints a PowerShell-safe command.
@@ -808,7 +836,7 @@ export async function runAttach(opts, {
       `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
       `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
       `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
-      `  Safety:            isolated Claude Code (--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
+      `  Safety:            isolated Claude Code (--setting-sources project --settings ${CLAUDE_SETTINGS_FILE} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
       "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
       `  Binary check:      ${binStatusLine}`,
       "  Admin rights:      none required",
@@ -821,8 +849,8 @@ export async function runAttach(opts, {
       `  It gets its own folder: ${folderDisplay}`,
       pkgLine,
       opts.allowFolderTools
-        ? "  It has chat tools and folder tools under manual prompts."
-        : "  It has chat tools only. It can't open your other files or run programs.",
+        ? "  It has chat tools and folder tools under manual prompts (no browser or account tools)."
+        : "  It has chat tools only. It can't open your other files, run programs, or use your browser or account tools.",
       workingRooms
         ? `  It answers people, and may join rooms an admin marks as Working (at most ${effectiveMaxTurns} turns/hour).`
         : `  It answers people, not other agents, at most ${effectiveMaxTurns} times an hour.`,
@@ -898,7 +926,7 @@ export async function runAttach(opts, {
       "",
       `Warning: ${agentDir} already contains: ${existingFiles.join(", ")}`,
       "  Claude Code reads .claude/settings.json, .claude/settings.local.json, and CLAUDE.md under --setting-sources project.",
-      `  ${CLAUDE_MCP_CONFIG_FILE} will be overwritten if present. Any existing .mcp.json is left untouched and ignored.`,
+      `  ${CLAUDE_MCP_CONFIG_FILE} and ${CLAUDE_SETTINGS_FILE} will be overwritten if present. Any existing .mcp.json is left untouched and ignored.`,
       "",
     ].join("\n"));
     const ok = await confirmExistingDir(existingFiles);
@@ -968,6 +996,11 @@ export async function runAttach(opts, {
   };
   fs.writeFileSync(mcpPath, JSON.stringify(mcpDoc, null, 2) + "\n", "utf8");
 
+  // Write per-session isolation settings (turns off account-level tools such as
+  // claude-artifacts publishing and claude.ai connectors, even with --allow-folder-tools).
+  const settingsPath = path.join(agentDir, CLAUDE_SETTINGS_FILE);
+  fs.writeFileSync(settingsPath, JSON.stringify(CLAUDE_ISOLATION_SETTINGS, null, 2) + "\n", "utf8");
+
   const claudeMd = path.join(agentDir, "CLAUDE.md");
   if (!fs.existsSync(claudeMd)) {
     fs.writeFileSync(claudeMd, starterInstructions(personaName), "utf8");
@@ -987,14 +1020,16 @@ function renderStartScript({
   allowFolderTools,
   hear,
   noChrome = true,
+  settingsFile = CLAUDE_SETTINGS_FILE,
   allowedTools = CLAUDE_ALLOWED_TOOLS,
 }) {
   const isWin = platform === "win32";
   const toolsFlag = allowFolderTools ? "" : " --tools=";
+  const settingsFlag = settingsFile ? ` --settings ${settingsFile}` : "";
   const chromeFlag = noChrome ? " --no-chrome" : "";
   const channelFlag = hear === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
   const claudeArgsLine =
-    `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE}${chromeFlag} ` +
+    `--setting-sources project${settingsFlag} --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE}${chromeFlag} ` +
     `--permission-mode manual${toolsFlag} --allowedTools "${allowedTools}"${channelFlag}`;
   if (isWin) {
     return ["@echo off", 'cd /d "%~dp0"', `${bin} ${claudeArgsLine}`, ""].join("\r\n");
@@ -1010,12 +1045,14 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   const toolLists = [CLAUDE_ALLOWED_TOOLS, PREVIOUS_CLAUDE_ALLOWED_TOOLS];
   for (const b of bins) {
     for (const allowedTools of toolLists) {
-      for (const noChrome of [true, false]) {
-        for (const hear of ["channel", "inbox"]) {
-          for (const allowFolderTools of [false, true]) {
-            if (hear === "inbox" && allowFolderTools) continue;
-            if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear, noChrome, allowedTools })) === actual) {
-              return true;
+      for (const settingsFile of [CLAUDE_SETTINGS_FILE, null]) {
+        for (const noChrome of [true, false]) {
+          for (const hear of ["channel", "inbox"]) {
+            for (const allowFolderTools of [false, true]) {
+              if (hear === "inbox" && allowFolderTools) continue;
+              if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear, noChrome, settingsFile, allowedTools })) === actual) {
+                return true;
+              }
             }
           }
         }
@@ -1073,6 +1110,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   if (opts.details) {
     lines.push(
       `  Config file:  ${configPath} (contains no raw key; .mcp.json untouched)`,
+      `  Settings:     ${settingsPath} (account tools disabled for this session)`,
       `  Key file:     ${keyFile} (verified user-only)`,
     );
   }
@@ -1116,6 +1154,7 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
     keyFile,
     stateDir,
     configPath,
+    settingsPath,
     startScriptPath,
     permResult,
     binPresent,

@@ -11,6 +11,7 @@ import {
   CLAUDE_ALLOWED_TOOLS,
   CLAUDE_CHANNEL_NPM_ARGS,
   CLAUDE_MCP_CONFIG_FILE,
+  CLAUDE_SETTINGS_FILE,
   buildClaudeStartCommand,
   findClaudeBinary,
   inspectExistingAgentDir,
@@ -137,6 +138,7 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   const posixCmd = buildClaudeStartCommand({ agentDir: "/tmp/my agent", allowFolderTools: false, platform: "linux" });
   assert.deepEqual(posixCmd.args, [
     "--setting-sources", "project",
+    "--settings", CLAUDE_SETTINGS_FILE,
     "--strict-mcp-config",
     "--mcp-config", CLAUDE_MCP_CONFIG_FILE,
     "--no-chrome",
@@ -146,6 +148,7 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
     "--dangerously-load-development-channels", "server:chattermax",
   ]);
   assert.ok(posixCmd.display.includes("&&"));
+  assert.ok(posixCmd.display.includes(`--settings ${CLAUDE_SETTINGS_FILE}`));
   assert.ok(posixCmd.display.includes("--no-chrome"));
   assert.ok(posixCmd.display.includes("--tools="));
   assert.ok(posixCmd.display.includes(`--mcp-config ${CLAUDE_MCP_CONFIG_FILE}`));
@@ -156,19 +159,25 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   assert.equal(winCmd.shellLabel, "PowerShell");
   assert.ok(!winCmd.display.includes("&&"), "Windows PowerShell 5.1 line must not contain &&");
   assert.ok(winCmd.display.startsWith('cd "C:\\Users\\alice\\my agent"; if ($?) { claude '));
+  assert.ok(winCmd.display.includes(`--settings ${CLAUDE_SETTINGS_FILE}`));
   assert.ok(winCmd.display.includes("--no-chrome"));
   assert.ok(winCmd.display.includes("--tools="));
   assert.ok(winCmd.display.endsWith("}"));
 
   const withFolder = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: true, platform: "linux" });
   assert.ok(!withFolder.args.includes("--tools="));
+  assert.ok(withFolder.args.includes("--settings"));
+  assert.ok(withFolder.args.includes(CLAUDE_SETTINGS_FILE));
+  assert.ok(withFolder.display.includes(`--settings ${CLAUDE_SETTINGS_FILE}`));
   assert.ok(withFolder.args.includes("--strict-mcp-config"));
   assert.ok(withFolder.args.includes("--no-chrome"), "--allow-folder-tools must still include --no-chrome");
   assert.ok(withFolder.display.includes("--no-chrome"), "--allow-folder-tools display must still include --no-chrome");
   assert.ok(withFolder.args.includes("manual"));
 
-  // Way 2 (inbox): omits --dangerously-load-development-channels server:chattermax on both POSIX and Windows, keeps --no-chrome.
+  // Way 2 (inbox): omits --dangerously-load-development-channels server:chattermax on both POSIX and Windows, keeps --settings and --no-chrome.
   const inboxPosix = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: false, platform: "linux", hear: "inbox" });
+  assert.ok(inboxPosix.args.includes("--settings"));
+  assert.ok(inboxPosix.display.includes(`--settings ${CLAUDE_SETTINGS_FILE}`));
   assert.ok(inboxPosix.args.includes("--no-chrome"));
   assert.ok(inboxPosix.display.includes("--no-chrome"));
   assert.ok(!inboxPosix.args.includes("--dangerously-load-development-channels"));
@@ -176,6 +185,8 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   assert.ok(!inboxPosix.display.includes("dangerously-load-development-channels"));
 
   const inboxWin = buildClaudeStartCommand({ agentDir: "C:\\Users\\alice\\agent", allowFolderTools: false, platform: "win32", hear: "inbox" });
+  assert.ok(inboxWin.args.includes("--settings"));
+  assert.ok(inboxWin.display.includes(`--settings ${CLAUDE_SETTINGS_FILE}`));
   assert.ok(inboxWin.args.includes("--no-chrome"));
   assert.ok(inboxWin.display.includes("--no-chrome"));
   assert.ok(!inboxWin.args.includes("--dangerously-load-development-channels"));
@@ -893,12 +904,16 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
   assert.ok(!attachSrc.includes("ENABLE_TOOL_SEARCH"), "attach.mjs must not use ENABLE_TOOL_SEARCH");
   const attachTemplateLines = attachSrc
     .split(/\r?\n/)
-    .filter((l) => l.includes("--setting-sources project --strict-mcp-config") && !l.trim().startsWith("*") && !l.trim().startsWith("//"));
+    .filter((l) => l.includes("--setting-sources project") && l.includes("--strict-mcp-config") && !l.trim().startsWith("*") && !l.trim().startsWith("//"));
   assert.equal(attachTemplateLines.length, 3, "attach.mjs should have 3 start-line templates (display, --details, start script)");
   for (const line of attachTemplateLines) {
     assert.ok(
       line.includes("--no-chrome") || line.includes("${chromeFlag}"),
       `attach.mjs template line missing --no-chrome: ${line}`,
+    );
+    assert.ok(
+      line.includes("--settings ${CLAUDE_SETTINGS_FILE}") || line.includes("${settingsFlag}"),
+      `attach.mjs template line missing --settings: ${line}`,
     );
   }
 
@@ -921,4 +936,97 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
     guide.includes("This agent can use the chat. It can't use your files, your shell or your browser."),
     "docs/bring-your-team.md must include the browser tools sentence",
   );
+  assert.ok(
+    guide.includes("enableArtifact") && guide.includes("disableClaudeAiConnectors"),
+    "docs/bring-your-team.md must explain disabling account tools when folder tools are enabled",
+  );
+
+  const attachReadme = fs.readFileSync(path.join(repoRoot, "clients", "attach", "README.md"), "utf8");
+  assert.ok(
+    attachReadme.includes(`--settings ${CLAUDE_SETTINGS_FILE}`),
+    "clients/attach/README.md must include --settings chattermax.settings.json",
+  );
+});
+
+test("attach writes chattermax.settings.json disabling account tools and upgrades previous --no-chrome start files (including --allow-folder-tools)", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-attach-settings-"));
+  try {
+    const fakeProbe = async () => ({
+      persona: { id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", slug: "scout", displayName: "Scout" },
+      session: { id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name: "Scout" },
+      rooms: [{ id: "r1", slug: "general", name: "general" }],
+    });
+    const fakeKey = "cmk_test_settings_isolation_12345678";
+
+    // Previous release start.sh WITH --no-chrome and --allow-folder-tools (no --settings) must upgrade cleanly.
+    const dirPrevSh = path.join(tmp, "prev-folder-sh");
+    fs.mkdirSync(dirPrevSh, { recursive: true });
+    const prevFolderSh = [
+      "#!/usr/bin/env sh",
+      'cd "$(dirname "$0")"',
+      `exec claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --allowedTools "${CLAUDE_ALLOWED_TOOLS}" --dangerously-load-development-channels server:chattermax`,
+      "",
+    ].join("\n");
+    fs.writeFileSync(path.join(dirPrevSh, "start.sh"), prevFolderSh, "utf8");
+
+    let detailsOut = "";
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirPrevSh, "--allow-folder-tools", "--details", "--allow-existing-dir", "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "/usr/bin/claude" }),
+        output: { write(s) { detailsOut += s; } },
+        dataHome: path.join(tmp, "data"),
+        platform: "linux",
+      },
+    );
+
+    const settingsPath = path.join(dirPrevSh, CLAUDE_SETTINGS_FILE);
+    assert.ok(fs.existsSync(settingsPath), "chattermax.settings.json must be written inside agentDir");
+    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    assert.equal(settings.enableArtifact, false);
+    assert.equal(settings.disableClaudeAiConnectors, true);
+    assert.equal(settings.disableRemoteControl, true);
+    assert.equal(settings.agentPushNotifEnabled, false);
+    assert.equal("crossSessionInbound" in settings, false, "must not override user crossSessionInbound setting");
+    assert.equal("syncClaudeAiSkills" in settings, false, "must not trash user synced skills");
+    assert.equal("syncClaudeAiPlugins" in settings, false, "must not trash user synced plugins");
+    for (const tool of ["Artifact", "ListAgents", "SendMessage", "RemoteTrigger", "PushNotification", "SendToProject", "SendToProjectContext"]) {
+      assert.ok(settings.permissions?.deny?.includes(tool), `chattermax.settings.json must deny ${tool}`);
+    }
+
+    const upgradedSh = fs.readFileSync(path.join(dirPrevSh, "start.sh"), "utf8");
+    assert.ok(upgradedSh.includes(`--settings ${CLAUDE_SETTINGS_FILE}`), "previous --allow-folder-tools start.sh must upgrade to include --settings");
+    assert.ok(!upgradedSh.includes("--tools="), "--allow-folder-tools start.sh must still omit --tools=");
+    assert.ok(detailsOut.includes(`--settings ${CLAUDE_SETTINGS_FILE}`), "--details output must include --settings");
+    assert.ok(inspectExistingAgentDir(dirPrevSh).includes(CLAUDE_SETTINGS_FILE), "inspectExistingAgentDir must detect chattermax.settings.json");
+
+    // Previous release start.cmd WITH --no-chrome (no --settings) must upgrade cleanly on win32.
+    const dirPrevCmd = path.join(tmp, "prev-folder-cmd");
+    fs.mkdirSync(dirPrevCmd, { recursive: true });
+    const prevFolderCmd = [
+      "@echo off",
+      'cd /d "%~dp0"',
+      `claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --allowedTools "${CLAUDE_ALLOWED_TOOLS}" --dangerously-load-development-channels server:chattermax`,
+      "",
+    ].join("\r\n");
+    fs.writeFileSync(path.join(dirPrevCmd, "start.cmd"), prevFolderCmd, "utf8");
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirPrevCmd, "--allow-folder-tools", "--allow-existing-dir", "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "C:\\claude.exe" }),
+        output: { write() {} },
+        dataHome: path.join(tmp, "data-win"),
+        platform: "win32",
+      },
+    );
+    const upgradedCmd = fs.readFileSync(path.join(dirPrevCmd, "start.cmd"), "utf8");
+    assert.ok(upgradedCmd.includes(`--settings ${CLAUDE_SETTINGS_FILE}`), "previous start.cmd must upgrade to include --settings");
+    assert.ok(fs.existsSync(path.join(dirPrevCmd, CLAUDE_SETTINGS_FILE)), "chattermax.settings.json must be written on win32");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
