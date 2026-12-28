@@ -130,6 +130,15 @@ function chooseClear() {
   if (props.closeOnSelect) close(true)
 }
 
+function onSearchEnter() {
+  if (!emojiReady.value || !isSearching.value || !searchResults.value.length) return
+  choose(searchResults.value[0])
+}
+
+function reloadPage() {
+  window.location.reload()
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && open.value) {
     e.preventDefault()
@@ -180,6 +189,7 @@ onUnmounted(() => detachDocListener())
             placeholder="Search emoji…"
             autocomplete="off"
             aria-label="Search emoji"
+            @keydown.enter.prevent="onSearchEnter"
           />
           <button
             type="button"
@@ -223,7 +233,10 @@ onUnmounted(() => detachDocListener())
 
         <div class="cm-emoji-body">
           <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
-          <p v-else-if="emojiLoadError" class="cm-emoji-empty">Could not load emoji list.</p>
+          <div v-else-if="emojiLoadError" class="cm-emoji-empty">
+            <p>Could not load emoji list.</p>
+            <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
+          </div>
           <template v-else-if="isSearching">
             <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
             <template v-else>
@@ -333,6 +346,7 @@ onUnmounted(() => detachDocListener())
               placeholder="Search emoji…"
               autocomplete="off"
               aria-label="Search emoji"
+              @keydown.enter.prevent="onSearchEnter"
             />
             <button
               type="button"
@@ -376,7 +390,10 @@ onUnmounted(() => detachDocListener())
 
           <div class="cm-emoji-body">
             <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
-            <p v-else-if="emojiLoadError" class="cm-emoji-empty">Could not load emoji list.</p>
+            <div v-else-if="emojiLoadError" class="cm-emoji-empty">
+              <p>Could not load emoji list.</p>
+              <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
+            </div>
             <template v-else-if="isSearching">
               <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
               <template v-else>
@@ -656,6 +673,23 @@ onUnmounted(() => detachDocListener())
   text-align: center;
   font-size: 14px;
   color: var(--ship-text-secondary, #c6d4e6);
+}
+.cm-emoji-empty p {
+  margin: 0 0 10px;
+}
+.cm-emoji-reload {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid var(--ship-gold, #d4a853);
+  background: var(--ship-navy-card, #122139);
+  color: var(--ship-gold-bright, #f0c96b);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cm-emoji-reload:hover {
+  background: var(--ship-navy-hover, rgba(24, 42, 72, 0.96));
 }
 .cm-emoji-foot {
   flex: none;

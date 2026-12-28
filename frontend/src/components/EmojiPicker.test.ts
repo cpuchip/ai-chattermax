@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import EmojiPicker from './EmojiPicker.vue'
-import { ensureEmojiLoaded, recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
+import { emojiLoadError, emojiReady, ensureEmojiLoaded, recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
 
 describe('EmojiPicker', () => {
   beforeEach(async () => {
@@ -132,5 +132,38 @@ describe('EmojiPicker', () => {
     } finally {
       window.matchMedia = origMatchMedia
     }
+  })
+
+  it('picks the first hit on Enter, ignores Enter without a hit, and offers reload on load error', async () => {
+    const w = mount(EmojiPicker, { props: { placement: 'up' } })
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+
+    const input = w.find('input.cm-emoji-search')
+    await input.setValue('zzzznotanemoji')
+    await flushPromises()
+    const noHitEvt = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })
+    input.element.dispatchEvent(noHitEvt)
+    await flushPromises()
+    expect(noHitEvt.defaultPrevented).toBe(true)
+    expect(w.emitted('select')).toBeUndefined()
+    expect(w.find('[role="dialog"]').exists()).toBe(true)
+
+    await input.setValue('fox')
+    await flushPromises()
+    const hitEvt = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })
+    input.element.dispatchEvent(hitEvt)
+    await flushPromises()
+    expect(hitEvt.defaultPrevented).toBe(true)
+    expect(w.emitted('select')).toEqual([['🦊']])
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+
+    emojiReady.value = false
+    emojiLoadError.value = true
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    expect(w.find('button.cm-emoji-reload').text()).toBe('Reload the page')
+    emojiLoadError.value = false
+    emojiReady.value = true
   })
 })
