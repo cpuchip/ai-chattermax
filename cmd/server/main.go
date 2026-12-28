@@ -19,6 +19,7 @@ import (
 
 	static "github.com/cpuchip/ai-chattermax"
 	"github.com/cpuchip/ai-chattermax/internal/auth"
+	"github.com/cpuchip/ai-chattermax/internal/bridge"
 	"github.com/cpuchip/ai-chattermax/internal/config"
 	"github.com/cpuchip/ai-chattermax/internal/db"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
@@ -103,7 +104,19 @@ func main() {
 		log.Printf("dnd-tools integration enabled: %s", cfg.DNDURL)
 	}
 	api := httpapi.New(st, cfg.AuthMode, dndClient)
-	api.SetBridgeServerID(cfg.BridgeServerID)
+	bridgeSvc, berr := bridge.NewService(bridge.Config{
+		ServerID:  cfg.BridgeServerID,
+		Repo:      cfg.BridgeRepo,
+		PublicKey: cfg.BridgePublicKey,
+		UserMap:   cfg.BridgeUserMap,
+	})
+	if berr != nil {
+		log.Printf("bridge disabled (invalid config): %v", berr)
+	}
+	api.SetBridgeService(bridgeSvc)
+	if bridgeSvc.Enabled() {
+		log.Printf("bridge enabled for server=%s repo=%s", cfg.BridgeServerID, cfg.BridgeRepo)
+	}
 	hub := gateway.NewHub()
 	api.SetAccessSyncer(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
@@ -258,6 +271,7 @@ func main() {
 	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)                      // persona-key auth
 	root.HandleFunc("GET /api/persona/messages/{num}", api.PersonaMessageByNumHandler) // persona-key auth
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler)            // persona-key auth
+	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
 	}

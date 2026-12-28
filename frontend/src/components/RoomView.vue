@@ -31,8 +31,35 @@ function onBodyClick(e: MouseEvent) {
   openDirect({ reference: a.textContent?.trim() || 'Scripture', url: a.href })
 }
 
-const text = ref('')
 const mainRef = ref<HTMLElement | null>(null)
+const activeChannelId = computed(() => state.currentDMId || state.currentRoomId)
+const text = ref(activeChannelId.value ? (state.drafts[activeChannelId.value] ?? '') : '')
+watch(activeChannelId, (id) => {
+  text.value = id ? (state.drafts[id] ?? '') : ''
+})
+watch(text, (val) => {
+  const id = activeChannelId.value
+  if (!id) return
+  if (val) state.drafts[id] = val
+  else delete state.drafts[id]
+})
+function focusComposerAtEnd() {
+  nextTick(() => {
+    const el = taRef.value
+    if (!el) return
+    const end = text.value.length
+    el.focus()
+    el.setSelectionRange?.(end, end)
+  })
+}
+watch(() => state.focusComposerTick, () => {
+  const id = activeChannelId.value
+  if (id) text.value = state.drafts[id] ?? ''
+  focusComposerAtEnd()
+})
+onMounted(() => {
+  if (state.focusComposerTick > 0) focusComposerAtEnd()
+})
 const scroller = ref<HTMLDivElement | null>(null)
 const gifPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
 const emojiPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
@@ -610,6 +637,7 @@ function submit() {
   }
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
+  if (activeChannelId.value) delete state.drafts[activeChannelId.value]
   if (roomId) {
     pendingByRoom.value[roomId] = []
     metaByRoom.value[roomId] = {}
