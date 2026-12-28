@@ -12,7 +12,11 @@ import CharacterPanel from './CharacterPanel.vue'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
-const activeLabel = computed(() => dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax')))
+const bridgeOpen = computed(() => state.ui.view === 'bridge' && state.bridgeEnabled)
+const activeLabel = computed(() => {
+  if (bridgeOpen.value) return 'Bridge'
+  return dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax'))
+})
 </script>
 
 <template>
@@ -45,7 +49,8 @@ const activeLabel = computed(() => dm.value ? dm.value.otherName : (room.value ?
         <span class="cm-readout" :class="{ offline: !state.connected }" role="status" aria-live="polite">
           <span class="ship-berry" :class="state.connected ? 'teal' : 'off'" aria-hidden="true" />
           <span>{{ state.connected ? 'LINK OK' : 'LINK LOST · RECONNECTING' }}</span>
-          <template v-if="room"> · #{{ room.name }}</template>
+          <template v-if="bridgeOpen"> · Bridge</template>
+          <template v-else-if="room"> · #{{ room.name }}</template>
         </span>
         <svg class="ship-corner-vine" viewBox="0 0 56 40" aria-hidden="true">
           <path d="M8 10 C22 8 36 12 48 26" fill="none" stroke="#d4a853" stroke-width="1.6" stroke-linecap="round" />
@@ -65,7 +70,7 @@ const activeLabel = computed(() => dm.value ? dm.value.otherName : (room.value ?
     <RoomView v-if="state.ui.view === 'chat' && (state.currentRoomId || state.currentDMId)" />
     <SettingsView v-else-if="state.ui.view === 'settings'" />
     <AlertsView v-else-if="state.ui.view === 'alerts'" />
-    <BridgeView v-else-if="state.ui.view === 'bridge'" />
+    <BridgeView v-else-if="bridgeOpen" />
     <section v-else class="cm-main">
       <p class="cm-empty" style="margin:auto">Pick a channel to begin.</p>
     </section>
