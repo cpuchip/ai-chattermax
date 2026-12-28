@@ -338,7 +338,7 @@ export const actions = {
       return res
     } catch (e: unknown) {
       if ((e as { status?: number } | null)?.status === 503) {
-        state.filesAvailable = false
+        await actions.checkFilesHealth()
       }
       throw e
     }
