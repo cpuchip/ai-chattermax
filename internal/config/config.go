@@ -38,11 +38,6 @@ type Config struct {
 	BridgeServerID           string // optional server ID where the Bridge page is enabled (empty = nowhere)
 }
 
-// BridgeEnabledFor reports whether the Bridge page is enabled on serverID.
-func (c Config) BridgeEnabledFor(serverID string) bool {
-	return c.BridgeServerID != "" && serverID == c.BridgeServerID
-}
-
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
 func (c Config) DevMode() bool { return c.AuthMode == "dev" }
 
