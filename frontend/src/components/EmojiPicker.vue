@@ -1,0 +1,666 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import {
+  EMOJI_CATEGORIES,
+  emojiByCategory,
+  getRecentEmoji,
+  recordRecentEmoji,
+  searchEmoji,
+  type EmojiEntry,
+} from '../lib/emoji'
+
+const props = withDefaults(defineProps<{
+  placement?: 'up' | 'overlay'
+  buttonLabel?: string
+  buttonTitle?: string
+  buttonText?: string
+  buttonClass?: string
+  activeEmoji?: string
+  closeOnSelect?: boolean
+  dialogLabel?: string
+  showClear?: boolean
+  clearLabel?: string
+}>(), {
+  placement: 'up',
+  buttonLabel: 'Pick emoji',
+  buttonTitle: 'Emoji',
+  buttonText: '☺',
+  buttonClass: '',
+  activeEmoji: '',
+  closeOnSelect: true,
+  dialogLabel: 'Choose an emoji',
+  showClear: false,
+  clearLabel: 'Clear',
+})
+
+const emit = defineEmits<{
+  (e: 'select', emoji: string): void
+  (e: 'clear'): void
+}>()
+
+const open = ref(false)
+const query = ref('')
+const activeCat = ref<number>(0)
+const searchRef = ref<HTMLInputElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
+const wrapRef = ref<HTMLElement | null>(null)
+const panelRef = ref<HTMLElement | null>(null)
+
+const recent = computed<EmojiEntry[]>(() => getRecentEmoji())
+const isSearching = computed(() => query.value.trim().length > 0)
+const searchResults = computed<EmojiEntry[]>(() => searchEmoji(query.value))
+
+const activeCategoryMeta = computed(() =>
+  EMOJI_CATEGORIES.find((c) => c.id === activeCat.value) ?? EMOJI_CATEGORIES[0],
+)
+
+const activeCategoryItems = computed<EmojiEntry[]>(() =>
+  emojiByCategory(activeCategoryMeta.value.id),
+)
+
+// On initial open, show the top two rows of recently used emojis above the
+// active category (or all of them when the user switches to the Recent tab).
+const showRecentSection = computed(() => !isSearching.value && recent.value.length > 0 && activeCat.value !== -1)
+const showOnlyRecent = computed(() => !isSearching.value && activeCat.value === -1)
+
+function onDocPointerDown(e: MouseEvent) {
+  if (!open.value || props.placement !== 'up') return
+  const target = e.target as Node | null
+  if (!target) return
+  if (wrapRef.value?.contains(target) || panelRef.value?.contains(target)) return
+  close(false)
+}
+
+function attachDocListener() {
+  document.addEventListener('mousedown', onDocPointerDown)
+}
+
+function detachDocListener() {
+  document.removeEventListener('mousedown', onDocPointerDown)
+}
+
+function openPicker() {
+  open.value = true
+  query.value = ''
+  activeCat.value = 0
+  if (props.placement === 'up') attachDocListener()
+  nextTick(() => {
+    searchRef.value?.focus({ preventScroll: true })
+  })
+}
+
+function close(restoreFocus = true) {
+  if (!open.value) return
+  open.value = false
+  query.value = ''
+  detachDocListener()
+  if (restoreFocus) {
+    nextTick(() => triggerRef.value?.focus({ preventScroll: true }))
+  }
+}
+
+function toggle() {
+  if (open.value) close(true)
+  else openPicker()
+}
+
+function choose(entry: EmojiEntry) {
+  recordRecentEmoji(entry.emoji)
+  emit('select', entry.emoji)
+  if (props.closeOnSelect) close(true)
+}
+
+function chooseClear() {
+  emit('clear')
+  if (props.closeOnSelect) close(true)
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    close(true)
+  }
+}
+
+watch(() => props.placement, (next) => {
+  if (!open.value) return
+  if (next === 'up') attachDocListener()
+  else detachDocListener()
+})
+
+onUnmounted(() => detachDocListener())
+</script>
+
+<template>
+  <div ref="wrapRef" class="cm-emoji-wrap" @keydown="onKeydown">
+    <button
+      ref="triggerRef"
+      type="button"
+      class="cm-emoji-btn"
+      :class="buttonClass"
+      :aria-expanded="open"
+      aria-haspopup="dialog"
+      :aria-label="buttonLabel"
+      :title="buttonTitle"
+      @click="toggle"
+    >
+      {{ buttonText }}
+    </button>
+
+    <template v-if="open && placement === 'up'">
+      <div
+        ref="panelRef"
+        class="cm-emoji-panel cm-emoji-up"
+        role="dialog"
+        :aria-label="dialogLabel"
+      >
+        <div class="cm-emoji-head">
+          <input
+            ref="searchRef"
+            v-model="query"
+            type="text"
+            inputmode="search"
+            class="cm-emoji-search"
+            placeholder="Search emoji…"
+            autocomplete="off"
+            aria-label="Search emoji"
+          />
+          <button
+            type="button"
+            class="cm-emoji-close"
+            aria-label="Close emoji picker"
+            @click="close(true)"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div v-if="!isSearching" class="cm-emoji-tabs" role="tablist" aria-label="Emoji categories">
+          <button
+            v-if="recent.length"
+            type="button"
+            role="tab"
+            class="cm-emoji-tab"
+            :class="{ on: activeCat === -1 }"
+            :aria-selected="activeCat === -1"
+            aria-label="Recently used"
+            title="Recently used"
+            @click="activeCat = -1"
+          >
+            🕒
+          </button>
+          <button
+            v-for="cat in EMOJI_CATEGORIES"
+            :key="cat.id"
+            type="button"
+            role="tab"
+            class="cm-emoji-tab"
+            :class="{ on: activeCat === cat.id }"
+            :aria-selected="activeCat === cat.id"
+            :aria-label="cat.name"
+            :title="cat.name"
+            @click="activeCat = cat.id"
+          >
+            {{ cat.icon }}
+          </button>
+        </div>
+
+        <div class="cm-emoji-body">
+          <template v-if="isSearching">
+            <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
+            <template v-else>
+              <div class="cm-emoji-section-label">Results ({{ searchResults.length }})</div>
+              <div class="cm-emoji-grid">
+                <button
+                  v-for="entry in searchResults"
+                  :key="entry.emoji"
+                  type="button"
+                  class="cm-emoji-cell"
+                  :class="{ on: activeEmoji === entry.emoji }"
+                  :aria-label="entry.name"
+                  :title="entry.name"
+                  @click="choose(entry)"
+                >
+                  {{ entry.emoji }}
+                </button>
+              </div>
+            </template>
+          </template>
+
+          <template v-else-if="showOnlyRecent">
+            <div class="cm-emoji-section-label">Recently used</div>
+            <div class="cm-emoji-grid">
+              <button
+                v-for="entry in recent"
+                :key="'r-' + entry.emoji"
+                type="button"
+                class="cm-emoji-cell"
+                :class="{ on: activeEmoji === entry.emoji }"
+                :aria-label="entry.name"
+                :title="entry.name"
+                @click="choose(entry)"
+              >
+                {{ entry.emoji }}
+              </button>
+            </div>
+          </template>
+
+          <template v-else>
+            <template v-if="showRecentSection">
+              <div class="cm-emoji-section-label">Recently used</div>
+              <div class="cm-emoji-grid cm-emoji-recent">
+                <button
+                  v-for="entry in recent"
+                  :key="'t-' + entry.emoji"
+                  type="button"
+                  class="cm-emoji-cell"
+                  :class="{ on: activeEmoji === entry.emoji }"
+                  :aria-label="entry.name"
+                  :title="entry.name"
+                  @click="choose(entry)"
+                >
+                  {{ entry.emoji }}
+                </button>
+              </div>
+            </template>
+
+            <div class="cm-emoji-section-label">{{ activeCategoryMeta.name }}</div>
+            <div class="cm-emoji-grid">
+              <button
+                v-for="entry in activeCategoryItems"
+                :key="entry.emoji"
+                type="button"
+                class="cm-emoji-cell"
+                :class="{ on: activeEmoji === entry.emoji }"
+                :aria-label="entry.name"
+                :title="entry.name"
+                @click="choose(entry)"
+              >
+                {{ entry.emoji }}
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <div class="cm-emoji-foot">
+          <button
+            v-if="showClear && activeEmoji"
+            type="button"
+            class="cm-emoji-clear"
+            @click="chooseClear"
+          >
+            {{ clearLabel }}
+          </button>
+          <span class="cm-emoji-attr">Unicode Emoji 16.0</span>
+        </div>
+      </div>
+    </template>
+
+    <Teleport v-if="open && placement === 'overlay'" to="body">
+      <div class="cm-emoji-backdrop" @click.self="close(true)" @keydown="onKeydown">
+        <div
+          ref="panelRef"
+          class="cm-emoji-panel cm-emoji-overlay"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="dialogLabel"
+        >
+          <div class="cm-emoji-head">
+            <input
+              ref="searchRef"
+              v-model="query"
+              type="text"
+              inputmode="search"
+              class="cm-emoji-search"
+              placeholder="Search emoji…"
+              autocomplete="off"
+              aria-label="Search emoji"
+            />
+            <button
+              type="button"
+              class="cm-emoji-close"
+              aria-label="Close emoji picker"
+              @click="close(true)"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div v-if="!isSearching" class="cm-emoji-tabs" role="tablist" aria-label="Emoji categories">
+            <button
+              v-if="recent.length"
+              type="button"
+              role="tab"
+              class="cm-emoji-tab"
+              :class="{ on: activeCat === -1 }"
+              :aria-selected="activeCat === -1"
+              aria-label="Recently used"
+              title="Recently used"
+              @click="activeCat = -1"
+            >
+              🕒
+            </button>
+            <button
+              v-for="cat in EMOJI_CATEGORIES"
+              :key="cat.id"
+              type="button"
+              role="tab"
+              class="cm-emoji-tab"
+              :class="{ on: activeCat === cat.id }"
+              :aria-selected="activeCat === cat.id"
+              :aria-label="cat.name"
+              :title="cat.name"
+              @click="activeCat = cat.id"
+            >
+              {{ cat.icon }}
+            </button>
+          </div>
+
+          <div class="cm-emoji-body">
+            <template v-if="isSearching">
+              <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
+              <template v-else>
+                <div class="cm-emoji-section-label">Results ({{ searchResults.length }})</div>
+                <div class="cm-emoji-grid">
+                  <button
+                    v-for="entry in searchResults"
+                    :key="entry.emoji"
+                    type="button"
+                    class="cm-emoji-cell"
+                    :class="{ on: activeEmoji === entry.emoji }"
+                    :aria-label="entry.name"
+                    :title="entry.name"
+                    @click="choose(entry)"
+                  >
+                    {{ entry.emoji }}
+                  </button>
+                </div>
+              </template>
+            </template>
+
+            <template v-else-if="showOnlyRecent">
+              <div class="cm-emoji-section-label">Recently used</div>
+              <div class="cm-emoji-grid">
+                <button
+                  v-for="entry in recent"
+                  :key="'r-' + entry.emoji"
+                  type="button"
+                  class="cm-emoji-cell"
+                  :class="{ on: activeEmoji === entry.emoji }"
+                  :aria-label="entry.name"
+                  :title="entry.name"
+                  @click="choose(entry)"
+                >
+                  {{ entry.emoji }}
+                </button>
+              </div>
+            </template>
+
+            <template v-else>
+              <template v-if="showRecentSection">
+                <div class="cm-emoji-section-label">Recently used</div>
+                <div class="cm-emoji-grid cm-emoji-recent">
+                  <button
+                    v-for="entry in recent"
+                    :key="'t-' + entry.emoji"
+                    type="button"
+                    class="cm-emoji-cell"
+                    :class="{ on: activeEmoji === entry.emoji }"
+                    :aria-label="entry.name"
+                    :title="entry.name"
+                    @click="choose(entry)"
+                  >
+                    {{ entry.emoji }}
+                  </button>
+                </div>
+              </template>
+
+              <div class="cm-emoji-section-label">{{ activeCategoryMeta.name }}</div>
+              <div class="cm-emoji-grid">
+                <button
+                  v-for="entry in activeCategoryItems"
+                  :key="entry.emoji"
+                  type="button"
+                  class="cm-emoji-cell"
+                  :class="{ on: activeEmoji === entry.emoji }"
+                  :aria-label="entry.name"
+                  :title="entry.name"
+                  @click="choose(entry)"
+                >
+                  {{ entry.emoji }}
+                </button>
+              </div>
+            </template>
+          </div>
+
+          <div class="cm-emoji-foot">
+            <button
+              v-if="showClear && activeEmoji"
+              type="button"
+              class="cm-emoji-clear"
+              @click="chooseClear"
+            >
+              {{ clearLabel }}
+            </button>
+            <span class="cm-emoji-attr">Unicode Emoji 16.0</span>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+  </div>
+</template>
+
+<style scoped>
+.cm-emoji-wrap {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+}
+.cm-emoji-btn {
+  flex: none;
+  min-width: var(--ship-touch-min, 44px);
+  min-height: var(--ship-touch-min, 44px);
+  padding: 0 8px;
+  border-radius: var(--ship-radius-sm, 6px);
+  border: var(--ship-border-subtle, 1px solid rgba(255, 255, 255, 0.2));
+  background: var(--ship-navy-card, #172338);
+  color: var(--ship-text-primary, #f4f7fb);
+  font-size: 19px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.cm-emoji-btn:hover {
+  background: var(--ship-navy-hover, #20314e);
+  border-color: var(--ship-gold-border-hi, #f7dc94);
+}
+.cm-emoji-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--ship-navy-header, #10192b);
+  border: var(--ship-border, 1.5px solid #d4a853);
+  border-radius: var(--ship-radius-md, 10px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  color: var(--ship-text-primary, #f4f7fb);
+}
+.cm-emoji-up {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  max-width: 380px;
+  max-height: min(56dvh, 420px);
+  z-index: 45;
+}
+@media (max-height: 540px) {
+  .cm-emoji-up {
+    max-height: calc(100dvh - 200px);
+  }
+}
+.cm-emoji-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(6, 12, 24, 0.65);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px 8px;
+}
+.cm-emoji-overlay {
+  width: 100%;
+  max-width: 380px;
+  max-height: min(74dvh, 440px);
+}
+@media (min-width: 600px) {
+  .cm-emoji-backdrop {
+    align-items: center;
+  }
+}
+.cm-emoji-head {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.cm-emoji-search {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: var(--ship-navy-deep, #0b1526);
+  color: var(--ship-text-primary, #f4f7fb);
+  font-size: 16px;
+}
+.cm-emoji-search:focus {
+  outline: none;
+  border-color: var(--ship-gold-border-hi, #f7dc94);
+}
+.cm-emoji-close {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: var(--ship-text-primary, #f4f7fb);
+  font-size: 16px;
+  cursor: pointer;
+}
+.cm-emoji-close:hover {
+  border-color: var(--ship-gold-border-hi, #f7dc94);
+}
+.cm-emoji-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  scrollbar-width: thin;
+}
+.cm-emoji-tab {
+  flex: 0 0 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 19px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.cm-emoji-tab:hover {
+  background: var(--ship-navy-hover, rgba(24, 42, 72, 0.96));
+}
+.cm-emoji-tab.on {
+  border-color: var(--ship-gold-border-hi, #f7dc94);
+  background: rgba(229, 185, 92, 0.22);
+}
+.cm-emoji-body {
+  flex: 1;
+  min-height: 96px;
+  overflow-y: auto;
+  padding: 6px 8px 10px;
+}
+.cm-emoji-section-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ship-gold, #d4a853);
+  margin: 6px 2px 4px;
+}
+.cm-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 2px;
+}
+.cm-emoji-recent {
+  margin-bottom: 8px;
+}
+.cm-emoji-cell {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 24px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.cm-emoji-cell:hover {
+  background: var(--ship-navy-hover, rgba(24, 42, 72, 0.96));
+  border-color: rgba(247, 220, 148, 0.5);
+}
+.cm-emoji-cell.on {
+  border-color: var(--ship-gold-border-hi, #f7dc94);
+  background: rgba(229, 185, 92, 0.24);
+}
+.cm-emoji-empty {
+  margin: 20px 8px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--ship-text-secondary, #c6d4e6);
+}
+.cm-emoji-foot {
+  flex: none;
+  padding: 6px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cm-emoji-clear {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: transparent;
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cm-emoji-attr {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ship-text-muted, #9aaec7);
+}
+</style>

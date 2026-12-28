@@ -1,0 +1,93 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import EmojiPicker from './EmojiPicker.vue'
+import { recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
+
+describe('EmojiPicker', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    document.body.innerHTML = ''
+  })
+
+  it('opens on button click, searches by keyword, selects an emoji, records recent, and closes', async () => {
+    const w = mount(EmojiPicker, { props: { placement: 'up' } })
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    expect(w.find('[role="dialog"]').exists()).toBe(true)
+
+    const input = w.find('input.cm-emoji-search')
+    await input.setValue('fox')
+    await flushPromises()
+
+    const results = w.findAll('button.cm-emoji-cell')
+    expect(results.length).toBeGreaterThanOrEqual(1)
+    expect(results[0].text()).toBe('🦊')
+
+    await results[0].trigger('click')
+    await flushPromises()
+
+    expect(w.emitted('select')).toEqual([['🦊']])
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(getRecentEmoji()[0]?.emoji).toBe('🦊')
+  })
+
+  it('shows recently used emojis on top when reopening and handles no-match searches', async () => {
+    recordRecentEmoji('🔥')
+    recordRecentEmoji('🎉')
+    const w = mount(EmojiPicker, { props: { placement: 'up' } })
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+
+    const recentButtons = w.findAll('.cm-emoji-recent button.cm-emoji-cell')
+    expect(recentButtons.map((b) => b.text())).toEqual(['🎉', '🔥'])
+
+    expect(w.find('button[aria-label="Recently used"]').exists()).toBe(true)
+
+    await w.find('input.cm-emoji-search').setValue('no_such_emoji_xyz')
+    await flushPromises()
+    expect(w.find('.cm-emoji-empty').text()).toContain('No matching emoji')
+  })
+
+  it('closes on Escape and switches categories via tab buttons', async () => {
+    const w = mount(EmojiPicker, { props: { placement: 'up' } })
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+
+    await w.find('button[aria-label="Animals & Nature"]').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('Animals & Nature')
+    expect(w.findAll('button.cm-emoji-cell').some((b) => b.text() === '🦊')).toBe(true)
+
+    await w.find('[role="dialog"]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it('renders overlay placement teleported to body and emits clear when requested', async () => {
+    const w = mount(EmojiPicker, {
+      props: {
+        placement: 'overlay',
+        showClear: true,
+        activeEmoji: '🦊',
+        clearLabel: 'Clear mood',
+      },
+      attachTo: document.body,
+    })
+
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    const dlg = document.body.querySelector('[role="dialog"]')
+    expect(dlg).not.toBeNull()
+
+    const clearBtn = document.body.querySelector('button.cm-emoji-clear') as HTMLButtonElement | null
+    expect(clearBtn?.textContent?.trim()).toBe('Clear mood')
+    clearBtn?.click()
+    await flushPromises()
+
+    expect(w.emitted('clear')).toHaveLength(1)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    w.unmount()
+  })
+})

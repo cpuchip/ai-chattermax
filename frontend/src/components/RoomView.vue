@@ -6,7 +6,9 @@ import { renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
 import AttachmentList from './AttachmentList.vue'
+import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
+import { insertAtCursor } from '../lib/emoji'
 
 const { openDirect } = useScripturePanel()
 // Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
@@ -79,6 +81,15 @@ watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value
 watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
 function onGifSelect(gif: GifSelection) {
   actions.send('', undefined, [gif])
+}
+function onEmojiSelect(emoji: string) {
+  const el = taRef.value
+  const { text: next, cursor } = insertAtCursor(text.value, emoji, el?.selectionStart, el?.selectionEnd)
+  text.value = next
+  nextTick(() => {
+    el?.setSelectionRange(cursor, cursor)
+    el?.focus()
+  })
 }
 const timeOf = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
@@ -417,6 +428,13 @@ watch(() => messages.value.length, async () => {
         :rating="state.giphy.rating"
         :tap-to-load="tapToLoadGifs"
         @select="onGifSelect"
+      />
+      <EmojiPicker
+        placement="up"
+        button-label="Insert emoji"
+        button-title="Emoji"
+        dialog-label="Insert emoji"
+        @select="onEmojiSelect"
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
                 @keydown="onKeydown" @paste="onPaste" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
