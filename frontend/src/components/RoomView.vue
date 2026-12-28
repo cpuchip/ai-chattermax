@@ -588,6 +588,7 @@ const metaByRoom = ref<Record<string, Record<string, PendingMeta>>>({})
 const failedByRoom = ref<Record<string, FailedUpload[]>>({})
 const warningsByRoom = ref<Record<string, string[]>>({})
 const uploadingCountByRoom = ref<Record<string, number>>({})
+const verifyingSendByRoom = ref<Record<string, boolean>>({})
 const uploadErrorByRoom = ref<Record<string, string>>({})
 const dragging = ref(false)
 let failSeq = 0
@@ -603,6 +604,7 @@ const pendingMeta = computed(() => metaByRoom.value[activeRoomKey.value] ?? {})
 const failedUploads = computed(() => failedByRoom.value[activeRoomKey.value] ?? [])
 const uploadWarnings = computed(() => warningsByRoom.value[activeRoomKey.value] ?? [])
 const uploading = computed(() => (uploadingCountByRoom.value[activeRoomKey.value] ?? 0) > 0)
+const verifyingSend = computed(() => Boolean(activeRoomKey.value && verifyingSendByRoom.value[activeRoomKey.value]))
 const uploadError = computed({
   get: () => uploadErrorByRoom.value[activeCh.value] ?? '',
   set: (val: string) => {
@@ -789,12 +791,13 @@ async function removeSentAttachment(id: string) {
   }
 }
 
-function performSubmit() {
+function performSubmit(expectedCh?: string) {
   if (uploading.value) {
     uploadError.value = 'Wait for uploads to finish before sending.'
     return
   }
   const ch = activeChannelId.value
+  if (expectedCh && ch !== expectedCh) return
   const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
@@ -822,15 +825,27 @@ function performSubmit() {
 }
 
 function submit() {
+  const ch = activeChannelId.value
   const roomId = activeRoomKey.value
+  if (roomId && verifyingSendByRoom.value[roomId]) return
   if (roomId && actions.hasInFlightVerification(roomId)) {
-    void actions.waitForPendingVerification(roomId).then(() => {
+    verifyingSendByRoom.value = { ...verifyingSendByRoom.value, [roomId]: true }
+    void actions.waitForPendingVerification(roomId).finally(() => {
+      verifyingSendByRoom.value = { ...verifyingSendByRoom.value, [roomId]: false }
+    }).then(() => {
       if (state.expiredPictureNotice[roomId]) return
-      performSubmit()
+      if (activeChannelId.value !== ch) {
+        uploadErrorByRoom.value = {
+          ...uploadErrorByRoom.value,
+          [ch]: 'Not sent yet, please tap Send again',
+        }
+        return
+      }
+      performSubmit(ch)
     })
     return
   }
-  performSubmit()
+  performSubmit(ch)
 }
 
 // Autocomplete (DH-1/D3): one popup, two triggers — "/" at the start of the
@@ -1291,7 +1306,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
       />
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
                 @keydown="onKeydown" @input="updateToken(); resizeComposer()" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
-      <button type="submit" class="cm-send" :disabled="uploading">Send</button>
+      <button type="submit" class="cm-send" :disabled="uploading || verifyingSend">{{ verifyingSend ? 'Checking…' : 'Send' }}</button>
     </form>
   </section>
 </template>

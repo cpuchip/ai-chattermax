@@ -463,4 +463,60 @@ describe('T648 small wins: paste anywhere, per-channel device drafts + waiting p
     expect(w2.text()).toContain('The picture waited too long, please add it again')
     w2.unmount()
   })
+
+  it('pins Send to the tapped channel during slow picture check and refuses to send another channel if switched mid-check', async () => {
+    const sendSpy = vi.spyOn(actions, 'send').mockImplementation(() => {})
+    localStorage.setItem('cm.drafts.v1.u1.r1', JSON.stringify({
+      text: 'for general',
+      pending: [{
+        id: 'att-slow',
+        kind: 'image',
+        name: 'a.png',
+        mime: 'image/png',
+        size: 67,
+        url: '/api/files/att-slow',
+        thumbUrl: '/api/files/att-slow/thumb',
+      }],
+    }))
+    localStorage.setItem('cm.drafts.v1.u1.r2', JSON.stringify({
+      text: 'NOT FINISHED, only for work',
+      pending: [],
+    }))
+
+    let resolveCheck!: (res: Response) => void
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => new Promise((r) => { resolveCheck = r }))
+
+    state.currentRoomId = 'r1'
+    actions.hydrateDrafts()
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+    expect((w.find('textarea.cm-input').element as HTMLTextAreaElement).value).toBe('for general')
+
+    // Tap Send in r1 while r1's restored picture check is still in flight.
+    await w.find('form.cm-composer').trigger('submit')
+    await flushPromises()
+    const sendBtn = w.find('button.cm-send')
+    expect((sendBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(sendBtn.text().trim()).toMatch(/check|wait/i)
+
+    // Switch to r2 before the picture check completes.
+    state.currentRoomId = 'r2'
+    await flushPromises()
+    expect((w.find('textarea.cm-input').element as HTMLTextAreaElement).value).toBe('NOT FINISHED, only for work')
+
+    // Picture check finishes 200 OK -> MUST NOT send r2's draft (and must not silently send r1 either).
+    resolveCheck(new Response(new Uint8Array([1]), { status: 200 }))
+    await flushPromises()
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect((w.find('textarea.cm-input').element as HTMLTextAreaElement).value).toBe('NOT FINISHED, only for work')
+
+    // Back in r1: draft and picture are still intact with a clear sentence telling the user to tap Send again.
+    state.currentRoomId = 'r1'
+    await flushPromises()
+    expect((w.find('textarea.cm-input').element as HTMLTextAreaElement).value).toBe('for general')
+    expect(w.find('.cm-att-chip-name').text()).toBe('a.png')
+    expect(w.text()).toContain('Not sent yet, please tap Send again')
+    expect((w.find('button.cm-send').element as HTMLButtonElement).disabled).toBe(false)
+    w.unmount()
+  })
 })
