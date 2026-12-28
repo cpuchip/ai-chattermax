@@ -11,6 +11,7 @@ import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
 import { insertAtCursor } from '../lib/emoji'
 import { parseEmojiOnlyMessage } from '../lib/animatedEmoji'
+import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
 
 const { openDirect } = useScripturePanel()
 // Intercept clicks on churchofjesuschrist.org links → open the in-app panel.
@@ -165,16 +166,47 @@ const typingLabel = computed(() => {
 })
 
 // Composer file attachments (pick, paste, drop, camera roll, multiple at once).
+interface PendingMeta {
+  originalFile?: File
+  shrunk: boolean
+  convertedFromHeic: boolean
+  originalSize: number
+  finalSize: number
+}
+interface FailedUpload {
+  id: string
+  prepared: PreparedPhoto
+  message: string
+}
+
 const fileInput = ref<HTMLInputElement | null>(null)
 const pendingAtts = ref<Attachment[]>([])
+const pendingMeta = ref<Record<string, PendingMeta>>({})
+const failedUploads = ref<FailedUpload[]>([])
 const uploading = ref(false)
 const uploadError = ref('')
 const uploadWarnings = ref<string[]>([])
 const dragging = ref(false)
+let failSeq = 0
 
 function openFilePicker() {
   if (dm.value || !state.filesEnabled || !state.filesAvailable || uploading.value) return
   fileInput.value?.click()
+}
+
+async function uploadSinglePrepared(item: PreparedPhoto) {
+  const res = await actions.uploadFiles([item.file])
+  for (const att of res.attachments) {
+    pendingAtts.value.push(att)
+    pendingMeta.value[att.id] = {
+      originalFile: item.shrunk ? item.originalFile : undefined,
+      shrunk: item.shrunk,
+      convertedFromHeic: item.convertedFromHeic,
+      originalSize: item.originalSize,
+      finalSize: item.finalSize,
+    }
+  }
+  if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
 }
 
 async function handleSelectedFiles(fileList: FileList | File[]) {
@@ -183,14 +215,66 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
   uploadError.value = ''
   uploading.value = true
   try {
-    const res = await actions.uploadFiles(files)
-    pendingAtts.value.push(...res.attachments)
-    if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
-  } catch (e: unknown) {
-    uploadError.value = e instanceof Error ? e.message : 'Upload failed.'
+    // Upload each file in its own request so each gets its own timeout and one
+    // slow failure does not discard the others or the draft message.
+    for (const rawFile of files) {
+      const item = await preparePhotoForUpload(rawFile)
+      try {
+        await uploadSinglePrepared(item)
+      } catch (e: unknown) {
+        failedUploads.value.push({
+          id: `fail-${++failSeq}`,
+          prepared: item,
+          message: uploadErrorMessage(e),
+        })
+      }
+    }
   } finally {
     uploading.value = false
     if (fileInput.value) fileInput.value.value = ''
+  }
+}
+
+async function retryFailedUpload(failId: string) {
+  const idx = failedUploads.value.findIndex((f) => f.id === failId)
+  if (idx < 0 || uploading.value) return
+  const entry = failedUploads.value[idx]
+  uploading.value = true
+  try {
+    await uploadSinglePrepared(entry.prepared)
+    failedUploads.value = failedUploads.value.filter((f) => f.id !== failId)
+  } catch (e: unknown) {
+    failedUploads.value[idx] = { ...entry, message: uploadErrorMessage(e) }
+  } finally {
+    uploading.value = false
+  }
+}
+
+function dismissFailedUpload(failId: string) {
+  failedUploads.value = failedUploads.value.filter((f) => f.id !== failId)
+}
+
+async function sendOriginalPending(attId: string) {
+  const meta = pendingMeta.value[attId]
+  if (!meta?.originalFile || uploading.value) return
+  const orig = meta.originalFile
+  uploading.value = true
+  uploadError.value = ''
+  try {
+    const res = await actions.uploadFiles([orig])
+    if (res.attachments.length) {
+      pendingAtts.value = pendingAtts.value.filter((a) => a.id !== attId)
+      delete pendingMeta.value[attId]
+      for (const att of res.attachments) {
+        pendingAtts.value.push(att)
+      }
+      actions.removeFile(attId).catch(() => { /* best effort */ })
+    }
+    if (res.warnings?.length) uploadWarnings.value.push(...res.warnings)
+  } catch (e: unknown) {
+    uploadError.value = uploadErrorMessage(e)
+  } finally {
+    uploading.value = false
   }
 }
 
@@ -214,6 +298,7 @@ function onDrop(e: DragEvent) {
 
 function removePending(id: string) {
   pendingAtts.value = pendingAtts.value.filter((a) => a.id !== id)
+  delete pendingMeta.value[id]
   actions.removeFile(id).catch(() => { /* best effort */ })
 }
 
@@ -233,6 +318,8 @@ function submit() {
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
   pendingAtts.value = []
+  pendingMeta.value = {}
+  failedUploads.value = []
   uploadWarnings.value = []
   uploadError.value = ''
   acToken.value = null
@@ -453,11 +540,31 @@ watch(resolvedGifs, async () => {
       <span>{{ w }}</span>
       <button type="button" class="cm-att-x" aria-label="Dismiss" @click="uploadWarnings.splice(idx, 1)">✕</button>
     </div>
+    <div v-for="f in failedUploads" :key="f.id" class="cm-att-banner err" role="alert">
+      <span class="cm-att-fail-text"><strong>{{ f.prepared.file.name }}:</strong> {{ f.message }}</span>
+      <span class="cm-att-fail-acts">
+        <button type="button" class="cm-att-act" :disabled="uploading" @click="retryFailedUpload(f.id)">Try again</button>
+        <button type="button" class="cm-att-x" :aria-label="`Dismiss ${f.prepared.file.name}`" @click="dismissFailedUpload(f.id)">✕</button>
+      </span>
+    </div>
     <div v-if="pendingAtts.length || uploading" class="cm-att-pending">
       <span v-if="uploading" class="cm-att-chip">Uploading…</span>
       <span v-for="a in pendingAtts" :key="a.id" class="cm-att-chip">
         <img v-if="a.kind === 'image' && (a.thumbUrl || a.url)" :src="a.thumbUrl || a.url" class="cm-att-mini" alt="" />
         <span class="cm-att-chip-name">{{ a.name }}</span>
+        <span v-if="pendingMeta[a.id]?.shrunk" class="cm-att-tag" :title="`${formatShortBytes(pendingMeta[a.id].originalSize)} to ${formatShortBytes(pendingMeta[a.id].finalSize)}`">
+          sent smaller
+        </span>
+        <button
+          v-if="pendingMeta[a.id]?.shrunk && pendingMeta[a.id]?.originalFile"
+          type="button"
+          class="cm-att-orig"
+          :disabled="uploading"
+          @click="sendOriginalPending(a.id)"
+        >
+          Send original
+        </button>
+        <span v-else-if="pendingMeta[a.id]?.convertedFromHeic" class="cm-att-tag">JPEG</span>
         <button type="button" class="cm-att-x" :aria-label="`Remove ${a.name}`" @click="removePending(a.id)">✕</button>
       </span>
     </div>
@@ -472,7 +579,7 @@ watch(resolvedGifs, async () => {
         </button>
       </div>
       <input v-if="!dm && state.filesEnabled" ref="fileInput" type="file" multiple class="cm-sr-only"
-             accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
+             accept="image/jpeg,image/png,image/gif,image/heic,image/heif,.heic,.heif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
              @change="onFileChange" />
       <button v-if="!dm && state.filesEnabled" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
               title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
