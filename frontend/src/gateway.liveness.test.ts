@@ -64,9 +64,10 @@ describe('Gateway wake-up liveness check', () => {
     gw.checkLiveness('r1', 100)
     expect(first.sent.some((s) => s.includes('"type":"ping"') && s.includes('"channel":"r1"'))).toBe(true)
 
-    // No pong arrives within timeout -> dead socket is detached/closed and a fresh socket opens immediately.
+    // No pong arrives within timeout -> dead socket is detached/closed and a fresh socket opens on reconnect.
     vi.advanceTimersByTime(150)
     expect(first.closed).toBe(true)
+    vi.advanceTimersByTime(1600)
     await Promise.resolve()
     expect(FakeWS.instances.length).toBe(2)
     expect(FakeWS.instances[1].sent.some((s) => s.includes('"type":"subscribe"') && s.includes('r1'))).toBe(true)
@@ -91,6 +92,36 @@ describe('Gateway wake-up liveness check', () => {
     expect(first.closed).toBe(false)
     expect(FakeWS.instances.length).toBe(1)
     expect(snapshots).toEqual([{ ch: 'r1', names: ['Beacon'] }])
+    gw.close()
+  })
+
+  it('exposes isCheckingLiveness and resolves waitForLiveness true on pong and false on timeout', async () => {
+    const gw = new Gateway({}) as Gateway & {
+      isCheckingLiveness: () => boolean
+      waitForLiveness: () => Promise<boolean>
+    }
+    gw.connect()
+    await Promise.resolve()
+    gw.subscribe('r1')
+    const first = FakeWS.instances[0]
+    expect(gw.isCheckingLiveness()).toBe(false)
+
+    // 1. Live socket: pong resolves waitForLiveness(true)
+    gw.checkLiveness('r1', 200)
+    expect(gw.isCheckingLiveness()).toBe(true)
+    const p1 = gw.waitForLiveness()
+    first.receive({ type: 'pong' })
+    expect(await p1).toBe(true)
+    expect(gw.isCheckingLiveness()).toBe(false)
+
+    // 2. Dead socket: timeout resolves waitForLiveness(false)
+    first.blackholed = true
+    gw.checkLiveness('r1', 200)
+    expect(gw.isCheckingLiveness()).toBe(true)
+    const p2 = gw.waitForLiveness()
+    vi.advanceTimersByTime(250)
+    expect(await p2).toBe(false)
+    expect(gw.isCheckingLiveness()).toBe(false)
     gw.close()
   })
 })

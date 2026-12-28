@@ -50,8 +50,21 @@ export class Gateway {
   private nextRetryMs: number | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private livenessTimer: ReturnType<typeof setTimeout> | null = null
+  private livenessPromise: Promise<boolean> | null = null
+  private livenessResolve: ((ok: boolean) => void) | null = null
 
   constructor(private handlers: GatewayHandlers) {}
+
+  private resolveLiveness(ok: boolean) {
+    if (this.livenessTimer !== null) {
+      clearTimeout(this.livenessTimer)
+      this.livenessTimer = null
+    }
+    const resolve = this.livenessResolve
+    this.livenessResolve = null
+    this.livenessPromise = null
+    resolve?.(ok)
+  }
 
   private clearTimers() {
     if (this.reconnectTimer !== null) {
@@ -79,6 +92,7 @@ export class Gateway {
     }
     ws.onclose = () => {
       if (this.ws !== ws) return
+      this.resolveLiveness(false)
       this.clearTimers()
       this.changeSyncPages.clear()
       this.handlers.onStatus?.(false)
@@ -95,19 +109,26 @@ export class Gateway {
     }
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return
-      if (this.livenessTimer !== null) {
-        clearTimeout(this.livenessTimer)
-        this.livenessTimer = null
-      }
+      this.resolveLiveness(true)
       this.handle(ev.data)
     }
   }
 
   close() {
     this.closedByUser = true
+    this.resolveLiveness(false)
     this.clearTimers()
     this.ws?.close()
     this.ws = null
+  }
+
+  isCheckingLiveness(): boolean {
+    return this.livenessPromise !== null
+  }
+
+  waitForLiveness(): Promise<boolean> {
+    if (this.livenessPromise) return this.livenessPromise
+    return Promise.resolve(this.ws?.readyState === WebSocket.OPEN)
   }
 
   /**
@@ -126,6 +147,9 @@ export class Gateway {
     }
     if (ws.readyState !== WebSocket.OPEN) return
     if (this.livenessTimer !== null) return
+    this.livenessPromise = new Promise<boolean>((resolve) => {
+      this.livenessResolve = resolve
+    })
     this.rawSend({ type: 'ping', channel: activeChannel || '' })
     this.livenessTimer = setTimeout(() => {
       this.livenessTimer = null
@@ -135,10 +159,16 @@ export class Gateway {
         this.ws = null
         this.changeSyncPages.clear()
         this.handlers.onStatus?.(false)
+        this.resolveLiveness(false)
         try { ws.close() } catch { /* ignore */ }
         this.backoff = 500
         this.nextRetryMs = null
-        this.connect()
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
+          if (!this.closedByUser) this.connect()
+        }, 1500)
+      } else {
+        this.resolveLiveness(false)
       }
     }, timeoutMs)
   }

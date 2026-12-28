@@ -49,7 +49,10 @@ function cancelEditReply() {
   editingId.value = ''
   editDraft.value = ''
   editError.value = ''
+  showEditChecking.value = false
 }
+
+const showEditChecking = ref(false)
 
 async function saveEditReply(m: Message) {
   if (!active.value || editSaving.value) return
@@ -62,8 +65,33 @@ async function saveEditReply(m: Message) {
     editError.value = OFFLINE_SEND_NOTICE
     return
   }
+  const expectedRoom = active.value.roomId
+  const expectedRoot = active.value.rootId
+  const expectedEditId = editingId.value
   editSaving.value = true
   editError.value = ''
+  if (actions.isCheckingLiveness()) {
+    const labelTimer = setTimeout(() => {
+      if (editSaving.value) showEditChecking.value = true
+    }, 300)
+    const ok = await actions.waitForLiveness()
+    clearTimeout(labelTimer)
+    showEditChecking.value = false
+    if (
+      !active.value ||
+      active.value.roomId !== expectedRoom ||
+      active.value.rootId !== expectedRoot ||
+      editingId.value !== expectedEditId
+    ) {
+      editSaving.value = false
+      return
+    }
+    if (!ok) {
+      editSaving.value = false
+      editError.value = OFFLINE_SEND_NOTICE
+      return
+    }
+  }
   try {
     await actions.editMessage(active.value.roomId, false, m.id, next)
     cancelEditReply()
@@ -100,6 +128,9 @@ async function deleteReply(m: Message) {
 
 const draft = ref('')
 const replyError = ref('')
+const checkingReply = ref(false)
+const showCheckingReply = ref(false)
+let replyWaitSeq = 0
 const listRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 
@@ -127,6 +158,15 @@ function initial(name: string) {
 
 const jumpedInThread = ref(false)
 
+function onThreadScroll() {
+  const el = listRef.value
+  if (!el) return
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 36
+  if (atBottom && !state.highlightThreadMessageId) {
+    jumpedInThread.value = false
+  }
+}
+
 function scrollToEnd() {
   if (state.highlightThreadMessageId || jumpedInThread.value) return
   nextTick(() => {
@@ -147,7 +187,18 @@ async function tryScrollToHighlightedThreadMsg() {
     container.querySelector(`[data-thread-msg-id="${CSS.escape(targetId)}"]`) ??
     (targetId === active.value.rootId ? container.querySelector('.cm-thread-root') : null)
   ) as HTMLElement | null
-  if (!el) return
+  if (!el) {
+    // Once the thread has finished loading without the target reply, give up so
+    // future replies and the user's own reply still scroll into view.
+    const inLoaded = targetId === active.value.rootId
+      ? Boolean(root.value)
+      : replies.value.some((m) => m.id === targetId)
+    if (!state.threadLoading && !inLoaded) {
+      state.highlightThreadMessageId = ''
+      jumpedInThread.value = false
+    }
+    return
+  }
   el.scrollIntoView?.({ behavior: 'auto', block: 'center' })
   el.classList.add('cm-flash')
   setTimeout(() => el.classList.remove('cm-flash'), 1800)
@@ -158,6 +209,9 @@ watch(
   () => active.value?.rootId,
   () => {
     draft.value = ''
+    replyWaitSeq++
+    checkingReply.value = false
+    showCheckingReply.value = false
     if (state.highlightThreadMessageId) {
       jumpedInThread.value = true
       void tryScrollToHighlightedThreadMsg()
@@ -182,8 +236,8 @@ watch(
   { immediate: true },
 )
 
-function submitReply() {
-  if (!active.value) return
+function performReplySubmit(roomId: string, rootId: string) {
+  if (!active.value || active.value.roomId !== roomId || active.value.rootId !== rootId) return
   if (inputRef.value && inputRef.value.value !== draft.value) {
     draft.value = inputRef.value.value
   }
@@ -196,10 +250,49 @@ function submitReply() {
   }
   replyError.value = ''
   jumpedInThread.value = false
-  actions.sendThreadReply(active.value.roomId, active.value.rootId, text)
+  actions.sendThreadReply(roomId, rootId, text)
   draft.value = ''
   if (inputRef.value) inputRef.value.value = ''
   scrollToEnd()
+}
+
+function submitReply() {
+  if (!active.value || checkingReply.value) return
+  if (inputRef.value && inputRef.value.value !== draft.value) {
+    draft.value = inputRef.value.value
+  }
+  const text = draft.value.trim()
+  if (!text) return
+  const roomId = active.value.roomId
+  const rootId = active.value.rootId
+  if (!state.connected) {
+    replyError.value = OFFLINE_SEND_NOTICE
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
+  if (actions.isCheckingLiveness()) {
+    const seq = ++replyWaitSeq
+    checkingReply.value = true
+    showCheckingReply.value = false
+    const labelTimer = setTimeout(() => {
+      if (checkingReply.value && seq === replyWaitSeq) showCheckingReply.value = true
+    }, 300)
+    void actions.waitForLiveness().then((ok) => {
+      clearTimeout(labelTimer)
+      if (seq !== replyWaitSeq) return
+      checkingReply.value = false
+      showCheckingReply.value = false
+      if (!active.value || active.value.roomId !== roomId || active.value.rootId !== rootId) return
+      if (!ok) {
+        replyError.value = OFFLINE_SEND_NOTICE
+        state.sendError = OFFLINE_SEND_NOTICE
+        return
+      }
+      performReplySubmit(roomId, rootId)
+    })
+    return
+  }
+  performReplySubmit(roomId, rootId)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -260,7 +353,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
       <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="state.threadNotice = ''">✕</button>
     </div>
 
-    <div ref="listRef" class="cm-thread-body">
+    <div ref="listRef" class="cm-thread-body" @scroll="onThreadScroll">
       <div v-if="root" class="cm-thread-root">
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: root.senderKind === 'persona' }">
@@ -318,6 +411,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
             class="cm-thread-edit-input"
             rows="2"
             aria-label="Edit reply"
+            :readonly="editSaving"
             @input="editDraft = ($event.target as HTMLTextAreaElement).value"
             @keydown="onEditKeydown($event, m)"
           />
@@ -325,7 +419,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
           <div class="cm-thread-edit-acts">
             <button type="button" class="cm-thread-act" :disabled="editSaving" @click="cancelEditReply">Cancel</button>
             <button type="button" class="cm-send cm-thread-edit-save" :disabled="editSaving || !editDraft.trim()" @click="saveEditReply(m)">
-              {{ editSaving ? 'Saving…' : 'Save' }}
+              {{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save' }}
             </button>
           </div>
         </div>
@@ -352,12 +446,13 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
         rows="2"
         maxlength="4000"
         placeholder="Reply in thread…"
+        :readonly="checkingReply"
         @input="draft = ($event.target as HTMLTextAreaElement).value"
         @keydown="onKeydown"
       />
       <div v-if="replyError" class="cm-thread-edit-err" role="alert">{{ replyError }}</div>
       <div class="cm-thread-form-acts">
-        <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim()">Reply</button>
+        <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim() || checkingReply">{{ showCheckingReply ? 'Checking…' : 'Reply' }}</button>
       </div>
     </form>
   </aside>

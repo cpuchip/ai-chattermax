@@ -299,4 +299,211 @@ describe('Alerts jump and IME composition autocomplete', () => {
     expect(tw.text()).not.toContain(offlineMsg)
     tw.unmount()
   })
+
+  it('round 2: thread alert resumes auto-scroll at bottom, gives up on missing target in thread & main list, distinguishes >100-old thread reply, and send trims end only', async () => {
+    const rootMsg = makeMsg('m-root', 'r1', 'root')
+    const rep1 = makeMsg('m-rep-1', 'r1', 'first reply', { threadRootId: 'm-root' })
+    const rep2 = makeMsg('m-rep-2', 'r1', 'second reply', { threadRootId: 'm-root' })
+    state.activeThread = { roomId: 'r1', rootId: 'm-root' }
+    state.threadRoots = { 'm-root': rootMsg }
+    state.threadMessages = { 'm-root': [rep1, rep2] }
+    state.threadLoading = false
+    state.highlightThreadMessageId = 'm-rep-1'
+
+    const tw = mount(ThreadPanel)
+    await flushPromises()
+    const body = tw.find('.cm-thread-body').element as HTMLElement
+    let scrollTop = 0
+    let scrollHeight = 600
+    Object.defineProperty(body, 'clientHeight', { configurable: true, value: 300 })
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(body, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v: number) => { scrollTop = v },
+    })
+
+    // Scroll to bottom -> jumpedInThread releases -> next reply scrolls into view!
+    scrollTop = 300
+    await tw.find('.cm-thread-body').trigger('scroll')
+    scrollHeight = 800
+    state.threadMessages['m-root'].push(makeMsg('m-rep-3', 'r1', 'brand new reply', { threadRootId: 'm-root' }))
+    await flushPromises()
+    expect(scrollTop).toBe(800)
+
+    // Missing target in loaded thread (e.g. deleted reply): highlightThreadMessageId clears so scrolling never gets stuck.
+    state.highlightThreadMessageId = 'm-nonexistent-reply'
+    await flushPromises()
+    expect(state.highlightThreadMessageId).toBe('')
+    tw.unmount()
+
+    // Main list: missing target in loaded room list clears highlightMessageId so new messages still scroll in.
+    state.activeThread = null
+    state.messages = { r1: [rootMsg] }
+    state.highlightChannelId = 'r1'
+    state.highlightMessageId = 'm-thread-only-not-in-main'
+    const rw = mount(RoomView)
+    await flushPromises()
+    expect(state.highlightMessageId).toBe('')
+    rw.unmount()
+
+    // Long thread (>100 newer replies): alert for an older reply not in thread list probes messages/around.
+    const oldReply = makeMsg('m-old-rep', 'r1', 'very old answer', { threadRootId: 'm-root' })
+    vi.spyOn(api, 'getThread').mockResolvedValue({
+      root: rootMsg,
+      messages: [rep1, rep2], // oldReply is older than newest 100
+      total: 112,
+    })
+    vi.spyOn(api, 'roomMessagesAround').mockResolvedValue({
+      room: { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' },
+      targetId: 'm-old-rep',
+      hasOlder: false,
+      hasNewer: true,
+      changeSeq: 1,
+      messages: [oldReply],
+    })
+    const nLong: Notification = {
+      id: 'n-long', kind: 'mention', serverId: 's1', roomId: 'r1', roomName: 'general',
+      messageId: 'm-old-rep', threadRootId: 'm-root', from: 'Bob', snippet: '@Alice very old answer',
+      createdAt: '2026-12-28T12:00:00Z',
+    }
+    await actions.openNotification(nLong)
+    await flushPromises()
+    expect(state.threadNotice).toBe('That answer is further back than this thread shows.')
+    expect(state.highlightThreadMessageId).toBe('')
+
+    // send() trims ONLY at the end (preserves leading code indent and leading space before "/").
+    state.messages = { r1: [] }
+    actions.send('    code first\nsecond   ')
+    expect(state.messages.r1.at(-1)?.body).toBe('    code first\nsecond')
+    actions.send(' /help  ')
+    expect(state.messages.r1.at(-1)?.body).toBe(' /help')
+  })
+
+  it('round 2: wake-up liveness check holds Send, Thread Reply, and Edit Save with delayed Checking… label', async () => {
+    vi.useFakeTimers()
+    try {
+      const offlineMsg = "No connection right now. Your text is still here, send it when you're back online."
+      let resolveCheck!: (ok: boolean) => void
+      let checking = true
+      const isCheckingSpy = vi.spyOn(actions as unknown as Record<string, (...a: unknown[]) => unknown>, 'isCheckingLiveness').mockImplementation(() => checking)
+      const waitSpy = vi.spyOn(actions as unknown as Record<string, (...a: unknown[]) => unknown>, 'waitForLiveness').mockImplementation(
+        () => new Promise<boolean>((r) => { resolveCheck = r }),
+      )
+      const sendSpy = vi.spyOn(actions, 'send').mockImplementation(() => {})
+      const editSpy = vi.spyOn(actions, 'editMessage').mockResolvedValue(makeMsg('m-own', 'r1', 'edited', { senderId: 'u1', sender: 'Alice' }))
+
+      state.rooms = [
+        { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' },
+        { id: 'r2', serverId: 's1', slug: 'other', name: 'other', visibility: 'public' },
+      ]
+      const ownMsg = makeMsg('m-own', 'r1', 'original', { senderId: 'u1', sender: 'Alice' })
+      state.messages = { r1: [ownMsg], r2: [] }
+      state.pendingAttachments = {
+        r1: [{ id: 'att-1', kind: 'image', name: 'pic.png', url: '/api/files/att-1' }],
+      }
+      state.replyTarget = { channel: 'r1', id: 'm-own', num: 1, sender: 'Alice', quote: 'original' }
+
+      const rw = mount(RoomView)
+      await flushPromises()
+      const ta = rw.find('textarea.cm-input')
+      ;(ta.element as HTMLTextAreaElement).value = 'wake msg'
+      await ta.trigger('input')
+
+      // Tap Send while liveness check is open -> waits; second press/Enter does nothing.
+      await rw.find('form.cm-composer').trigger('submit')
+      await rw.find('form.cm-composer').trigger('submit')
+      await ta.trigger('keydown', { key: 'Enter' })
+      expect(sendSpy).not.toHaveBeenCalled()
+      expect(waitSpy).toHaveBeenCalledTimes(1)
+      // Under 300ms: label still says "Send"
+      vi.advanceTimersByTime(150)
+      await flushPromises()
+      expect(rw.find('button.cm-send').text()).toBe('Send')
+      // After 300ms: label shows "Checking…"
+      vi.advanceTimersByTime(200)
+      await flushPromises()
+      expect(rw.find('button.cm-send').text()).toBe('Checking…')
+
+      // No answer -> resolves false -> offline sentence shown, text + picture + reply mark stay!
+      checking = false
+      resolveCheck(false)
+      await flushPromises()
+      expect(sendSpy).not.toHaveBeenCalled()
+      expect((ta.element as HTMLTextAreaElement).value).toBe('wake msg')
+      expect(state.pendingAttachments.r1?.length).toBe(1)
+      expect(state.replyTarget?.id).toBe('m-own')
+      expect(rw.text()).toContain(offlineMsg)
+
+      // Room changed while checking -> nothing sent, text stays with original room!
+      checking = true
+      await rw.find('form.cm-composer').trigger('submit')
+      state.currentRoomId = 'r2'
+      await flushPromises()
+      checking = false
+      resolveCheck(true)
+      await flushPromises()
+      expect(sendSpy).not.toHaveBeenCalled()
+      expect(state.drafts.r1).toBe('wake msg')
+
+      // Back to r1, answer arrives -> sent exactly once!
+      state.currentRoomId = 'r1'
+      await flushPromises()
+      checking = true
+      await rw.find('form.cm-composer').trigger('submit')
+      checking = false
+      resolveCheck(true)
+      await flushPromises()
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+      expect(sendSpy).toHaveBeenCalledWith('wake msg', ['att-1'])
+
+      // Edit Save while checking -> waits, no answer keeps edit open with offline sentence!
+      const mRow = rw.find('[data-msg-id="m-own"]')
+      await mRow.find('button[aria-label="More actions"]').trigger('click')
+      await mRow.find('button[data-action="edit"]').trigger('click')
+      await flushPromises()
+      const eTa = rw.find('textarea.cm-edit-input')
+      ;(eTa.element as HTMLTextAreaElement).value = 'edited wake'
+      await eTa.trigger('input')
+      checking = true
+      await rw.find('button.cm-edit-save').trigger('click')
+      vi.advanceTimersByTime(350)
+      await flushPromises()
+      expect(rw.find('button.cm-edit-save').text()).toBe('Checking…')
+      checking = false
+      resolveCheck(false)
+      await flushPromises()
+      expect(editSpy).not.toHaveBeenCalled()
+      expect(rw.find('.cm-edit-err').text()).toBe(offlineMsg)
+      rw.unmount()
+
+      // Thread reply while checking -> waits, shows Checking… after 300ms, sends once on true!
+      const sendReplySpy = vi.spyOn(actions, 'sendThreadReply').mockImplementation(() => {})
+      state.activeThread = { roomId: 'r1', rootId: 'm-own' }
+      state.threadRoots = { 'm-own': ownMsg }
+      state.threadMessages = { 'm-own': [] }
+      const tw = mount(ThreadPanel)
+      await flushPromises()
+      const tta = tw.find('textarea.cm-thread-input')
+      ;(tta.element as HTMLTextAreaElement).value = 'thread wake'
+      await tta.trigger('input')
+      checking = true
+      await tw.find('form.cm-thread-form').trigger('submit')
+      await tw.find('form.cm-thread-form').trigger('submit')
+      vi.advanceTimersByTime(350)
+      await flushPromises()
+      expect(tw.find('button.cm-thread-submit').text()).toBe('Checking…')
+      checking = false
+      resolveCheck(true)
+      await flushPromises()
+      expect(sendReplySpy).toHaveBeenCalledTimes(1)
+      expect(sendReplySpy).toHaveBeenCalledWith('r1', 'm-own', 'thread wake')
+      tw.unmount()
+
+      isCheckingSpy.mockRestore()
+      waitSpy.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

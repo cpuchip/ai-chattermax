@@ -1404,9 +1404,27 @@ export const actions = {
       if (targetIsRoot) {
         if (!rootMsg || rootMsg.deletedAt) {
           state.threadNotice = 'That message was deleted.'
+          state.highlightThreadMessageId = ''
         }
-      } else if (!targetReply || targetReply.deletedAt) {
-        state.threadNotice = 'That message was deleted.'
+      } else if (targetReply) {
+        if (targetReply.deletedAt) {
+          state.threadNotice = 'That message was deleted.'
+          state.highlightThreadMessageId = ''
+        }
+      } else {
+        // Not in the loaded newest replies: probe messages/around so an older
+        // existing reply (>100 answers back) is not mislabeled as deleted.
+        state.highlightThreadMessageId = ''
+        let olderExisting = false
+        try {
+          const probe = await api.roomMessagesAround(n.roomId, n.messageId)
+          const foundId = probe.targetId || n.messageId
+          const found = (probe.messages ?? []).find((m) => m.id === foundId)
+          if (found && !found.deletedAt) olderExisting = true
+        } catch { /* fall through to deleted notice */ }
+        state.threadNotice = olderExisting
+          ? 'That answer is further back than this thread shows.'
+          : 'That message was deleted.'
       }
       return
     }
@@ -1425,9 +1443,12 @@ export const actions = {
       state.viewingAround[n.roomId] = res.hasNewer
       state.messages[n.roomId] = res.messages ?? []
 
+      let switchedServer = false
       if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
+        switchedServer = true
         await this.selectServer(targetServerId, n.roomId)
       } else if (targetServerId && !state.currentServerId) {
+        switchedServer = true
         await this.selectServer(targetServerId, n.roomId)
       } else {
         state.currentRoomId = n.roomId
@@ -1446,7 +1467,7 @@ export const actions = {
       state.linkError = targetMsg?.deletedAt ? 'That message was deleted.' : ''
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(n.roomId, res.changeSeq)
       gateway?.subscribe(n.roomId)
-      if (!state.highlightMessageId) {
+      if (switchedServer && targetMsg && !state.highlightMessageId) {
         state.highlightChannelId = n.roomId
         state.highlightMessageId = targetId
       }
@@ -1739,13 +1760,25 @@ export const actions = {
   },
   clearReplyTarget() { state.replyTarget = null },
 
+  isCheckingLiveness(): boolean {
+    return Boolean(gateway?.isCheckingLiveness())
+  },
+
+  async waitForLiveness(): Promise<boolean> {
+    if (gateway?.isCheckingLiveness()) {
+      const ok = await gateway.waitForLiveness()
+      return ok && state.connected
+    }
+    return state.connected
+  },
+
   send(body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
     const ch = state.currentDMId || state.currentRoomId
     const hasAtts = !!(attachmentIds && attachmentIds.length)
     const hasGifs = !!(gifs && gifs.length)
-    const text = body.trim()
-    if (!ch || (!text && !hasAtts && !hasGifs) || !state.me) return
-    // /char is a client command: it opens the sheet panel, posts nothing.
+    const text = body.trimEnd()
+    if (!ch || (!text.trim() && !hasAtts && !hasGifs) || !state.me) return
+    // /char is a client command: only match when '/' is at index 0 (leading space escapes it).
     const charCmd = text.match(/^\/char(?:\s+(.+))?$/i)
     if (charCmd) {
       if (state.currentRoomId) useCharacterPanel().open(state.currentRoomId, charCmd[1]?.trim() || undefined)

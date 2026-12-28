@@ -456,7 +456,10 @@ function cancelEdit() {
   editDraft.value = ''
   editError.value = ''
   editSaving.value = false
+  showEditChecking.value = false
 }
+
+const showEditChecking = ref(false)
 
 async function saveEdit(m: typeof messages.value[number]) {
   const ch = activeCh.value
@@ -471,6 +474,24 @@ async function saveEdit(m: typeof messages.value[number]) {
   }
   editSaving.value = true
   editError.value = ''
+  if (actions.isCheckingLiveness()) {
+    const expectedMsgId = editingMsgId.value
+    const labelTimer = setTimeout(() => {
+      if (editSaving.value) showEditChecking.value = true
+    }, 300)
+    const ok = await actions.waitForLiveness()
+    clearTimeout(labelTimer)
+    showEditChecking.value = false
+    if (editingMsgId.value !== expectedMsgId || activeCh.value !== ch) {
+      editSaving.value = false
+      return
+    }
+    if (!ok) {
+      editSaving.value = false
+      editError.value = OFFLINE_SEND_NOTICE
+      return
+    }
+  }
   try {
     await actions.editMessage(ch, !!dm.value, m.id, editDraft.value)
     cancelEdit()
@@ -692,10 +713,19 @@ watch(
 )
 watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value = {} })
 watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
-function onGifSelect(gif: GifSelection) {
+async function onGifSelect(gif: GifSelection) {
   if (!state.connected) {
     state.sendError = OFFLINE_SEND_NOTICE
     return
+  }
+  const ch = activeChannelId.value
+  if (actions.isCheckingLiveness()) {
+    const ok = await actions.waitForLiveness()
+    if (activeChannelId.value !== ch) return
+    if (!ok) {
+      state.sendError = OFFLINE_SEND_NOTICE
+      return
+    }
   }
   nearBottom.value = true
   actions.send('', undefined, [gif])
@@ -1255,6 +1285,10 @@ async function removeSentAttachment(id: string) {
   }
 }
 
+const checkingSend = ref(false)
+const showCheckingSend = ref(false)
+let sendWaitSeq = 0
+
 function performSubmit(expectedCh?: string) {
   if (uploading.value) {
     uploadError.value = 'Wait for uploads to finish before sending.'
@@ -1268,7 +1302,7 @@ function performSubmit(expectedCh?: string) {
   const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
-  const isLocalCharCmd = /^\/char(?:\s+(.+))?$/i.test(text.value.trim()) && !ids.length
+  const isLocalCharCmd = /^\/char(?:\s+(.+))?$/i.test(text.value.trimEnd()) && !ids.length
   if (!state.connected && !isLocalCharCmd) {
     if (ch) actions.persistChannelDraft(ch)
     state.sendError = OFFLINE_SEND_NOTICE
@@ -1303,7 +1337,41 @@ function performSubmit(expectedCh?: string) {
 function submit() {
   const ch = activeChannelId.value
   const roomId = activeRoomKey.value
+  if (checkingSend.value) return
   if (roomId && verifyingSendByRoom.value[roomId]) return
+  if (taRef.value && taRef.value.value !== text.value) {
+    text.value = taRef.value.value
+  }
+  const ids = pendingAtts.value.map((a) => a.id)
+  if (!text.value.trim() && !ids.length) return
+  const isLocalCharCmd = /^\/char(?:\s+(.+))?$/i.test(text.value.trimEnd()) && !ids.length
+
+  if (!isLocalCharCmd && state.connected && actions.isCheckingLiveness()) {
+    const seq = ++sendWaitSeq
+    checkingSend.value = true
+    showCheckingSend.value = false
+    const labelTimer = setTimeout(() => {
+      if (checkingSend.value && seq === sendWaitSeq) showCheckingSend.value = true
+    }, 300)
+    void actions.waitForLiveness().then((ok) => {
+      clearTimeout(labelTimer)
+      if (seq !== sendWaitSeq) return
+      checkingSend.value = false
+      showCheckingSend.value = false
+      if (activeChannelId.value !== ch) return
+      if (!ok) {
+        if (ch) actions.persistChannelDraft(ch)
+        state.sendError = OFFLINE_SEND_NOTICE
+        return
+      }
+      submitAfterLiveness(ch, roomId)
+    })
+    return
+  }
+  submitAfterLiveness(ch, roomId)
+}
+
+function submitAfterLiveness(ch: string, roomId: string) {
   if (roomId && actions.hasInFlightVerification(roomId)) {
     verifyingSendByRoom.value = { ...verifyingSendByRoom.value, [roomId]: true }
     void actions.waitForPendingVerification(roomId).finally(() => {
@@ -1536,12 +1604,26 @@ function hasPendingHighlightFor(ch: string): boolean {
 async function tryScrollToHighlighted() {
   const targetId = state.highlightMessageId
   if (!targetId) return
-  if (state.highlightChannelId && state.highlightChannelId !== activeCh.value) return
+  const ch = activeCh.value
+  if (state.highlightChannelId && state.highlightChannelId !== ch) return
   nearBottom.value = false
   jumpedInRoom.value = true
   await nextTick()
-  const el = scroller.value?.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`) as HTMLElement | null
-  if (!el) return
+  const container = scroller.value
+  if (!container || state.ui.view !== 'chat') return
+  const el = container.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`) as HTMLElement | null
+  if (!el) {
+    // Once this channel's list has loaded and does not draw the target (for
+    // example a thread-only reply id), give up so future messages still scroll in.
+    const inLoaded = messages.value.some((m) => m.id === targetId)
+    if (ch && state.messages[ch] !== undefined && !inLoaded) {
+      state.highlightMessageId = ''
+      state.highlightChannelId = ''
+      jumpedInRoom.value = false
+      if (!state.viewingAround[ch]) nearBottom.value = true
+    }
+    return
+  }
   el.scrollIntoView?.({ behavior: 'auto', block: 'center' })
   el.classList.add('cm-flash')
   setTimeout(() => el.classList.remove('cm-flash'), 1800)
@@ -1601,6 +1683,9 @@ watch(activeCh, async (ch, prevCh) => {
   const jumpingHere = Boolean(ch && (state.viewingAround[ch] || hasPendingHighlightFor(ch)))
   jumpedInRoom.value = jumpingHere
   nearBottom.value = !jumpingHere
+  sendWaitSeq++
+  checkingSend.value = false
+  showCheckingSend.value = false
   plusOpen.value = false
   workPanelOpen.value = false
   roomUsage.value = null
@@ -1961,13 +2046,14 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                     class="cm-edit-input"
                     rows="3"
                     aria-label="Edit message"
+                    :readonly="editSaving"
                     @input="editDraft = ($event.target as HTMLTextAreaElement).value"
                     @keydown="onEditKeydown($event, item.message)"
                   />
                   <div class="cm-edit-hint">Edits don't notify or wake anyone.</div>
                   <div v-if="editError" class="cm-edit-err" role="alert">{{ editError }}</div>
                   <div class="cm-edit-acts">
-                    <button type="button" class="cm-edit-save" :disabled="editSaving" @click="saveEdit(item.message)">{{ editSaving ? 'Saving…' : 'Save' }}</button>
+                    <button type="button" class="cm-edit-save" :disabled="editSaving" @click="saveEdit(item.message)">{{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save' }}</button>
                     <button type="button" class="cm-edit-cancel" :disabled="editSaving" @click="cancelEdit">Cancel</button>
                   </div>
                 </div>
@@ -2215,9 +2301,9 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
         @select="onEmojiSelect"
         @closed="restoreSelection(true)"
       />
-      <textarea ref="taRef" :value="text" class="cm-input" rows="1" :placeholder="placeholder"
+      <textarea ref="taRef" :value="text" class="cm-input" rows="1" :placeholder="placeholder" :readonly="checkingSend"
                 @keydown="onKeydown" @input="onComposerInput" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
-      <button type="submit" class="cm-send" :disabled="uploading || verifyingSend">{{ verifyingSend ? 'Checking…' : 'Send' }}</button>
+      <button type="submit" class="cm-send" :disabled="uploading || verifyingSend || checkingSend">{{ (verifyingSend || showCheckingSend) ? 'Checking…' : 'Send' }}</button>
     </form>
 
     <MakeTaskModal
