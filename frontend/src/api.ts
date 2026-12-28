@@ -34,7 +34,15 @@ export interface GifSendItem {
   title: string
 }
 export interface GiphyConfig { enabled: boolean; apiKey?: string; rating: 'g' | 'pg' }
-export interface BridgeConfig { enabled: boolean }
+export interface BridgeConfig {
+  enabled: boolean
+  as_of?: string
+  stale_after_s?: number
+  status?: 'ok' | 'stale' | 'unknown'
+  has_more?: boolean
+  me?: string
+  items?: unknown[]
+}
 export interface CustomEmoji {
   id: string
   serverId: string

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/cpuchip/ai-chattermax/internal/auth"
+	"github.com/cpuchip/ai-chattermax/internal/bridge"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
@@ -23,21 +24,20 @@ type AccessSyncer interface {
 
 // API holds the dependencies for the REST handlers.
 type API struct {
-	store          *store.Store
-	authMode       string
-	dnd            *dnd.Client
-	syncer         AccessSyncer
-	filesEnabled   bool
-	bridgeServerID string
+	store        *store.Store
+	authMode     string
+	dnd          *dnd.Client
+	syncer       AccessSyncer
+	filesEnabled bool
+	bridge       *bridge.Service
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
 // GET /api/config can tell browsers and agent clients.
 func (a *API) SetFilesEnabled(on bool) { a.filesEnabled = on }
 
-// SetBridgeServerID binds the optional Bridge page to a single server ID.
-// Empty disables the Bridge page everywhere.
-func (a *API) SetBridgeServerID(serverID string) { a.bridgeServerID = strings.TrimSpace(serverID) }
+// SetBridgeService attaches the in-memory Bridge projection service.
+func (a *API) SetBridgeService(b *bridge.Service) { a.bridge = b }
 
 // New builds the API. dndClient may be disabled (no URL) — the /api/dnd/*
 // routes then answer 501.
@@ -304,6 +304,27 @@ func (a *API) getServer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, sv)
 }
 
+// BridgeIngestHandler receives signed whole-list issue snapshots from the
+// external sender. It is registered on the public mux and authenticates strictly
+// via Ed25519 signature over domain + server ID + raw bytes before JSON parsing.
+func (a *API) BridgeIngestHandler(w http.ResponseWriter, r *http.Request) {
+	if a.bridge == nil || !a.bridge.Enabled() {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, bridge.MaxIngestBytes+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "could not read body")
+		return
+	}
+	code, ierr := a.bridge.Ingest(r.Header.Get(bridge.SignatureHeader), raw)
+	if ierr != nil {
+		writeErr(w, code, ierr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 func (a *API) getServerBridge(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	serverID := r.PathValue("id")
@@ -311,9 +332,11 @@ func (a *API) getServerBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]bool{
-		"enabled": a.bridgeServerID != "" && serverID == a.bridgeServerID,
-	})
+	if a.bridge == nil || !a.bridge.EnabledFor(serverID) {
+		writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, a.bridge.Snapshot(u.ID))
 }
 
 func (a *API) createInvite(w http.ResponseWriter, r *http.Request) {

@@ -36,6 +36,9 @@ type Config struct {
 	S3AccessKey              string
 	S3SecretKey              string
 	BridgeServerID           string // optional server ID where the Bridge page is enabled (empty = nowhere)
+	BridgeRepo               string // owner/repo bound to BridgeServerID
+	BridgePublicKey          string // base64 Ed25519 public key verifying signed list pushes
+	BridgeUserMap            string // explicit userID=name mappings for Bridge "me" (no emails)
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -108,6 +111,9 @@ func Load() Config {
 		S3AccessKey:              strings.TrimSpace(envFirst("S3_ACCESS_KEY_ID", "S3_ACCESS_KEY")),
 		S3SecretKey:              strings.TrimSpace(envFirst("S3_SECRET_ACCESS_KEY", "S3_SECRET_KEY")),
 		BridgeServerID:           strings.TrimSpace(os.Getenv("BRIDGE_SERVER_ID")),
+		BridgeRepo:               strings.TrimSpace(os.Getenv("BRIDGE_REPO")),
+		BridgePublicKey:          strings.TrimSpace(os.Getenv("BRIDGE_PUBLIC_KEY")),
+		BridgeUserMap:            strings.TrimSpace(os.Getenv("BRIDGE_USER_MAP")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()

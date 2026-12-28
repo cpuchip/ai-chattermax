@@ -2,11 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import BridgeView from './BridgeView.vue'
 import * as bridge from '../lib/bridge'
+import sample from '../bridge-sample.json'
 
 const AS_OF = '2026-01-02T03:04:05Z'
 beforeEach(() => vi.restoreAllMocks())
-async function show(raw?: unknown) {
-  if (raw !== undefined) vi.spyOn(bridge, 'loadBridge').mockResolvedValue(bridge.parseBridge(raw))
+async function show(raw: unknown = sample) {
+  vi.spyOn(bridge, 'loadBridge').mockResolvedValue(bridge.parseBridge(raw))
   const w = mount(BridgeView)
   await flushPromises()
   return w
@@ -38,7 +39,8 @@ describe('BridgeView', () => {
 
   it("says so when loading fails", async () => {
     vi.spyOn(bridge, 'loadBridge').mockRejectedValue(new Error('offline'))
-    const w = await show()
+    const w = mount(BridgeView)
+    await flushPromises()
     expect(w.text()).toContain("We can't read the list")
   })
 

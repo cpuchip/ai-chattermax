@@ -1,14 +1,44 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { crewOf, isCalm, loadBridge, parseBridge } from './bridge'
+import { api } from '../api'
+import { state } from '../store'
+import sample from '../bridge-sample.json'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  state.currentServerId = ''
+})
 
 const card = (over = {}) => ({ id: 1, title: 'A task', level: 'none', text: '', owner: 'alice', waiting_on: '', link: 'https://example.com/1', updated_at: '2026-01-02T03:04:05Z', ...over })
 const list = (items: unknown[], over = {}) => parseBridge({ as_of: '2026-01-02T03:04:05Z', status: 'ok', items, ...over })
 
 describe('the bridge list', () => {
-  it('reads the sample completely', async () => {
-    const l = await loadBridge()
+  it('reads the sample completely', () => {
+    const l = parseBridge(sample)
     expect(l.status).toBe('ok')
     expect(l.items.map((i) => i.level)).toEqual(['roadblock', 'needs_answer', 'needs_answer', 'none', 'none', 'none'])
+  })
+
+  it('loads from the server API and returns unknown when disabled or no server is open', async () => {
+    state.currentServerId = ''
+    expect((await loadBridge()).status).toBe('unknown')
+
+    state.currentServerId = 's1'
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValueOnce({ enabled: false })
+    expect((await loadBridge()).status).toBe('unknown')
+
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValueOnce({
+      enabled: true,
+      as_of: '2026-01-02T03:04:05Z',
+      status: 'ok',
+      stale_after_s: 300,
+      has_more: false,
+      me: 'bob',
+      items: [card()],
+    })
+    const loaded = await loadBridge()
+    expect(loaded.status).toBe('ok')
+    expect(loaded.items).toHaveLength(1)
   })
 
   it('is unknown, never calm, when anything in it cannot be read', () => {

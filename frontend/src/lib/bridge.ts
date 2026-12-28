@@ -1,6 +1,7 @@
 // The Bridge draws one list of cards and nothing else: nobody poses the room.
 // When the list can't be read, the status is 'unknown' and the room says so.
-import sample from '../bridge-sample.json'
+import { api } from '../api'
+import { state } from '../store'
 
 export type BridgeStatus = 'ok' | 'stale' | 'unknown'
 export type BridgeLevel = 'roadblock' | 'needs_answer' | 'none'
@@ -81,7 +82,11 @@ export function crewOf(items: BridgeItem[]): CrewMember[] {
   return [...crew.values()]
 }
 
-/** Made-up cards for now. The server's list replaces this one function. */
+/** Reads the signed, plain-text Bridge list from Chattermax for the active server. */
 export async function loadBridge(): Promise<BridgeList> {
-  return parseBridge(sample)
+  const serverId = state.currentServerId
+  if (!serverId) return { asOf: '', status: 'unknown', items: [] }
+  const data = await api.bridgeConfig(serverId)
+  if (!data.enabled) return { asOf: '', status: 'unknown', items: [] }
+  return parseBridge(data)
 }

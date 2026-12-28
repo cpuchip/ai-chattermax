@@ -1,7 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,10 +17,16 @@ import (
 	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/auth"
+	"github.com/cpuchip/ai-chattermax/internal/bridge"
 	"github.com/cpuchip/ai-chattermax/internal/db"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
+
+func signBridgePayload(priv ed25519.PrivateKey, serverID string, raw []byte) string {
+	msg := append([]byte(bridge.SignatureDomain+serverID+"\n"), raw...)
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, msg))
+}
 
 func TestServerBridgeAPI(t *testing.T) {
 	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
@@ -82,6 +92,14 @@ func TestServerBridgeAPI(t *testing.T) {
 	if err := st.AddServerMember(ctx, sv1.ID, member.ID, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
+	persona, err := st.CreatePersona(ctx, sv1.ID, owner.ID, uniq("br-bot"), "Bot", "local", "bot")
+	if err != nil {
+		t.Fatalf("persona: %v", err)
+	}
+	personaKey, err := st.MintPersonaKey(ctx, persona.ID, "test")
+	if err != nil {
+		t.Fatalf("mint persona key: %v", err)
+	}
 
 	ownerTok, err := st.CreateSession(ctx, owner.ID)
 	if err != nil {
@@ -98,7 +116,7 @@ func TestServerBridgeAPI(t *testing.T) {
 
 	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
 
-	call := func(a *API, sessTok, serverID string) (int, bool) {
+	callGet := func(a *API, sessTok, bearer, serverID string) *httptest.ResponseRecorder {
 		protected := http.NewServeMux()
 		a.Register(protected)
 		handler := authSvc.Required(protected)
@@ -106,40 +124,115 @@ func TestServerBridgeAPI(t *testing.T) {
 		if sessTok != "" {
 			req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: sessTok})
 		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
-		var out struct {
-			Enabled bool `json:"enabled"`
+		return rr
+	}
+
+	callIngest := func(a *API, sig string, raw []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/bridge/ingest", bytes.NewReader(raw))
+		if sig != "" {
+			req.Header.Set(bridge.SignatureHeader, sig)
 		}
-		_ = json.Unmarshal(rr.Body.Bytes(), &out)
-		return rr.Code, out.Enabled
+		rr := httptest.NewRecorder()
+		a.BridgeIngestHandler(rr, req)
+		return rr
 	}
 
-	// Default empty config -> nowhere enabled, unauthenticated 401, outsider 403
+	// Default unconfigured -> ingest 404, read enabled:false, unauth 401, outsider 403
 	apiOff := New(st, "dev", dnd.New("", ""))
-	if code, _ := call(apiOff, "", sv1.ID); code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated: code=%d, want 401", code)
+	if rr := callIngest(apiOff, "", []byte("{}")); rr.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured ingest = %d, want 404", rr.Code)
 	}
-	if code, on := call(apiOff, ownerTok, sv1.ID); code != http.StatusOK || on {
-		t.Fatalf("default empty config: code=%d on=%v, want 200 false", code, on)
+	if rr := callGet(apiOff, "", "", sv1.ID); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d, want 401", rr.Code)
 	}
-	if code, _ := call(apiOff, outTok, sv1.ID); code != http.StatusForbidden {
-		t.Fatalf("outsider on disabled server: code=%d, want 403", code)
+	if rr := callGet(apiOff, outTok, "", sv1.ID); rr.Code != http.StatusForbidden {
+		t.Fatalf("outsider on disabled server = %d, want 403", rr.Code)
+	}
+	if rr := callGet(apiOff, ownerTok, "", sv1.ID); rr.Code != http.StatusOK {
+		t.Fatalf("owner on disabled server = %d, want 200", rr.Code)
+	} else {
+		var out bridge.Response
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		if out.Enabled {
+			t.Fatalf("expected enabled=false when unconfigured")
+		}
 	}
 
-	// Bound to sv1 -> enabled on sv1 for members only, false on sv2, 403 for outsider
+	// Configured with Ed25519 key pair bound to sv1
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	svc, err := bridge.NewService(bridge.Config{
+		ServerID:  sv1.ID,
+		Repo:      "org/shared-repo",
+		PublicKey: base64.StdEncoding.EncodeToString(pub),
+		UserMap:   owner.ID + "=alice," + member.ID + "=bob",
+	})
+	if err != nil {
+		t.Fatalf("bridge service: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	svc.SetClock(func() time.Time { return now })
+
 	apiOn := New(st, "dev", dnd.New("", ""))
-	apiOn.SetBridgeServerID(sv1.ID)
-	if code, on := call(apiOn, ownerTok, sv1.ID); code != http.StatusOK || !on {
-		t.Fatalf("owner on bound server: code=%d on=%v, want 200 true", code, on)
+	apiOn.SetBridgeService(svc)
+
+	// Persona key MUST be refused (401)
+	if rr := callGet(apiOn, "", personaKey, sv1.ID); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("persona key GET bridge = %d, want 401", rr.Code)
 	}
-	if code, on := call(apiOn, memberTok, sv1.ID); code != http.StatusOK || !on {
-		t.Fatalf("member on bound server: code=%d on=%v, want 200 true", code, on)
+	// Outsider MUST get 403
+	if rr := callGet(apiOn, outTok, "", sv1.ID); rr.Code != http.StatusForbidden {
+		t.Fatalf("outsider GET bridge = %d, want 403", rr.Code)
 	}
-	if code, on := call(apiOn, ownerTok, sv2.ID); code != http.StatusOK || on {
-		t.Fatalf("owner on unbound server: code=%d on=%v, want 200 false", code, on)
+	// Member on unbound server gets enabled:false
+	if rr := callGet(apiOn, ownerTok, "", sv2.ID); rr.Code != http.StatusOK {
+		t.Fatalf("owner on sv2 = %d, want 200", rr.Code)
+	} else {
+		var out bridge.Response
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		if out.Enabled {
+			t.Fatalf("expected enabled=false on unbound server sv2")
+		}
 	}
-	if code, _ := call(apiOn, outTok, sv1.ID); code != http.StatusForbidden {
-		t.Fatalf("outsider on bound server: code=%d, want 403", code)
+
+	// Ingest wrong signature -> 401, oversized -> 413, valid -> 200
+	payload, _ := json.Marshal(bridge.IngestPayload{
+		AsOf: now.Format(time.RFC3339),
+		Issues: []bridge.RawIssue{
+			{Number: 42, Title: "Final light", Labels: []string{"roadblock", "owner:alice", "waiting-on:bob"}, Body: "Stopped here.\nMore detail.", UpdatedAt: now.Format(time.RFC3339)},
+		},
+	})
+	if rr := callIngest(apiOn, "bad-sig", payload); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("bad sig ingest = %d, want 401", rr.Code)
+	}
+	huge := make([]byte, bridge.MaxIngestBytes+1)
+	if rr := callIngest(apiOn, signBridgePayload(priv, sv1.ID, huge), huge); rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("huge ingest = %d, want 413", rr.Code)
+	}
+	if rr := callIngest(apiOn, signBridgePayload(priv, sv1.ID, payload), payload); rr.Code != http.StatusOK {
+		t.Fatalf("valid ingest = %d (%s), want 200", rr.Code, rr.Body.String())
+	}
+
+	// Member reads projected card + "me" + no-store
+	rr := callGet(apiOn, memberTok, "", sv1.ID)
+	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("member GET = %d cc=%q, want 200 no-store", rr.Code, rr.Header().Get("Cache-Control"))
+	}
+	var out bridge.Response
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !out.Enabled || out.Status != "ok" || out.Me != "bob" || out.StaleAfterS != 300 || len(out.Items) != 1 {
+		t.Fatalf("unexpected member response: %+v", out)
+	}
+	if out.Items[0].Link != "https://github.com/org/shared-repo/issues/42" {
+		t.Fatalf("unexpected link: %q", out.Items[0].Link)
 	}
 }
