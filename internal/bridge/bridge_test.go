@@ -253,4 +253,33 @@ func TestIngestHeadersSecurityEmptyItemsAndLifecycle(t *testing.T) {
 	if s := svc.Snapshot("u1"); s.Status != "unknown" || len(s.Items) != 0 {
 		t.Fatalf("post-withdrawn snap = %+v", s)
 	}
+
+	// Worst-case 500 issues x 2,000 emoji chars fits under 8 MiB and deduplicates by number
+	emojiBody := strings.Repeat("🦊", 2000)
+	maxIssues := make([]RawIssue, 0, 501)
+	for i := 1; i <= 500; i++ {
+		maxIssues = append(maxIssues, RawIssue{Number: i, Title: "Emoji item", UpdatedAt: wAsOf, Body: emojiBody})
+	}
+	maxIssues = append(maxIssues, RawIssue{Number: 1, Title: "Duplicate item", UpdatedAt: wAsOf, Body: "dup"})
+	maxAsOf := now.Add(2 * time.Second).Format(time.RFC3339)
+	maxBody, _ := json.Marshal(IngestPayload{AsOf: maxAsOf, HasMore: true, Issues: maxIssues})
+	sumMax, sigMax := signHeaders(priv, "s1", maxAsOf, maxBody)
+	if code, err := svc.Ingest(maxAsOf, sumMax, sigMax, maxBody); code != http.StatusOK || err != nil {
+		t.Fatalf("500x2000 emoji ingest (%d bytes) = %d err=%v", len(maxBody), code, err)
+	}
+	if s := svc.Snapshot("u1"); s.Status != "ok" || !s.HasMore || len(s.Items) != 500 {
+		t.Fatalf("expected 500 deduped items with has_more=true, got status=%s hasMore=%v len=%d", s.Status, s.HasMore, len(s.Items))
+	}
+
+	// 500 bodies of 2,000 '>' characters must clean quickly without stalling
+	quoteBody := strings.Repeat(">", 2000)
+	quoteIssues := make([]RawIssue, 0, 500)
+	for i := 1; i <= 500; i++ {
+		quoteIssues = append(quoteIssues, RawIssue{Number: i, Title: "Quote item", UpdatedAt: wAsOf, Body: quoteBody})
+	}
+	t0 := time.Now()
+	_ = ProjectIssues("org/repo", quoteIssues)
+	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
+		t.Fatalf("500x2000 '>' projection took %v, want <500ms", elapsed)
+	}
 }

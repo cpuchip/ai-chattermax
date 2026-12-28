@@ -306,14 +306,15 @@ func (a *API) getServer(w http.ResponseWriter, r *http.Request) {
 }
 
 // BridgeIngestHandler receives signed whole-list issue snapshots from the
-// external sender. It verifies the Ed25519 signature over the short headers
-// BEFORE reading a single byte of the body, then reads at most 1 MiB with a
-// 10-second deadline and verifies the SHA-256 digest.
+// external sender. It sets a 10-second read deadline, verifies the Ed25519
+// signature over the short headers BEFORE reading a single byte of the body,
+// then reads at most 8 MiB and verifies the SHA-256 digest.
 func (a *API) BridgeIngestHandler(w http.ResponseWriter, r *http.Request) {
 	if a.bridge == nil || !a.bridge.Enabled() {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bridge.IngestReadTimeout))
 	asOf, sumHex, code, verr := a.bridge.VerifyHeaders(
 		r.Header.Get(bridge.AsOfHeader),
 		r.Header.Get(bridge.BodySHA256Header),
@@ -323,7 +324,6 @@ func (a *API) BridgeIngestHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, verr.Error())
 		return
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bridge.IngestReadTimeout))
 	raw, err := io.ReadAll(io.LimitReader(r.Body, bridge.MaxIngestBytes+1))
 	if err != nil {
 		writeErr(w, http.StatusRequestTimeout, "could not read body in time")

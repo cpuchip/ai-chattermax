@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// MaxIngestBytes caps the signed raw ingest body (1 MiB).
-	MaxIngestBytes = 1 << 20
+	// MaxIngestBytes caps the signed raw ingest body (8 MiB, enough for 500 x 2,000-rune issues).
+	MaxIngestBytes = 8 << 20
 	// StaleAfter marks cached data stale when GitHub's last good answer is older than 5 minutes.
 	StaleAfter = 5 * time.Minute
 	// UnknownAfter clears cached data when GitHub's last good answer is older than 24 hours.
@@ -42,7 +42,7 @@ var (
 	hexRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 	ErrDisabled     = errors.New("bridge not configured")
-	ErrTooLarge     = errors.New("payload exceeds 1 MiB")
+	ErrTooLarge     = errors.New("payload exceeds 8 MiB")
 	ErrBadSignature = errors.New("invalid signature")
 	ErrBadPayload   = errors.New("invalid payload")
 	ErrAsOfFuture   = errors.New("as_of is more than 2 minutes in the future")
@@ -281,6 +281,12 @@ func (s *Service) IngestVerified(headerAsOf time.Time, expectedSHA256 string, ra
 		return http.StatusBadRequest, fmt.Errorf("%w: as_of header mismatch", ErrBadPayload)
 	}
 
+	var projected []Item
+	if !payload.Withdrawn {
+		// Project and clean BEFORE acquiring the lock so readers never wait on cleaning.
+		projected = ProjectIssues(s.repo, payload.Issues)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.asOf.IsZero() && headerAsOf.Before(s.asOf) {
@@ -295,7 +301,7 @@ func (s *Service) IngestVerified(headerAsOf time.Time, expectedSHA256 string, ra
 	}
 	s.withdrawn = false
 	s.hasMore = payload.HasMore
-	s.items = ProjectIssues(s.repo, payload.Issues)
+	s.items = projected
 	return http.StatusOK, nil
 }
 

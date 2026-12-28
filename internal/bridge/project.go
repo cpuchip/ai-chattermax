@@ -68,10 +68,12 @@ func strPtr(s string) *string {
 // are always constructed from the configured repo and issue number.
 func ProjectIssues(repo string, raw []RawIssue) []Item {
 	items := make([]Item, 0, len(raw))
+	seen := make(map[int]bool, len(raw))
 	for _, r := range raw {
-		if r.Number <= 0 {
+		if r.Number <= 0 || seen[r.Number] {
 			continue
 		}
+		seen[r.Number] = true
 		if len(r.PullRequest) > 0 && string(r.PullRequest) != "null" {
 			continue
 		}

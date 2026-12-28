@@ -26,7 +26,7 @@ var (
 	htmlTagRe         = regexp.MustCompile(`(?s)</?[A-Za-z][^>]*>`)
 	inlineSpaceRe     = regexp.MustCompile(`[ \t\f\v]+`)
 	mdHeadingPrefixRe = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s+`)
-	mdQuotePrefixRe   = regexp.MustCompile(`(?m)^\s{0,3}>\s?`)
+	mdQuotePrefixRe   = regexp.MustCompile(`(?m)^[ \t]*(?:>[ \t]?)+`)
 )
 
 // CleanPlainText strips comments (including unclosed HTML comments and unclosed
@@ -57,8 +57,12 @@ func CleanPlainText(raw string, maxRunes int, singleLine bool) string {
 		return token
 	})
 
-	// Run strip pass until nothing changes (no arbitrary low pass cap).
-	for {
+	// Run strip pass until nothing changes; bail out cleanly after 50 rounds
+	// so pathological input can never stall the server.
+	for pass := 0; ; pass++ {
+		if pass >= 50 {
+			return ""
+		}
 		prev := s
 		s = htmlCommentRe.ReplaceAllString(s, " ")
 		if idx := strings.Index(s, "<!--"); idx >= 0 {
