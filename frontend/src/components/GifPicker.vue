@@ -45,6 +45,10 @@ function clearPending() {
   }
 }
 
+function openPicker() {
+  open.value = true
+}
+
 function toggle() {
   open.value = !open.value
   if (!open.value) {
@@ -56,6 +60,8 @@ function close() {
   open.value = false
   clearPending()
 }
+
+defineExpose({ openPicker, close })
 
 async function runSearch(q: string) {
   const trimmed = q.trim()

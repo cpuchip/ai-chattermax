@@ -183,6 +183,8 @@ watch(() => props.placement, (next) => {
 
 onMounted(() => ensureMotionListener())
 onUnmounted(() => detachDocListener())
+
+defineExpose({ openPicker, close })
 </script>
 
 <template>
