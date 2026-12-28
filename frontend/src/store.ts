@@ -32,6 +32,8 @@ interface State {
   filesEnabled: boolean
   filesAvailable: boolean
   bridgeEnabled: boolean
+  drafts: Record<string, string>
+  focusComposerTick: number
   giphy: GiphyConfig
   error: string
   ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' }
@@ -63,6 +65,8 @@ export const state = reactive<State>({
   filesEnabled: false,
   filesAvailable: false,
   bridgeEnabled: false,
+  drafts: {},
+  focusComposerTick: 0,
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   error: '',
   ui: { drawer: false, rosterOpen: false, view: 'chat' },
@@ -177,6 +181,7 @@ export const actions = {
     state.me = null
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
+    state.drafts = {}; state.focusComposerTick = 0
     state.messages = {}; state.roster = {}
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
@@ -326,6 +331,21 @@ export const actions = {
     state.ui.drawer = false
   },
   openChat() { state.ui.view = 'chat' },
+
+  openDraftInChat(starter: string): string {
+    const room = state.rooms.find(
+      (r) => r.slug.toLowerCase() === 'general' || r.name.toLowerCase() === 'general',
+    ) ?? state.rooms[0]
+    if (!room) return ''
+    const existing = state.drafts[room.id] ?? ''
+    const next = existing
+      ? (existing.endsWith('\n') ? `${existing}${starter}` : `${existing}\n${starter}`)
+      : starter
+    state.drafts[room.id] = next
+    this.selectRoom(room.id)
+    state.focusComposerTick++
+    return room.id
+  },
 
   // Toggle my reaction on a message. The server broadcasts back to everyone
   // including me, and onReaction's idempotent patch applies it — but we also

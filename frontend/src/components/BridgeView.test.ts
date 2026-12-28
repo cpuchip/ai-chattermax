@@ -30,7 +30,7 @@ describe('BridgeView', () => {
     expect(panel.text()).toContain("The video can't be put together")
     expect(panel.text()).toContain('Waiting for')
     expect(panel.find('a').attributes('rel')).toContain('noopener')
-    expect(panel.find('a').text()).toContain('github.com')
+    expect(panel.find('a').text()).toBe('For agents: the task on github.com')
     await w.trigger('keydown', { key: 'Escape' })
     expect(w.find('.cm-bridge-panel h2').text()).toBe('Roadblocks')
     await w.trigger('keydown', { key: 'Escape' })
@@ -163,6 +163,78 @@ describe('BridgeView', () => {
     await row(w, '<img src=x>').trigger('click')
     expect(w.find('.cm-bridge-panel b').exists()).toBe(false)
     expect(w.find('.cm-bridge-panel').text()).toContain('<b>hi</b>')
+  })
+
+  it('shows Answer in the chat only when waiting on me, preserves existing draft, keeps quotes/<> plain text, and puts agent link last', async () => {
+    state.rooms = [
+      { id: 'r-random', serverId: 'srv-a', slug: 'random', name: 'Random', visibility: 'public' },
+      { id: 'r-gen', serverId: 'srv-a', slug: 'general', name: 'General', visibility: 'public' },
+    ]
+    state.drafts = { 'r-gen': 'Existing line' }
+    state.currentRoomId = 'r-random'
+    state.ui.view = 'bridge'
+
+    const w = await show({
+      as_of: AS_OF,
+      status: 'ok',
+      me: 'alice',
+      items: [
+        {
+          id: 1,
+          title: 'Ship "v2" <now>?',
+          level: 'roadblock',
+          stopped: 'Waiting on approval.',
+          text: 'Line one\nLine two',
+          owner: 'bob',
+          waiting_on: 'alice',
+          link: 'https://github.com/org/repo/issues/1',
+        },
+        {
+          id: 2,
+          title: 'Other question',
+          level: 'needs_answer',
+          text: 'For Dave.',
+          owner: 'carol',
+          waiting_on: 'dave',
+          link: 'https://github.com/org/repo/issues/2',
+        },
+      ],
+    })
+
+    // Card waiting on somebody else: NO big button
+    await row(w, 'Needs an answer').trigger('click')
+    await row(w, 'Other question').trigger('click')
+    expect(w.find('.cm-bridge-answer').exists()).toBe(false)
+    expect(w.find('.cm-bridge-agent-link').text()).toBe('For agents: the task on github.com')
+    await w.trigger('keydown', { key: 'Escape' })
+    await w.trigger('keydown', { key: 'Escape' })
+
+    // Card waiting on me: full multiline text, big button before agent link, appends below existing draft
+    await row(w, 'Roadblocks').trigger('click')
+    await row(w, 'Ship "v2" <now>?').trigger('click')
+    expect(w.find('.cm-bridge-text').text()).toBe('Line one\nLine two')
+    expect(w.find('.cm-bridge-panel script').exists()).toBe(false)
+    const controls = w.findAll('.cm-bridge-panel button.cm-bridge-answer, .cm-bridge-panel a.cm-bridge-agent-link')
+    expect(controls).toHaveLength(2)
+    expect(controls[0].text()).toBe('Answer in the chat')
+    expect(controls[1].text()).toBe('For agents: the task on github.com')
+
+    await controls[0].trigger('click')
+    expect(state.ui.view).toBe('chat')
+    expect(state.currentRoomId).toBe('r-gen')
+    expect(state.drafts['r-gen']).toBe('Existing line\nBob, about "Ship "v2" <now>?": ')
+    expect(state.focusComposerTick).toBeGreaterThan(0)
+
+    // Fallback when no #General exists: picks first channel
+    state.rooms = [{ id: 'r-only', serverId: 'srv-a', slug: 'workshop', name: 'Workshop', visibility: 'public' }]
+    state.drafts = {}
+    state.ui.view = 'bridge'
+    await controls[0].trigger('click')
+    expect(state.currentRoomId).toBe('r-only')
+    expect(state.drafts['r-only']).toBe('Bob, about "Ship "v2" <now>?": ')
+    state.drafts = {}
+    state.rooms = []
+    state.focusComposerTick = 0
   })
 
   it('drops an in-flight read and reads again at once when the server changes', async () => {

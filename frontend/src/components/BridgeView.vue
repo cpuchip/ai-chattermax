@@ -4,7 +4,7 @@
 // characters show who owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, isCalm, loadBridge, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
-import { state } from '../store'
+import { actions, state } from '../store'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
 import leftUp from '../assets/bridge/left-up.webp'
@@ -110,6 +110,16 @@ const footnote = computed(() => {
   return `As of ${when(l.asOf)}${more && '.' + more}`
 })
 const site = (link: string) => new URL(link).host
+const waitsForMe = (i: BridgeItem) => Boolean(list.value?.me && i.waitingOn === list.value.me)
+function capitalizeFirst(raw: string): string {
+  const s = raw.trim()
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : ''
+}
+function answerInChat(i: BridgeItem) {
+  const owner = capitalizeFirst(i.owner)
+  const starter = owner ? `${owner}, about "${i.title}": ` : `About "${i.title}": `
+  actions.openDraftInChat(starter)
+}
 const flag = (id: PlaceId) => (id === 'screen' ? '' : at(id).length ? String(at(id).length) : '')
 
 // --- walking around -------------------------------------------------------
@@ -258,13 +268,14 @@ onBeforeUnmount(() => {
           <h2 tabindex="-1">{{ item.title }}</h2>
           <p class="cm-bridge-level" :class="item.level">{{ LEVEL_NAME[item.level] }}</p>
           <p v-if="item.level === 'roadblock'" class="cm-bridge-stop"><strong>What has stopped:</strong> {{ item.stopped || "The card doesn't say." }}</p>
-          <p v-if="item.text">{{ item.text }}</p>
+          <p v-if="item.text" class="cm-bridge-text">{{ item.text }}</p>
           <dl>
             <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
             <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ item.waitingOn === list?.me ? 'You' : item.waitingOn }}</dd></template>
             <template v-if="item.updatedAt"><dt>Last change</dt><dd>{{ when(item.updatedAt) }}</dd></template>
           </dl>
-          <a v-if="item.link" :href="item.link" target="_blank" rel="noopener noreferrer">Open the task on {{ site(item.link) }}</a>
+          <button v-if="waitsForMe(item)" type="button" class="cm-btn cm-bridge-answer" @click="answerInChat(item)">Answer in the chat</button>
+          <a v-if="item.link" class="cm-bridge-agent-link" :href="item.link" target="_blank" rel="noopener noreferrer">For agents: the task on {{ site(item.link) }}</a>
         </template>
 
         <template v-else>
