@@ -16,7 +16,8 @@ export interface GatewayHandlers {
   onHistory?: (channel: string, msgs: Message[]) => void
   onPresenceSnapshot?: (channel: string, roster: Participant[]) => void
   onPresence?: (channel: string, state: string, who: Participant) => void
-  onTyping?: (channel: string, who: string) => void
+  onTyping?: (channel: string, who: string, stop?: boolean, whoId?: string, whoKind?: string) => void
+  onPersonaStatus?: (channel: string, whoId: string, status: string, note: string, since: string) => void
   onReaction?: (channel: string, messageId: string, emoji: string, op: string, who: Participant) => void
   onNotification?: (n: Notification) => void
   onMood?: (channel: string, who: Participant) => void
@@ -91,6 +92,12 @@ export class Gateway {
     this.rawSend({ type: 'mood', mood })
   }
 
+  sendTyping(channel: string, stop = false) {
+    const frame: Record<string, unknown> = { type: 'typing', channel }
+    if (stop) frame.stop = true
+    this.rawSend(frame)
+  }
+
   private rawSubscribe(channel: string) {
     this.rawSend({ type: 'subscribe', channels: [channel] })
   }
@@ -110,7 +117,30 @@ export class Gateway {
         if (f.roster) this.handlers.onPresenceSnapshot?.(f.channel, f.roster)
         else if (f.state && f.who) this.handlers.onPresence?.(f.channel, f.state, f.who)
         break
-      case 'typing': if (f.who) this.handlers.onTyping?.(f.channel, f.who); break
+      case 'typing':
+        if (f.who) {
+          this.handlers.onTyping?.(
+            f.channel,
+            f.who,
+            Boolean(f.stop),
+            typeof f.whoId === 'string' ? f.whoId : undefined,
+            typeof f.whoKind === 'string' ? f.whoKind : undefined,
+          )
+        }
+        break
+      case 'status': {
+        const whoId = typeof f.whoId === 'string' ? f.whoId : f.who?.id
+        if (whoId) {
+          this.handlers.onPersonaStatus?.(
+            f.channel,
+            whoId,
+            typeof f.state === 'string' ? f.state : '',
+            typeof f.note === 'string' ? f.note : '',
+            typeof f.since === 'string' ? f.since : '',
+          )
+        }
+        break
+      }
       case 'reaction': this.handlers.onReaction?.(f.channel, f.messageId, f.emoji, f.op, f.who); break
       case 'notification': if (f.notification) this.handlers.onNotification?.(f.notification); break
       case 'mood': if (f.who) this.handlers.onMood?.(f.channel, f.who); break

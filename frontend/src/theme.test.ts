@@ -148,27 +148,31 @@ describe('Ship bridge branding', () => {
     state.messages.r1 = []
   })
 
-  it('RosterPanel distinguishes reachable, working, and not connected agents', () => {
+  it('RosterPanel distinguishes working, free, unknown, and not here agents', () => {
     state.personas = [
       { id: 'p1', serverId: 's1', ownerUserId: 'u1', slug: 'alpha', displayName: 'Alpha Bot', hostKind: 'pg', status: 'active', dmEnabled: true, respondPolicy: 'mentioned', roomIds: ['r1'] },
       { id: 'p2', serverId: 's1', ownerUserId: 'u1', slug: 'beta', displayName: 'Beta Bot', hostKind: 'pg', status: 'active', dmEnabled: true, respondPolicy: 'mentioned', roomIds: ['r1'] },
       { id: 'p3', serverId: 's1', ownerUserId: 'u1', slug: 'gamma', displayName: 'Gamma Bot', hostKind: 'pg', status: 'active', dmEnabled: false, respondPolicy: 'mentioned', roomIds: ['r1'] },
+      { id: 'p4', serverId: 's1', ownerUserId: 'u1', slug: 'delta', displayName: 'Delta Bot', hostKind: 'pg', status: 'active', dmEnabled: false, respondPolicy: 'mentioned', roomIds: ['r1'] },
     ]
     state.roster.r1 = [
-      { id: 'p1', name: 'Alpha Bot', kind: 'persona' },
+      { id: 'p1', name: 'Alpha Bot', kind: 'persona', status: 'free' },
       { id: 'p2', name: 'Beta Bot', kind: 'persona' },
+      { id: 'p4', name: 'Delta Bot', kind: 'persona' },
     ]
-    state.typing.r1 = { 'Beta Bot': Date.now() + 5000 }
+    state.typingPersonas.r1 = { p2: Date.now() + 5000 }
     const wrapper = mount(RosterPanel)
     const text = wrapper.text()
     expect(text).toContain('Alpha Bot')
-    expect(text).toContain('reachable')
+    expect(text).toContain('free')
     expect(text).toContain('Beta Bot')
     expect(text).toContain('working')
     expect(text).toContain('Gamma Bot')
-    expect(text).toContain('not connected')
+    expect(text).toContain('not here')
+    expect(text).toContain('Delta Bot')
+    expect(text).not.toContain('reachable')
     state.roster.r1 = []
-    state.typing.r1 = {}
+    state.typingPersonas.r1 = {}
   })
 
   it('RoomView @ autocomplete excludes self, clears stale channel notices on switch/send, and keeps scroll pinned on notice', async () => {

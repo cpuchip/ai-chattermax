@@ -38,6 +38,7 @@ interface State {
   messages: Record<string, Message[]>
   roster: Record<string, Participant[]>
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
+  typingPersonas: Record<string, Record<string, number>> // channel → personaId → expiry ms
   notifications: Notification[]
   commands: Command[]
   initiative: Record<string, InitiativeRound | undefined> // channel → active round
@@ -80,6 +81,7 @@ export const state = reactive<State>({
   messages: {},
   roster: {},
   typing: {},
+  typingPersonas: {},
   notifications: [],
   commands: [],
   initiative: {},
@@ -227,12 +229,34 @@ function ensureGateway() {
       list.push(msg)
       // A real message from a sender clears their "typing…" immediately.
       if (state.typing[ch]) delete state.typing[ch][msg.sender]
+      if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
       // DH-4: command results that change sheets refresh the HP chips.
       if (/^(🩸|💚|⚔️|✨|📼|▶️)/u.test(msg.body)) actions.loadDndRoster(ch)
     },
-    // "<persona> is typing…" — refreshed every ~3s by the persona-host; we keep
-    // a short expiry so it clears on its own if the turn ends without a message.
-    onTyping: (ch, who) => { (state.typing[ch] ||= {})[who] = Date.now() + 6000 },
+    // "<who> is typing…" — refreshed every ~3s while active; stop=true clears
+    // immediately, and a 6s expiry clears on its own if a turn ends quietly.
+    // Persona typing is tracked separately by persona ID so a human sharing an
+    // agent's display name never marks that agent "working" in the roster.
+    onTyping: (ch, who, stop, whoId, whoKind) => {
+      if (stop) {
+        if (state.typing[ch]) delete state.typing[ch][who]
+        if (whoId && state.typingPersonas[ch]) delete state.typingPersonas[ch][whoId]
+        return
+      }
+      const exp = Date.now() + 6000
+      ;(state.typing[ch] ||= {})[who] = exp
+      if (whoKind === 'persona' && whoId) {
+        ;(state.typingPersonas[ch] ||= {})[whoId] = exp
+      }
+    },
+    onPersonaStatus: (ch, whoId, status, note, since) => {
+      const p = state.roster[ch]?.find((x) => x.id === whoId)
+      if (!p) return
+      p.status = status || undefined
+      p.statusNote = note || undefined
+      p.statusSince = since || undefined
+      p.statusExpiresAt = status === 'working' ? Date.now() + 150_000 : undefined
+    },
     onReaction: (ch, messageId, emoji, op, who) => {
       const msg = state.messages[ch]?.find((m) => m.id === messageId)
       if (!msg) return
@@ -271,7 +295,15 @@ function ensureGateway() {
       if (p) p.mood = who.mood
       if (state.me && who.id === state.me.id) state.me.mood = who.mood
     },
-    onPresenceSnapshot: (ch, roster) => { state.roster[ch] = roster },
+    onPresenceSnapshot: (ch, roster) => {
+      const exp = Date.now() + 150_000
+      for (const p of roster) {
+        if (p.kind === 'persona' && p.status === 'working') {
+          p.statusExpiresAt = exp
+        }
+      }
+      state.roster[ch] = roster
+    },
     onPresence: (ch, st, who) => {
       const list = state.roster[ch] ||= []
       if (st === 'join') {
@@ -552,6 +584,11 @@ export const actions = {
     if (!state.me) return
     state.me.mood = mood
     gateway?.sendMood(mood)
+  },
+  sendTyping(stop = false, channel?: string) {
+    const ch = channel ?? (state.currentDMId || state.currentRoomId)
+    if (!ch || !state.me) return
+    gateway?.sendTyping(ch, stop)
   },
 
   toggleDrawer() { state.ui.drawer = !state.ui.drawer; if (state.ui.drawer) state.ui.rosterOpen = false },

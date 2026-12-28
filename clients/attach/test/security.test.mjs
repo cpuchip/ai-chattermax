@@ -168,6 +168,7 @@ test("CLAUDE_ALLOWED_TOOLS includes chattermax_get and chattermax_react and matc
     "mcp__chattermax__chattermax_recent",
     "mcp__chattermax__chattermax_get",
     "mcp__chattermax__chattermax_react",
+    "mcp__chattermax__chattermax_status",
   ]) {
     assert.ok(CLAUDE_ALLOWED_TOOLS.split(",").includes(tool), `CLAUDE_ALLOWED_TOOLS missing ${tool}`);
   }

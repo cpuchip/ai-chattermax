@@ -52,7 +52,7 @@ const CLAUDE_CHANNEL_ENTRY = path.join(CLAUDE_CHANNEL_DIR, "channel.mjs");
 export const DEFAULT_SERVER_URL = "https://chat.cpuchip.net";
 export const CLAUDE_MCP_CONFIG_FILE = "chattermax.mcp.json";
 export const CLAUDE_ALLOWED_TOOLS =
-  "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read";
+  "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read";
 export const CLAUDE_CHANNEL_NPM_ARGS = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"];
 
 const EXISTING_DIR_WATCH_FILES = [

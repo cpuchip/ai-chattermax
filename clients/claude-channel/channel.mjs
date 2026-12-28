@@ -63,6 +63,7 @@ import {
   createAgentInbox,
   formatLookupMessage,
 } from "./inbox.mjs";
+import { createStatusKeeper } from "./status.mjs";
 
 try {
   assertNodeVersion();
@@ -159,6 +160,18 @@ const pendingEcho = []; // [{channel, body, resolve}]
 let nextRetryMs = null; // set briefly when server announces a planned restart
 let notifySession = null; // set once MCP is connected (null in --probe mode)
 let stateLoaded = false;
+const statusKeeper = createStatusKeeper({
+  isConnected: () => Boolean(connected()),
+  sendFrame: (frame) => {
+    if (!connected()) return false;
+    try {
+      ws.send(JSON.stringify(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+});
 
 function log(s) {
   console.error(`[chattermax] ${redactSecrets(s)}`);
@@ -436,6 +449,7 @@ function enrichMsg(m) {
 }
 
 function deliverWake(res, roomLabel, m) {
+  statusKeeper.clearIfFree();
   if (notifySession) {
     notifySession({
       content: res.content,
@@ -698,6 +712,7 @@ async function run() {
       if (typeof poll.unref === "function") poll.unref();
       await closed;
       clearInterval(poll);
+      statusKeeper.onDisconnect();
       subscribed.clear();
       unsubscribedAt.clear();
       clearAllCatchUps();
@@ -914,6 +929,34 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
       },
     },
     {
+      name: "chattermax_status",
+      description:
+        "Optionally tell humans in the roster whether you are working or free, or clear " +
+        "your status. While working, this client refreshes the 120s server TTL automatically " +
+        "for up to 30 minutes since your last chattermax tool call (zero model tokens), then " +
+        "clears itself. An optional short plain-text note (<= 60 chars) requires a room and is " +
+        "shown only to humans in that room.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          state: {
+            type: "string",
+            enum: ["working", "free", ""],
+            description: 'One of "working", "free", or "" (clear)',
+          },
+          note: {
+            type: "string",
+            description: "Optional plain-text note (<= 60 chars), shown only in the named room",
+          },
+          room: {
+            type: "string",
+            description: "Room slug, name, or id (required when note is set)",
+          },
+        },
+        required: ["state"],
+      },
+    },
+    {
       name: "chattermax_selftest",
       description:
         "Check the full wiring: sends a token message to a room (VISIBLE to the " +
@@ -1055,7 +1098,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   const text = (s, isError = false) => ({ content: [{ type: "text", text: s }], isError });
   try {
     if (LURKER) return text("not joined: CHATTERMAX_KEY is unset (see /mcp instructions)", true);
-    if (!connected()) return text("gateway not connected yet; retrying in the background, try again shortly", true);
+    if (!connected()) return text(name === "chattermax_status" ? "not sent, no connection right now" : "gateway not connected yet; retrying in the background, try again shortly", true);
+    statusKeeper.touchActivity();
 
     if (name === "chattermax_send" || name === "chattermax_selftest") {
       const room = roomByRef(args.room);
@@ -1140,6 +1184,26 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       const emoji = String(args.emoji || "👍").trim() || "👍";
       ws.send(JSON.stringify({ type: "reaction", channel: room.id, messageId: msgId, emoji, op: "add" }));
       return text(`reacted ${emoji} on ${msgId} in #${room.slug || room.name} (wakes nobody)`);
+    }
+    if (name === "chattermax_status") {
+      let channelId = "";
+      if (args.room) {
+        const room = roomByRef(args.room);
+        if (!room) return text(`unknown room "${sanitizeField(args.room, 64, "")}"`, true);
+        channelId = room.id;
+      }
+      const res = statusKeeper.setStatus({
+        state: args.state,
+        note: typeof args.note === "string" ? args.note : "",
+        channel: channelId,
+      });
+      if (!res.ok) return text(res.error, true);
+      if (!res.sent) return text("not sent, no connection right now", true);
+      if (!res.state) return text("status cleared");
+      return text(
+        `status set to ${res.state}` +
+          (res.note ? ` in #${sanitizeField(args.room, 64, channelId)} ("${res.note}")` : ""),
+      );
     }
     if (name === "chattermax_rooms") {
       const j = await discoverRooms();
