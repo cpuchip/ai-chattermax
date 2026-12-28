@@ -23,6 +23,18 @@ async function until(cond, ms = 5000) {
   return cond();
 }
 
+function makeSocketPath(tmp, name) {
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\cm-inbox-e2e-${process.pid}-${name}-${crypto.randomBytes(4).toString("hex")}`;
+  }
+  return path.join(tmp, `${name}.sock`);
+}
+
+function extractCheckWord(text) {
+  const m = String(text || "").match(/check="([a-z0-9-]+)"/i);
+  return m ? m[1] : "";
+}
+
 function encodeWsText(str) {
   const payload = Buffer.from(str, "utf8");
   let header;
@@ -165,16 +177,22 @@ function createMockGateway({ key, persona, rooms }) {
     },
     posted,
     get socketCount() { return sockets.size; },
-    close() {
-      for (const s of sockets) s.destroy();
-      server.close();
+    async close() {
+      for (const s of sockets) {
+        try { s.destroy(); } catch {}
+      }
+      sockets.clear();
+      try { server.closeAllConnections?.(); } catch {}
+      await new Promise((resolve) => server.close(() => resolve()));
     },
   };
 }
 
 function startInboxSocket(socketPath) {
   const posts = [];
+  const conns = new Set();
   const server = net.createServer((sock) => {
+    conns.add(sock);
     let raw = "";
     sock.setEncoding("utf8");
     sock.on("data", (d) => { raw += d; });
@@ -182,6 +200,8 @@ function startInboxSocket(socketPath) {
       const lines = raw.split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
       posts.push({ at: Date.now(), lines });
     });
+    sock.on("close", () => conns.delete(sock));
+    sock.on("error", () => conns.delete(sock));
   });
   return {
     posts,
@@ -191,9 +211,15 @@ function startInboxSocket(socketPath) {
         server.listen(socketPath, resolve);
       });
     },
-    close() {
-      server.close();
-      try { fs.unlinkSync(socketPath); } catch {}
+    async close() {
+      for (const c of conns) {
+        try { c.destroy(); } catch {}
+      }
+      conns.clear();
+      await new Promise((resolve) => server.close(() => resolve()));
+      if (!socketPath.startsWith("\\\\.\\pipe\\")) {
+        try { fs.unlinkSync(socketPath); } catch {}
+      }
     },
   };
 }
@@ -231,31 +257,48 @@ function spawnChannel(env) {
     }
   });
 
-  const rpc = async (id, method, params = {}, timeoutMs = 5000) => {
+  const rpc = async (id, method, params = {}, timeoutMs = 4000) => {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     assert.ok(await until(() => rpcReplies.has(id), timeoutMs), `RPC ${method} timed out`);
     return rpcReplies.get(id);
   };
 
+  const stop = async () => {
+    try { child.stdin.end(); } catch {}
+    const exited = await Promise.race([
+      new Promise((resolve) => {
+        if (child.exitCode !== null) resolve(true);
+        else child.once("exit", () => resolve(true));
+      }),
+      wait(400).then(() => false),
+    ]);
+    if (!exited) {
+      try { child.kill("SIGKILL"); } catch {}
+      await Promise.race([
+        new Promise((resolve) => child.once("exit", () => resolve())),
+        wait(300),
+      ]);
+    }
+  };
+
   return {
     child,
     rpc,
+    stop,
     channelNotifications,
     get stderr() { return stderr; },
     get stdout() { return stdout; },
   };
 }
 
-test("inbox mode E2E: mutually exclusive capability, startup check, two 'yes' msgs, 40 burst, spoofed header, loss tracking, stop/limit, clean exit & restart", async () => {
+test("inbox mode E2E: mutually exclusive capability, startup check token, two 'yes' msgs, 40 burst, spoofed header, loss tracking, stop/limit, clean exit & restart", { timeout: 25_000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-inbox-e2e-"));
   const key = "cmk_inbox_e2e_secret_0123456789";
   const keyFile = path.join(tmp, "scout.key");
   const stateDir = path.join(tmp, "state");
   writeSecretFile(keyFile, key);
 
-  const sock1 = process.platform === "win32"
-    ? `\\\\.\\pipe\\cm-inbox-e2e-${process.pid}-1`
-    : path.join(tmp, "ear1.sock");
+  const sock1 = makeSocketPath(tmp, "ear1");
   const inboxToken = "tok_inbox_e2e_secret_xyz987";
   const ear1 = startInboxSocket(sock1);
   await ear1.listen();
@@ -292,13 +335,20 @@ test("inbox mode E2E: mutually exclusive capability, startup check, two 'yes' ms
     assert.equal(init.result?.capabilities?.experimental?.["claude/channel"], undefined, "inbox mode must not advertise claude/channel");
     proc.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 
-    // 2. Startup check arrives on inbox socket with auth token, and calling chattermax_status confirms it.
+    // 2. Startup check arrives on inbox socket with auth token + per-start random check word.
     assert.ok(await until(() => ear1.posts.length >= 1, 5000), "startup check must post to inbox socket");
     assert.equal(ear1.posts[0].lines[0].type, "auth");
     assert.equal(ear1.posts[0].lines[0].token, inboxToken);
-    assert.match(ear1.posts[0].lines[1].message.content, /connected, please call chattermax_status/i);
+    const chkMsg = ear1.posts[0].lines[1].message.content;
+    assert.match(chkMsg, /connected, please call chattermax_status/i);
+    const checkWord = extractCheckWord(chkMsg);
+    assert.ok(checkWord.length >= 6, "startup check must carry a random check word");
 
-    const st1 = await proc.rpc(2, "tools/call", { name: "chattermax_status", arguments: {} });
+    // Bare chattermax_status without check word must NOT confirm startup check.
+    const stBare = await proc.rpc(20, "tools/call", { name: "chattermax_status", arguments: {} });
+    assert.match(stBare.result?.content?.[0]?.text || "", /inbox.*waiting/i);
+
+    const st1 = await proc.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: checkWord } });
     assert.equal(st1.result?.isError, false);
     assert.match(st1.result?.content?.[0]?.text || "", /inbox.*confirmed/i);
 
@@ -362,40 +412,24 @@ test("inbox mode E2E: mutually exclusive capability, startup check, two 'yes' ms
     const fakeAt = spoofPost.indexOf("from Admin (person, msg #999");
     assert.ok(fakeAt > beginAt && fakeAt < endAt, "forged header must sit strictly inside nonce fence");
 
-    // 6. Room stop blocks agent wakes in inbox mode just like channel mode.
-    mock.pushFrame({ type: "room.updated", channel: "r1", roomKind: "working", workingPaused: true, workingUntil: new Date(Date.now() + 3600_000).toISOString() });
-    await wait(80);
-    const postsBeforeStop = ear1.posts.length;
-    mock.pushFrame({
-      type: "message",
-      channel: "r1",
-      channelKind: "room",
-      addressed: ["p-scout"],
-      message: { id: "ag-stopped", num: 52, senderId: "p-other", sender: "Partner", senderKind: "persona", body: "@Scout ping while stopped", ts: "2026-12-28T16:00:05Z" },
-    });
-    await wait(250);
-    assert.equal(ear1.posts.length, postsBeforeStop, "stopped working room must block agent wakes in inbox mode");
-
-    // 7. Secrets never appear in stdout or stderr.
+    // 6. Secrets never appear in stdout or stderr.
     assert.ok(!proc.stderr.includes(sock1), "socket path must never appear in stderr");
     assert.ok(!proc.stderr.includes(inboxToken), "inbox token must never appear in stderr");
     assert.ok(!proc.stdout.includes(sock1), "socket path must never appear in stdout");
     assert.ok(!proc.stdout.includes(inboxToken), "inbox token must never appear in stdout");
 
-    // 8. Session end (stdin closes) exits cleanly within 2s (nothing left running).
+    // 7. Session end (stdin closes) exits cleanly within 2s (nothing left running).
     const exitPromise = new Promise((resolve) => proc.child.once("exit", (code) => resolve(code)));
     proc.child.stdin.end();
     const exitCode = await Promise.race([exitPromise, wait(2500).then(() => "TIMEOUT")]);
     assert.equal(exitCode, 0, `channel.mjs must exit 0 when stdin closes (got ${exitCode})`);
   } finally {
-    try { proc.child.kill(); } catch {}
-    ear1.close();
+    await proc.stop();
+    await ear1.close();
   }
 
-  // 9. Restart on a new socket path with the same stateDir: startup check passes again cleanly.
-  const sock2 = process.platform === "win32"
-    ? `\\\\.\\pipe\\cm-inbox-e2e-${process.pid}-2`
-    : path.join(tmp, "ear2.sock");
+  // 8. Restart on a new socket path with the same stateDir: startup check runs with fresh word and passes.
+  const sock2 = makeSocketPath(tmp, "ear2");
   const ear2 = startInboxSocket(sock2);
   await ear2.listen();
   const proc2 = spawnChannel({
@@ -413,71 +447,209 @@ test("inbox mode E2E: mutually exclusive capability, startup check, two 'yes' ms
     await proc2.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
     proc2.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     assert.ok(await until(() => ear2.posts.length >= 1, 5000), "restarted session must run startup check on new socket");
-    const stRestart = await proc2.rpc(2, "tools/call", { name: "chattermax_status", arguments: {} });
+    const word2 = extractCheckWord(ear2.posts[0].lines[1]?.message?.content);
+    const stRestart = await proc2.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: word2 } });
     assert.match(stRestart.result?.content?.[0]?.text || "", /inbox.*confirmed/i);
     const exit2 = new Promise((resolve) => proc2.child.once("exit", (code) => resolve(code)));
     proc2.child.stdin.end();
     assert.equal(await Promise.race([exit2, wait(2500).then(() => "TIMEOUT")]), 0);
   } finally {
-    try { proc2.child.kill(); } catch {}
-    ear2.close();
-    mock.close();
-    await wait(100);
+    await proc2.stop();
+    await ear2.close();
+    await mock.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
-test("inbox mode E2E: switched-off inbox triggers terminal + chat warning; missing address names channel way with no fallback", async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-inbox-fail-"));
-  const key = "cmk_inbox_fail_secret_0123456789";
+test("inbox mode E2E: failed post retries without losing #10 or committing early; stop empties 2s queue; switched-off + late answer corrects chat; missing address does not mark delivered", { timeout: 25_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-inbox-mend-"));
+  const key = "cmk_inbox_mend_secret_0123456789";
   const keyFile = path.join(tmp, "scout.key");
   writeSecretFile(keyFile, key);
 
   const mock = createMockGateway({
     key,
     persona: { id: "p-scout", slug: "scout", displayName: "Scout", respondPolicy: "mentioned" },
-    rooms: [{ id: "r1", slug: "general", name: "general" }],
+    rooms: [{ id: "r1", slug: "general", name: "general", roomKind: "working", workingUntil: new Date(Date.now() + 3600_000).toISOString(), workingPaused: false }],
   });
   const baseUrl = await mock.start();
 
-  // Case A: Inbox switched off (socket accepts & drops, no chattermax_status call).
-  const sockOff = process.platform === "win32"
-    ? `\\\\.\\pipe\\cm-inbox-off-${process.pid}`
-    : path.join(tmp, "off.sock");
-  const earOff = startInboxSocket(sockOff);
-  await earOff.listen();
+  // Case A: Socket down when #10 arrives -> NOT saved in inbox-state.json, status names #10, chat warned, then socket returns -> #10 delivered!
+  const sockFlaky = makeSocketPath(tmp, "flaky");
+  let earFlaky = startInboxSocket(sockFlaky);
+  await earFlaky.listen();
+  const flakyStateDir = path.join(tmp, "st-flaky");
 
-  const procOff = spawnChannel({
+  const procFlaky = spawnChannel({
     ...process.env,
     CHATTERMAX_URL: baseUrl,
     CHATTERMAX_KEY_FILE: keyFile,
-    CHATTERMAX_STATE_DIR: path.join(tmp, "st-off"),
+    CHATTERMAX_STATE_DIR: flakyStateDir,
+    CHATTERMAX_HEAR: "inbox",
+    CHATTERMAX_WORK_ENABLED: "1",
+    CHATTERMAX_WORK_COALESCE_MS: "0",
+    CHATTERMAX_INBOX_PACE_MS: "80",
+    CHATTERMAX_INBOX_CHECK_MS: "4000",
+    CLAUDE_CODE_MESSAGING_SOCKET: sockFlaky,
+    CLAUDE_CODE_MESSAGING_TOKEN: "tok_flaky",
+  });
+  try {
+    await procFlaky.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
+    procFlaky.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    assert.ok(await until(() => earFlaky.posts.length >= 1, 4000));
+    const chk = extractCheckWord(earFlaky.posts[0].lines[1]?.message?.content);
+    await procFlaky.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: chk } });
+
+    // Close the inbox socket before #10 arrives.
+    await earFlaky.close();
+    const postedBeforeBreak = mock.posted.length;
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "lost-10", num: 10, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout are you there?", ts: "2026-12-28T16:20:00Z" },
+    });
+
+    // Wait for failure notice in chat and verify inbox-state.json has NOT marked #10 delivered!
+    assert.ok(await until(() => mock.posted.length > postedBeforeBreak, 4000), "chat must get a sentence when inbox stays broken");
+    const stBroken = await procFlaky.rpc(3, "tools/call", { name: "chattermax_status", arguments: {} });
+    assert.match(stBroken.result?.content?.[0]?.text || "", /not yet delivered.*#general #10/i);
+    const stateFile = path.join(flakyStateDir, "inbox-state.json");
+    if (fs.existsSync(stateFile)) {
+      const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      assert.notEqual(saved.lastDeliveredNum?.r1, 10, "failed post #10 must NOT be marked delivered in inbox-state.json");
+    }
+
+    // Bring inbox socket back -> #10 must be retried and delivered!
+    earFlaky = startInboxSocket(sockFlaky);
+    await earFlaky.listen();
+    assert.ok(
+      await until(() => earFlaky.posts.some((p) => (p.lines[1]?.message?.content || "").includes("msg #10,")), 4000),
+      "#10 must be delivered once inbox socket returns",
+    );
+    assert.ok(
+      await until(() => {
+        if (!fs.existsSync(stateFile)) return false;
+        const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        return saved.lastDeliveredNum?.r1 === 10;
+      }, 2000),
+      "#10 must be committed to inbox-state.json after successful post",
+    );
+  } finally {
+    await procFlaky.stop();
+    await earFlaky.close();
+  }
+
+  // Case B: Stop empties the 2-second inbox queue (room stop drops queued agent msg; persona pause drops queued human msg).
+  const sockStop = makeSocketPath(tmp, "stopq");
+  const earStop = startInboxSocket(sockStop);
+  await earStop.listen();
+  const procStop = spawnChannel({
+    ...process.env,
+    CHATTERMAX_URL: baseUrl,
+    CHATTERMAX_KEY_FILE: keyFile,
+    CHATTERMAX_STATE_DIR: path.join(tmp, "st-stop"),
+    CHATTERMAX_HEAR: "inbox",
+    CHATTERMAX_WORK_ENABLED: "1",
+    CHATTERMAX_WORK_COALESCE_MS: "0",
+    CHATTERMAX_INBOX_PACE_MS: "500",
+    CHATTERMAX_INBOX_CHECK_MS: "4000",
+    CLAUDE_CODE_MESSAGING_SOCKET: sockStop,
+    CLAUDE_CODE_MESSAGING_TOKEN: "",
+  });
+  try {
+    await procStop.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
+    procStop.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    assert.ok(await until(() => earStop.posts.length >= 1, 4000));
+    const word = extractCheckWord(earStop.posts[0].lines[0]?.message?.content);
+    await procStop.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: word } });
+
+    // Queue an agent message inside the 500ms window right after startup check, then immediately stop the room!
+    const countBefore = earStop.posts.length;
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "q-ag-1", num: 30, senderId: "p-other", sender: "Partner", senderKind: "persona", body: "@Scout queued before room stop", ts: "2026-12-28T16:21:00Z" },
+    });
+    await wait(60);
+    mock.pushFrame({ type: "room.updated", channel: "r1", roomKind: "working", workingPaused: true, workingUntil: new Date(Date.now() + 3600_000).toISOString() });
+    await wait(650);
+    assert.equal(earStop.posts.length, countBefore, "room stop must drain queued agent message from 2s inbox queue");
+
+    // Trigger a fresh human message (posts immediately -> opens new 500ms window), queue a 2nd human message, then persona.paused!
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "q-h-1", num: 31, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout opener", ts: "2026-12-28T16:21:02Z" },
+    });
+    assert.ok(await until(() => earStop.posts.length === countBefore + 1, 2000));
+    mock.pushFrame({
+      type: "message",
+      channel: "r1",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "q-h-2", num: 32, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout queued before persona stop", ts: "2026-12-28T16:21:03Z" },
+    });
+    await wait(60);
+    mock.pushFrame({ type: "persona.paused", personaId: "p-scout", paused: true });
+    await wait(650);
+    assert.equal(earStop.posts.length, countBefore + 1, "persona pause must drain queued human message from 2s inbox queue");
+  } finally {
+    await procStop.stop();
+    await earStop.close();
+  }
+
+  // Case C: Startup check timeout -> chat says cannot hear with crossSessionInbound/Way 1 (not promising window); late check word posts "I can hear you now."
+  const sockLate = makeSocketPath(tmp, "late");
+  const earLate = startInboxSocket(sockLate);
+  await earLate.listen();
+  const postedBeforeLate = mock.posted.length;
+  const procLate = spawnChannel({
+    ...process.env,
+    CHATTERMAX_URL: baseUrl,
+    CHATTERMAX_KEY_FILE: keyFile,
+    CHATTERMAX_STATE_DIR: path.join(tmp, "st-late"),
     CHATTERMAX_HEAR: "inbox",
     CHATTERMAX_INBOX_PACE_MS: "50",
     CHATTERMAX_INBOX_CHECK_MS: "250",
-    CLAUDE_CODE_MESSAGING_SOCKET: sockOff,
-    CLAUDE_CODE_MESSAGING_TOKEN: "tok_secret_off_12345",
+    CLAUDE_CODE_MESSAGING_SOCKET: sockLate,
+    CLAUDE_CODE_MESSAGING_TOKEN: "tok_secret_late_12345",
   });
   try {
-    await procOff.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
-    procOff.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    await procLate.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
+    procLate.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    assert.ok(await until(() => earLate.posts.length >= 1, 4000));
+    const lateWord = extractCheckWord(earLate.posts[0].lines[1]?.message?.content);
 
-    assert.ok(await until(() => mock.posted.length >= 1, 4000), "chat room must receive plain 'cannot hear' warning");
-    assert.match(mock.posted[0].body, /cannot hear/i);
-    assert.match(procOff.stderr, /cannot hear/i);
-    assert.ok(!mock.posted[0].body.includes(sockOff), "chat notice must never leak socket path");
-    assert.ok(!mock.posted[0].body.includes("tok_secret_off_12345"), "chat notice must never leak token");
-    assert.ok(!procOff.stderr.includes(sockOff), "stderr must never leak socket path");
-    assert.ok(!procOff.stderr.includes("tok_secret_off_12345"), "stderr must never leak token");
+    // Bare chattermax_status must NOT prevent the timeout!
+    await procLate.rpc(2, "tools/call", { name: "chattermax_status", arguments: {} });
+    assert.ok(await until(() => mock.posted.length > postedBeforeLate, 4000), "chat must receive cannot-hear warning");
+    const warnBody = mock.posted[postedBeforeLate].body;
+    assert.match(warnBody, /cannot hear/i);
+    assert.match(warnBody, /crossSessionInbound/i);
+    assert.ok(!warnBody.includes(sockLate), "chat notice must never leak socket path");
+    assert.ok(!warnBody.includes("tok_secret_late_12345"), "chat notice must never leak token");
+
+    // Now the real check word arrives late -> chat gets "I can hear you now."
+    const stLate = await procLate.rpc(3, "tools/call", { name: "chattermax_status", arguments: { check: lateWord } });
+    assert.match(stLate.result?.content?.[0]?.text || "", /inbox.*confirmed/i);
+    assert.ok(
+      await until(() => mock.posted.slice(postedBeforeLate + 1).some((m) => /I can hear you now/i.test(m.body)), 3000),
+      "late startup check answer must correct the chat with 'I can hear you now.'",
+    );
   } finally {
-    procOff.child.stdin.end();
-    await wait(150);
-    try { procOff.child.kill(); } catch {}
-    earOff.close();
+    await procLate.stop();
+    await earLate.close();
   }
 
-  // Case B: Missing CLAUDE_CODE_MESSAGING_SOCKET -> plain sentence naming channel way, NO fallback to notifications/claude/channel.
+  // Case D: Missing CLAUDE_CODE_MESSAGING_SOCKET -> plain sentence naming channel way, NO fallback, and #77 is NOT marked delivered in inbox-state.json!
   const postedBeforeMissing = mock.posted.length;
+  const noAddrStateDir = path.join(tmp, "st-noaddr");
   const envNoSock = { ...process.env };
   delete envNoSock.CLAUDE_CODE_MESSAGING_SOCKET;
   delete envNoSock.CLAUDE_CODE_MESSAGING_TOKEN;
@@ -485,7 +657,7 @@ test("inbox mode E2E: switched-off inbox triggers terminal + chat warning; missi
     ...envNoSock,
     CHATTERMAX_URL: baseUrl,
     CHATTERMAX_KEY_FILE: keyFile,
-    CHATTERMAX_STATE_DIR: path.join(tmp, "st-noaddr"),
+    CHATTERMAX_STATE_DIR: noAddrStateDir,
     CHATTERMAX_HEAR: "inbox",
   });
   try {
@@ -502,23 +674,26 @@ test("inbox mode E2E: switched-off inbox triggers terminal + chat warning; missi
       channel: "r1",
       channelKind: "room",
       addressed: ["p-scout"],
-      message: { id: "no-fallback-1", num: 77, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout hello", ts: "2026-12-28T16:05:00Z" },
+      message: { id: "no-fallback-77", num: 77, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout hello", ts: "2026-12-28T16:05:00Z" },
     });
     await wait(200);
     assert.equal(procNoAddr.channelNotifications.length, 0, "missing inbox address must NEVER silently fall back to channel notifications");
+    const noAddrStateFile = path.join(noAddrStateDir, "inbox-state.json");
+    if (fs.existsSync(noAddrStateFile)) {
+      const saved = JSON.parse(fs.readFileSync(noAddrStateFile, "utf8"));
+      assert.notEqual(saved.lastDeliveredNum?.r1, 77, "undeliverable #77 without inbox address must NOT be marked delivered");
+    }
 
     const st = await procNoAddr.rpc(2, "tools/call", { name: "chattermax_status", arguments: {} });
     assert.match(st.result?.content?.[0]?.text || "", /channel/i);
   } finally {
-    procNoAddr.child.stdin.end();
-    await wait(150);
-    try { procNoAddr.child.kill(); } catch {}
-    mock.close();
+    await procNoAddr.stop();
+    await mock.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
-test("channel mode ignores inbox socket (never both at once); inbox mode enforces hourly ceiling, working rooms, and persona pause", async () => {
+test("channel mode ignores inbox socket (never both at once); inbox mode enforces hourly ceiling, working rooms, and persona pause", { timeout: 25_000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-inbox-limits-"));
   const key = "cmk_inbox_limits_secret_0123456789";
   const keyFile = path.join(tmp, "scout.key");
@@ -532,9 +707,7 @@ test("channel mode ignores inbox socket (never both at once); inbox mode enforce
   const baseUrl = await mock.start();
 
   // 1. Channel mode with CLAUDE_CODE_MESSAGING_SOCKET present must use ONLY channel notifications, NEVER inbox socket.
-  const sockChan = process.platform === "win32"
-    ? `\\\\.\\pipe\\cm-chan-only-${process.pid}`
-    : path.join(tmp, "chan-only.sock");
+  const sockChan = makeSocketPath(tmp, "chanonly");
   const earChan = startInboxSocket(sockChan);
   await earChan.listen();
 
@@ -565,16 +738,12 @@ test("channel mode ignores inbox socket (never both at once); inbox mode enforce
     await wait(150);
     assert.equal(earChan.posts.length, 0, "channel mode must NEVER post to inbox socket");
   } finally {
-    procChan.child.stdin.end();
-    await wait(150);
-    try { procChan.child.kill(); } catch {}
-    earChan.close();
+    await procChan.stop();
+    await earChan.close();
   }
 
   // 2. Inbox mode: working room wakes on agent message, persona pause blocks human message, and hourly ceiling holds without marking delivered.
-  const sockLim = process.platform === "win32"
-    ? `\\\\.\\pipe\\cm-inbox-lim-${process.pid}`
-    : path.join(tmp, "lim.sock");
+  const sockLim = makeSocketPath(tmp, "lim");
   const earLim = startInboxSocket(sockLim);
   await earLim.listen();
   const limStateDir = path.join(tmp, "st-lim");
@@ -597,7 +766,8 @@ test("channel mode ignores inbox socket (never both at once); inbox mode enforce
     await procLim.rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0.1" } });
     procLim.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     assert.ok(await until(() => earLim.posts.length >= 1, 4000));
-    await procLim.rpc(2, "tools/call", { name: "chattermax_status", arguments: {} });
+    const limWord = extractCheckWord(earLim.posts[0].lines[1]?.message?.content);
+    await procLim.rpc(2, "tools/call", { name: "chattermax_status", arguments: { check: limWord } });
 
     // Turn 1/2: active working room accepts partner agent wake.
     mock.pushFrame({
@@ -639,6 +809,7 @@ test("channel mode ignores inbox socket (never both at once); inbox mode enforce
     assert.ok(
       await until(() => earLim.posts.some((p) => (p.lines[1]?.message?.content || "").includes("msg #22,")), 3000),
     );
+    await wait(100);
     const postsAtLimit = earLim.posts.length;
     mock.pushFrame({
       type: "message",
@@ -652,11 +823,9 @@ test("channel mode ignores inbox socket (never both at once); inbox mode enforce
     const stObj = JSON.parse(fs.readFileSync(path.join(limStateDir, "inbox-state.json"), "utf8"));
     assert.equal(stObj.lastDeliveredNum.r1, 22, "held message must not advance lastDeliveredNum");
   } finally {
-    procLim.child.stdin.end();
-    await wait(150);
-    try { procLim.child.kill(); } catch {}
-    earLim.close();
-    mock.close();
+    await procLim.stop();
+    await earLim.close();
+    await mock.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

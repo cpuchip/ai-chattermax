@@ -69,6 +69,7 @@ describe('AttachAgentView', () => {
     expect(w.text()).toContain(
       "Way 2 shows no warning. In return, Claude calls every chat message a message from another Claude session, because it doesn't know our chat. And it's newer: a Claude Code update can break it, then the start check tells you.",
     )
+    expect(w.text()).not.toContain('both that window and the chat')
     await w.find('button[data-os="linux"]').trigger('click')
     expect(cmdText()).toContain('--hear inbox')
     w.unmount()

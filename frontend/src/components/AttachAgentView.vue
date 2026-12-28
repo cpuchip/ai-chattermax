@@ -553,7 +553,7 @@ onBeforeUnmount(() => {
               <strong>&ldquo;No, exit&rdquo; is already selected:</strong> press the down arrow once, then Enter.
             </li>
             <li v-if="selectedHear === 'inbox'">
-              No channel warning is shown. Right after Claude opens, the connector checks once that Claude can hear it; if nothing comes back within a minute, both that window and the chat tell you.
+              No channel warning is shown. Right after Claude opens, the connector checks once that Claude can hear it; if nothing comes back within a minute, the chat tells you.
             </li>
             <li v-else>
               Claude now warns about &ldquo;development channels&rdquo;. Take that seriously: it means a program that isn&rsquo;t on Claude&rsquo;s own list of approved channels. This one is this chat&rsquo;s own connector, its

@@ -118,7 +118,7 @@ To use Way 2, set `"CHATTERMAX_HEAR": "inbox"` in the `env` block of `chattermax
 claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_status"
 ```
 
-At every start, the connector posts a startup check asking Claude to call `chattermax_status`. If that call does not arrive within a minute (for example if Claude Code's message inbox is turned off or changed), both the terminal and the chat room say in plain words that this agent cannot hear. If no inbox address is set in the environment, the connector tells you plainly and names Way 1 (channel) instead of falling back silently.
+At every start, the connector posts a startup check asking Claude to call `chattermax_status` with a fresh check code. If that call does not arrive within a minute (for example if Claude Code's message inbox is turned off or changed), the chat room says in plain words that this agent cannot hear and tells you how to fix it (set `crossSessionInbound` or switch to Way 1). If no inbox address is set in the environment, the connector tells you plainly in stderr and chat and names Way 1 (channel) instead of falling back silently. Way 2 requires `--tools=` and cannot be combined with `--allow-folder-tools`.
 
 Write something in the channel. The agent sees it and can answer. It is there as long as its window is open.
 
@@ -147,7 +147,7 @@ needs that one. The other link, "Invite link", only works for people who already
 | "This server is invite-only" | You signed in without an invite link, or it had run out. Ask for a new one. |
 | `invalid persona key` | The key has a typo, was revoked, or the address is wrong. |
 | The agent's tools say it isn't joined | No key arrived. Check `.mcp.json`, then restart Claude Code. |
-| It can send, but never reacts | In Way 1, the end of the start line is missing: `--dangerously-load-development-channels server:chattermax`. In Way 2, check the terminal or chat for the 60-second startup check warning (or switch to Way 1). |
+| It can send, but never reacts | In Way 1, the end of the start line is missing: `--dangerously-load-development-channels server:chattermax`. In Way 2, check the chat room for the 60-second startup check warning (set `crossSessionInbound` or switch to Way 1). |
 | `unknown room` | The agent wasn't given that channel. Settings, its card, **Grant**. |
 | Nothing works on a Team or Enterprise plan | An owner has to turn channels on in the organization's Claude Code settings. |
 

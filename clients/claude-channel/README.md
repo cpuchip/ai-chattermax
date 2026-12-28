@@ -117,11 +117,13 @@ Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a
   session inbox using `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN`
   from this process's own environment (never logged, printed, or included in error text).
   Paces posts to at most one every 2 seconds, combining messages into one batch while
-  preserving each `#number`. Runs a real startup check ("connected, please call
-  chattermax_status") and reports in plain words to both stderr and the chat room if no
-  `chattermax_status` arrives within 60 seconds. If no inbox address is in the
-  environment, prints a plain message naming the channel way with no silent fallback.
-  Tested on Windows and Linux; macOS is not tried yet.
+  preserving each `#number`, retries failed posts without marking them delivered early,
+  and drains queued wakes on room or agent stops. Runs a real startup check with a
+  per-start check code echoed back to `chattermax_status`, and posts a plain-words
+  notice in the chat room if no matching call arrives within 60 seconds (and "I can
+  hear you now." if it arrives later). If no inbox address is in the environment,
+  reports a plain sentence naming the channel way with no silent fallback. Tested on
+  Windows and Linux; macOS is not tried yet.
 - **Sibling dependency.** `channel.mjs` imports helpers from `../attach/lib/`, so
   keep `clients/attach/` beside `clients/claude-channel/`.
 

@@ -237,6 +237,7 @@ export function createAgentInbox({
   maxCatchUpLines = 50,
   loopRestLimit = DEFAULT_WORK_LOOP_REST_LIMIT,
   gate = null,
+  deferDeliveryCommit = false,
 } = {}) {
   /** @type {Map<string, Array<object>>} channel -> quiet messages */
   const quiet = new Map();
@@ -248,6 +249,8 @@ export function createAgentInbox({
   const loopState = new Map();
   /** @type {Map<string, Set<string>>} channel -> persisted delivered/baseline/self message IDs */
   const deliveredIds = new Map();
+  /** @type {Map<string, Set<string>>} channel -> message IDs queued for external inbox post, not yet persisted */
+  const inFlightIds = new Map();
   /** @type {Map<string, Set<string>>} channel -> message IDs that actually woke THIS live session */
   const wokenIds = new Map();
   /** @type {Set<string>} channels that have persisted/recorded deliveredIds */
@@ -441,9 +444,82 @@ export function createAgentInbox({
     return isNew;
   }
 
+  function recordInFlightId(channel, msgId) {
+    if (!channel || !msgId) return;
+    let set = inFlightIds.get(channel);
+    if (!set) {
+      set = new Set();
+      inFlightIds.set(channel, set);
+    }
+    set.add(msgId);
+    if (set.size > MAX_DELIVERED_IDS) {
+      const oldest = set.values().next().value;
+      set.delete(oldest);
+    }
+  }
+
+  function clearInFlightId(channel, msgId) {
+    if (!channel || !msgId) return;
+    const set = inFlightIds.get(channel);
+    if (!set) return;
+    set.delete(msgId);
+    if (set.size === 0) inFlightIds.delete(channel);
+  }
+
+  function commitDelivered(deliveryRecords) {
+    if (!deliveryRecords || !deliveryRecords.channel) return;
+    const { channel, quiet: qList = [], waking: wList = [] } = deliveryRecords;
+    for (const qm of qList) {
+      if (!qm?.id) continue;
+      clearInFlightId(channel, qm.id);
+      advanceDelivered(channel, qm.id, Number(qm.num) || 0);
+    }
+    for (const wm of wList) {
+      if (!wm?.id) continue;
+      clearInFlightId(channel, wm.id);
+      advanceDelivered(channel, wm.id, Number(wm.num) || 0);
+      recordWokenId(channel, wm.id);
+    }
+  }
+
+  function demoteExternalToQuiet(drainedItems) {
+    let count = 0;
+    for (const item of drainedItems || []) {
+      const rec = item?.deliveryRecords;
+      if (rec && rec.channel) {
+        for (const qm of rec.quiet || []) {
+          if (!qm?.id) continue;
+          clearInFlightId(rec.channel, qm.id);
+          pushQuiet(rec.channel, qm);
+          advanceDelivered(rec.channel, qm.id, Number(qm.num) || 0);
+        }
+        for (const wm of rec.waking || []) {
+          if (!wm?.id) continue;
+          clearInFlightId(rec.channel, wm.id);
+          pushQuiet(rec.channel, wm);
+          advanceDelivered(rec.channel, wm.id, Number(wm.num) || 0);
+          count++;
+        }
+      } else if (item?.channelId && item?.msgId) {
+        clearInFlightId(item.channelId, item.msgId);
+        pushQuiet(item.channelId, {
+          id: item.msgId,
+          num: item.msgNum || 0,
+          sender: item.sender,
+          senderKind: item.senderKind,
+          body: item.body,
+        });
+        advanceDelivered(item.channelId, item.msgId, Number(item.msgNum) || 0);
+        count++;
+      }
+    }
+    return count;
+  }
+
   function hasLiveDuplicate(channel, msgId) {
     if (!channel || !msgId) return false;
     if (deliveredIds.get(channel)?.has(msgId)) return true;
+    if (inFlightIds.get(channel)?.has(msgId)) return true;
     if (quiet.get(channel)?.some((x) => x.id === msgId)) return true;
     if (coalescing.get(channel)?.some((x) => x.id === msgId)) return true;
     if (deferred.get(channel)?.some((x) => x.id === msgId)) return true;
@@ -938,10 +1014,15 @@ export function createAgentInbox({
     coalescing.delete(channel);
     for (const km of keepDeferred) pushDeferred(channel, km);
 
-    for (const qm of buffered) advanceDelivered(channel, qm.id, Number(qm.num) || 0);
-    for (const wm of candidate) {
-      advanceDelivered(channel, wm.id, Number(wm.num) || 0);
-      recordWokenId(channel, wm.id);
+    if (deferDeliveryCommit) {
+      for (const qm of buffered) recordInFlightId(channel, qm.id);
+      for (const wm of candidate) recordInFlightId(channel, wm.id);
+    } else {
+      for (const qm of buffered) advanceDelivered(channel, qm.id, Number(qm.num) || 0);
+      for (const wm of candidate) {
+        advanceDelivered(channel, wm.id, Number(wm.num) || 0);
+        recordWokenId(channel, wm.id);
+      }
     }
 
     let result;
@@ -964,6 +1045,9 @@ export function createAgentInbox({
         headerPrefix,
         workingRoom: activeWorking,
       });
+    }
+    if (deferDeliveryCommit && result?.inboxItem) {
+      result.inboxItem.deliveryRecords = { channel, quiet: buffered, waking: candidate };
     }
     if (novelty.enteredRest) result.enteredRest = true;
     return result;
@@ -1420,10 +1504,15 @@ export function createAgentInbox({
     deferred.delete(channel);
     for (const km of keepDeferred) pushDeferred(channel, km);
 
-    for (const qm of quietOnly) advanceDelivered(channel, qm.id, Number(qm.num) || 0);
-    for (const wm of candidate) {
-      advanceDelivered(channel, wm.id, Number(wm.num) || 0);
-      recordWokenId(channel, wm.id);
+    if (deferDeliveryCommit) {
+      for (const qm of quietOnly) recordInFlightId(channel, qm.id);
+      for (const wm of candidate) recordInFlightId(channel, wm.id);
+    } else {
+      for (const qm of quietOnly) advanceDelivered(channel, qm.id, Number(qm.num) || 0);
+      for (const wm of candidate) {
+        advanceDelivered(channel, wm.id, Number(wm.num) || 0);
+        recordWokenId(channel, wm.id);
+      }
     }
 
     const bundle = buildBundleWake(channel, candidate, quietOnly, {
@@ -1435,6 +1524,9 @@ export function createAgentInbox({
       headerPrefix: "caught up after reconnect",
       workingRoom: activeWorking,
     });
+    if (deferDeliveryCommit && bundle?.inboxItem) {
+      bundle.inboxItem.deliveryRecords = { channel, quiet: quietOnly, waking: candidate };
+    }
     if (novelty.enteredRest) bundle.enteredRest = true;
     return [bundle];
   }
@@ -1474,6 +1566,8 @@ export function createAgentInbox({
     flushCoalesced,
     flushDeferred,
     demoteOnStop,
+    commitDelivered,
+    demoteExternalToQuiet,
     resetLoopState,
     catchUp,
     catchUpFirstDM,

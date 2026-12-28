@@ -93,6 +93,11 @@ export function buildClaudeStartCommand({
   hear = "channel",
 }) {
   const hearMode = hear === "inbox" ? "inbox" : "channel";
+  if (hearMode === "inbox" && allowFolderTools) {
+    throw new Error(
+      "--hear inbox cannot be combined with --allow-folder-tools (Way 2 requires --tools= so built-in tools stay off). Use Way 1 (--hear channel) if you need folder tools.",
+    );
+  }
   const args = [
     "--setting-sources",
     "project",
@@ -331,6 +336,11 @@ export function parseAttachArgs(argv) {
     }
     if (opts.hear !== "channel" && opts.hear !== "inbox") {
       throw new Error('--hear must be "channel" or "inbox"');
+    }
+    if (opts.hear === "inbox" && opts.allowFolderTools) {
+      throw new Error(
+        "--hear inbox cannot be combined with --allow-folder-tools (Way 2 requires --tools= so built-in tools stay off). Use Way 1 (--hear channel) if you need folder tools.",
+      );
     }
     validateServerUrl(opts.url);
     if (opts.workingRooms && !opts.maxTurnsPerHourSet) {
@@ -966,15 +976,27 @@ export async function runAttach(opts, {
     hear: hearMode,
   });
 
-  // Write a small next-day start script inside agentDir (never contains any key),
-  // leaving any pre-existing start.cmd / start.sh in a user-chosen folder untouched.
+  // Write a small next-day start script inside agentDir (never contains any key).
+  // Leave any user-authored start.cmd / start.sh untouched, but update our own
+  // generated start script when switching hear mode in the same folder.
   const isWin = platform === "win32";
   const startScriptName = isWin ? "start.cmd" : "start.sh";
   const startScriptPath = path.join(agentDir, startScriptName);
   let startScriptKeptExisting = false;
+  let startScriptUpdated = false;
+  let writeStartScript = true;
   if (fs.existsSync(startScriptPath)) {
-    startScriptKeptExisting = true;
-  } else {
+    let existingScript = "";
+    try { existingScript = fs.readFileSync(startScriptPath, "utf8"); } catch {}
+    const isOurs = existingScript.includes(`--mcp-config ${CLAUDE_MCP_CONFIG_FILE}`);
+    if (isOurs) {
+      startScriptUpdated = true;
+    } else {
+      startScriptKeptExisting = true;
+      writeStartScript = false;
+    }
+  }
+  if (writeStartScript) {
     const toolsFlag = opts.allowFolderTools ? "" : " --tools=";
     const channelFlag = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
     const claudeArgsLine =
@@ -1008,7 +1030,9 @@ export async function runAttach(opts, {
     `  Agent folder: ${agentDir}`,
     startScriptKeptExisting
       ? `  Start file:   left existing ${startScriptName} untouched.`
-      : `  To start it again later: ${startScriptPath}`,
+      : startScriptUpdated
+        ? `  Start file:   Updated ${startScriptName} for ${hearMode} mode (${startScriptPath}).`
+        : `  To start it again later: ${startScriptPath}`,
   ];
   if (opts.details) {
     lines.push(
@@ -1026,7 +1050,7 @@ export async function runAttach(opts, {
       "",
       "When Claude starts:",
       '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
-      "  2. No channel warning is shown. Right after Claude opens, the connector sends one startup check and waits for chattermax_status; if it doesn't hear back within a minute, both this window and the chat tell you.",
+      "  2. No channel warning is shown. Right after Claude opens, the connector sends one startup check and waits for chattermax_status; if nothing comes back within a minute, the chat tells you.",
       "",
     );
   } else {
