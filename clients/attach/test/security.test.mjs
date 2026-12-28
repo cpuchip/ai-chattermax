@@ -139,12 +139,14 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
     "--setting-sources", "project",
     "--strict-mcp-config",
     "--mcp-config", CLAUDE_MCP_CONFIG_FILE,
+    "--no-chrome",
     "--permission-mode", "manual",
     "--tools=",
     "--allowedTools", CLAUDE_ALLOWED_TOOLS,
     "--dangerously-load-development-channels", "server:chattermax",
   ]);
   assert.ok(posixCmd.display.includes("&&"));
+  assert.ok(posixCmd.display.includes("--no-chrome"));
   assert.ok(posixCmd.display.includes("--tools="));
   assert.ok(posixCmd.display.includes(`--mcp-config ${CLAUDE_MCP_CONFIG_FILE}`));
   assert.ok(posixCmd.display.includes(`--allowedTools "${CLAUDE_ALLOWED_TOOLS}"`));
@@ -154,21 +156,28 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   assert.equal(winCmd.shellLabel, "PowerShell");
   assert.ok(!winCmd.display.includes("&&"), "Windows PowerShell 5.1 line must not contain &&");
   assert.ok(winCmd.display.startsWith('cd "C:\\Users\\alice\\my agent"; if ($?) { claude '));
+  assert.ok(winCmd.display.includes("--no-chrome"));
   assert.ok(winCmd.display.includes("--tools="));
   assert.ok(winCmd.display.endsWith("}"));
 
   const withFolder = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: true, platform: "linux" });
   assert.ok(!withFolder.args.includes("--tools="));
   assert.ok(withFolder.args.includes("--strict-mcp-config"));
+  assert.ok(withFolder.args.includes("--no-chrome"), "--allow-folder-tools must still include --no-chrome");
+  assert.ok(withFolder.display.includes("--no-chrome"), "--allow-folder-tools display must still include --no-chrome");
   assert.ok(withFolder.args.includes("manual"));
 
-  // Way 2 (inbox): omits --dangerously-load-development-channels server:chattermax on both POSIX and Windows.
+  // Way 2 (inbox): omits --dangerously-load-development-channels server:chattermax on both POSIX and Windows, keeps --no-chrome.
   const inboxPosix = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: false, platform: "linux", hear: "inbox" });
+  assert.ok(inboxPosix.args.includes("--no-chrome"));
+  assert.ok(inboxPosix.display.includes("--no-chrome"));
   assert.ok(!inboxPosix.args.includes("--dangerously-load-development-channels"));
   assert.ok(!inboxPosix.args.includes("server:chattermax"));
   assert.ok(!inboxPosix.display.includes("dangerously-load-development-channels"));
 
   const inboxWin = buildClaudeStartCommand({ agentDir: "C:\\Users\\alice\\agent", allowFolderTools: false, platform: "win32", hear: "inbox" });
+  assert.ok(inboxWin.args.includes("--no-chrome"));
+  assert.ok(inboxWin.display.includes("--no-chrome"));
   assert.ok(!inboxWin.args.includes("--dangerously-load-development-channels"));
   assert.ok(!inboxWin.display.includes("dangerously-load-development-channels"));
   // Way 2 (inbox): refuses --allow-folder-tools (requires --tools= so built-in tools stay off).
@@ -262,6 +271,56 @@ test("attach claude --hear defaults to channel, refuses --hear inbox with --allo
     assert.equal(fs.readFileSync(path.join(dirCustom, "start.sh"), "utf8"), handWritten);
     assert.match(customOut, /left existing start\.sh untouched/i);
     assert.match(customOut, /Start command:/i);
+    assert.match(customOut, /--no-chrome/, "printed start line for custom start.sh must include --no-chrome");
+
+    // Old generated start.sh and start.cmd (from earlier releases without --no-chrome) must be upgraded automatically.
+    const dirOldSh = path.join(tmp, "agent-old-sh");
+    fs.mkdirSync(dirOldSh, { recursive: true });
+    const oldShWithoutNoChrome = [
+      "#!/usr/bin/env sh",
+      'cd "$(dirname "$0")"',
+      `exec claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "${CLAUDE_ALLOWED_TOOLS}" --dangerously-load-development-channels server:chattermax`,
+      "",
+    ].join("\n");
+    fs.writeFileSync(path.join(dirOldSh, "start.sh"), oldShWithoutNoChrome, "utf8");
+    let oldShDetailsOut = "";
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirOldSh, "--details", "--allow-existing-dir", "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "/usr/bin/claude" }),
+        output: { write(s) { oldShDetailsOut += s; } },
+        dataHome: path.join(tmp, "data"),
+        platform: "linux",
+      },
+    );
+    const upgradedSh = fs.readFileSync(path.join(dirOldSh, "start.sh"), "utf8");
+    assert.ok(upgradedSh.includes("--no-chrome"), "old generated start.sh without --no-chrome must be upgraded");
+    assert.ok(oldShDetailsOut.includes("--no-chrome"), "--details safety summary must include --no-chrome");
+
+    const dirOldCmd = path.join(tmp, "agent-old-cmd");
+    fs.mkdirSync(dirOldCmd, { recursive: true });
+    const oldCmdWithoutNoChrome = [
+      "@echo off",
+      'cd /d "%~dp0"',
+      `claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "${CLAUDE_ALLOWED_TOOLS}"`,
+      "",
+    ].join("\r\n");
+    fs.writeFileSync(path.join(dirOldCmd, "start.cmd"), oldCmdWithoutNoChrome, "utf8");
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirOldCmd, "--hear", "inbox", "--allow-existing-dir", "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "C:\\claude.exe" }),
+        output: { write() {} },
+        dataHome: path.join(tmp, "data-win"),
+        platform: "win32",
+      },
+    );
+    const upgradedCmd = fs.readFileSync(path.join(dirOldCmd, "start.cmd"), "utf8");
+    assert.ok(upgradedCmd.includes("--no-chrome"), "old generated start.cmd without --no-chrome must be upgraded");
 
     const dirInboxWin = path.join(tmp, "agent-inbox-win");
     await runAttach(
@@ -826,4 +885,40 @@ test("page ATTACH_CLIENT_REF matches clients/attach/README.md pinned SHA and exi
   });
   assert.equal(cat.status, 0, `pinned commit ${pageSha} must exist in git history`);
   assert.equal(cat.stdout.trim(), "commit");
+});
+
+test("every claude start line in attach.mjs, both client READMEs, and docs/bring-your-team.md includes --no-chrome and omits ENABLE_TOOL_SEARCH", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const attachSrc = fs.readFileSync(path.join(repoRoot, "clients", "attach", "attach.mjs"), "utf8");
+  assert.ok(!attachSrc.includes("ENABLE_TOOL_SEARCH"), "attach.mjs must not use ENABLE_TOOL_SEARCH");
+  const attachTemplateLines = attachSrc
+    .split(/\r?\n/)
+    .filter((l) => l.includes("--setting-sources project --strict-mcp-config") && !l.trim().startsWith("*") && !l.trim().startsWith("//"));
+  assert.equal(attachTemplateLines.length, 3, "attach.mjs should have 3 start-line templates (display, --details, start script)");
+  for (const line of attachTemplateLines) {
+    assert.ok(
+      line.includes("--no-chrome") || line.includes("${chromeFlag}"),
+      `attach.mjs template line missing --no-chrome: ${line}`,
+    );
+  }
+
+  const docChecks = [
+    { rel: path.join("clients", "attach", "README.md"), expectedCount: 1 },
+    { rel: path.join("clients", "claude-channel", "README.md"), expectedCount: 1 },
+    { rel: path.join("docs", "bring-your-team.md"), expectedCount: 2 },
+  ];
+  for (const { rel, expectedCount } of docChecks) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), "utf8");
+    assert.ok(!content.includes("ENABLE_TOOL_SEARCH"), `${rel} must not use ENABLE_TOOL_SEARCH`);
+    const startLines = content.split(/\r?\n/).filter((l) => l.includes("--strict-mcp-config"));
+    assert.equal(startLines.length, expectedCount, `${rel} expected ${expectedCount} start line(s)`);
+    for (const line of startLines) {
+      assert.ok(line.includes("--no-chrome"), `${rel} start line missing --no-chrome: ${line}`);
+    }
+  }
+  const guide = fs.readFileSync(path.join(repoRoot, "docs", "bring-your-team.md"), "utf8");
+  assert.ok(
+    guide.includes("This agent gets the chat's tools and nothing else, your browser included."),
+    "docs/bring-your-team.md must include the browser tools sentence",
+  );
 });

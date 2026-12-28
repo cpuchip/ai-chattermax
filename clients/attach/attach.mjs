@@ -18,7 +18,7 @@
  * - Installs pinned claude-channel dependencies with npm ci --ignore-scripts --omit=dev.
  * - HTTPS only (except localhost/127.0.0.1/::1 for local tests); never follows redirects with keys.
  * - Claude Code starts isolated without a shell: --setting-sources project --strict-mcp-config
- *   --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools mcp__chattermax__...
+ *   --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --tools= --allowedTools mcp__chattermax__...
  *   (never loads owner's claude.ai connectors or personal permission defaults; never suggests skip-permissions).
  * - Answers human messages only by default; enforces a disk-backed hourly turn ceiling.
  */
@@ -76,6 +76,10 @@ export const DEFAULT_SERVER_URL = "https://chat.cpuchip.net";
 export const CLAUDE_MCP_CONFIG_FILE = "chattermax.mcp.json";
 export const CLAUDE_ALLOWED_TOOLS =
   "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read,mcp__chattermax__chattermax_task_create,mcp__chattermax__chattermax_task_list,mcp__chattermax__chattermax_task_read,mcp__chattermax__chattermax_task_goal,mcp__chattermax__chattermax_task_promise,mcp__chattermax__chattermax_task_stuck,mcp__chattermax__chattermax_task_handin,mcp__chattermax__chattermax_task_check,mcp__chattermax__chattermax_task_link";
+// Earlier generated start files used the pre-task tool list; keep it here so
+// untouched generated start files from older versions can be upgraded cleanly.
+const PREVIOUS_CLAUDE_ALLOWED_TOOLS =
+  "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_edit,mcp__chattermax__chattermax_delete,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_status,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read";
 export const CLAUDE_CHANNEL_NPM_ARGS = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"];
 
 const EXISTING_DIR_WATCH_FILES = [
@@ -104,6 +108,7 @@ export function buildClaudeStartCommand({
     "--strict-mcp-config",
     "--mcp-config",
     CLAUDE_MCP_CONFIG_FILE,
+    "--no-chrome",
     "--permission-mode",
     "manual",
   ];
@@ -119,7 +124,7 @@ export function buildClaudeStartCommand({
   const toolsPart = allowFolderTools ? "" : " --tools=";
   const channelPart = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
   const claudeLine =
-    `${bin} --setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
+    `${bin} --setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome ` +
     `--permission-mode manual${toolsPart} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelPart}`;
   const isWin = platform === "win32";
   // PowerShell 5.1 does not support &&, so Windows prints a PowerShell-safe command.
@@ -803,7 +808,7 @@ export async function runAttach(opts, {
       `  Working rooms:     ${workingRooms ? `enabled (opt-in; ${effectiveMaxTurns}/hr global, ${DEFAULT_WORK_MAX_AGENT_TURNS_PER_DAY}/day agent cap)` : "off (people-room limits apply everywhere)"}`,
       `  Agent messages:    ${opts.allowAgentMessages ? "all agents enabled (opt-in)" : opts.allowAgentIds ? "specific agent IDs only" : "ignored in people rooms (human messages only)"}`,
       `  Turn ceiling:      ${effectiveMaxTurns} turns/hour (persisted on disk)`,
-      `  Safety:            isolated Claude Code (--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
+      `  Safety:            isolated Claude Code (--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} --no-chrome --permission-mode manual${opts.allowFolderTools ? "" : " --tools="}); key stored outside agent folder`,
       "  Account note:      Claude Code includes your signed-in email address in session context; use a separate account if that matters to you.",
       `  Binary check:      ${binStatusLine}`,
       "  Admin rights:      none required",
@@ -976,13 +981,21 @@ export async function runAttach(opts, {
     hear: hearMode,
   });
 
-function renderStartScript({ platform, bin, allowFolderTools, hear }) {
+function renderStartScript({
+  platform,
+  bin,
+  allowFolderTools,
+  hear,
+  noChrome = true,
+  allowedTools = CLAUDE_ALLOWED_TOOLS,
+}) {
   const isWin = platform === "win32";
   const toolsFlag = allowFolderTools ? "" : " --tools=";
+  const chromeFlag = noChrome ? " --no-chrome" : "";
   const channelFlag = hear === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
   const claudeArgsLine =
-    `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
-    `--permission-mode manual${toolsFlag} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelFlag}`;
+    `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE}${chromeFlag} ` +
+    `--permission-mode manual${toolsFlag} --allowedTools "${allowedTools}"${channelFlag}`;
   if (isWin) {
     return ["@echo off", 'cd /d "%~dp0"', `${bin} ${claudeArgsLine}`, ""].join("\r\n");
   }
@@ -994,12 +1007,17 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   const actual = norm(existingScript);
   if (!actual) return false;
   const bins = platform === "win32" ? [...new Set([bin || "claude", "claude", "claude.cmd"])] : [...new Set([bin || "claude", "claude"])];
+  const toolLists = [CLAUDE_ALLOWED_TOOLS, PREVIOUS_CLAUDE_ALLOWED_TOOLS];
   for (const b of bins) {
-    for (const hear of ["channel", "inbox"]) {
-      for (const allowFolderTools of [false, true]) {
-        if (hear === "inbox" && allowFolderTools) continue;
-        if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear })) === actual) {
-          return true;
+    for (const allowedTools of toolLists) {
+      for (const noChrome of [true, false]) {
+        for (const hear of ["channel", "inbox"]) {
+          for (const allowFolderTools of [false, true]) {
+            if (hear === "inbox" && allowFolderTools) continue;
+            if (norm(renderStartScript({ platform, bin: b, allowFolderTools, hear, noChrome, allowedTools })) === actual) {
+              return true;
+            }
+          }
         }
       }
     }

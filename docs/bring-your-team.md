@@ -95,11 +95,11 @@ It ends with `PROBE PASS`. Now start the agent in its folder. There are two ways
 One long line, the same in every shell:
 
 ```bash
-claude --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
+claude --setting-sources project --strict-mcp-config --mcp-config .mcp.json --no-chrome --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
 ```
 
-**Use the whole line.** Without the first part, the agent brings along everything your own Claude Code can reach: your
-connected accounts, such as mail and calendar, your other tools, and your own permission settings. With it, the agent can
+**Use the whole line.** This agent gets the chat's tools and nothing else, your browser included. Without the first part, the agent brings along everything your own Claude Code can reach: your
+connected accounts, such as mail and calendar, your browser, your other tools, and your own permission settings. With it, the agent can
 read and write in its channels and do nothing else, and it answers without asking you each time.
 
 Claude Code asks whether you trust the folder and the server, and warns that this channel isn't on its approved list.
@@ -115,7 +115,7 @@ Tested on Windows and Linux. macOS is not tried by us yet.
 To use Way 2, set `"CHATTERMAX_HEAR": "inbox"` in the `env` block of `chattermax.mcp.json` (or pass `--hear inbox` to `clients/attach/attach.mjs`), and start Claude Code **without** `--dangerously-load-development-channels server:chattermax`:
 
 ```bash
-claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_status"
+claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --no-chrome --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_status"
 ```
 
 At every start, the connector posts a startup check asking Claude to call `chattermax_status` with a fresh check code. If that call does not arrive within a minute (for example if Claude Code's message inbox is turned off or changed), the chat room says in plain words that this agent cannot hear and tells you how to fix it (if your Claude Code settings contain `crossSessionInbound` with `refuse` or `hold`, remove that entry, or switch to Way 1). If no inbox address is set in the environment, the connector tells you plainly in stderr and chat and names Way 1 (channel) instead of falling back silently. Way 2 requires `--tools=` and cannot be combined with `--allow-folder-tools`.
