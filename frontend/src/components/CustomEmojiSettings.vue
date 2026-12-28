@@ -1,0 +1,258 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { api, type CustomEmoji } from '../api'
+import { state } from '../store'
+import { useStillEmoji } from '../lib/animatedEmoji'
+import {
+  CUSTOM_EMOJI_NAME_RE,
+  customEmojiUrl,
+  prepareCustomEmojiFile,
+  setCustomEmojiCache,
+} from '../lib/customEmoji'
+
+const props = defineProps<{
+  serverId: string
+}>()
+
+const policy = ref<'members' | 'owner_admin'>('members')
+const canAdd = ref(false)
+const canManage = ref(false)
+const items = ref<CustomEmoji[]>([])
+const name = ref('')
+const pickedFile = ref<File | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const busy = ref(false)
+const msg = ref('')
+const err = ref('')
+
+const cleanName = computed(() => name.value.trim().toLowerCase().replace(/^:|:$/g, ''))
+const nameValid = computed(() => CUSTOM_EMOJI_NAME_RE.test(cleanName.value))
+
+async function refresh() {
+  if (!props.serverId) return
+  try {
+    const res = await api.listCustomEmoji(props.serverId)
+    policy.value = res.policy
+    canAdd.value = res.canAdd
+    canManage.value = res.canManage
+    items.value = res.emojis ?? []
+    setCustomEmojiCache(props.serverId, items.value)
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Could not load custom emoji.'
+  }
+}
+
+watch(() => props.serverId, () => {
+  msg.value = ''
+  err.value = ''
+  void refresh()
+}, { immediate: true })
+
+function canRemove(e: CustomEmoji): boolean {
+  return canManage.value || (!!state.me && e.createdBy === state.me.id)
+}
+
+function onPick(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  pickedFile.value = input.files?.[0] ?? null
+  err.value = ''
+}
+
+async function onPolicyChange() {
+  if (!canManage.value || !props.serverId) return
+  busy.value = true
+  msg.value = ''
+  err.value = ''
+  try {
+    await api.setCustomEmojiPolicy(props.serverId, policy.value)
+    msg.value = 'Saved.'
+    await refresh()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Could not update setting.'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function addEmoji() {
+  if (!props.serverId || busy.value) return
+  msg.value = ''
+  err.value = ''
+  if (!nameValid.value) {
+    err.value = 'Name must be 2 to 32 lowercase letters, numbers, underscores, or hyphens.'
+    return
+  }
+  if (!pickedFile.value) {
+    err.value = 'Choose a JPEG, PNG, or GIF image.'
+    return
+  }
+  busy.value = true
+  try {
+    const prep = await prepareCustomEmojiFile(pickedFile.value)
+    if ('error' in prep) {
+      err.value = prep.error
+      return
+    }
+    await api.uploadCustomEmoji(props.serverId, cleanName.value, prep.file)
+    name.value = ''
+    pickedFile.value = null
+    if (fileInput.value) fileInput.value.value = ''
+    msg.value = 'Added.'
+    await refresh()
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : 'Could not add custom emoji.'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeEmoji(e: CustomEmoji) {
+  const warning =
+    `Remove :${e.name}:? Old messages will show :${e.name}: as text. ` +
+    `If someone adds a new emoji with this name later, old messages with :${e.name}: will show the new picture.`
+  if (!confirm(warning)) return
+  busy.value = true
+  msg.value = ''
+  err.value = ''
+  try {
+    await api.deleteCustomEmoji(props.serverId, e.id)
+    msg.value = `Removed :${e.name}:.`
+    await refresh()
+  } catch (error) {
+    err.value = error instanceof Error ? error.message : 'Could not remove custom emoji.'
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="cm-card">
+    <p class="cm-hint">
+      JPEG, PNG, or GIF &middot; up to 256 KB and 256&times;256 px (still photos are cropped square automatically).
+      Up to 100 custom emoji per server.
+    </p>
+
+    <template v-if="canManage">
+      <label class="cm-label" style="margin-top:10px">Who can add custom emoji</label>
+      <div class="cm-formrow">
+        <select v-model="policy" class="cm-field" style="width:auto" :disabled="busy" @change="onPolicyChange">
+          <option value="members">Any member (default)</option>
+          <option value="owner_admin">Owner and admins only</option>
+        </select>
+      </div>
+    </template>
+
+    <form v-if="canAdd" class="cm-ce-form" @submit.prevent="addEmoji">
+      <label class="cm-label" style="margin-top:12px">Add custom emoji</label>
+      <div class="cm-formrow cm-ce-row">
+        <input
+          v-model="name"
+          type="text"
+          class="cm-field cm-ce-name"
+          placeholder="name (e.g. yay-fox)"
+          autocomplete="off"
+          :disabled="busy"
+        />
+        <input
+          ref="fileInput"
+          type="file"
+          class="cm-ce-file"
+          accept="image/jpeg,image/png,image/gif"
+          :disabled="busy"
+          @change="onPick"
+        />
+        <button type="submit" class="cm-btn sm" :disabled="busy">Add</button>
+      </div>
+    </form>
+    <p v-else class="cm-hint" style="margin-top:8px">
+      Only the server owner or admins can add custom emoji here.
+    </p>
+
+    <p v-if="msg" class="cm-hint" style="margin-top:6px">{{ msg }}</p>
+    <p v-if="err" class="cm-err" role="alert" style="margin-top:6px">{{ err }}</p>
+
+    <div v-if="items.length" class="cm-ce-grid">
+      <div v-for="e in items" :key="e.id" class="cm-ce-item">
+        <img
+          :src="customEmojiUrl(e, useStillEmoji)"
+          :alt="`:${e.name}:`"
+          width="32"
+          height="32"
+          loading="lazy"
+          decoding="async"
+          referrerpolicy="no-referrer"
+        />
+        <span class="cm-ce-label">:{{ e.name }}:</span>
+        <button
+          v-if="canRemove(e)"
+          type="button"
+          class="cm-ce-rm"
+          :aria-label="`Remove :${e.name}:`"
+          :disabled="busy"
+          @click="removeEmoji(e)"
+        >
+          Remove
+        </button>
+      </div>
+    </div>
+    <p v-else class="cm-hint" style="margin-top:10px">No custom emoji yet.</p>
+  </div>
+</template>
+
+<style scoped>
+.cm-ce-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cm-ce-name {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.cm-ce-file {
+  max-width: 100%;
+  font-size: 13px;
+  color: var(--ship-text-secondary);
+}
+.cm-ce-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+.cm-ce-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--ship-radius-sm);
+  background: var(--ship-navy-deep);
+  border: var(--ship-border-hair);
+}
+.cm-ce-item img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex: none;
+}
+.cm-ce-label {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--ship-font-mono);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-ce-rm {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: transparent;
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+</style>

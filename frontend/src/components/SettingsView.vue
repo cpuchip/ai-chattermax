@@ -2,6 +2,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { state, actions } from '../store'
 import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig } from '../api'
+import CustomEmojiSettings from './CustomEmojiSettings.vue'
 import GiphySettings from './GiphySettings.vue'
 
 const inviteLink = computed(() =>
@@ -207,6 +208,11 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         :initial-rating="giphyCfg.rating || 'g'"
         @updated="onGiphyUpdated"
       />
+
+      <template v-if="state.filesEnabled">
+        <div class="cm-sec">Custom Emoji</div>
+        <CustomEmojiSettings :server-id="state.currentServerId" />
+      </template>
 
       <div class="cm-sec">D&D Campaign</div>
       <div class="cm-card">

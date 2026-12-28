@@ -289,12 +289,24 @@ func processGIF(ctx context.Context, name string, raw []byte) (Result, error) {
 // comment/plain-text/non-loop application extensions, and preserves NETSCAPE2.0
 // / ANIMEXTS1.0 loop extensions plus Graphic Control Extensions verbatim.
 func cleanGIFBlocks(raw []byte) ([]byte, int, int, int, error) {
+	return cleanGIFBlocksWithLimits(raw, MaxGIFPixels, MaxGIFFrames, MaxGIFTotalPixels, 0)
+}
+
+// cleanGIFBlocksWithLimits walks a GIF87a/GIF89a byte stream without decoding
+// image data, enforces dimension/frame/pixel limits, drops comment/plain-text/
+// non-loop application extensions, and preserves NETSCAPE2.0/ANIMEXTS1.0 loop
+// extensions plus Graphic Control Extensions verbatim. When maxDim > 0, both
+// width and height of the logical screen and every frame must be <= maxDim.
+func cleanGIFBlocksWithLimits(raw []byte, maxPixels int64, maxFrames int, maxTotalPixels int64, maxDim int) ([]byte, int, int, int, error) {
 	if len(raw) < 13 || (!bytes.Equal(raw[:6], []byte("GIF87a")) && !bytes.Equal(raw[:6], []byte("GIF89a"))) {
 		return nil, 0, 0, 0, fmt.Errorf("%w: invalid GIF header", ErrUnsupportedMedia)
 	}
 	w := int(binary.LittleEndian.Uint16(raw[6:8]))
 	h := int(binary.LittleEndian.Uint16(raw[8:10]))
-	if w <= 0 || h <= 0 || int64(w)*int64(h) > MaxGIFPixels {
+	if maxDim > 0 && (w > maxDim || h > maxDim) {
+		return nil, 0, 0, 0, fmt.Errorf("%w: GIF is %dx%d (max %dx%d px)", ErrImageTooLarge, w, h, maxDim, maxDim)
+	}
+	if w <= 0 || h <= 0 || int64(w)*int64(h) > maxPixels {
 		return nil, 0, 0, 0, fmt.Errorf("%w: GIF is %dx%d (max 12 megapixels)", ErrImageTooLarge, w, h)
 	}
 	packed := raw[10]
@@ -360,15 +372,18 @@ func cleanGIFBlocks(raw []byte) ([]byte, int, int, int, error) {
 			fw := int(binary.LittleEndian.Uint16(raw[pos+4 : pos+6]))
 			fh := int(binary.LittleEndian.Uint16(raw[pos+6 : pos+8]))
 			fp := raw[pos+8]
-			if fw <= 0 || fh <= 0 || int64(fw)*int64(fh) > MaxGIFPixels {
+			if maxDim > 0 && (fw > maxDim || fh > maxDim) {
+				return nil, 0, 0, 0, fmt.Errorf("%w: GIF frame is %dx%d (max %dx%d px)", ErrImageTooLarge, fw, fh, maxDim, maxDim)
+			}
+			if fw <= 0 || fh <= 0 || int64(fw)*int64(fh) > maxPixels {
 				return nil, 0, 0, 0, fmt.Errorf("%w: GIF frame is %dx%d (max 12 megapixels)", ErrImageTooLarge, fw, fh)
 			}
 			frames++
-			if frames > MaxGIFFrames {
-				return nil, 0, 0, 0, fmt.Errorf("%w: GIF has more than %d frames", ErrImageTooLarge, MaxGIFFrames)
+			if frames > maxFrames {
+				return nil, 0, 0, 0, fmt.Errorf("%w: GIF has more than %d frames", ErrImageTooLarge, maxFrames)
 			}
 			totalPixels += max(int64(w)*int64(h), int64(fw)*int64(fh))
-			if totalPixels > MaxGIFTotalPixels {
+			if totalPixels > maxTotalPixels {
 				return nil, 0, 0, 0, fmt.Errorf("%w: animated GIF total pixels exceed limit", ErrImageTooLarge)
 			}
 			hdrEnd := pos + 9

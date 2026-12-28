@@ -54,19 +54,24 @@ func populateAttachmentURLs(a *Attachment, thumbKey string) {
 	}
 }
 
-// attachmentUsage counts one uploader's bytes, their files since $3, and the
-// bytes of the whole server. A removed file gives its space back but still
-// counts for the hour, or uploading and removing in turns would never end.
+// attachmentUsage counts one uploader's active attachment bytes, their uploads
+// since $3 (files and custom emoji, including removed ones so uploading and
+// removing in turns cannot bypass the hourly cap), and the active bytes of the
+// whole server (files and custom emoji).
 const attachmentUsage = `
 	SELECT
-		COALESCE(SUM(size_bytes) FILTER (WHERE mine AND removed_at IS NULL), 0),
+		COALESCE(SUM(size_bytes) FILTER (WHERE mine AND is_att AND removed_at IS NULL), 0),
 		COUNT(*) FILTER (WHERE mine AND created_at >= $3),
 		COALESCE(SUM(size_bytes) FILTER (WHERE removed_at IS NULL), 0)
 	FROM (
-		SELECT size_bytes, created_at, removed_at,
+		SELECT size_bytes::bigint, created_at, removed_at, true AS is_att,
 			COALESCE(uploader_user_id = $1::uuid, false) OR COALESCE(uploader_persona_id = $2::uuid, false) AS mine
 		FROM message_attachments
 		WHERE kind IN ('image', 'file')
+		UNION ALL
+		SELECT size_bytes::bigint, created_at, removed_at, false AS is_att,
+			COALESCE(created_by = $1::uuid, false) AS mine
+		FROM custom_emoji
 	) a`
 
 // ReservePendingAttachment checks hourly/storage quotas and inserts a pending
@@ -446,7 +451,8 @@ func (s *Store) CanUserRemoveAttachment(ctx context.Context, userID string, att 
 }
 
 // AttachmentUsageTotals returns active bytes for the uploader, uploader's upload
-// count since the given timestamp, and total active bytes across the server.
+// count since the given timestamp (including removed items), and total active
+// bytes across the server (including custom emoji).
 func (s *Store) AttachmentUsageTotals(ctx context.Context, uploaderUserID, uploaderPersonaID *string, since time.Time) (userBytes int64, userHourlyCount int, serverBytes int64, err error) {
 	err = s.pool.QueryRow(ctx, attachmentUsage, uploaderUserID, uploaderPersonaID, since).Scan(&userBytes, &userHourlyCount, &serverBytes)
 	return

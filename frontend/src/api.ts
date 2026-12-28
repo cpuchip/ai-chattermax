@@ -34,6 +34,26 @@ export interface GifSendItem {
   title: string
 }
 export interface GiphyConfig { enabled: boolean; apiKey?: string; rating: 'g' | 'pg' }
+export interface CustomEmoji {
+  id: string
+  serverId: string
+  name: string
+  mime: string
+  sizeBytes: number
+  width: number
+  height: number
+  animated: boolean
+  createdBy?: string
+  createdAt: string
+  url: string
+  stillUrl?: string
+}
+export interface CustomEmojiListResponse {
+  policy: 'members' | 'owner_admin'
+  canAdd: boolean
+  canManage: boolean
+  emojis: CustomEmoji[]
+}
 export interface Message { id: string; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; reactions?: Reaction[]; attachments?: Attachment[] }
 export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
@@ -142,6 +162,30 @@ export const api = {
     return res.json()
   },
   removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
+
+  // Server-scoped custom emoji.
+  listCustomEmoji: (serverId: string) => req<CustomEmojiListResponse>('GET', `/api/servers/${serverId}/emoji`),
+  setCustomEmojiPolicy: (serverId: string, policy: 'members' | 'owner_admin') =>
+    req<{ policy: 'members' | 'owner_admin' }>('PUT', `/api/servers/${serverId}/emoji/policy`, { policy }),
+  async uploadCustomEmoji(serverId: string, name: string, file: File): Promise<CustomEmoji> {
+    const fd = new FormData()
+    fd.append('name', name)
+    fd.append('file', file)
+    const res = await fetch(`/api/servers/${serverId}/emoji`, {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    if (!res.ok) {
+      const msg = await res.json().catch(() => ({ error: res.statusText }))
+      const err = new Error(msg.error || `upload failed (${res.status})`) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
+    return res.json()
+  },
+  deleteCustomEmoji: (serverId: string, emojiId: string) =>
+    req<{ id: string; name: string }>('DELETE', `/api/servers/${serverId}/emoji/${emojiId}`),
 
   // AXR3 — direct messages.
   listDMs: () => req<DMSummary[]>('GET', '/api/dms'),

@@ -21,12 +21,15 @@ import {
   userMotionOff,
 } from '../lib/animatedEmoji'
 import AnimatedEmoji from './AnimatedEmoji.vue'
+import { customEmojiListForServer, customEmojiUrl } from '../lib/customEmoji'
 
 const TAB_RECENT = -1
 const TAB_ANIMATED = -2
+const TAB_CUSTOM = -3
 
 const props = withDefaults(defineProps<{
   placement?: 'up' | 'overlay'
+  serverId?: string
   buttonLabel?: string
   buttonTitle?: string
   buttonText?: string
@@ -38,6 +41,7 @@ const props = withDefaults(defineProps<{
   clearLabel?: string
 }>(), {
   placement: 'up',
+  serverId: '',
   buttonLabel: 'Pick emoji',
   buttonTitle: 'Emoji',
   buttonText: '☺',
@@ -82,6 +86,8 @@ const showRecentSection = computed(
 )
 const showOnlyRecent = computed(() => !isSearching.value && activeCat.value === TAB_RECENT)
 const showAnimatedTab = computed(() => !isSearching.value && activeCat.value === TAB_ANIMATED)
+const customItems = computed(() => (props.serverId ? customEmojiListForServer(props.serverId) : []))
+const showCustomTab = computed(() => !isSearching.value && activeCat.value === TAB_CUSTOM)
 
 function onDocPointerDown(e: MouseEvent) {
   if (!open.value || props.placement !== 'up') return
@@ -137,8 +143,8 @@ function toggle() {
   else openPicker()
 }
 
-function chooseEmoji(emoji: string) {
-  recordRecentEmoji(emoji)
+function chooseEmoji(emoji: string, saveRecent = true) {
+  if (saveRecent) recordRecentEmoji(emoji)
   emit('select', emoji)
   if (props.closeOnSelect) close(true)
 }
@@ -264,6 +270,19 @@ onUnmounted(() => detachDocListener())
               ✨
             </button>
             <button
+              v-if="customItems.length"
+              type="button"
+              role="tab"
+              class="cm-emoji-tab"
+              :class="{ on: activeCat === TAB_CUSTOM }"
+              :aria-selected="activeCat === TAB_CUSTOM"
+              aria-label="Server emoji"
+              title="Server emoji"
+              @click="activeCat = TAB_CUSTOM"
+            >
+              🏷
+            </button>
+            <button
               v-for="cat in EMOJI_CATEGORIES"
               :key="cat.id"
               type="button"
@@ -280,7 +299,34 @@ onUnmounted(() => detachDocListener())
           </div>
 
           <div ref="bodyRef" class="cm-emoji-body">
-            <template v-if="showAnimatedTab">
+            <template v-if="showCustomTab">
+              <div class="cm-emoji-section-label">
+                Server ({{ customItems.length }})
+              </div>
+              <div class="cm-emoji-grid">
+                <button
+                  v-for="ce in customItems"
+                  :key="'c-' + ce.id"
+                  type="button"
+                  class="cm-emoji-cell"
+                  :aria-label="`:${ce.name}:`"
+                  :title="`:${ce.name}:`"
+                  @click="chooseEmoji(`:${ce.name}: `, false)"
+                >
+                  <img
+                    :src="customEmojiUrl(ce, useStillEmoji)"
+                    :alt="`:${ce.name}:`"
+                    width="32"
+                    height="32"
+                    loading="lazy"
+                    decoding="async"
+                    referrerpolicy="no-referrer"
+                  />
+                </button>
+              </div>
+            </template>
+
+            <template v-else-if="showAnimatedTab">
               <div class="cm-emoji-section-label">
                 Animated ({{ ANIMATED_EMOJI.length }})
               </div>

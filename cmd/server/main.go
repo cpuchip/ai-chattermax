@@ -112,6 +112,7 @@ func main() {
 
 	var fstore filestore.Store
 	var fileHandlers *httpapi.FileHandlers
+	var emojiHandlers *httpapi.CustomEmojiHandlers
 	if cfg.FileStoreEnabled() {
 		switch cfg.FileStoreMode {
 		case "s3":
@@ -150,6 +151,11 @@ func main() {
 			StrictOriginChecks: cfg.AuthMode == "google",
 		})
 		fileHandlers.SetBroadcaster(hub)
+		emojiHandlers = httpapi.NewCustomEmojiHandlers(st, fstore, authService.UserFromRequest, httpapi.CustomEmojiLimits{
+			UserHourlyLimit:    cfg.FileUserHourlyLimit,
+			ServerQuotaBytes:   cfg.FileServerQuotaBytes,
+			StrictOriginChecks: cfg.AuthMode == "google",
+		}, fileHandlers.Slots())
 
 		// Sweep unattached pending uploads older than 1 hour every 10 minutes.
 		go func() {
@@ -190,6 +196,31 @@ func main() {
 							log.Printf("sweep delete row %s: %v", att.ID, derr)
 						}
 					}
+					removedEmojis, eerr := st.SweepRemovedCustomEmoji(ctx, 100)
+					if eerr != nil {
+						log.Printf("sweep removed custom emoji: %v", eerr)
+						continue
+					}
+					for _, em := range removedEmojis {
+						ok := true
+						if em.StorageKey != "" {
+							if derr := fstore.Delete(ctx, em.StorageKey); derr != nil && derr != filestore.ErrNotFound {
+								log.Printf("sweep delete emoji main %s: %v", em.StorageKey, derr)
+								ok = false
+							}
+						}
+						if em.StillKey != "" {
+							if derr := fstore.Delete(ctx, em.StillKey); derr != nil && derr != filestore.ErrNotFound {
+								log.Printf("sweep delete emoji still %s: %v", em.StillKey, derr)
+								ok = false
+							}
+						}
+						if ok {
+							if cerr := st.ClearCustomEmojiStorageKeys(ctx, em.ID); cerr != nil {
+								log.Printf("sweep clear emoji keys %s: %v", em.ID, cerr)
+							}
+						}
+					}
 				}
 			}
 		}()
@@ -221,6 +252,9 @@ func main() {
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler) // persona-key auth
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
+	}
+	if emojiHandlers != nil {
+		emojiHandlers.Register(root) // dual cookie + persona-key auth
 	}
 	root.HandleFunc("POST /api/auth/login", authService.LoginHandler)
 	root.HandleFunc("POST /api/auth/logout", authService.LogoutHandler)

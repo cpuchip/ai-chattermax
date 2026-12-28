@@ -10,7 +10,14 @@ import AttachmentList from './AttachmentList.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
 import { insertAtCursor } from '../lib/emoji'
-import { parseEmojiOnlyMessage } from '../lib/animatedEmoji'
+import { parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
+import {
+  applyCustomEmojiToHTML,
+  customEmojiMapForServer,
+  customEmojiUrl,
+  loadCustomEmoji,
+  parseStandaloneMixedEmoji,
+} from '../lib/customEmoji'
 import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
 
 const { openDirect } = useScripturePanel()
@@ -25,8 +32,26 @@ function onBodyClick(e: MouseEvent) {
 const text = ref('')
 const scroller = ref<HTMLDivElement | null>(null)
 provide('emojiScrollRoot', scroller)
-function jumboEmojis(body: string | undefined): string[] | null {
-  return body ? parseEmojiOnlyMessage(body) : null
+const customEmojiMap = computed(() => customEmojiMapForServer(state.currentServerId))
+watch(
+  () => [state.currentServerId, state.filesEnabled] as const,
+  ([svId, enabled]) => {
+    if (svId && enabled) void loadCustomEmoji(svId)
+  },
+  { immediate: true },
+)
+function jumboEmojis(body: string | undefined) {
+  if (!body) return null
+  if (customEmojiMap.value.size > 0) {
+    return parseStandaloneMixedEmoji(body, customEmojiMap.value)
+  }
+  const uni = parseEmojiOnlyMessage(body)
+  return uni ? uni.map((g) => ({ kind: 'unicode' as const, value: g, custom: undefined })) : null
+}
+function renderMessageBody(body: string): string {
+  const html = renderMarkdown(body)
+  if (customEmojiMap.value.size === 0) return html
+  return applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
 }
 const stickToBottom = ref(true)
 const dm = computed(() => actions.currentDM())
@@ -568,15 +593,28 @@ watch(resolvedGifs, async () => {
             <span class="cm-time">{{ timeOf(m.ts) }}</span>
           </div>
           <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
-            <AnimatedEmoji
-              v-for="(g, gi) in jumboEmojis(m.body)"
-              :key="gi"
-              :emoji="g"
-              :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-              :lazy-animate="true"
-            />
+            <template v-for="(tok, gi) in jumboEmojis(m.body)" :key="gi">
+              <img
+                v-if="tok.kind === 'custom' && tok.custom"
+                :src="customEmojiUrl(tok.custom, useStillEmoji)"
+                :alt="`:${tok.custom.name}:`"
+                :title="`:${tok.custom.name}:`"
+                :width="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+                :height="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+                class="cm-custom-emoji-jumbo"
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+              />
+              <AnimatedEmoji
+                v-else
+                :emoji="tok.value"
+                :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+                :lazy-animate="true"
+              />
+            </template>
           </div>
-          <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMarkdown(m.body)" />
+          <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMessageBody(m.body)" />
           <AttachmentList
             v-if="m.attachments?.length"
             :attachments="m.attachments"
@@ -671,6 +709,7 @@ watch(resolvedGifs, async () => {
       />
       <EmojiPicker
         placement="up"
+        :server-id="dm ? '' : state.currentServerId"
         button-label="Insert emoji"
         button-title="Emoji"
         dialog-label="Insert emoji"

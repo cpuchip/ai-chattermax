@@ -124,6 +124,10 @@ func (fh *FileHandlers) takeSlot(ctx context.Context) (func(), bool) {
 	return nil, false
 }
 
+// Slots exposes the shared upload-cleaning semaphore so custom emoji uploads
+// honor the same 3-slot memory cap.
+func (fh *FileHandlers) Slots() chan struct{} { return fh.slots }
+
 // SetBroadcaster attaches the gateway hub for live attachment.removed events.
 func (fh *FileHandlers) SetBroadcaster(b AttachmentBroadcaster) { fh.broadcaster = b }
 
