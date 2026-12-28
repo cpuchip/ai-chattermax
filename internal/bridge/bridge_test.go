@@ -82,6 +82,16 @@ func TestCleanPlainTextPreservesOrdinaryProseAndStripsThreats(t *testing.T) {
 			must: []string{"ok"},
 			deny: []string{"evil.example"},
 		},
+		{
+			name: "array indexing preserved",
+			in:   "grid[0][1] is wrong and arr[a][b] too",
+			must: []string{"grid[0][1] is wrong", "arr[a][b] too"},
+		},
+		{
+			name: "note prefix line without URL preserved",
+			in:   "[note]: this line matters",
+			must: []string{"[note]: this line matters"},
+		},
 	}
 	for _, tc := range cases {
 		got := CleanPlainText(tc.in, 300, false)
