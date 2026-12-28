@@ -23,15 +23,17 @@ type Notification struct {
 	ReadAt       *time.Time `json:"readAt,omitempty"`
 }
 
-// MembersForRoom returns the server members for a room's server (the candidate
-// set for @mention matching).
+// MembersForRoom returns the server members who currently have access to the
+// room (for private rooms, only room_members).
 func (s *Store) MembersForRoom(ctx context.Context, roomID string) ([]Member, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT u.id, u.display_name, COALESCE(u.avatar_url,''), m.role
 		FROM rooms r
 		JOIN server_members m ON m.server_id = r.server_id
 		JOIN users u          ON u.id = m.user_id
-		WHERE r.id = $1`, roomID)
+		WHERE r.id = $1
+		  AND (r.visibility = 'public'
+		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = u.id))`, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -316,6 +318,11 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		LEFT JOIN personas p  ON p.id = m.sender_persona_id
 		LEFT JOIN sub_personas sp ON sp.id = m.sub_persona_id
 		WHERE n.user_id = $1
+		  AND (n.room_id IS NULL
+		       OR (r.id IS NOT NULL
+		           AND EXISTS (SELECT 1 FROM server_members sm WHERE sm.server_id = r.server_id AND sm.user_id = $1)
+		           AND (r.visibility = 'public'
+		                OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $1))))
 		ORDER BY n.created_at DESC
 		LIMIT $2`, userID, limit)
 	if err != nil {

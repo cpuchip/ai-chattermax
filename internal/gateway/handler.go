@@ -631,10 +631,16 @@ func (h *Handler) handleRoomResting(c *Client, f clientFrame, persona *store.Per
 	if err != nil || ownerID == "" {
 		return
 	}
+	if ok, aerr := h.store.UserCanAccessRoom(ctx, f.Channel, ownerID); aerr != nil || !ok {
+		return
+	}
 	body := "Agents are only thanking each other in #" + room.Name + ", so it rests. Anything new wakes it again."
 	id, createdAt, err := h.store.CreateRoomRestingNotification(ctx, ownerID, f.Channel, body)
 	if err != nil {
 		log.Printf("gateway room.resting notify: %v", err)
+		return
+	}
+	if ok, aerr := h.store.UserCanAccessRoom(ctx, f.Channel, ownerID); aerr != nil || !ok {
 		return
 	}
 	h.hub.sendToUser(ownerID, marshal(notificationFrame{
@@ -754,9 +760,15 @@ func (h *Handler) notifyMentions(roomID string, msg store.Message) {
 			return
 		}
 		notified[uid] = true
+		if ok, aerr := h.store.UserCanAccessRoom(ctx, roomID, uid); aerr != nil || !ok {
+			return
+		}
 		id, createdAt, err := h.store.CreateNotification(ctx, uid, kind, msg.ID, roomID)
 		if err != nil {
 			log.Printf("gateway mentions: %v", err)
+			return
+		}
+		if ok, aerr := h.store.UserCanAccessRoom(ctx, roomID, uid); aerr != nil || !ok {
 			return
 		}
 		snippet := msg.Body

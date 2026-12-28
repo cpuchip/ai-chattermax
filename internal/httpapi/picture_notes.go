@@ -183,8 +183,14 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 	}
 	if members, merr := a.store.MembersForRoom(r.Context(), roomID); merr == nil {
 		for _, uid := range store.MentionedUserIDs(msg.Body, msg.SenderID, members) {
+			if ok, aerr := a.store.UserCanAccessRoom(r.Context(), roomID, uid); aerr != nil || !ok {
+				continue
+			}
 			nid, createdAt, nerr := a.store.CreateMentionNotification(r.Context(), uid, msg.ID, roomID)
 			if nerr != nil {
+				continue
+			}
+			if ok, aerr := a.store.UserCanAccessRoom(r.Context(), roomID, uid); aerr != nil || !ok {
 				continue
 			}
 			snippet := truncateRunes(msg.Body, 120)
