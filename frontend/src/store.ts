@@ -187,6 +187,9 @@ function ensureGateway() {
           if (state.filesEnabled && state.currentServerId) {
             void loadCustomEmoji(state.currentServerId, true)
           }
+          if (state.activePicture) {
+            void actions.refreshActivePictureNotes()
+          }
         }
         hadConnected = true
       }
@@ -622,14 +625,15 @@ export const actions = {
   },
   openChat() { state.ui.view = 'chat' },
 
-  async openPicture(roomId: string, messageId: string, sender: string, attachment: Attachment, selectNoteId?: string) {
-    if (!roomId || !attachment?.id) return
-    state.activePicture = { roomId, messageId, sender, attachment: { ...attachment }, selectNoteId }
+  async refreshActivePictureNotes() {
+    const pic = state.activePicture
+    if (!pic || !pic.roomId || !pic.attachment?.id) return
+    const attId = pic.attachment.id
     try {
-      const res = await api.listPictureNotes(roomId, attachment.id)
+      const res = await api.listPictureNotes(pic.roomId, attId)
       const sorted = [...(res.notes ?? [])].sort((a, b) => (a.spotNum ?? 0) - (b.spotNum ?? 0))
-      state.pictureNotes[attachment.id] = sorted
-      if (res.picture && state.activePicture?.attachment.id === attachment.id) {
+      state.pictureNotes[attId] = sorted
+      if (res.picture && state.activePicture?.attachment.id === attId) {
         if (res.picture.removedAt) {
           state.activePicture.attachment.removedAt = res.picture.removedAt
           state.activePicture.attachment.url = undefined
@@ -642,8 +646,13 @@ export const actions = {
         }
       }
     } catch {
-      if (!state.pictureNotes[attachment.id]) state.pictureNotes[attachment.id] = []
+      if (!state.pictureNotes[attId]) state.pictureNotes[attId] = []
     }
+  },
+  async openPicture(roomId: string, messageId: string, sender: string, attachment: Attachment, selectNoteId?: string) {
+    if (!roomId || !attachment?.id) return
+    state.activePicture = { roomId, messageId, sender, attachment: { ...attachment }, selectNoteId }
+    await this.refreshActivePictureNotes()
   },
   openPictureByAttachmentId(roomId: string, attachmentId: string, selectNoteId?: string, removed?: boolean) {
     if (!roomId || !attachmentId) return

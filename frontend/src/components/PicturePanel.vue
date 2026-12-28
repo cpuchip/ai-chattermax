@@ -309,6 +309,25 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   width: 32px;
   padding: 0;
 }
+@media (max-width: 1023px) {
+  .cm-pic-quiet {
+    min-height: 44px;
+    padding: 6px 14px;
+  }
+  .cm-pic-close {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+  }
+  .cm-pic-jump {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 8px;
+  }
+}
 .cm-pic-body {
   flex: 1 1 auto;
   overflow-y: auto;
