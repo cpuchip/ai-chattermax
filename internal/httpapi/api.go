@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -411,7 +412,123 @@ func (a *API) getServerBridge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
 		return
 	}
-	writeJSON(w, http.StatusOK, a.bridge.Snapshot(u.ID))
+	snap := a.bridge.Snapshot(u.ID)
+	if len(snap.Items) > 0 && a.store != nil {
+		snap.Items = a.enrichBridgeItems(r.Context(), serverID, u.ID, snap.Items)
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (a *API) enrichBridgeItems(ctx context.Context, serverID, userID string, items []bridge.Item) []bridge.Item {
+	rooms, err := a.store.ListRoomsForUser(ctx, serverID, userID)
+	if err != nil || len(rooms) == 0 {
+		return items
+	}
+	// Prefer #general first, then the remaining visible rooms in order.
+	ordered := make([]store.Room, 0, len(rooms))
+	for _, rm := range rooms {
+		if strings.EqualFold(rm.Slug, "general") || strings.EqualFold(rm.Name, "general") {
+			ordered = append(ordered, rm)
+		}
+	}
+	for _, rm := range rooms {
+		if !strings.EqualFold(rm.Slug, "general") && !strings.EqualFold(rm.Name, "general") {
+			ordered = append(ordered, rm)
+		}
+	}
+
+	type roomPersonas struct {
+		roomID   string
+		personas []store.Persona
+	}
+	rplist := make([]roomPersonas, 0, len(ordered))
+	knownNames := map[string]bool{}
+	for _, rm := range ordered {
+		ps, perr := a.store.PersonasForRoom(ctx, rm.ID)
+		if perr == nil {
+			rplist = append(rplist, roomPersonas{roomID: rm.ID, personas: ps})
+			for _, p := range ps {
+				if s := strings.ToLower(strings.TrimSpace(p.Slug)); s != "" {
+					knownNames[s] = true
+				}
+				if d := strings.ToLower(strings.TrimSpace(p.DisplayName)); d != "" {
+					knownNames[d] = true
+				}
+			}
+		}
+		if members, merr := a.store.MembersForRoom(ctx, rm.ID); merr == nil {
+			for _, m := range members {
+				if d := strings.ToLower(strings.TrimSpace(m.DisplayName)); d != "" {
+					knownNames[d] = true
+				}
+			}
+		}
+	}
+
+	matchUniquePersona := func(ownerRaw string, ps []store.Persona) (string, bool) {
+		target := strings.ToLower(strings.TrimSpace(ownerRaw))
+		if target == "" {
+			return "", false
+		}
+		// Exact slug match is always unique.
+		for _, p := range ps {
+			if strings.ToLower(strings.TrimSpace(p.Slug)) == target {
+				return p.Slug, true
+			}
+		}
+		// Display name (with or without spaces) must match exactly one persona.
+		targetNoSpace := strings.ReplaceAll(target, " ", "")
+		var hits []string
+		for _, p := range ps {
+			dn := strings.ToLower(strings.TrimSpace(p.DisplayName))
+			if dn != "" && (dn == target || strings.ReplaceAll(dn, " ", "") == targetNoSpace) {
+				hits = append(hits, p.Slug)
+			}
+		}
+		if len(hits) == 1 {
+			return hits[0], true
+		}
+		if len(hits) > 1 {
+			return "", false
+		}
+		// Unique first-word fallback matching store.ResolvePersonaMentions.
+		for _, p := range ps {
+			fields := strings.Fields(p.DisplayName)
+			if len(fields) > 0 && strings.ToLower(fields[0]) == target {
+				hits = append(hits, p.Slug)
+			}
+		}
+		if len(hits) == 1 {
+			return hits[0], true
+		}
+		return "", false
+	}
+
+	out := make([]bridge.Item, len(items))
+	copy(out, items)
+	for i := range out {
+		if out[i].Owner != nil {
+			for _, rp := range rplist {
+				if slug, ok := matchUniquePersona(*out[i].Owner, rp.personas); ok {
+					out[i].OwnerSlug = slug
+					out[i].OwnerRoomID = rp.roomID
+					break
+				}
+			}
+		}
+		if out[i].WaitingOn != nil && strings.TrimSpace(*out[i].WaitingOn) != "" {
+			allKnown := true
+			for _, part := range strings.Split(*out[i].WaitingOn, ",") {
+				w := strings.ToLower(strings.TrimSpace(part))
+				if w != "" && !knownNames[w] {
+					allKnown = false
+					break
+				}
+			}
+			out[i].WaitingKnown = &allKnown
+		}
+	}
+	return out
 }
 
 func (a *API) createInvite(w http.ResponseWriter, r *http.Request) {

@@ -6,12 +6,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	MaxTitleRunes   = 160
 	MaxStoppedRunes = 160
-	MaxTextRunes    = 300
+	MaxTextRunes    = 2000
 	MaxNameRunes    = 40
 
 	LevelRoadblock   = "roadblock"
@@ -33,15 +34,19 @@ type RawIssue struct {
 
 // Item is one sanitized Bridge card returned to authorized server members.
 type Item struct {
-	ID        int     `json:"id"`
-	Title     string  `json:"title"`
-	Level     string  `json:"level"`
-	Stopped   *string `json:"stopped"`
-	Text      *string `json:"text"`
-	Owner     *string `json:"owner"`
-	WaitingOn *string `json:"waiting_on"`
-	Link      string  `json:"link"`
-	UpdatedAt string  `json:"updated_at"`
+	ID           int     `json:"id"`
+	Title        string  `json:"title"`
+	Level        string  `json:"level"`
+	Stopped      *string `json:"stopped"`
+	Text         *string `json:"text"`
+	Shortened    bool    `json:"shortened,omitempty"`
+	Owner        *string `json:"owner"`
+	OwnerSlug    string  `json:"owner_slug,omitempty"`
+	OwnerRoomID  string  `json:"owner_room_id,omitempty"`
+	WaitingOn    *string `json:"waiting_on"`
+	WaitingKnown *bool   `json:"waiting_known,omitempty"`
+	Link         string  `json:"link"`
+	UpdatedAt    string  `json:"updated_at"`
 }
 
 func levelRank(level string) int {
@@ -115,16 +120,28 @@ func ProjectIssues(repo string, raw []RawIssue) []Item {
 			continue
 		}
 
-		cleanedBody := CleanPlainText(truncateRunes(r.Body, 2000), 2000, false)
+		rawBodyOverLimit := utf8.RuneCountInString(r.Body) > MaxTextRunes
+		cleanedBody := CleanPlainText(truncateRunes(r.Body, MaxTextRunes+1), MaxTextRunes+1, false)
 		var stopped, text string
+		var shortened bool
 		if level == LevelRoadblock && cleanedBody != "" {
 			parts := strings.SplitN(cleanedBody, "\n", 2)
 			stopped = truncateRunes(strings.TrimSpace(parts[0]), MaxStoppedRunes)
 			if len(parts) == 2 {
-				text = truncateRunes(strings.TrimSpace(strings.ReplaceAll(parts[1], "\n", " ")), MaxTextRunes)
+				rest := strings.TrimSpace(parts[1])
+				if rawBodyOverLimit || utf8.RuneCountInString(rest) > MaxTextRunes {
+					shortened = true
+				}
+				text = truncateRunes(rest, MaxTextRunes)
+			} else if rawBodyOverLimit {
+				shortened = true
 			}
 		} else if cleanedBody != "" {
-			text = truncateRunes(strings.TrimSpace(strings.ReplaceAll(cleanedBody, "\n", " ")), MaxTextRunes)
+			rest := strings.TrimSpace(cleanedBody)
+			if rawBodyOverLimit || utf8.RuneCountInString(rest) > MaxTextRunes {
+				shortened = true
+			}
+			text = truncateRunes(rest, MaxTextRunes)
 		}
 
 		updatedAt := ""
@@ -138,6 +155,7 @@ func ProjectIssues(repo string, raw []RawIssue) []Item {
 			Level:     level,
 			Stopped:   strPtr(stopped),
 			Text:      strPtr(text),
+			Shortened: shortened,
 			Owner:     strPtr(strings.Join(owners, ", ")),
 			WaitingOn: strPtr(strings.Join(waiting, ", ")),
 			Link:      "https://github.com/" + repo + "/issues/" + strconv.Itoa(r.Number),

@@ -3,7 +3,7 @@
 // the boards hold the cards, the chairs show who is being waited for, the
 // characters show who owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, isCalm, loadBridge, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
+import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, isCalm, loadBridge, sameName, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
 import { actions, state } from '../store'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
@@ -58,10 +58,10 @@ const at = (id: PlaceId) => {
 const place = computed(() => PLACES.find((p) => p.id === placeId.value))
 const item = computed(() => items.value.find((i) => i.id === itemId.value))
 const waiters = computed(() => (list.value ? waitersOf(list.value) : []))
-const waiter = computed(() => waiters.value.find((w) => w.name === waiterName.value))
+const waiter = computed(() => waiters.value.find((w) => sameName(w.name, waiterName.value)))
 const shown = computed(() => {
   if (crewName.value) return items.value.filter((i) => i.owner === crewName.value)
-  if (waiterName.value) return items.value.filter((i) => i.waitingOn === waiterName.value)
+  if (waiterName.value) return items.value.filter((i) => sameName(i.waitingOn, waiterName.value))
   return placeId.value ? at(placeId.value) : []
 })
 const title = computed(() => {
@@ -110,15 +110,11 @@ const footnote = computed(() => {
   return `As of ${when(l.asOf)}${more && '.' + more}`
 })
 const site = (link: string) => new URL(link).host
-const waitsForMe = (i: BridgeItem) => Boolean(list.value?.me && i.waitingOn === list.value.me)
-function capitalizeFirst(raw: string): string {
-  const s = raw.trim()
-  return s ? s.charAt(0).toUpperCase() + s.slice(1) : ''
-}
+const waitsForMe = (i: BridgeItem) => sameName(i.waitingOn, list.value?.me ?? '')
+const canAnswerInChat = (i: BridgeItem) => Boolean(i.ownerSlug && i.ownerRoomId)
 function answerInChat(i: BridgeItem) {
-  const owner = capitalizeFirst(i.owner)
-  const starter = owner ? `${owner}, about "${i.title}": ` : `About "${i.title}": `
-  actions.openDraftInChat(starter)
+  if (!canAnswerInChat(i)) return
+  actions.openDraftInChat(`@${i.ownerSlug}, about "${i.title}": `, i.ownerRoomId)
 }
 const flag = (id: PlaceId) => (id === 'screen' ? '' : at(id).length ? String(at(id).length) : '')
 
@@ -269,12 +265,14 @@ onBeforeUnmount(() => {
           <p class="cm-bridge-level" :class="item.level">{{ LEVEL_NAME[item.level] }}</p>
           <p v-if="item.level === 'roadblock'" class="cm-bridge-stop"><strong>What has stopped:</strong> {{ item.stopped || "The card doesn't say." }}</p>
           <p v-if="item.text" class="cm-bridge-text">{{ item.text }}</p>
+          <p v-if="item.shortened" class="cm-hint">This text was shortened.</p>
           <dl>
             <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
-            <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ item.waitingOn === list?.me ? 'You' : item.waitingOn }}</dd></template>
+            <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ sameName(item.waitingOn, list?.me ?? '') ? 'You' : item.waitingOn }}<span v-if="item.waitingKnown === false && !sameName(item.waitingOn, list?.me ?? '')" class="cm-hint"> (not in this chat)</span></dd></template>
             <template v-if="item.updatedAt"><dt>Last change</dt><dd>{{ when(item.updatedAt) }}</dd></template>
           </dl>
-          <button v-if="waitsForMe(item)" type="button" class="cm-btn cm-bridge-answer" @click="answerInChat(item)">Answer in the chat</button>
+          <button v-if="waitsForMe(item) && canAnswerInChat(item)" type="button" class="cm-btn cm-bridge-answer" @click="answerInChat(item)">Answer in the chat</button>
+          <p v-else-if="waitsForMe(item)" class="cm-hint">{{ item.owner ? `No agent named ${item.owner} is in this chat.` : 'No agent has taken this card yet.' }}</p>
           <a v-if="item.link" class="cm-bridge-agent-link" :href="item.link" target="_blank" rel="noopener noreferrer">For agents: the task on {{ site(item.link) }}</a>
         </template>
 
@@ -299,7 +297,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <button v-for="i in shown" :key="i.id" type="button" class="cm-bridge-row" :class="[i.level, 'some']" @click="open(i)">
-              <strong>{{ i.title }}</strong><span v-if="i.waitingOn && !waiterName">waiting for {{ i.waitingOn === list?.me ? 'you' : i.waitingOn }}</span><span v-else-if="i.owner">{{ i.owner }}</span><span v-else>free to take</span>
+              <strong>{{ i.title }}</strong><span v-if="i.waitingOn && !waiterName">waiting for {{ sameName(i.waitingOn, list?.me ?? '') ? 'you' : i.waitingOn }}</span><span v-else-if="i.owner">{{ i.owner }}</span><span v-else>free to take</span>
             </button>
             <p v-if="!shown.length && placeId !== 'screen'" class="cm-hint">{{ list?.status !== 'ok' ? 'Nothing here that we can read.' : list.hasMore ? 'Nothing here among the cards we can show.' : waiter?.me ? 'Nothing waits for you.' : 'Nothing here.' }}</p>
           </template>

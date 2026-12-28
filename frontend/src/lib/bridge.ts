@@ -12,8 +12,12 @@ export interface BridgeItem {
   level: BridgeLevel
   stopped: string
   text: string
+  shortened: boolean
   owner: string
+  ownerSlug: string
+  ownerRoomId: string
   waitingOn: string
+  waitingKnown: boolean | null
   link: string
   updatedAt: string
 }
@@ -59,6 +63,9 @@ function safeHttpsLink(raw: unknown): string {
   }
 }
 
+export const sameName = (a: string, b: string) =>
+  a.trim() !== '' && b.trim() !== '' && a.trim().toLowerCase() === b.trim().toLowerCase()
+
 function parseItem(raw: unknown): BridgeItem | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
@@ -71,8 +78,12 @@ function parseItem(raw: unknown): BridgeItem | null {
     level,
     stopped: level === 'roadblock' ? str(r.stopped) : '',
     text: str(r.text),
+    shortened: r.shortened === true,
     owner: str(r.owner),
+    ownerSlug: str(r.owner_slug),
+    ownerRoomId: str(r.owner_room_id),
     waitingOn: str(r.waiting_on),
+    waitingKnown: typeof r.waiting_known === 'boolean' ? r.waiting_known : null,
     link: safeHttpsLink(r.link),
     updatedAt: date(r.updated_at),
   }
@@ -102,12 +113,15 @@ export function isCalm(list: BridgeList): boolean {
 /** Who the cards wait for. You come first, even when nothing waits for you. */
 export function waitersOf(list: BridgeList): Waiter[] {
   const waiters = new Map<string, Waiter>()
-  if (list.me) waiters.set(list.me, { name: list.me, me: true, count: 0 })
-  for (const { waitingOn: name } of list.items) {
+  const meKey = list.me.trim().toLowerCase()
+  if (meKey) waiters.set(meKey, { name: list.me.trim(), me: true, count: 0 })
+  for (const { waitingOn: rawName } of list.items) {
+    const name = rawName.trim()
     if (!name) continue
-    const w = waiters.get(name) ?? { name, me: false, count: 0 }
+    const key = name.toLowerCase()
+    const w = waiters.get(key) ?? { name, me: false, count: 0 }
     w.count++
-    waiters.set(name, w)
+    waiters.set(key, w)
   }
   return [...waiters.values()]
 }

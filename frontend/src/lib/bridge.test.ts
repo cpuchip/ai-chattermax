@@ -64,8 +64,8 @@ describe('the bridge list', () => {
     expect(crewOf(l.items)).toEqual([{ name: 'alice', handUp: true }, { name: 'carol', handUp: false }])
   })
 
-  it('puts you first among those waited for, and guesses nobody when it does not know you', () => {
-    const cards = [card({ waiting_on: 'dave' }), card({ id: 2, waiting_on: 'bob' }), card({ id: 3, waiting_on: 'dave' })]
+  it('puts you first among those waited for (case-insensitive), and guesses nobody when it does not know you', () => {
+    const cards = [card({ waiting_on: 'dave' }), card({ id: 2, waiting_on: 'Bob' }), card({ id: 3, waiting_on: 'dave' })]
     expect(waitersOf(list(cards, { me: 'bob' }))).toEqual([{ name: 'bob', me: true, count: 1 }, { name: 'dave', me: false, count: 2 }])
     expect(waitersOf(list([], { me: 'bob' }))).toEqual([{ name: 'bob', me: true, count: 0 }])
     expect(waitersOf(list(cards)).some((w) => w.me)).toBe(false)

@@ -52,14 +52,15 @@ function focusComposerAtEnd() {
     el.setSelectionRange?.(end, end)
   })
 }
-watch(() => state.focusComposerTick, () => {
+function consumePendingFocus() {
+  if (!state.pendingComposerFocus) return
+  state.pendingComposerFocus = false
   const id = activeChannelId.value
   if (id) text.value = state.drafts[id] ?? ''
   focusComposerAtEnd()
-})
-onMounted(() => {
-  if (state.focusComposerTick > 0) focusComposerAtEnd()
-})
+}
+watch(() => state.pendingComposerFocus, consumePendingFocus)
+onMounted(consumePendingFocus)
 const scroller = ref<HTMLDivElement | null>(null)
 const gifPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
 const emojiPickerRef = ref<{ openPicker: () => void; close: () => void } | null>(null)
@@ -70,6 +71,25 @@ const narrowCol = ref(false)
 let savedSelStart: number | null = null
 let savedSelEnd: number | null = null
 let mainRO: ResizeObserver | null = null
+let lastMsgRO: ResizeObserver | null = null
+let observedLastEl: Element | null = null
+function attachLastRowObserver() {
+  if (typeof ResizeObserver === 'undefined') return
+  const el = scroller.value
+  if (!el) return
+  const rows = el.querySelectorAll('.cm-msg')
+  const last = rows.length ? rows[rows.length - 1] : null
+  if (last === observedLastEl) return
+  if (!lastMsgRO) {
+    lastMsgRO = new ResizeObserver(() => {
+      const s = scroller.value
+      if (s && nearBottom.value) s.scrollTop = s.scrollHeight
+    })
+  }
+  if (observedLastEl) lastMsgRO.unobserve(observedLastEl)
+  observedLastEl = last
+  if (last) lastMsgRO.observe(last)
+}
 provide('emojiScrollRoot', scroller)
 const customEmojiMap = computed(() => customEmojiMapForServer(state.currentServerId))
 watch(
@@ -372,10 +392,18 @@ onMounted(() => {
     })
     mainRO.observe(mainRef.value)
   }
+  nextTick(attachLastRowObserver)
   updateNarrowCol()
   nextTick(resizeComposer)
 })
+watch(
+  () => [messages.value.length, messages.value[messages.value.length - 1]?.id ?? ''] as const,
+  () => nextTick(attachLastRowObserver),
+)
 onUnmounted(() => {
+  lastMsgRO?.disconnect()
+  lastMsgRO = null
+  observedLastEl = null
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('mousedown', onDocMousedown)
   document.removeEventListener('keydown', onDocKeydown)

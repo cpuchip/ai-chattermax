@@ -128,7 +128,7 @@ func TestProjectIssuesRules(t *testing.T) {
 			Body:      "First line [see](https://evil.example) ![x](https://evil.example/a.png)\nSecond line [//]: # (hidden)\n```sh\necho secret\n```\n<b>bold</b>\u200b more <!-- unclosed secret",
 		},
 		{Number: 7, Title: "Question", Labels: []string{"needs-answer"}, UpdatedAt: "2026-12-28T03:05:00Z", Body: strings.Repeat("é", 2500)},
-		{Number: 5, Title: "Routine", UpdatedAt: "2026-12-28T03:10:00Z", Body: "https://evil.example/foo <https://other.example>"},
+		{Number: 5, Title: "Routine", UpdatedAt: "2026-12-28T03:10:00Z", Body: "Line A\nLine B\nhttps://evil.example/foo <https://other.example>"},
 	}
 
 	items := ProjectIssues("org/shared-repo", raw)
@@ -150,11 +150,40 @@ func TestProjectIssuesRules(t *testing.T) {
 	if items[0].Text == nil || strings.Contains(*items[0].Text, "hidden") || strings.Contains(*items[0].Text, "echo secret") || strings.Contains(*items[0].Text, "unclosed") {
 		t.Fatalf("text leaked: %v", items[0].Text)
 	}
-	if items[1].Stopped != nil || items[1].Text == nil || len([]rune(*items[1].Text)) != MaxTextRunes {
-		t.Fatalf("needs_answer wrong: stopped=%v textLen=%d", items[1].Stopped, len([]rune(*items[1].Text)))
+	if !strings.Contains(*items[0].Text, "\n") {
+		t.Fatalf("expected newlines preserved in text, got %q", *items[0].Text)
 	}
-	if items[2].Owner != nil || items[2].WaitingOn != nil {
-		t.Fatalf("missing labels must be nil")
+	if items[1].Stopped != nil || items[1].Text == nil || len([]rune(*items[1].Text)) != MaxTextRunes || !items[1].Shortened {
+		t.Fatalf("needs_answer wrong: stopped=%v textLen=%d shortened=%v", items[1].Stopped, len([]rune(*items[1].Text)), items[1].Shortened)
+	}
+	if items[2].Owner != nil || items[2].WaitingOn != nil || items[2].Shortened {
+		t.Fatalf("missing labels / short flag wrong: %+v", items[2])
+	}
+	if items[2].Text == nil || !strings.Contains(*items[2].Text, "Line A\nLine B") {
+		t.Fatalf("expected routine line breaks preserved, got %v", items[2].Text)
+	}
+}
+
+func TestProjectIssues500LongSize(t *testing.T) {
+	raw := make([]RawIssue, 500)
+	longBody := strings.Repeat("a", 2000)
+	for i := range raw {
+		raw[i] = RawIssue{
+			Number:    i + 1,
+			Title:     "Task item",
+			Labels:    []string{"owner:bob"},
+			UpdatedAt: "2026-12-28T03:00:00Z",
+			Body:      longBody,
+		}
+	}
+	items := ProjectIssues("org/shared-repo", raw)
+	b, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("500 x 2000 ASCII projected JSON bytes = %d", len(b))
+	if len(b) > 2*1024*1024 {
+		t.Fatalf("500 x 2000 ASCII unexpectedly large: %d bytes", len(b))
 	}
 }
 
