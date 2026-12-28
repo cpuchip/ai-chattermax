@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
-import { api, type Attachment, type Message, type RoomUsage, type TaskView } from '../api'
-import { renderMarkdown } from '../lib/markdown'
+import { api, type Attachment, type Message, type Notification, type RoomUsage, type TaskView } from '../api'
+import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
 import AnimatedEmoji from './AnimatedEmoji.vue'
@@ -187,7 +187,7 @@ let jumboCache = new Map<string, StandaloneEmojiToken[] | null>()
 let renderCacheEpoch = ''
 
 function syncRenderCaches() {
-  const epoch = `${state.currentServerId}|${dm.value ? 1 : 0}|${customEmojiVersion.value}|${useStillEmoji.value ? 1 : 0}`
+  const epoch = `${state.currentServerId}|${dm.value ? 1 : 0}|${customEmojiVersion.value}|${useStillEmoji.value ? 1 : 0}|${state.me?.displayName ?? ''}`
   if (epoch !== renderCacheEpoch) {
     renderCacheEpoch = epoch
     renderedHtmlCache = new Map()
@@ -211,16 +211,31 @@ function jumboEmojis(body: string | undefined) {
   return parsed
 }
 
-function renderMessageBody(body: string): string {
+const mentionNotifMsgIds = computed(() => {
+  const set = new Set<string>()
+  for (const n of state.notifications) {
+    if (n.kind === 'mention' && n.messageId) set.add(n.messageId)
+  }
+  return set
+})
+
+function isCallsMe(m: Message): boolean {
+  if (dm.value) return false
+  return messageCallsMe(m, state.me?.id ?? '', mentionNotifMsgIds.value)
+}
+
+function renderMessageBody(m: Message): string {
   syncRenderCaches()
-  const cached = renderedHtmlCache.get(body)
+  const callsMe = isCallsMe(m)
+  const key = `${callsMe ? '1' : '0'}\0${m.body}`
+  const cached = renderedHtmlCache.get(key)
   if (cached !== undefined) return cached
-  const html = renderMarkdown(body)
+  const html = renderMarkdown(m.body, { callsMe, meName: state.me?.displayName })
   const out = dm.value || customEmojiMap.value.size === 0
     ? html
     : applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
   if (renderedHtmlCache.size >= MAX_RENDER_CACHE) renderedHtmlCache.clear()
-  renderedHtmlCache.set(body, out)
+  renderedHtmlCache.set(key, out)
   return out
 }
 
@@ -371,6 +386,7 @@ function isGroupedWithPrev(idx: number): boolean {
   if (cur.systemNotice || prev.systemNotice || cur.senderKind === 'system' || prev.senderKind === 'system') return false
   if (cur.replyTo) return false
   if (firstUnreadId.value === cur.id) return false
+  if (isCallsMe(cur)) return false
   if (cur.senderId !== prev.senderId || cur.senderKind !== prev.senderKind) return false
   const tCur = Date.parse(cur.ts)
   const tPrev = Date.parse(prev.ts)
@@ -899,6 +915,7 @@ function onDocKeydown(e: KeyboardEvent) {
 function onViewportResize() {
   updateNarrowCol()
   resizeComposer()
+  scheduleCallIndicatorCheck()
 }
 function extractClipboardFiles(dt: DataTransfer | null): File[] {
   if (!dt) return []
@@ -960,6 +977,7 @@ function onDocPaste(e: ClipboardEvent) {
 
 function onVisibilityChange() {
   if (document.hidden) stopTypingNow()
+  else scheduleCallIndicatorCheck()
 }
 onMounted(() => {
   document.addEventListener('click', onDocClick)
@@ -1601,11 +1619,138 @@ function toggleFold(id: string) {
   expanded[id] = !expanded[id]
 }
 
-// Smart scroll, unread divider, and "Jump to newest" pill.
+// Smart scroll, unread divider, offscreen call indicator, and "Jump to newest" pill.
 const nearBottom = ref(true)
 const jumpedInRoom = ref(false)
 const unreadBelow = ref(0)
 const firstUnreadId = ref('')
+let pendingUnreadCh = ''
+let pendingUnreadSavedId = ''
+
+const offscreenCalls = ref<{ count: number; direction: 'up' | 'down'; target: Notification } | null>(null)
+let callCheckTimer: ReturnType<typeof setTimeout> | undefined
+let callReadTimer: ReturnType<typeof setTimeout> | undefined
+
+function refreshCallIndicators(allowMarkRead = false) {
+  if (dm.value || !state.currentRoomId || state.ui.view !== 'chat') {
+    offscreenCalls.value = null
+    return
+  }
+  const roomId = state.currentRoomId
+  const unread = state.notifications.filter(
+    (n) => !n.readAt && n.kind === 'mention' && n.roomId === roomId && Boolean(n.messageId),
+  )
+  if (!unread.length) {
+    offscreenCalls.value = null
+    return
+  }
+  const container = scroller.value
+  const cRect = container?.getBoundingClientRect()
+  const hasLayout = Boolean(cRect && cRect.height > 0)
+  const seenIds: string[] = []
+  const offscreen: { n: Notification; direction: 'up' | 'down' }[] = []
+  const tabVisible = typeof document === 'undefined' || !document.hidden
+
+  for (const n of unread) {
+    if (n.threadRootId) {
+      if (state.activeThread?.rootId === n.threadRootId) {
+        // ThreadPanel handles visibility and read-marking while the thread is open.
+        continue
+      }
+      let dir: 'up' | 'down' = 'up'
+      if (container && hasLayout && cRect) {
+        const rootEl = container.querySelector(`[data-msg-id="${CSS.escape(n.threadRootId)}"]`) as HTMLElement | null
+        if (rootEl) {
+          const rRect = rootEl.getBoundingClientRect()
+          if (rRect.top >= cRect.bottom - 8) dir = 'down'
+        }
+      }
+      offscreen.push({ n, direction: dir })
+      continue
+    }
+
+    const el = container?.querySelector(`[data-msg-id="${CSS.escape(n.messageId)}"]`) as HTMLElement | null
+    if (!el) {
+      let dir: 'up' | 'down' = 'up'
+      if (viewingOlder.value && messages.value.length > 0) {
+        const lastTs = Date.parse(messages.value[messages.value.length - 1].ts)
+        const nTs = Date.parse(n.createdAt)
+        if (Number.isFinite(lastTs) && Number.isFinite(nTs) && nTs > lastTs) dir = 'down'
+      }
+      offscreen.push({ n, direction: dir })
+      continue
+    }
+    if (!hasLayout || !cRect) {
+      continue
+    }
+    const eRect = el.getBoundingClientRect()
+    if (eRect.bottom <= cRect.top + 8) {
+      offscreen.push({ n, direction: 'up' })
+    } else if (eRect.top >= cRect.bottom - 8) {
+      offscreen.push({ n, direction: 'down' })
+    } else if (allowMarkRead && tabVisible && !hasPendingHighlightFor(roomId)) {
+      seenIds.push(n.id)
+    }
+  }
+
+  if (seenIds.length > 0) {
+    void actions.markNotificationsRead(seenIds)
+  }
+  if (offscreen.length > 0) {
+    // Notifications are newest-first; jump to the oldest unread call first.
+    const pick = offscreen[offscreen.length - 1]
+    offscreenCalls.value = { count: offscreen.length, direction: pick.direction, target: pick.n }
+  } else {
+    offscreenCalls.value = null
+  }
+}
+
+function scheduleCallIndicatorCheck() {
+  if (callCheckTimer !== undefined) clearTimeout(callCheckTimer)
+  if (callReadTimer !== undefined) clearTimeout(callReadTimer)
+  void nextTick(() => {
+    refreshCallIndicators(false)
+  })
+  callCheckTimer = setTimeout(() => {
+    callCheckTimer = undefined
+    refreshCallIndicators(false)
+  }, 120)
+  // Mark visible calls read only after initial/jump scroll settles so a message
+  // at scrollTop=0 is never marked seen before scroll-to-bottom runs.
+  callReadTimer = setTimeout(() => {
+    callReadTimer = undefined
+    refreshCallIndicators(true)
+  }, 350)
+}
+
+function jumpToOffscreenCall() {
+  const cur = offscreenCalls.value
+  if (!cur) return
+  void actions.openNotification(cur.target)
+}
+
+watch(
+  () => [
+    activeCh.value,
+    messages.value.length,
+    state.ui.view,
+    state.activeThread?.rootId ?? '',
+    state.notifications.map((n) => `${n.id}:${n.readAt ? 1 : 0}`).join(','),
+  ] as const,
+  () => scheduleCallIndicatorCheck(),
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  if (callCheckTimer !== undefined) {
+    clearTimeout(callCheckTimer)
+    callCheckTimer = undefined
+  }
+  if (callReadTimer !== undefined) {
+    clearTimeout(callReadTimer)
+    callReadTimer = undefined
+  }
+})
 
 function hasPendingHighlightFor(ch: string): boolean {
   return Boolean(
@@ -1674,6 +1819,12 @@ function onScroll() {
     unreadBelow.value = 0
     saveLastRead(activeCh.value)
   }
+  refreshCallIndicators(false)
+  if (callReadTimer !== undefined) clearTimeout(callReadTimer)
+  callReadTimer = setTimeout(() => {
+    callReadTimer = undefined
+    refreshCallIndicators(true)
+  }, 200)
 }
 function openUnsentThreadNotice(ch: string) {
   const n = state.unsentThreadNotice[ch]
@@ -1704,6 +1855,8 @@ watch(activeCh, async (ch, prevCh) => {
   }
   unreadBelow.value = 0
   firstUnreadId.value = ''
+  pendingUnreadCh = ''
+  pendingUnreadSavedId = ''
   const jumpingHere = Boolean(ch && (state.viewingAround[ch] || hasPendingHighlightFor(ch)))
   jumpedInRoom.value = jumpingHere
   nearBottom.value = !jumpingHere
@@ -1722,12 +1875,18 @@ watch(activeCh, async (ch, prevCh) => {
     try {
       const saved = localStorage.getItem(readKey(ch))
       const list = state.messages[ch] ?? []
-      if (saved && list.length) {
+      const hasServerMsgs = list.some((m) => !m.id.startsWith('local-'))
+      if (saved && hasServerMsgs) {
         const idx = list.findIndex((m) => m.id === saved)
         if (idx >= 0) {
           const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
           if (nextServer) firstUnreadId.value = nextServer.id
         }
+      } else if (saved && !hasServerMsgs) {
+        // Reload case: history has not arrived yet; hold the saved marker until
+        // server messages arrive so "New messages" stands above the first unread.
+        pendingUnreadCh = ch
+        pendingUnreadSavedId = saved
       }
     } catch { /* ignore */ }
   }
@@ -1784,33 +1943,56 @@ watch(resolvedGifs, async () => {
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
 })
 
-watch(() => messages.value.length, async (newLen, oldLen) => {
-  if (activeCh.value && state.viewingAround[activeCh.value]) return
-  if (hasPendingHighlightFor(activeCh.value)) {
-    void tryScrollToHighlighted()
-    return
-  }
+const lastServerMsgId = computed(() => {
   const list = messages.value
-  const newest = newLen > 0 ? list[newLen - 1] : null
-  const isOwnNew = Boolean(
-    newLen > oldLen &&
-    newest &&
-    actions.isFreshLocalSend(newest.id),
-  )
-  if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {
-    nearBottom.value = true
-    await nextTick()
-    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
-    if (isOwnNew) {
-      unreadBelow.value = 0
-      firstUnreadId.value = ''
-    }
-    saveLastRead(activeCh.value)
-  } else if (newLen > oldLen && newest) {
-    if (!firstUnreadId.value) firstUnreadId.value = newest.id
-    unreadBelow.value += newLen - oldLen
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!list[i].id.startsWith('local-')) return list[i].id
   }
+  return ''
 })
+
+watch(
+  () => [messages.value.length, lastServerMsgId.value] as const,
+  async ([newLen], prev) => {
+    const oldLen = prev?.[0] ?? 0
+    if (activeCh.value && state.viewingAround[activeCh.value]) return
+    if (hasPendingHighlightFor(activeCh.value)) {
+      void tryScrollToHighlighted()
+      return
+    }
+    const list = messages.value
+    if (pendingUnreadCh && pendingUnreadCh === activeCh.value && pendingUnreadSavedId && lastServerMsgId.value) {
+      const idx = list.findIndex((m) => m.id === pendingUnreadSavedId)
+      if (idx >= 0) {
+        const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
+        if (nextServer) firstUnreadId.value = nextServer.id
+      }
+      pendingUnreadCh = ''
+      pendingUnreadSavedId = ''
+    }
+    const newest = newLen > 0 ? list[newLen - 1] : null
+    const isOwnNew = Boolean(
+      newLen > oldLen &&
+      newest &&
+      actions.isFreshLocalSend(newest.id),
+    )
+    if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {
+      nearBottom.value = true
+      await nextTick()
+      if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+      if (isOwnNew) {
+        unreadBelow.value = 0
+        firstUnreadId.value = ''
+      }
+      saveLastRead(activeCh.value)
+      scheduleCallIndicatorCheck()
+    } else if (newLen > oldLen && newest) {
+      if (!firstUnreadId.value) firstUnreadId.value = newest.id
+      unreadBelow.value += newLen - oldLen
+      scheduleCallIndicatorCheck()
+    }
+  },
+)
 </script>
 
 <template>
@@ -2034,7 +2216,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
             <span class="cm-time">{{ timeOf(item.message.ts) }}</span>
             <span v-if="item.message.num" class="cm-msg-num">#{{ item.message.num }}</span>
           </div>
-          <div v-else :data-msg-id="item.message.id" class="cm-msg" :class="{ mine: isMine(item.message.senderId), grouped: !item.breakGroup && isGroupedWithPrev(item.msgIndex) }" @click="onMessageTap($event, item.message)">
+          <div v-else :data-msg-id="item.message.id" class="cm-msg" :class="{ mine: isMine(item.message.senderId), grouped: !item.breakGroup && isGroupedWithPrev(item.msgIndex), 'calls-me': isCallsMe(item.message) }" @click="onMessageTap($event, item.message)">
             <div class="cm-ava" :class="{ persona: item.message.senderKind === 'persona' }">
               {{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}
             </div>
@@ -2046,6 +2228,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                 <span class="cm-who" :class="{ persona: item.message.senderKind === 'persona' }">{{ item.message.sender }}</span>
                 <span v-if="item.message.senderKind === 'persona'" class="cm-badge">agent</span>
                 <span class="cm-time">{{ timeOf(item.message.ts) }}</span>
+                <span v-if="isCallsMe(item.message)" class="cm-calls-me-badge" title="Calls you"><span aria-hidden="true">@</span><span class="sr-only">calls you</span></span>
                 <span v-if="item.message.num" class="cm-msg-num">#{{ item.message.num }}</span>
                 <button
                   v-if="!item.message.id.startsWith('local-') && !item.message.deletedAt"
@@ -2114,7 +2297,7 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
                     />
                   </template>
                 </div>
-                <div v-else-if="item.message.body" class="cm-bubble cm-md" :class="{ persona: item.message.senderKind === 'persona' && !isMine(item.message.senderId), 'long-agent': isLongAgentText(item.message), folded: isLongMessage(item.message.body) && !expanded[item.message.id] }" @click="onBodyClick" v-html="renderMessageBody(item.message.body)" />
+                <div v-else-if="item.message.body" class="cm-bubble cm-md" :class="{ persona: item.message.senderKind === 'persona' && !isMine(item.message.senderId), 'long-agent': isLongAgentText(item.message), folded: isLongMessage(item.message.body) && !expanded[item.message.id] }" @click="onBodyClick" v-html="renderMessageBody(item.message)" />
                 <div v-if="!item.breakGroup && isGroupedWithPrev(item.msgIndex) && !item.message.deletedAt && (item.message.editedAt || !item.message.id.startsWith('local-'))" class="cm-grouped-foot">
                   <span v-if="item.message.editedAt" class="cm-edited-tag cm-edited-grouped" :title="'Edited ' + new Date(item.message.editedAt).toLocaleString()">(edited)</span>
                   <button
@@ -2230,8 +2413,12 @@ watch(() => messages.value.length, async (newLen, oldLen) => {
       </div>
     </div>
 
-    <div v-if="!nearBottom || unreadBelow > 0 || viewingOlder" class="cm-jump-wrap">
-      <button type="button" class="cm-jump-btn" @click="jumpToNewest">
+    <div v-if="offscreenCalls || !nearBottom || unreadBelow > 0 || viewingOlder" class="cm-jump-wrap">
+      <button v-if="offscreenCalls" type="button" class="cm-calls-jump-btn" @click="jumpToOffscreenCall">
+        <span aria-hidden="true">{{ offscreenCalls.direction === 'down' ? '↓' : '↑' }}</span>
+        {{ offscreenCalls.count === 1 ? '1 message calls you' : `${offscreenCalls.count} messages call you` }}
+      </button>
+      <button v-if="!nearBottom || unreadBelow > 0 || viewingOlder" type="button" class="cm-jump-btn" @click="jumpToNewest">
         ↓ {{ viewingOlder ? 'Viewing older messages · Jump to newest' : (unreadBelow > 0 ? `${unreadBelow} new · Jump to newest` : 'Jump to newest') }}
       </button>
     </div>

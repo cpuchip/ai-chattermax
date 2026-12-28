@@ -1,7 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { state, actions } from '../store'
 import BridgeModal from './BridgeModal.vue'
+
+const unreadCallsByRoom = computed(() => {
+  const counts = new Map<string, number>()
+  for (const n of state.notifications) {
+    if (!n.readAt && n.kind === 'mention' && n.roomId) {
+      counts.set(n.roomId, (counts.get(n.roomId) ?? 0) + 1)
+    }
+  }
+  return counts
+})
 
 function initials(s: string) {
   return s.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('')
@@ -87,6 +97,11 @@ async function dmUser(id: string) {
       >
         <span class="ico">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
         <span class="cm-pill-label">{{ r.name }}</span>
+        <span
+          v-if="unreadCallsByRoom.get(r.id)"
+          class="cm-room-calls-badge"
+          :aria-label="`${unreadCallsByRoom.get(r.id)} unread ${unreadCallsByRoom.get(r.id) === 1 ? 'message calls' : 'messages call'} you`"
+        >{{ unreadCallsByRoom.get(r.id) }}</span>
       </button>
 
       <!-- personas (click to DM a dm-enabled persona) -->

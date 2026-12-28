@@ -4,6 +4,7 @@
 import type { Attachment } from '../api'
 
 export const DRAFT_KEY_PREFIX = 'cm.drafts.v1.'
+export const THREAD_DRAFT_KEY_PREFIX = 'cm.drafts.thread.v1.'
 export const UNSENT_DRAFT_KEY_PREFIX = 'cm.drafts.unsent.v1.'
 export const EXPIRED_PICTURE_MESSAGE = 'The picture waited too long, please add it again'
 
@@ -163,6 +164,72 @@ export function clearChannelDraft(userId: string, channelId: string): void {
   }
 }
 
+export function threadDraftKeyFor(userId: string, rootId: string): string {
+  return `${THREAD_DRAFT_KEY_PREFIX}${encodeURIComponent(userId)}.${encodeURIComponent(rootId)}`
+}
+
+export function parseThreadDraftKey(key: string): { userId: string; rootId: string } | null {
+  if (!key || !key.startsWith(THREAD_DRAFT_KEY_PREFIX)) return null
+  const rest = key.slice(THREAD_DRAFT_KEY_PREFIX.length)
+  const parts = rest.split('.')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null
+  try {
+    const userId = decodeURIComponent(parts[0])
+    const rootId = decodeURIComponent(parts[1])
+    if (!userId || !rootId) return null
+    return { userId, rootId }
+  } catch {
+    return null
+  }
+}
+
+export function loadAllUserThreadDrafts(userId: string): Record<string, string> {
+  if (!userId || typeof localStorage === 'undefined') return {}
+  try {
+    const out: Record<string, string> = {}
+    let count = 0
+    for (let i = 0; i < localStorage.length && count < MAX_STORED_CHANNELS; i++) {
+      const k = localStorage.key(i)
+      if (!k) continue
+      const parsed = parseThreadDraftKey(k)
+      if (!parsed || parsed.userId !== userId) continue
+      const raw = localStorage.getItem(k)
+      if (!raw) continue
+      const text = raw.slice(0, MAX_TEXT_PER_CHANNEL)
+      if (text) {
+        out[parsed.rootId] = text
+        count++
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function saveThreadDraft(userId: string, rootId: string, textVal: string): void {
+  if (!userId || !rootId || typeof localStorage === 'undefined') return
+  try {
+    const key = threadDraftKeyFor(userId, rootId)
+    const text = typeof textVal === 'string' && textVal.length > 0
+      ? textVal.slice(0, MAX_TEXT_PER_CHANNEL)
+      : ''
+    if (!text) localStorage.removeItem(key)
+    else localStorage.setItem(key, text)
+  } catch {
+    // Private browsing or quota exceeded: degrade quietly.
+  }
+}
+
+export function clearThreadDraft(userId: string, rootId: string): void {
+  if (!userId || !rootId || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(threadDraftKeyFor(userId, rootId))
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
 export function unsentKeyFor(userId: string): string {
   return `${UNSENT_DRAFT_KEY_PREFIX}${encodeURIComponent(userId)}`
 }
@@ -283,7 +350,7 @@ export function clearAllDeviceDrafts(): void {
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
+      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(THREAD_DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch {

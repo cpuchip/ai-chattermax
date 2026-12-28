@@ -355,3 +355,48 @@ func (s *Store) MarkNotificationsRead(ctx context.Context, userID string, ids []
 	}
 	return err
 }
+
+// MarkCallsMe sets CallsMe=true on every non-deleted room message not sent by
+// userID for which a mention notification exists for userID. Reading from the
+// notifications table keeps message highlighting in exact agreement with the
+// bell without adding a schema migration.
+func (s *Store) MarkCallsMe(ctx context.Context, userID string, msgs []Message) error {
+	if userID == "" || len(msgs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		if m.ID != "" && m.DeletedAt == nil && m.SenderID != userID {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT message_id::text
+		FROM notifications
+		WHERE user_id = $1 AND kind = 'mention' AND message_id = ANY($2::uuid[])`,
+		userID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	called := make(map[string]bool, len(ids))
+	for rows.Next() {
+		var mid string
+		if err := rows.Scan(&mid); err != nil {
+			return err
+		}
+		called[mid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range msgs {
+		if msgs[i].DeletedAt == nil && msgs[i].SenderID != userID && called[msgs[i].ID] {
+			msgs[i].CallsMe = true
+		}
+	}
+	return nil
+}

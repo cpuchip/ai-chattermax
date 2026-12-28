@@ -436,6 +436,7 @@ func (a *API) roomMessagesAround(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res.Messages = orEmptyMsgs(res.Messages)
+	_ = a.store.MarkCallsMe(r.Context(), u.ID, res.Messages)
 	writeJSON(w, http.StatusOK, res)
 }
 

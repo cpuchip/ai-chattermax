@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import type { Message } from '../api'
+import { messageCallsMe, renderThreadMentions } from '../lib/markdown'
 import AttachmentList from './AttachmentList.vue'
 
 const active = computed(() => state.activeThread)
@@ -138,12 +139,29 @@ let replyWaitSeq = 0
 const listRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 
+const mentionNotifMsgIds = computed(() => {
+  const set = new Set<string>()
+  for (const n of state.notifications) {
+    if (n.kind === 'mention' && n.messageId) set.add(n.messageId)
+  }
+  return set
+})
+
+function isCallsMe(m: Message | null | undefined): boolean {
+  return messageCallsMe(m, state.me?.id ?? '', mentionNotifMsgIds.value)
+}
+
+function renderThreadBody(m: Message): string {
+  return renderThreadMentions(m.body, { callsMe: isCallsMe(m), meName: state.me?.displayName })
+}
+
 watch(draft, (val) => {
   const rid = active.value?.rootId
   if (!rid) return
   if ((state.threadDrafts[rid] ?? '') === val) return
   if (val) state.threadDrafts[rid] = val
   else delete state.threadDrafts[rid]
+  actions.persistThreadDraft(rid)
 })
 
 watch(
@@ -186,6 +204,49 @@ function initial(name: string) {
 
 const jumpedInThread = ref(false)
 
+let threadCallReadTimer: ReturnType<typeof setTimeout> | undefined
+
+function checkVisibleThreadCalls() {
+  const act = active.value
+  const container = listRef.value
+  if (!act || !container || state.highlightThreadMessageId) return
+  if (typeof document !== 'undefined' && document.hidden) return
+  const cRect = container.getBoundingClientRect()
+  if (cRect.height <= 0) return
+  const unread = state.notifications.filter(
+    (n) =>
+      !n.readAt &&
+      n.kind === 'mention' &&
+      n.roomId === act.roomId &&
+      (n.threadRootId === act.rootId || n.messageId === act.rootId),
+  )
+  if (!unread.length) return
+  const seenIds: string[] = []
+  for (const n of unread) {
+    const el = (
+      n.messageId === act.rootId
+        ? container.querySelector('.cm-thread-root')
+        : container.querySelector(`[data-thread-msg-id="${CSS.escape(n.messageId)}"]`)
+    ) as HTMLElement | null
+    if (!el) continue
+    const eRect = el.getBoundingClientRect()
+    if (eRect.bottom > cRect.top + 8 && eRect.top < cRect.bottom - 8) {
+      seenIds.push(n.id)
+    }
+  }
+  if (seenIds.length > 0) {
+    void actions.markNotificationsRead(seenIds)
+  }
+}
+
+function scheduleThreadCallRead() {
+  if (threadCallReadTimer !== undefined) clearTimeout(threadCallReadTimer)
+  threadCallReadTimer = setTimeout(() => {
+    threadCallReadTimer = undefined
+    checkVisibleThreadCalls()
+  }, 250)
+}
+
 function onThreadScroll() {
   const el = listRef.value
   if (!el) return
@@ -193,6 +254,7 @@ function onThreadScroll() {
   if (atBottom && !state.highlightThreadMessageId) {
     jumpedInThread.value = false
   }
+  scheduleThreadCallRead()
 }
 
 function scrollToEnd() {
@@ -281,6 +343,7 @@ function performReplySubmit(roomId: string, rootId: string) {
   actions.sendThreadReply(roomId, rootId, text)
   draft.value = ''
   delete state.threadDrafts[rootId]
+  actions.persistThreadDraft(rootId)
   if (inputRef.value) inputRef.value.value = ''
   scrollToEnd()
 }
@@ -351,8 +414,34 @@ function onDocKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => document.addEventListener('keydown', onDocKeydown))
-onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
+function onVisibilityChange() {
+  if (!document.hidden) scheduleThreadCallRead()
+}
+
+watch(
+  () => [
+    active.value?.rootId ?? '',
+    replies.value.length,
+    state.notifications.map((n) => `${n.id}:${n.readAt ? 1 : 0}`).join(','),
+  ] as const,
+  () => {
+    scheduleThreadCallRead()
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  document.addEventListener('keydown', onDocKeydown)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onUnmounted(() => {
+  if (threadCallReadTimer !== undefined) {
+    clearTimeout(threadCallReadTimer)
+    threadCallReadTimer = undefined
+  }
+  document.removeEventListener('keydown', onDocKeydown)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 </script>
 
 <template>
@@ -383,7 +472,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
     </div>
 
     <div ref="listRef" class="cm-thread-body" @scroll="onThreadScroll">
-      <div v-if="root" class="cm-thread-root">
+      <div v-if="root" class="cm-thread-root" :class="{ 'calls-me': isCallsMe(root) }">
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: root.senderKind === 'persona' }">
             {{ root.senderKind === 'persona' ? '◆' : initial(root.sender) }}
@@ -391,8 +480,9 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
           <span class="cm-thread-who" :class="{ persona: root.senderKind === 'persona' }">{{ root.sender }}</span>
           <span v-if="root.senderKind === 'persona'" class="cm-badge">agent</span>
           <span class="cm-thread-time">{{ timeOf(root.ts) }}</span>
+          <span v-if="isCallsMe(root)" class="cm-calls-me-badge" title="Calls you"><span aria-hidden="true">@</span><span class="sr-only">calls you</span></span>
         </div>
-        <div v-if="root.body" class="cm-thread-text">{{ root.body }}</div>
+        <div v-if="root.body" class="cm-thread-text" v-html="renderThreadBody(root)" />
         <div v-else-if="!root.attachments?.length" class="cm-thread-removed">Message removed</div>
         <AttachmentList
           v-if="root.attachments?.length"
@@ -417,7 +507,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
         :key="m.id"
         :data-thread-msg-id="m.id"
         class="cm-thread-msg"
-        :class="{ deleted: !!m.deletedAt }"
+        :class="{ deleted: !!m.deletedAt, 'calls-me': isCallsMe(m) }"
       >
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: m.senderKind === 'persona' }">
@@ -426,6 +516,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
           <span class="cm-thread-who" :class="{ persona: m.senderKind === 'persona' }">{{ m.sender }}</span>
           <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
           <span class="cm-thread-time">{{ timeOf(m.ts) }}</span>
+          <span v-if="isCallsMe(m)" class="cm-calls-me-badge" title="Calls you"><span aria-hidden="true">@</span><span class="sr-only">calls you</span></span>
           <span v-if="m.num" class="cm-msg-num">#{{ m.num }}</span>
           <span v-if="m.editedAt && !m.deletedAt" class="cm-edited-tag">(edited)</span>
           <span v-if="canEditReply(m) || canDeleteReply(m)" class="cm-thread-acts">
@@ -453,7 +544,7 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
           </div>
         </div>
         <template v-else>
-          <div v-if="m.body" class="cm-thread-text">{{ m.body }}</div>
+          <div v-if="m.body" class="cm-thread-text" v-html="renderThreadBody(m)" />
           <AttachmentList
             v-if="m.attachments?.length"
             :attachments="m.attachments"
@@ -630,6 +721,12 @@ onUnmounted(() => document.removeEventListener('keydown', onDocKeydown))
   padding: 8px 10px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.025);
+}
+.cm-thread-msg.calls-me,
+.cm-thread-root.calls-me {
+  border: 1px solid rgba(240, 201, 107, 0.55);
+  border-left: 3.5px solid var(--ship-gold-bright, #f0c96b);
+  background: linear-gradient(135deg, rgba(229, 185, 92, 0.16), rgba(212, 168, 83, 0.08)), rgba(15, 25, 44, 0.72);
 }
 .cm-thread-meta {
   display: flex;

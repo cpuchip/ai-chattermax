@@ -42,6 +42,12 @@ func (a *API) roomThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not load thread")
 		return
 	}
+	combined := make([]store.Message, 0, 1+len(replies))
+	combined = append(combined, root)
+	combined = append(combined, replies...)
+	_ = a.store.MarkCallsMe(r.Context(), u.ID, combined)
+	root = combined[0]
+	replies = combined[1:]
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"root":     root,

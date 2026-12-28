@@ -410,6 +410,14 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	if kind == "room" && (human != nil || isSubstantiveRoomMessage(msg)) {
 		_ = h.store.ClearRoomResting(ctx, f.Channel)
 	}
+	var notifFrames []pendingUserFrame
+	if kind == "room" {
+		var mentioned []string
+		mentioned, notifFrames = h.prepareMentions(f.Channel, msg)
+		if len(mentioned) > 0 {
+			msg.MentionedUserIDs = mentioned
+		}
+	}
 	msg.Addressed = addressed
 	h.hub.broadcast(f.Channel, marshal(messageFrame{
 		Type:        "message",
@@ -418,8 +426,10 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		Message:     msg,
 		Addressed:   addressed,
 	}), broadcastExcept(c, transformed, f.Echo))
+	for _, nf := range notifFrames {
+		h.hub.sendToUser(nf.uid, nf.frame)
+	}
 	if kind == "room" {
-		h.notifyMentions(f.Channel, msg)
 		if persona != nil {
 			_ = h.store.RecordRoomTurnEvent(ctx, f.Channel, persona.ID, "reply")
 		}
@@ -742,18 +752,27 @@ func broadcastExcept(c *Client, transformed, echo bool) *Client {
 	return c
 }
 
-// notifyMentions resolves @tokens in a room message against the server's
-// members, persists a notification per mentioned user, and pushes a live
-// notification frame to their connections. For thread replies, also rings the
-// bell for current room members who wrote in that thread (root or replies),
-// and nobody else. Best-effort: failures log only.
-func (h *Handler) notifyMentions(roomID string, msg store.Message) {
+type pendingUserFrame struct {
+	uid   string
+	frame []byte
+}
+
+// prepareMentions resolves @tokens in a room message against the server's
+// members, persists a notification per mentioned user, and returns the exact
+// mentioned user IDs (for live highlight parity with the bell) plus queued
+// notification frames to send right after the message broadcast. For thread
+// replies, also queues the bell for current room members who wrote in that
+// thread (kind="thread", which does not set MentionedUserIDs). Best-effort:
+// failures log only.
+func (h *Handler) prepareMentions(roomID string, msg store.Message) ([]string, []pendingUserFrame) {
 	ctx := context.Background()
 	members, err := h.store.MembersForRoom(ctx, roomID)
 	if err != nil {
 		log.Printf("gateway mentions: members: %v", err)
-		return
+		return nil, nil
 	}
+	var mentioned []string
+	var frames []pendingUserFrame
 	notified := map[string]bool{}
 	sendBell := func(uid, kind string) {
 		if uid == "" || uid == msg.SenderID || notified[uid] {
@@ -771,14 +790,20 @@ func (h *Handler) notifyMentions(roomID string, msg store.Message) {
 		if ok, aerr := h.store.UserCanAccessRoom(ctx, roomID, uid); aerr != nil || !ok {
 			return
 		}
+		if kind == "mention" {
+			mentioned = append(mentioned, uid)
+		}
 		snippet := msg.Body
 		if len(snippet) > 120 {
 			snippet = snippet[:120]
 		}
-		h.hub.sendToUser(uid, marshal(notificationFrame{Type: "notification", Notification: store.Notification{
-			ID: id, Kind: kind, RoomID: roomID, MessageID: msg.ID, ThreadRootID: msg.ThreadRootID,
-			From: msg.SenderName, Snippet: snippet, CreatedAt: createdAt,
-		}}))
+		frames = append(frames, pendingUserFrame{
+			uid: uid,
+			frame: marshal(notificationFrame{Type: "notification", Notification: store.Notification{
+				ID: id, Kind: kind, RoomID: roomID, MessageID: msg.ID, ThreadRootID: msg.ThreadRootID,
+				From: msg.SenderName, Snippet: snippet, CreatedAt: createdAt,
+			}}),
+		})
 	}
 	for _, uid := range store.MentionedUserIDs(msg.Body, msg.SenderID, members) {
 		sendBell(uid, "mention")
@@ -792,6 +817,7 @@ func (h *Handler) notifyMentions(roomID string, msg store.Message) {
 			log.Printf("gateway thread participants: %v", perr)
 		}
 	}
+	return mentioned, frames
 }
 
 // handleCommand routes a slash-prefixed body. Returns the (possibly
@@ -970,6 +996,9 @@ func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum
 	if len(msgs) > 0 && c.who.Kind == "persona" {
 		h.annotateAddressed(ctx, channel, kind, msgs)
 	}
+	if len(msgs) > 0 && kind == "room" && c.who.Kind == "human" {
+		_ = h.store.MarkCallsMe(ctx, c.who.ID, msgs)
+	}
 	changeSeq, _ := h.store.ChannelChangeSeq(ctx, channel, kind)
 	var updated []store.Message
 	if afterChangeSeq != nil && *afterChangeSeq >= 0 {
@@ -978,6 +1007,9 @@ func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum
 			updated = chg
 			if len(chg) >= changeLimit {
 				changeSeq = chg[len(chg)-1].ChangeSeq
+			}
+			if kind == "room" && c.who.Kind == "human" {
+				_ = h.store.MarkCallsMe(ctx, c.who.ID, updated)
 			}
 		}
 	}

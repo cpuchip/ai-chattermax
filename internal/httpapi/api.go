@@ -752,6 +752,7 @@ func (a *API) roomMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not load messages")
 		return
 	}
+	_ = a.store.MarkCallsMe(r.Context(), u.ID, msgs)
 	writeJSON(w, 200, orEmptyMsgs(msgs))
 }
 
@@ -772,6 +773,7 @@ func (a *API) roomSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "search failed")
 		return
 	}
+	_ = a.store.MarkCallsMe(r.Context(), u.ID, msgs)
 	writeJSON(w, 200, orEmptyMsgs(msgs))
 }
 

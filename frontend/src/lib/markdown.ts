@@ -1,5 +1,93 @@
 import MarkdownIt from 'markdown-it'
+import type { Message } from '../api'
 import { isChurchUrl } from './churchUrl'
+
+export interface MentionRenderOptions {
+  callsMe?: boolean
+  meName?: string
+}
+
+// Single client predicate for whether a message calls the signed-in user.
+// Driven strictly by the server's mention resolution (callsMe on history/HTTP,
+// mentionedUserIds on live broadcasts, or a kind='mention' alert id) so the
+// bell and the highlight never contradict each other. Own messages never match.
+export function messageCallsMe(
+  m: Pick<Message, 'id' | 'senderId' | 'senderKind' | 'deletedAt' | 'systemNotice' | 'callsMe' | 'mentionedUserIds'> | null | undefined,
+  meId: string,
+  mentionMsgIds?: ReadonlySet<string>,
+): boolean {
+  if (!m || !meId || m.deletedAt || m.systemNotice || m.senderKind === 'system') return false
+  if (m.senderId === meId) return false
+  if (m.callsMe) return true
+  if (m.mentionedUserIds?.includes(meId)) return true
+  if (mentionMsgIds?.has(m.id)) return true
+  return false
+}
+
+const MENTION_TOKEN_RE = /(^|[^\p{L}\p{N}_.-])@([\p{L}\p{N}_.-]+)/gu
+
+function buildMeTargets(meName?: string): Set<string> {
+  const out = new Set<string>()
+  const dn = (meName ?? '').trim().toLowerCase()
+  if (!dn) return out
+  out.add(dn)
+  const nospace = dn.replace(/\s+/g, '')
+  if (nospace) out.add(nospace)
+  const first = dn.split(/\s+/)[0]
+  if (first) out.add(first)
+  return out
+}
+
+// Highlight @mentions in raw text and return XSS-safe HTML.
+// Gold (.cm-mention-me) is ONLY applied when the server marked callsMe=true
+// AND the token matches the current user's name. Other @names get a subtle
+// non-gold .cm-mention class; emails like a@b.com are untouched.
+function highlightMentionsInText(raw: string, opts?: MentionRenderOptions): string {
+  if (!raw || !raw.includes('@')) return md.utils.escapeHtml(raw)
+  const callsMe = Boolean(opts?.callsMe)
+  const meTargets = callsMe ? buildMeTargets(opts?.meName) : null
+  let out = ''
+  let lastIdx = 0
+  MENTION_TOKEN_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = MENTION_TOKEN_RE.exec(raw)) !== null) {
+    const fullStart = match.index
+    const prefix = match[1]
+    const handle = match[2]
+    const tokenStart = fullStart + prefix.length
+    if (tokenStart > lastIdx) {
+      out += md.utils.escapeHtml(raw.slice(lastIdx, tokenStart))
+    }
+    let matchedMeCore = ''
+    if (meTargets && meTargets.size > 0) {
+      const lower = handle.toLowerCase()
+      for (let t = lower; t.length > 0; ) {
+        if (meTargets.has(t)) {
+          matchedMeCore = handle.slice(0, t.length)
+          break
+        }
+        const lastCh = t[t.length - 1]
+        if (lastCh !== '.' && lastCh !== '-' && lastCh !== '_') break
+        t = t.slice(0, -1)
+      }
+    }
+    if (matchedMeCore) {
+      const tail = handle.slice(matchedMeCore.length)
+      out += `<span class="cm-mention cm-mention-me">@${md.utils.escapeHtml(matchedMeCore)}</span>${md.utils.escapeHtml(tail)}`
+    } else {
+      // Trim trailing sentence dots (e.g. "@Bob.") so punctuation stays outside the mention span.
+      let core = handle
+      while (core.length > 1 && core.endsWith('.')) core = core.slice(0, -1)
+      const tail = handle.slice(core.length)
+      out += `<span class="cm-mention">@${md.utils.escapeHtml(core)}</span>${md.utils.escapeHtml(tail)}`
+    }
+    lastIdx = fullStart + match[0].length
+  }
+  if (lastIdx < raw.length) {
+    out += md.utils.escapeHtml(raw.slice(lastIdx))
+  }
+  return out
+}
 
 // Chat message renderer. html:false escapes any raw HTML in messages (XSS-safe
 // with v-html); linkify auto-links bare URLs; breaks turns newlines into <br>.
@@ -21,6 +109,15 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     tokens[idx].attrSet('rel', 'noopener noreferrer')
   }
   return defaultLinkOpen(tokens, idx, options, env, self)
+}
+
+// Highlight @mentions in plain text tokens outside links (code_inline, fence,
+// and code_block have separate rules and are never touched here).
+md.renderer.rules.text = (tokens, idx, _options, env) => {
+  const raw = tokens[idx].content || ''
+  const inLink = tokens.slice(0, idx).reduce((n, t) => n + (t.type === 'link_open' ? 1 : t.type === 'link_close' ? -1 : 0), 0) > 0
+  if (inLink) return md.utils.escapeHtml(raw)
+  return highlightMentionsInText(raw, env as MentionRenderOptions | undefined)
 }
 
 // A picture in a message is shown as a link, never loaded: an image tag would make
@@ -51,7 +148,12 @@ function renderCodeBlock(rawCode: string, rawInfo = ''): string {
 md.renderer.rules.fence = (tokens, idx) => renderCodeBlock(tokens[idx].content, tokens[idx].info)
 md.renderer.rules.code_block = (tokens, idx) => renderCodeBlock(tokens[idx].content)
 
-/** Render a chat message body (markdown) to sanitized HTML. */
-export function renderMarkdown(src: string): string {
-  return md.render(src || '')
+/** Render a chat message body (markdown) to sanitized HTML with @mention styling. */
+export function renderMarkdown(src: string, opts?: MentionRenderOptions): string {
+  return md.render(src || '', opts ?? {})
+}
+
+/** Render plain pre-wrapped thread text to sanitized HTML with @mention styling. */
+export function renderThreadMentions(src: string, opts?: MentionRenderOptions): string {
+  return highlightMentionsInText(src || '', opts)
 }

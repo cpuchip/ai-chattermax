@@ -40,11 +40,14 @@ import {
   EXPIRED_PICTURE_MESSAGE,
   loadAllUserDrafts,
   loadAllUserPendingSends,
+  loadAllUserThreadDrafts,
   markUserPendingSendsOwnerClosed,
   parseChannelDraftValue,
   parseDraftKey,
+  parseThreadDraftKey,
   removeUserPendingSend,
   saveChannelDraft,
+  saveThreadDraft,
   upsertUserPendingSend,
   type StoredPendingSend,
 } from './lib/drafts'
@@ -597,12 +600,19 @@ const pendingVerifications = new Map<string, Promise<void>>()
 function onDraftStorageEvent(e: StorageEvent) {
   if (e.key === null) {
     state.drafts = {}
+    state.threadDrafts = {}
     state.pendingAttachments = {}
     state.expiredPictureNotice = {}
     verifiedAttachmentIds.clear()
     return
   }
   if (!state.me) return
+  const parsedThread = parseThreadDraftKey(e.key)
+  if (parsedThread && parsedThread.userId === state.me.id) {
+    if (e.newValue) state.threadDrafts[parsedThread.rootId] = e.newValue
+    else delete state.threadDrafts[parsedThread.rootId]
+    return
+  }
   const parsedKey = parseDraftKey(e.key)
   if (!parsedKey || parsedKey.userId !== state.me.id) return
   const ch = parsedKey.channelId
@@ -656,11 +666,17 @@ function shortQuoteText(body: string): string {
 }
 
 function applyMessageEditToState(ch: string, updated: Message) {
+  const mergeMeta = (prev: Message | undefined, next: Message): Message => ({
+    ...next,
+    thread: next.thread ?? prev?.thread,
+    callsMe: next.callsMe ?? prev?.callsMe,
+    mentionedUserIds: next.mentionedUserIds ?? prev?.mentionedUserIds,
+  })
   const list = state.messages[ch]
   if (list) {
     const idx = list.findIndex((m) => m.id === updated.id)
     if (idx >= 0) {
-      list.splice(idx, 1, { ...updated, thread: updated.thread ?? list[idx].thread })
+      list.splice(idx, 1, mergeMeta(list[idx], updated))
     }
     const nextQuote = shortQuoteText(updated.body)
     for (const m of list) {
@@ -672,16 +688,16 @@ function applyMessageEditToState(ch: string, updated: Message) {
   const pinList = state.pins[ch]
   if (pinList) {
     for (const p of pinList) {
-      if (p.messageId === updated.id) p.message = updated
+      if (p.messageId === updated.id) p.message = mergeMeta(p.message, updated)
     }
   }
   const tRoot = state.threadRoots[updated.id]
-  if (tRoot) state.threadRoots[updated.id] = { ...updated, thread: tRoot.thread }
+  if (tRoot) state.threadRoots[updated.id] = mergeMeta(tRoot, updated)
   for (const tid of Object.keys(state.threadMessages)) {
     const tlist = state.threadMessages[tid]
     if (!tlist) continue
     const tidx = tlist.findIndex((m) => m.id === updated.id)
-    if (tidx >= 0) tlist.splice(tidx, 1, updated)
+    if (tidx >= 0) tlist.splice(tidx, 1, mergeMeta(tlist[tidx], updated))
     const nextQuote = shortQuoteText(updated.body)
     for (const m of tlist) {
       if (m.replyTo && m.replyTo.id === updated.id) {
@@ -1083,6 +1099,7 @@ export const actions = {
       await this.afterAuth()
     } else if (unauthenticated) {
       state.drafts = {}
+      state.threadDrafts = {}
       state.pendingAttachments = {}
       state.expiredPictureNotice = {}
       verifiedAttachmentIds.clear()
@@ -1099,12 +1116,14 @@ export const actions = {
     state.expiredPictureNotice = {}
     if (!state.me) {
       state.drafts = {}
+      state.threadDrafts = {}
       state.pendingAttachments = {}
       return
     }
     const stored = loadAllUserDrafts(state.me.id)
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
+    state.threadDrafts = loadAllUserThreadDrafts(state.me.id)
     const storedPending = loadAllUserPendingSends(state.me.id)
     const now = Date.now()
     for (const item of storedPending) {
@@ -1146,6 +1165,11 @@ export const actions = {
       state.drafts[channelId] ?? '',
       state.pendingAttachments[channelId] ?? [],
     )
+  },
+
+  persistThreadDraft(rootId: string) {
+    if (!state.me || !rootId) return
+    saveThreadDraft(state.me.id, rootId, state.threadDrafts[rootId] ?? '')
   },
 
   hasInFlightVerification(roomId: string): boolean {
@@ -1873,6 +1897,20 @@ export const actions = {
     for (const n of state.notifications) if (!n.readAt) n.readAt = now
     try { await api.readNotifications() } catch { /* ignore */ }
   },
+  async markNotificationsRead(ids: string[]) {
+    if (!ids.length) return
+    const idSet = new Set(ids)
+    const toMark: string[] = []
+    const now = new Date().toISOString()
+    for (const n of state.notifications) {
+      if (!n.readAt && idSet.has(n.id)) {
+        n.readAt = now
+        toMark.push(n.id)
+      }
+    }
+    if (!toMark.length) return
+    try { await api.readNotifications(toMark) } catch { /* ignore */ }
+  },
   setMood(mood: string) {
     if (!state.me) return
     state.me.mood = mood
@@ -2092,6 +2130,7 @@ export const actions = {
         if (idx !== -1) tlist.splice(idx, 1)
       }
       state.threadDrafts[rootId] = appendBehindDraft(state.threadDrafts[rootId] ?? '', rec.body)
+      this.persistThreadDraft(rootId)
       return
     }
 

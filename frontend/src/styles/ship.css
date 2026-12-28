@@ -480,6 +480,27 @@ input, textarea, select { font-family: inherit; }
 .cm-pill.active .ico {
   color: var(--ship-text-on-gold);
 }
+.cm-room-calls-badge {
+  margin-left: auto;
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  background: var(--ship-gold-bright);
+  color: var(--ship-text-on-gold);
+}
+.cm-pill.active .cm-room-calls-badge {
+  background: var(--ship-navy-deep);
+  color: var(--ship-gold-bright);
+  border: 1px solid rgba(240, 201, 107, 0.65);
+}
 .cm-pill.persona {
   background: var(--ship-navy-persona);
   border: 1px solid rgba(56, 178, 172, 0.42);
@@ -688,6 +709,40 @@ input, textarea, select { font-family: inherit; }
   border: 1px solid rgba(56, 178, 172, 0.36);
   border-left: 3.5px solid var(--ship-teal);
   color: var(--ship-text-primary);
+}
+.cm-msg.calls-me .cm-bubble,
+.cm-msg.calls-me .cm-bubble.persona {
+  background: linear-gradient(135deg, rgba(229, 185, 92, 0.16), rgba(212, 168, 83, 0.08)), var(--ship-navy-card);
+  border: 1px solid rgba(240, 201, 107, 0.55);
+  border-left: 3.5px solid var(--ship-gold-bright);
+  color: var(--ship-text-primary);
+}
+.cm-calls-me-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  min-height: 18px;
+  border-radius: 999px;
+  background: rgba(240, 201, 107, 0.18);
+  border: 1px solid rgba(240, 201, 107, 0.55);
+  color: var(--ship-gold-bright);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+}
+.cm-mention {
+  font-weight: 700;
+  color: var(--ship-text-primary);
+}
+.cm-mention-me {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgba(240, 201, 107, 0.22);
+  border: 1px solid rgba(240, 201, 107, 0.58);
+  color: var(--ship-gold-bright);
+  font-weight: 800;
 }
 .cm-emoji-jumbo {
   display: inline-flex;
@@ -1645,6 +1700,9 @@ input, textarea, select { font-family: inherit; }
   background: linear-gradient(to bottom, rgba(16, 29, 51, 0), var(--ship-navy-card));
   pointer-events: none;
 }
+.cm-msg.calls-me .cm-bubble.folded::after {
+  background: linear-gradient(to bottom, rgba(35, 39, 49, 0), rgba(38, 41, 47, 0.96));
+}
 .cm-fold-btn {
   align-self: flex-start;
   margin-top: 4px;
@@ -1677,9 +1735,30 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-jump-wrap {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: 8px;
   padding: 4px 12px;
   pointer-events: none;
+}
+.cm-calls-jump-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 14px;
+  background: rgba(229, 185, 92, 0.18);
+  border: 1.5px solid var(--ship-gold-bright);
+  border-radius: 999px;
+  color: var(--ship-gold-bright);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: var(--ship-shadow-soft);
+}
+.cm-calls-jump-btn:hover {
+  background: rgba(229, 185, 92, 0.28);
 }
 .cm-jump-btn {
   pointer-events: auto;
@@ -2341,7 +2420,8 @@ input, textarea, select { font-family: inherit; }
 }
 
 /* --- Channel File Attachments & Composer Upload UI ----------------------- */
-.cm-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+.cm-sr-only,
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 .cm-main.dragging { outline: 2px dashed var(--ship-gold); outline-offset: -4px; }
 .cm-attach-btn {
   flex: none; min-width: 44px; min-height: 44px; border-radius: 10px;
