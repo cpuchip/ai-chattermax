@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'remove', id: string): void
+  (e: 'media-load'): void
 }>()
 
 const lightbox = ref<Attachment | null>(null)
@@ -73,6 +74,13 @@ function previewSrc(a: Attachment): string {
   return a.thumbUrl || a.url || ''
 }
 
+function imgAspectStyle(a: Attachment): Record<string, string> | undefined {
+  if (a.width && a.height && a.width > 0 && a.height > 0) {
+    return { aspectRatio: `${a.width} / ${a.height}` }
+  }
+  return undefined
+}
+
 function fileBadge(a: Attachment): string {
   if (a.mime === 'application/pdf') return 'PDF'
   if (a.mime === 'application/zip') return 'ZIP'
@@ -90,7 +98,16 @@ function fileBadge(a: Attachment): string {
 
       <div v-else-if="a.kind === 'image' && a.url" class="cm-att-photo">
         <button type="button" class="cm-att-open" :aria-label="`Open ${a.name || 'image'}`" @click="lightbox = a">
-          <img class="cm-att-img" :src="previewSrc(a)" :alt="a.name || 'Attached image'" loading="lazy" />
+          <img
+            class="cm-att-img"
+            :src="previewSrc(a)"
+            :alt="a.name || 'Attached image'"
+            :width="a.width || undefined"
+            :height="a.height || undefined"
+            :style="imgAspectStyle(a)"
+            loading="lazy"
+            @load="emit('media-load')"
+          />
         </button>
         <div class="cm-att-cap">
           <span class="cm-att-name">{{ a.name || 'image' }}<template v-if="a.size"> · {{ formatSize(a.size) }}</template></span>
@@ -120,6 +137,7 @@ function fileBadge(a: Attachment): string {
           :defer-lookup="shouldDeferLookup"
           :api-base="apiBase"
           :fetch-impl="fetchImpl"
+          @load="emit('media-load')"
         />
         <button v-if="canRemove" type="button" class="cm-att-rm" @click="emit('remove', a.id)">Remove</button>
       </div>

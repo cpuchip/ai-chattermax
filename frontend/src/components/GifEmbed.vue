@@ -25,6 +25,10 @@ const props = withDefaults(defineProps<{
   apiBase: GIPHY_API_BASE,
 })
 
+const emit = defineEmits<{
+  (e: 'load'): void
+}>()
+
 const userTapped = ref(false)
 const localResolved = ref<ResolvedGif | null>(null)
 const loading = ref(false)
@@ -32,6 +36,13 @@ const loading = ref(false)
 const current = computed<ResolvedGif | null>(() => localResolved.value ?? props.resolved)
 const hasKey = computed(() => props.apiKey.trim().length > 0)
 const fallbackTitle = computed(() => props.senderTitle.trim() || 'GIF')
+const gifAspectStyle = computed<Record<string, string> | undefined>(() => {
+  const c = current.value
+  if (c?.status === 'ok' && c.width && c.height && c.width > 0 && c.height > 0) {
+    return { aspectRatio: `${c.width} / ${c.height}` }
+  }
+  return undefined
+})
 
 async function load(ignoreResolvedProp = false) {
   if (!hasKey.value || !props.externalId.trim() || loading.value) return
@@ -112,8 +123,12 @@ watch(
       <img
         :src="current.url"
         :alt="current.title || 'GIF'"
+        :width="current.width || undefined"
+        :height="current.height || undefined"
+        :style="gifAspectStyle"
         loading="lazy"
         referrerpolicy="no-referrer"
+        @load="emit('load')"
       />
       <figcaption class="cm-gif-cap">
         <span class="cm-gif-title">{{ current.title || 'GIF' }}</span>

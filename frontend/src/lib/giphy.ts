@@ -18,7 +18,7 @@ export interface GifSearchResult extends GifSelection {
 }
 
 export type ResolvedGif =
-  | { status: 'ok'; externalId: string; title: string; url: string; rating: string }
+  | { status: 'ok'; externalId: string; title: string; url: string; rating: string; width?: number; height?: number }
   | { status: 'blocked'; externalId: string }
   | { status: 'rate_limited'; externalId: string }
   | { status: 'unreachable'; externalId: string }
@@ -139,16 +139,22 @@ export function buildGiphyLookupUrl(
   return `${base}/v1/gifs?${params.toString()}`
 }
 
+interface RawGiphyRendition {
+  url?: string
+  width?: string | number
+  height?: string | number
+}
+
 interface RawGiphyItem {
   id?: string
   title?: string
   rating?: string
   images?: {
-    fixed_width_small?: { url?: string }
-    fixed_height_small?: { url?: string }
-    fixed_height?: { url?: string }
-    downsized?: { url?: string }
-    original?: { url?: string }
+    fixed_width_small?: RawGiphyRendition
+    fixed_height_small?: RawGiphyRendition
+    fixed_height?: RawGiphyRendition
+    downsized?: RawGiphyRendition
+    original?: RawGiphyRendition
   }
 }
 
@@ -164,14 +170,19 @@ function pickPickerPreviewUrl(item: RawGiphyItem | undefined): string {
   )
 }
 
-function pickEmbedMediaUrl(item: RawGiphyItem | undefined): string {
+function parseDim(v: string | number | undefined): number | undefined {
+  const n = typeof v === 'number' ? v : Number.parseInt(String(v ?? ''), 10)
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+function pickEmbedMedia(item: RawGiphyItem | undefined): { url: string; width?: number; height?: number } {
   const imgs = item?.images
-  return (
-    (typeof imgs?.fixed_height?.url === 'string' && imgs.fixed_height.url) ||
-    (typeof imgs?.downsized?.url === 'string' && imgs.downsized.url) ||
-    (typeof imgs?.original?.url === 'string' && imgs.original.url) ||
-    ''
-  )
+  for (const r of [imgs?.fixed_height, imgs?.downsized, imgs?.original]) {
+    if (typeof r?.url === 'string' && r.url) {
+      return { url: r.url, width: parseDim(r.width), height: parseDim(r.height) }
+    }
+  }
+  return { url: '' }
 }
 
 export interface SearchGiphyOptions {
@@ -304,16 +315,17 @@ async function flushBatch(batchKey: string): Promise<void> {
     }
     for (const id of chunk) {
       const item = byId.get(id)
-      const mediaUrl = pickEmbedMediaUrl(item)
+      const media = pickEmbedMedia(item)
       const rating = typeof item?.rating === 'string' ? item.rating : ''
       let resolved: ResolvedGif
-      if (item && mediaUrl && isAllowedGiphyMediaUrl(mediaUrl) && isGiphyRatingAllowed(rating, batch.maxRating)) {
+      if (item && media.url && isAllowedGiphyMediaUrl(media.url) && isGiphyRatingAllowed(rating, batch.maxRating)) {
         resolved = {
           status: 'ok',
           externalId: id,
           title: typeof item.title === 'string' ? item.title : '',
-          url: mediaUrl,
+          url: media.url,
           rating: rating.trim().toLowerCase(),
+          ...(media.width && media.height ? { width: media.width, height: media.height } : {}),
         }
       } else {
         resolved = { status: 'blocked', externalId: id }

@@ -21,9 +21,25 @@ function onBodyClick(e: MouseEvent) {
 
 const text = ref('')
 const scroller = ref<HTMLDivElement | null>(null)
+const stickToBottom = ref(true)
 const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
-const messages = computed(() => state.messages[state.currentDMId || state.currentRoomId] ?? [])
+const activeCh = computed(() => state.currentDMId || state.currentRoomId)
+const messages = computed(() => state.messages[activeCh.value] ?? [])
+
+function scrollBottom() {
+  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+}
+
+function onScroll() {
+  const el = scroller.value
+  if (!el) return
+  stickToBottom.value = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 80
+}
+
+function onMediaLoad() {
+  if (stickToBottom.value) scrollBottom()
+}
 const placeholder = computed(() => dm.value ? `Message ${dm.value.otherName}` : `Message #${room.value?.name ?? ''}`)
 
 // Initiative strip (DH-1/D8): visible while a round runs in this room.
@@ -80,7 +96,9 @@ watch(
 watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value = {} })
 watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
 function onGifSelect(gif: GifSelection) {
+  stickToBottom.value = true
   actions.send('', undefined, [gif])
+  nextTick(scrollBottom)
 }
 function onEmojiSelect(emoji: string) {
   const el = taRef.value
@@ -205,12 +223,14 @@ async function removeSentAttachment(id: string) {
 function submit() {
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
+  stickToBottom.value = true
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
   pendingAtts.value = []
   uploadWarnings.value = []
   uploadError.value = ''
   acToken.value = null
+  nextTick(scrollBottom)
 }
 
 // Autocomplete (DH-1/D3): one popup, two triggers — "/" at the start of the
@@ -310,9 +330,27 @@ async function deleteDM() {
   if (!confirm(`Delete this conversation with ${dm.value.otherName}? Messages are removed for both of you.`)) return
   await actions.deleteDM(dm.value.id)
 }
-watch(() => messages.value.length, async () => {
+watch(activeCh, async () => {
+  stickToBottom.value = true
   await nextTick()
-  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  scrollBottom()
+}, { immediate: true })
+
+watch(() => messages.value.length, async () => {
+  const list = messages.value
+  const newest = list.length > 0 ? list[list.length - 1] : null
+  const isOwnNew = Boolean(newest && isMine(newest.senderId))
+  if (stickToBottom.value || isOwnNew) {
+    stickToBottom.value = true
+    await nextTick()
+    scrollBottom()
+  }
+})
+
+watch(resolvedGifs, async () => {
+  if (!stickToBottom.value) return
+  await nextTick()
+  scrollBottom()
 })
 </script>
 
@@ -345,7 +383,7 @@ watch(() => messages.value.length, async () => {
       </span>
     </div>
 
-    <div ref="scroller" class="cm-msgs">
+    <div ref="scroller" class="cm-msgs" @scroll="onScroll">
       <p v-if="!messages.length" class="cm-empty">No transmissions yet. Say hello.</p>
       <div v-for="m in messages" :key="m.id" class="cm-msg" :class="{ mine: isMine(m.senderId) }">
         <div class="cm-ava" :class="{ persona: m.senderKind === 'persona' }">
@@ -367,6 +405,7 @@ watch(() => messages.value.length, async () => {
             :tap-to-load="tapToLoadGifs"
             :resolved-gifs="resolvedGifs"
             @remove="removeSentAttachment"
+            @media-load="onMediaLoad"
           />
           <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
             <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
