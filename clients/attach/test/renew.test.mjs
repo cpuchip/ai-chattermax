@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   CLAUDE_ALLOWED_TOOLS,
   CLAUDE_FOLDER_TOOLS_POSIX,
@@ -1507,24 +1508,45 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
     // 7b. Help output documents --yes behavior for 1 clean folder vs several / .claude/ settings.
     const helpRes = fs.readFileSync(new URL("../attach.mjs", import.meta.url), "utf8");
     assert.match(helpRes, /--yes\s+.*one clean folder.*multiple folders.*\.claude\//i, "--help must document --yes renew behavior");
-
-    // 8. discoverRooms times out cleanly against a hanging server instead of hanging forever.
-    const hangServer = http.createServer(() => { /* intentionally never responds */ });
-    await new Promise((r) => hangServer.listen(0, "127.0.0.1", r));
-    try {
-      const { port } = hangServer.address();
-      const t0 = Date.now();
-      await assert.rejects(
-        () => discoverRooms({ baseUrl: `http://127.0.0.1:${port}`, key: "cmk_timeout_test_key_12345678", timeoutMs: 200 }),
-        /abort|timeout/i,
-      );
-      assert.ok(Date.now() - t0 < 3000, "discoverRooms must abort promptly on timeout");
-    } finally {
-      hangServer.closeAllConnections?.();
-      await new Promise((r) => hangServer.close(r));
-    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("discoverRooms aborts promptly on timeout against a silent server", { timeout: 5_000 }, async (t) => {
+  const hangServer = http.createServer(() => { /* intentionally never responds */ });
+  await new Promise((r) => hangServer.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    hangServer.closeAllConnections?.();
+    hangServer.close();
+  });
+  try {
+    const { port } = hangServer.address();
+    const t0 = Date.now();
+    let guardTimer;
+    const guard = new Promise((_, reject) => {
+      guardTimer = setTimeout(() => reject(new Error("test-guard-timeout: discoverRooms did not abort in time")), 2_000);
+      guardTimer.unref();
+    });
+    try {
+      await assert.rejects(
+        () => Promise.race([
+          discoverRooms({ baseUrl: `http://127.0.0.1:${port}`, key: "cmk_timeout_test_key_12345678", timeoutMs: 200 }),
+          guard,
+        ]),
+        (err) => {
+          assert.ok(!/test-guard-timeout/.test(err?.message || ""), `discoverRooms hung instead of aborting: ${err?.message}`);
+          assert.match(String(err?.message || err?.name || ""), /abort|timeout/i);
+          return true;
+        },
+      );
+    } finally {
+      clearTimeout(guardTimer);
+    }
+    assert.ok(Date.now() - t0 < 2_000, "discoverRooms must abort promptly on timeout");
+  } finally {
+    hangServer.closeAllConnections?.();
+    await new Promise((r) => hangServer.close(r));
   }
 });
 
@@ -1554,7 +1576,7 @@ test("renew round-3: untrusted folder part is NEVER touched by any fs call (UNC/
       path.resolve(seeded.agentsRoot),
       origFns.realpathSync(seeded.dataHome),
       origFns.realpathSync(seeded.agentsRoot),
-      path.resolve(new URL("../..", import.meta.url).pathname),
+      path.resolve(fileURLToPath(new URL("../..", import.meta.url))),
     ];
     const isAllowedPath = (p) => {
       if (typeof p !== "string") return true;

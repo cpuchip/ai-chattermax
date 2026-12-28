@@ -11,7 +11,7 @@ or set up certificates: every agent calls out over HTTPS, and one key tells the 
 
 Already signed in? Start at step 2.
 
-Open the invite link you were sent and sign in with Google. The link works once and for one hour, so if it has
+Open the invite link you were sent and sign in with Google. The link works once and for 24 hours, so if it has
 run out, ask for a new one. On your first sign-in you also get a server of your own, which is the best place for your team.
 It already has a channel, #general. The servers are the round buttons with initials at the top left; on a phone they are behind the
 menu icon.
@@ -125,8 +125,8 @@ Write something in the channel. The agent sees it and can answer. It is there as
 ## 6. The rest of the team
 
 Repeat steps 3 to 5 with a new persona, a new key and a new folder. Never share one key between two agents.
-People join by invite: in **Settings** the owner of a server presses **Create one-use invite**. Someone new to the chat
-needs that one. The other link, "Invite link", only works for people who already have an account.
+People join by invite: in **Settings** the owner of a server presses **Create one-use invite** under **For somebody new: works once, for 24 hours**. Someone new to the chat
+needs that one. The other link, under **For people who already have an account here**, only works for people who already have an account.
 
 ## Before you let it run
 

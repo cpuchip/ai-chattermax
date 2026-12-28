@@ -681,7 +681,7 @@ var invitePageTmpl = template.Must(template.New("invite").Parse(`<!doctype html>
 <body>
   <main class="card">
     <h1>You're invited to {{.ServerName}}</h1>
-    <p>This is a one-use invite link valid for one hour. Click below to continue with Google.</p>
+    <p>This link works once, and stops working 24 hours after it was made. Click below to continue with Google.</p>
     <form method="post" action="/auth/google/login">
       <input type="hidden" name="invite" value="{{.Token}}">
       <button type="submit">Continue with Google</button>

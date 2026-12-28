@@ -202,17 +202,8 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
 
       <div class="cm-sec">Server — {{ actions.currentServer()?.name }}</div>
       <div class="cm-card">
-        <template v-if="inviteLink">
-          <label class="cm-label">Invite link</label>
-          <div class="cm-formrow">
-            <input class="cm-field" :value="inviteLink" readonly @focus="($event.target as HTMLInputElement).select()" />
-            <button class="cm-btn sm" @click="copyInvite">{{ copied ? 'Copied!' : 'Copy' }}</button>
-          </div>
-          <p class="cm-hint">Share this — anyone who opens it and signs in joins this server.</p>
-        </template>
-        <p v-else class="cm-hint">Only the owner or admins can see the invite link.</p>
         <template v-if="isOwner">
-          <label class="cm-label" style="margin-top:14px">One-use invites (1 hour)</label>
+          <label class="cm-label">For somebody new: works once, for 24 hours</label>
           <div class="cm-formrow">
             <button class="cm-btn sm" @click="createOneUseInvite">Create one-use invite</button>
           </div>
@@ -221,7 +212,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
               <input class="cm-field" :value="createdOneUseLink" readonly @focus="($event.target as HTMLInputElement).select()" />
               <button class="cm-btn sm" @click="copyOneUseInvite">{{ oneUseCopied ? 'Copied!' : 'Copy' }}</button>
             </div>
-            <p class="cm-hint">Shown once. Valid for one person and one hour.</p>
+            <p class="cm-hint">Shown once. Valid for one person and 24 hours.</p>
           </div>
           <p v-if="inviteErr" class="cm-err">{{ inviteErr }}</p>
           <div v-for="inv in openInvites" :key="inv.id" class="cm-rrow" style="margin-top:6px">
@@ -229,6 +220,15 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
             <button class="cm-btn sm alt" @click="cancelOneUseInvite(inv.id)">Cancel</button>
           </div>
         </template>
+        <template v-if="inviteLink">
+          <label class="cm-label" :style="isOwner ? 'margin-top:14px' : undefined">For people who already have an account here</label>
+          <div class="cm-formrow">
+            <input class="cm-field" :value="inviteLink" readonly @focus="($event.target as HTMLInputElement).select()" />
+            <button class="cm-btn sm" @click="copyInvite">{{ copied ? 'Copied!' : 'Copy' }}</button>
+          </div>
+          <p class="cm-hint">Share this — anyone who opens it and signs in joins this server.</p>
+        </template>
+        <p v-else class="cm-hint">Only the owner or admins can see the invite link.</p>
         <label class="cm-label" style="margin-top:14px">Members ({{ state.registry.length }})</label>
         <div v-for="m in state.registry" :key="m.userId" class="cm-rrow" style="margin-bottom:4px">
           <span class="on" /><span style="flex:1">{{ m.displayName }}</span><span class="pmeta">{{ m.role }}</span>

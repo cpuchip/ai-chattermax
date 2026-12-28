@@ -266,6 +266,12 @@ func TestGoogleAuthFlowSecurityAndRaces(t *testing.T) {
 		if !strings.Contains(rr.Body.String(), `action="/auth/google/login"`) || !strings.Contains(rr.Body.String(), `method="post"`) {
 			t.Fatalf("invite landing should render POST form to /auth/google/login")
 		}
+		if !strings.Contains(rr.Body.String(), "This link works once, and stops working 24 hours after it was made.") {
+			t.Fatalf("invite landing should explain 24-hour single-use lifetime; got %s", rr.Body.String())
+		}
+		if strings.Contains(strings.ToLower(rr.Body.String()), "one hour") {
+			t.Fatalf("invite landing must not mention one hour; got %s", rr.Body.String())
+		}
 	}
 	if _, valid, _ := st.InviteStatusByHash(ctx, store.HashInviteToken(rawInv)); !valid {
 		t.Fatal("GET /invite/{token} must NOT consume the invite")

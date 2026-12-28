@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// DefaultInviteTTL is the lifetime of a single-use server invite.
-const DefaultInviteTTL = time.Hour
+// DefaultInviteTTL is the lifetime of a single-use server invite (24 hours).
+const DefaultInviteTTL = 24 * time.Hour
 
 var (
 	// ErrInviteRequired means a new Google user tried to sign in without an invite.
@@ -320,7 +320,7 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 		res.UnlistedBecomingID = strings.Join(becomingIDs, ",")
 	}
 
-	// Step 3: brand-new Google user — requires a valid single-use 1-hour invite.
+	// Step 3: brand-new Google user - requires a valid single-use 24-hour invite.
 	if in.InviteTokenHash == "" {
 		return res, ErrInviteRequired
 	}
