@@ -274,11 +274,11 @@ func make16BitPNGHeader(w, h uint32) []byte {
 }
 
 func TestPNG16OverByteLimitRejected(t *testing.T) {
-	// 4000x4000 16-bit RGBA = 16 MP * 8 B/px = 128 MB raw buffer (exceeds 80 MB cap).
-	hdr := make16BitPNGHeader(4000, 4000)
+	// 4900x4900 16-bit RGBA: under the pixel limit, but 2 * 24 MP * 8 B = 384 MB to clean.
+	hdr := make16BitPNGHeader(4900, 4900)
 	_, err := Process(context.Background(), "wide16.png", hdr)
 	if !errors.Is(err, ErrImageTooLarge) {
-		t.Fatalf("expected ErrImageTooLarge for 16-bit 4000x4000 PNG, got %v", err)
+		t.Fatalf("expected ErrImageTooLarge for 16-bit 4900x4900 PNG, got %v", err)
 	}
 }
 

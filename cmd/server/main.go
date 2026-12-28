@@ -132,6 +132,11 @@ func main() {
 			if ferr != nil {
 				log.Fatalf("file store (disk): %v", ferr)
 			}
+			if n, serr := dst.SweepTempFiles(time.Hour); serr != nil {
+				log.Printf("file store (disk): sweep temp files: %v", serr)
+			} else if n > 0 {
+				log.Printf("file store (disk): removed %d stale temp file(s)", n)
+			}
 			fstore = dst
 			log.Printf("file store enabled (disk dir=%s)", cfg.FileStoreDir)
 		}

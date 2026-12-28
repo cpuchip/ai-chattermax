@@ -48,6 +48,8 @@ services:
       DND_URL: ${DND_URL:-http://dnd:8089}
       DND_API_KEY: ${DND_API_KEY:-}
       # Optional channel file storage (off by default; set FILE_STORE_MODE=disk or s3).
+      # Keeps the Go heap under mem_limit while a large photo is cleaned; internal/media counts on it.
+      GOMEMLIMIT: ${GOMEMLIMIT:-400MiB}
       FILE_STORE_MODE: ${FILE_STORE_MODE:-}
       FILE_STORE_DIR: ${FILE_STORE_DIR:-/data/files}
       FILE_STORE_MIN_FREE_MB: ${FILE_STORE_MIN_FREE_MB:-20480}
@@ -62,7 +64,7 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
     volumes:
       - chat-files:/data/files
-    mem_limit: 512m
+    mem_limit: 768m
     depends_on:
       postgres:
         condition: service_healthy

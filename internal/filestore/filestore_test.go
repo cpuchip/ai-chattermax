@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestDiskStorePutGetDeleteHealth(t *testing.T) {
@@ -74,6 +77,39 @@ func TestDiskStoreMinFreeFloor(t *testing.T) {
 	err = st.Put(context.Background(), "f_low", bytes.NewReader([]byte("x")), 1, "text/plain")
 	if !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("Put with low free space: got %v want ErrDiskFull", err)
+	}
+}
+
+func TestDiskStoreSweepTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewDisk(dir, 0)
+	if err != nil {
+		t.Fatalf("NewDisk: %v", err)
+	}
+	oldTmp := filepath.Join(dir, ".tmp-old123")
+	newTmp := filepath.Join(dir, ".tmp-new456")
+	realObj := filepath.Join(dir, "f_keepme")
+	for _, p := range []string{oldTmp, newTmp, realObj} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile %s: %v", p, err)
+		}
+	}
+	twoHoursAgo := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(oldTmp, twoHoursAgo, twoHoursAgo); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	n, err := st.SweepTempFiles(time.Hour)
+	if err != nil || n != 1 {
+		t.Fatalf("SweepTempFiles: got n=%d err=%v, want 1 nil", n, err)
+	}
+	if _, err := os.Stat(oldTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected old .tmp-* removed, got %v", err)
+	}
+	if _, err := os.Stat(newTmp); err != nil {
+		t.Fatalf("recent .tmp-* must be kept: %v", err)
+	}
+	if _, err := os.Stat(realObj); err != nil {
+		t.Fatalf("real object must be kept: %v", err)
 	}
 }
 

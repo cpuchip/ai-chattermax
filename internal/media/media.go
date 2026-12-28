@@ -24,12 +24,14 @@ import (
 )
 
 const (
-	// MaxPixels caps decoded image size at 16 megapixels (passes 12 MP phone photos
-	// comfortably while keeping peak decode + rotate + re-encode memory under 250 MB).
-	MaxPixels = 16_000_000
-	// MaxDecodedBytes caps the estimated raw pixel buffer size before decoding
-	// so 16-bit PNGs (8 bytes/pixel) are capped at 8 MP (64 MB) instead of 16 MP.
-	MaxDecodedBytes = 64_000_000
+	// MaxPixels passes the 24 megapixel photos newer phones take by default.
+	MaxPixels = 25_000_000
+	// MaxDecodedBytes caps what a picture needs in memory while it is cleaned,
+	// estimated from its header before anything is unpacked. Pixels alone say too
+	// little: a progressive JPEG with full colour needs three times as much as an
+	// ordinary phone photo of the same size. Measured in a 512 MB container with
+	// GOMEMLIMIT=400MiB; see cleaningBytes.
+	MaxDecodedBytes = 300_000_000
 	// MaxGIFPixels caps the logical screen and per-frame dimensions of a GIF.
 	MaxGIFPixels = 12_000_000
 	// MaxGIFFrames caps animated GIF frame count read from block headers.
@@ -149,10 +151,10 @@ func processRaster(ctx context.Context, name string, raw []byte, mime string) (R
 	}
 	pixels := int64(cfg.Width) * int64(cfg.Height)
 	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > MaxPixels {
-		return Result{}, fmt.Errorf("%w: image is %dx%d (max 16 megapixels; please resize smaller)", ErrImageTooLarge, cfg.Width, cfg.Height)
+		return Result{}, fmt.Errorf("%w: image is %dx%d (max 25 megapixels; please resize smaller)", ErrImageTooLarge, cfg.Width, cfg.Height)
 	}
-	if pixels*bytesPerPixel(cfg.ColorModel) > MaxDecodedBytes {
-		return Result{}, fmt.Errorf("%w: image is %dx%d and needs too much memory to clean (max 8 megapixels for 16-bit images)", ErrImageTooLarge, cfg.Width, cfg.Height)
+	if cleaningBytes(raw, mime, pixels, cfg.ColorModel) > MaxDecodedBytes {
+		return Result{}, fmt.Errorf("%w: this kind of image needs too much memory to clean at %dx%d; please resize smaller or save it as an ordinary JPEG", ErrImageTooLarge, cfg.Width, cfg.Height)
 	}
 
 	orient := 1
@@ -204,13 +206,39 @@ func processRaster(ctx context.Context, name string, raw []byte, mime string) (R
 	}, nil
 }
 
-func bytesPerPixel(cm color.Model) int64 {
-	switch cm {
-	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model, color.Alpha16Model:
-		return 8
-	default:
-		return 4
+// cleaningBytes estimates the memory needed to decode, turn and re-encode an
+// image: the decoded planes, the coefficients a progressive JPEG keeps until its
+// last scan (four bytes per sample), and the RGBA copy a turned photo needs.
+func cleaningBytes(raw []byte, mime string, pixels int64, cm color.Model) int64 {
+	if mime != "image/jpeg" {
+		if cm == color.RGBA64Model || cm == color.NRGBA64Model || cm == color.Gray16Model {
+			return 2 * 8 * pixels
+		}
+		return 2 * 4 * pixels
 	}
+	perSample, samples16 := int64(5), int64(4*16) // unknown header: the costliest kind
+	for pos := 2; pos+4 <= len(raw) && raw[pos] == 0xFF; {
+		m := raw[pos+1]
+		if m == 0xFF { // fill byte
+			pos++
+			continue
+		}
+		seg := raw[pos+4:]
+		if m >= 0xC0 && m <= 0xC2 && len(seg) >= 6 && len(seg) >= 6+3*int(seg[5]) {
+			if m != 0xC2 {
+				perSample = 1
+			}
+			var hMax, vMax, sum int64 = 1, 1, 0
+			for c := range int(seg[5]) {
+				h, v := int64(seg[7+3*c]>>4), int64(seg[7+3*c]&15)
+				hMax, vMax, sum = max(hMax, h), max(vMax, v), sum+h*v
+			}
+			samples16 = sum * 16 / (hMax * vMax)
+			break
+		}
+		pos += 2 + int(binary.BigEndian.Uint16(raw[pos+2:]))
+	}
+	return pixels*samples16/16*perSample + 4*pixels
 }
 
 func processGIF(ctx context.Context, name string, raw []byte) (Result, error) {
@@ -364,7 +392,8 @@ func cleanGIFBlocks(raw []byte) ([]byte, int, int, int, error) {
 			pos++
 			switch label {
 			case 0xF9: // Graphic Control Extension (must be fixed 4-byte sub-block; keep verbatim)
-				if pos >= len(raw) || raw[pos] != 4 {
+				// exactly one sub-block: whatever stands behind it would be carried along unseen
+				if pos+5 >= len(raw) || raw[pos] != 4 || raw[pos+5] != 0 {
 					return nil, 0, 0, 0, fmt.Errorf("%w: invalid GIF graphic control block", ErrUnsupportedMedia)
 				}
 				out.WriteByte(0x21)
@@ -374,14 +403,23 @@ func cleanGIFBlocks(raw []byte) ([]byte, int, int, int, error) {
 					return nil, 0, 0, 0, err
 				}
 				pos = nextPos
-			case 0xFE, 0x01: // Comment / Plain Text Extension (drop)
+			case 0xFE: // Comment Extension (drop)
 				nextPos, err := skipSubBlocks(pos, false)
 				if err != nil {
 					return nil, 0, 0, 0, err
 				}
 				pos = nextPos
-			case 0xFF: // Application Extension: keep NETSCAPE2.0 / ANIMEXTS1.0 loop only
-				if pos >= len(raw) {
+			case 0x01: // Plain Text Extension: fixed 12-byte header block, then sub-blocks (drop)
+				if pos >= len(raw) || raw[pos] != 12 {
+					return nil, 0, 0, 0, fmt.Errorf("%w: invalid GIF plain text block", ErrUnsupportedMedia)
+				}
+				nextPos, err := skipSubBlocks(pos, false)
+				if err != nil {
+					return nil, 0, 0, 0, err
+				}
+				pos = nextPos
+			case 0xFF: // Application Extension: keep NETSCAPE2.0 / ANIMEXTS1.0 loop count only
+				if pos >= len(raw) || raw[pos] == 0 {
 					return nil, 0, 0, 0, fmt.Errorf("%w: truncated GIF app extension", ErrUnsupportedMedia)
 				}
 				appLen := int(raw[pos])
@@ -394,25 +432,23 @@ func cleanGIFBlocks(raw []byte) ([]byte, int, int, int, error) {
 					continue
 				}
 				appID := raw[pos+1 : pos+1+appLen]
-				keep := bytes.Equal(appID, []byte("NETSCAPE2.0")) || bytes.Equal(appID, []byte("ANIMEXTS1.0"))
-				if keep {
-					out.WriteByte(0x21)
-					out.WriteByte(0xFF)
-					out.WriteByte(byte(appLen))
+				loop := pos + 1 + appLen
+				if (bytes.Equal(appID, []byte("NETSCAPE2.0")) || bytes.Equal(appID, []byte("ANIMEXTS1.0"))) &&
+					loop+4 <= len(raw) && raw[loop] == 3 && raw[loop+1] == 1 {
+					// only the loop count itself, not what may stand behind it
+					out.Write([]byte{0x21, 0xFF, byte(appLen)})
 					out.Write(appID)
+					out.Write(raw[loop : loop+4])
+					out.WriteByte(0)
 				}
-				nextPos, err := skipSubBlocks(pos+1+appLen, keep)
+				nextPos, err := skipSubBlocks(loop, false)
 				if err != nil {
 					return nil, 0, 0, 0, err
 				}
 				pos = nextPos
 			default:
-				// Unknown extension: drop safely rather than forwarding unknown metadata.
-				nextPos, err := skipSubBlocks(pos, false)
-				if err != nil {
-					return nil, 0, 0, 0, err
-				}
-				pos = nextPos
+				// Refuse unknown extension labels so image/gif and this walker cannot diverge.
+				return nil, 0, 0, 0, fmt.Errorf("%w: unknown GIF extension 0x%02x", ErrUnsupportedMedia, label)
 			}
 
 		default:

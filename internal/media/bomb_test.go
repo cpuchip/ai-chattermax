@@ -53,3 +53,80 @@ func TestAllOrientations(t *testing.T) {
 		}
 	}
 }
+
+// Nothing rides along behind the control block or the loop count.
+func TestGIFNothingHiddenBehindKeptBlocks(t *testing.T) {
+	pal := color.Palette{color.Black, color.White}
+	g := &gif.GIF{LoopCount: 3}
+	for range 2 {
+		g.Image = append(g.Image, image.NewPaletted(image.Rect(0, 0, 8, 8), pal))
+		g.Delay = append(g.Delay, 5)
+	}
+	var b bytes.Buffer
+	if err := gif.EncodeAll(&b, g); err != nil {
+		t.Fatal(err)
+	}
+	put := func(after string, skip int) []byte {
+		i := bytes.Index(b.Bytes(), []byte(after)) + len(after) + skip
+		return append(append(bytes.Clone(b.Bytes()[:i]), "\x06secret"...), b.Bytes()[i:]...)
+	}
+	r, err := Process(context.Background(), "l.gif", put("NETSCAPE2.0", 4))
+	if err != nil || bytes.Contains(r.Data, []byte("secret")) {
+		t.Fatalf("behind the loop count: %v", err)
+	}
+	if back, err := gif.DecodeAll(bytes.NewReader(r.Data)); err != nil || back.LoopCount != 3 || len(back.Image) != 2 {
+		t.Fatalf("the clean GIF lost its loop or a frame: %v", err)
+	}
+	if _, err := Process(context.Background(), "c.gif", put("\x21\xf9\x04", 4)); err == nil {
+		t.Fatal("a second block behind the control block was taken")
+	}
+}
+
+// Regression from fuzzing: plain-text extensions with block size != 12 and
+// unknown extension labels must be rejected so image/gif and cleanGIFBlocks never diverge.
+func TestGIFPlainTextNon12AndUnknownExtRefused(t *testing.T) {
+	badPlain := []byte{
+		'G', 'I', 'F', '8', '9', 'a', 4, 0, 4, 0, 0x00, 0, 0,
+		0x21, 0x01, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x2C, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2, 2, 0x4C, 1, 0, 0x3B,
+	}
+	if _, err := Process(context.Background(), "pt.gif", badPlain); err == nil {
+		t.Fatal("plain text extension with size 13 must be rejected")
+	}
+	badExt := []byte{
+		'G', 'I', 'F', '8', '9', 'a', 4, 0, 4, 0, 0x00, 0, 0,
+		0x21, 0x42, 1, 'x', 0,
+		0x2C, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2, 2, 0x4C, 1, 0, 0x3B,
+	}
+	if _, err := Process(context.Background(), "uk.gif", badExt); err == nil {
+		t.Fatal("unknown extension label must be rejected")
+	}
+}
+
+// What a picture needs is read from its header: the same number of pixels can
+// cost three times as much. Headers only, nothing is unpacked here.
+func TestCleaningBytesByKind(t *testing.T) {
+	head := func(sof byte, w, h int, sampling ...byte) []byte {
+		b := []byte{0xFF, 0xD8, 0xFF, 0xE1, 0, 4, 0, 0, 0xFF, 0xFF, sof, 0, byte(8 + 3*len(sampling)), 8, byte(h >> 8), byte(h), byte(w >> 8), byte(w), byte(len(sampling))}
+		for i, s := range sampling {
+			b = append(b, byte(i+1), s, 0)
+		}
+		return b
+	}
+	for _, c := range []struct {
+		name string
+		raw  []byte
+		mp   int64
+		ok   bool
+	}{
+		{"24 MP phone photo", head(0xC0, 5712, 4284, 0x22, 0x11, 0x11), 5712 * 4284, true},
+		{"24 MP phone photo, progressive", head(0xC2, 5712, 4284, 0x22, 0x11, 0x11), 5712 * 4284, true},
+		{"16 MP progressive, full colour", head(0xC2, 4700, 3500, 0x11, 0x11, 0x11), 4700 * 3500, false},
+		{"16 MP progressive, CMYK", head(0xC2, 4600, 3470, 0x11, 0x11, 0x11, 0x11), 4600 * 3470, false},
+		{"no frame header: the costliest kind", []byte{0xFF, 0xD8, 0xFF, 0xD9, 0, 2}, 4600 * 3470, false},
+	} {
+		if got := cleaningBytes(c.raw, "image/jpeg", c.mp, color.YCbCrModel); (got <= MaxDecodedBytes) != c.ok {
+			t.Errorf("%s: %d MB, want accepted = %v", c.name, got/1_000_000, c.ok)
+		}
+	}
+}

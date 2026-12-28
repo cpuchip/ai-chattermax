@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // DiskStore stores attachment objects as flat files in a single local directory.
@@ -136,4 +138,28 @@ func (d *DiskStore) Health(ctx context.Context) error {
 		return fmt.Errorf("%s is not a directory", d.dir)
 	}
 	return nil
+}
+
+// SweepTempFiles removes orphaned ".tmp-*" files older than olderThan left
+// behind by an interrupted write. Returns the count removed.
+func (d *DiskStore) SweepTempFiles(olderThan time.Duration) (int, error) {
+	entries, err := os.ReadDir(d.dir)
+	if err != nil {
+		return 0, err
+	}
+	cutoff := time.Now().Add(-olderThan)
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(d.dir, e.Name())); err == nil || errors.Is(err, os.ErrNotExist) {
+			removed++
+		}
+	}
+	return removed, nil
 }
