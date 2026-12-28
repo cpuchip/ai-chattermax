@@ -59,6 +59,8 @@ const ECHO_WAIT_MS = 5_000;
 let ws = null;
 let me = null; // {id, name, kind} from the ready frame
 let filesEnabled = false;
+let configAsked; // resolves once the server has said whether it takes files
+const configKnown = new Promise((r) => { configAsked = r; });
 const rooms = new Map(); // roomId -> {id, slug, name}
 const subscribed = new Set();
 const pendingHistory = new Map(); // channelId -> [{resolve}]
@@ -77,6 +79,7 @@ async function discoverRooms() {
       filesEnabled = Boolean(cfg.filesEnabled);
     }
   } catch { /* ignore */ }
+  configAsked();
   const r = await fetch(`${BASE}/api/persona/rooms`, {
     headers: { Authorization: `Bearer ${KEY}` },
   });
@@ -293,6 +296,8 @@ const mcp = new Server(
 );
 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => {
+  // The client asks once, right at the start. Without waiting for the server's answer the file tools would never show up.
+  if (!LURKER) await Promise.race([configKnown, new Promise((r) => setTimeout(r, 3_000))]);
   const tools = [
     {
       name: "chattermax_send",
@@ -360,6 +365,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
           required: ["id"],
         },
       },
+    );
+  }
+  if (filesEnabled && OUTBOX_DIR) {
+    tools.push(
       {
         name: "chattermax_file_send",
         description:
@@ -465,7 +474,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       return text(
         m
           ? `sent file "${args.name}" to #${room.slug || room.name} (msg ${m.id}, attachment ${ids.join(",")})`
-          : `uploaded and sent file "${args.name}" to #${room.slug || room.name} (unconfirmed echo)`,
+          : `uploaded "${args.name}", but no echo came back from #${room.slug || room.name}: look there before you send it again`,
+        !m,
       );
     }
   } catch (e) {

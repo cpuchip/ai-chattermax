@@ -11,6 +11,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -253,5 +254,144 @@ func TestSanitizeName(t *testing.T) {
 	}
 	if got == "" {
 		t.Fatal("empty sanitized name")
+	}
+}
+
+func make16BitPNGHeader(w, h uint32) []byte {
+	var b bytes.Buffer
+	b.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], w)
+	binary.BigEndian.PutUint32(ihdr[4:8], h)
+	ihdr[8] = 16 // 16-bit depth
+	ihdr[9] = 6  // RGBA
+	_ = binary.Write(&b, binary.BigEndian, uint32(13))
+	b.WriteString("IHDR")
+	b.Write(ihdr[:])
+	crc := crc32.ChecksumIEEE(append([]byte("IHDR"), ihdr[:]...))
+	_ = binary.Write(&b, binary.BigEndian, crc)
+	return b.Bytes()
+}
+
+func TestPNG16OverByteLimitRejected(t *testing.T) {
+	// 4000x4000 16-bit RGBA = 16 MP * 8 B/px = 128 MB raw buffer (exceeds 80 MB cap).
+	hdr := make16BitPNGHeader(4000, 4000)
+	_, err := Process(context.Background(), "wide16.png", hdr)
+	if !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("expected ErrImageTooLarge for 16-bit 4000x4000 PNG, got %v", err)
+	}
+}
+
+func TestGIFBlockWalkerStripsAppExtAndKeepsLoop(t *testing.T) {
+	pal := color.Palette{color.Black, color.White}
+	g := &gif.GIF{Delay: []int{10, 10}, LoopCount: 0}
+	for i := 0; i < 2; i++ {
+		fr := image.NewPaletted(image.Rect(0, 0, 8, 8), pal)
+		fr.SetColorIndex(i, i, 1)
+		g.Image = append(g.Image, fr)
+	}
+	var raw bytes.Buffer
+	if err := gif.EncodeAll(&raw, g); err != nil {
+		t.Fatalf("gif.EncodeAll: %v", err)
+	}
+	gb := raw.Bytes()
+	// Inject XMP Application Extension + Comment Extension before trailer (0x3B).
+	xmp := "XMP-SECRET-GPS-DATA"
+	var out bytes.Buffer
+	out.Write(gb[:len(gb)-1])
+	out.Write([]byte{0x21, 0xFF, 11})
+	out.WriteString("XMP DataXMP")
+	out.WriteByte(byte(len(xmp)))
+	out.WriteString(xmp)
+	out.WriteByte(0x00)
+	out.Write([]byte{0x21, 0xFE, 6})
+	out.WriteString("SECRET")
+	out.WriteByte(0x00)
+	out.WriteByte(0x3B)
+
+	res, err := Process(context.Background(), "loop.gif", out.Bytes())
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if bytes.Contains(res.Data, []byte(xmp)) || bytes.Contains(res.Data, []byte("SECRET")) || bytes.Contains(res.Data, []byte("XMP DataXMP")) {
+		t.Fatal("cleaned GIF retained XMP or comment extension")
+	}
+	if !bytes.Contains(res.Data, []byte("NETSCAPE2.0")) {
+		t.Fatal("cleaned GIF dropped NETSCAPE2.0 loop extension")
+	}
+}
+
+func TestGIFBombRejectedBeforeDecodingFrames(t *testing.T) {
+	// 40 valid 7000x7000 frame descriptors with minimal 2-byte LZW payload (tiny file, huge decoded footprint).
+	// Wait: use 40 frames claiming 4000x4000 so total = 640 MP (>> 80 MP) with zero decoding!
+	var b bytes.Buffer
+	b.WriteString("GIF89a")
+	_ = binary.Write(&b, binary.LittleEndian, uint16(4000))
+	_ = binary.Write(&b, binary.LittleEndian, uint16(4000))
+	b.Write([]byte{0x80, 0, 0})       // GCT flag=1, size=0 -> 2 colors (6 bytes)
+	b.Write([]byte{0, 0, 0, 255, 255, 255})
+	for i := 0; i < 40; i++ {
+		b.WriteByte(0x2C)
+		_ = binary.Write(&b, binary.LittleEndian, uint16(0))
+		_ = binary.Write(&b, binary.LittleEndian, uint16(0))
+		_ = binary.Write(&b, binary.LittleEndian, uint16(4000))
+		_ = binary.Write(&b, binary.LittleEndian, uint16(4000))
+		b.WriteByte(0x00)       // no LCT
+		b.Write([]byte{0x02, 0x02, 0x4C, 0x01, 0x00}) // tiny LZW sub-block + terminator
+	}
+	b.WriteByte(0x3B)
+
+	runtime.GC()
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	_, err := Process(context.Background(), "bomb.gif", b.Bytes())
+	runtime.ReadMemStats(&m1)
+	if !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("expected ErrImageTooLarge, got %v", err)
+	}
+	allocMB := (m1.TotalAlloc - m0.TotalAlloc) >> 20
+	if allocMB > 20 {
+		t.Fatalf("GIF bomb allocated %d MB before rejection (expected < 20 MB without DecodeAll)", allocMB)
+	}
+}
+
+func Test12MPPhonePhotoPassesUnder250MB(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 4000, 3000))
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, img, &jpeg.Options{Quality: 75}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	jb := raw.Bytes()
+	// Add Orientation=6 EXIF segment to exercise rotation peak memory too.
+	ex := []byte("Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00")
+	seg := []byte{0xFF, 0xE1, 0, 0}
+	binary.BigEndian.PutUint16(seg[2:], uint16(len(ex)+2))
+	withExif := make([]byte, 0, len(jb)+len(seg)+len(ex))
+	withExif = append(withExif, jb[:2]...)
+	withExif = append(withExif, seg...)
+	withExif = append(withExif, ex...)
+	withExif = append(withExif, jb[2:]...)
+	img = nil
+	raw.Reset()
+	runtime.GC()
+
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	res, err := Process(context.Background(), "phone12mp.jpg", withExif)
+	runtime.ReadMemStats(&m1)
+	if err != nil {
+		t.Fatalf("12 MP phone photo must pass, got %v", err)
+	}
+	if res.Width != 3000 || res.Height != 4000 {
+		t.Fatalf("expected rotated 3000x4000, got %dx%d", res.Width, res.Height)
+	}
+	peakDeltaMB := (m1.HeapAlloc - m0.HeapAlloc) >> 20
+	if m1.HeapAlloc < m0.HeapAlloc {
+		peakDeltaMB = 0
+	}
+	allocMB := (m1.TotalAlloc - m0.TotalAlloc) >> 20
+	t.Logf("12 MP rotated JPEG: TotalAlloc=%d MB, HeapDelta=%d MB, HeapInuse=%d MB", allocMB, peakDeltaMB, m1.HeapInuse>>20)
+	if allocMB > 250 {
+		t.Fatalf("12 MP rotated JPEG allocated %d MB (> 250 MB)", allocMB)
 	}
 }

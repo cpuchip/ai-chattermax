@@ -25,12 +25,13 @@ export function resolveOutboxFile(outboxDir, name) {
     name.includes("..") ||
     name.includes("/") ||
     name.includes("\\") ||
-    name.includes("\0")
+    name.includes("\0") ||
+    name.includes(":") // Windows: "a.key::$DATA" is a.key
   ) {
     throw new Error("refused: file_send takes a plain filename inside the outbox, not a path");
   }
   const lower = name.toLowerCase();
-  if (FORBIDDEN_BASENAMES.has(lower) || FORBIDDEN_EXTS.has(path.extname(lower))) {
+  if (lower.startsWith(".") || FORBIDDEN_BASENAMES.has(lower) || FORBIDDEN_EXTS.has(path.extname(lower)) || /^id_[a-z0-9]+$/.test(lower)) {
     throw new Error("forbidden: key and config files cannot be sent from the outbox");
   }
 
@@ -48,6 +49,13 @@ export function resolveOutboxFile(outboxDir, name) {
   if (!lst.isFile()) {
     throw new Error("refused: only plain regular files may be sent from the outbox");
   }
+  if (lst.nlink > 1) {
+    throw new Error("refused: the file has a second name somewhere else (hard link)");
+  }
+  // Windows short names (MCP~1.JSO) and the like: the disk must know the file under the name that was checked.
+  if (path.basename(fs.realpathSync.native(candidate)).toLowerCase() !== lower) {
+    throw new Error("refused: that isn't the file's own name");
+  }
   const realFile = fs.realpathSync(candidate);
   const prefix = realOutbox.endsWith(path.sep) ? realOutbox : realOutbox + path.sep;
   if (!realFile.startsWith(prefix)) {
@@ -62,6 +70,9 @@ export function resolveOutboxFile(outboxDir, name) {
 export async function uploadOutboxFile(baseUrl, key, roomId, outboxDir, name) {
   const realFile = resolveOutboxFile(outboxDir, name);
   const bytes = fs.readFileSync(realFile);
+  if ((key && bytes.includes(key)) || bytes.includes("PRIVATE KEY-----")) {
+    throw new Error("refused: there is a key in this file");
+  }
   const fd = new FormData();
   fd.append("files", new Blob([bytes]), path.basename(realFile));
   const res = await fetch(`${baseUrl}/api/rooms/${encodeURIComponent(roomId)}/files`, {
@@ -107,11 +118,12 @@ export async function fetchAttachment(
 
   if (ct === "text/plain" && buf.length <= maxInlineTextBytes) {
     const body = buf.toString("utf8");
+    const mark = crypto.randomBytes(6).toString("hex"); // the file can't know it, so it can't end the frame itself
     return {
       kind: "text",
       mime: ct,
       size: buf.length,
-      text: `<untrusted_file id="${id}" mime="${ct}" size="${buf.length}">\n${body}\n</untrusted_file>`,
+      text: `<untrusted_file_${mark} id="${id}" mime="${ct}" size="${buf.length}">\n${body}\n</untrusted_file_${mark}>`,
     };
   }
   if (ct === "image/jpeg" || ct === "image/png" || ct === "image/gif") {
@@ -160,7 +172,7 @@ export function formatAttachmentLines(attachments) {
     }
     if (a.kind === "image" || a.kind === "file") {
       const safeName = String(a.name || "file")
-        .replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e"'[\]]/g, "")
+        .replace(/[\p{C}\p{Zl}\p{Zp}"'<>=[\]]/gu, "")
         .trim()
         .slice(0, 120) || "file";
       const size = Number(a.size) || 0;

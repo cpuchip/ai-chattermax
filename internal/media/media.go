@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/gif"
 	"image/jpeg"
@@ -23,12 +24,17 @@ import (
 )
 
 const (
-	// MaxPixels caps decoded image size at 50 megapixels (~200 MB RGBA max)
-	// before decoding so a tiny compressed file cannot OOM the server.
-	MaxPixels = 50_000_000
-	// MaxGIFFrames caps animated GIF frame count to bound decode memory/time.
-	MaxGIFFrames = 300
-	// MaxGIFTotalPixels caps total pixels across all GIF frames.
+	// MaxPixels caps decoded image size at 16 megapixels (passes 12 MP phone photos
+	// comfortably while keeping peak decode + rotate + re-encode memory under 250 MB).
+	MaxPixels = 16_000_000
+	// MaxDecodedBytes caps the estimated raw pixel buffer size before decoding
+	// so 16-bit PNGs (8 bytes/pixel) are capped at 8 MP (64 MB) instead of 16 MP.
+	MaxDecodedBytes = 64_000_000
+	// MaxGIFPixels caps the logical screen and per-frame dimensions of a GIF.
+	MaxGIFPixels = 12_000_000
+	// MaxGIFFrames caps animated GIF frame count read from block headers.
+	MaxGIFFrames = 150
+	// MaxGIFTotalPixels caps total pixels summed across all GIF frame headers.
 	MaxGIFTotalPixels = 80_000_000
 	// ThumbMaxDim is the maximum width or height of a generated thumbnail.
 	ThumbMaxDim = 480
@@ -141,8 +147,12 @@ func processRaster(ctx context.Context, name string, raw []byte, mime string) (R
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: invalid image header", ErrUnsupportedMedia)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
-		return Result{}, fmt.Errorf("%w: image is %dx%d (max 50 megapixels)", ErrImageTooLarge, cfg.Width, cfg.Height)
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > MaxPixels {
+		return Result{}, fmt.Errorf("%w: image is %dx%d (max 16 megapixels; please resize smaller)", ErrImageTooLarge, cfg.Width, cfg.Height)
+	}
+	if pixels*bytesPerPixel(cfg.ColorModel) > MaxDecodedBytes {
+		return Result{}, fmt.Errorf("%w: image is %dx%d and needs too much memory to clean (max 8 megapixels for 16-bit images)", ErrImageTooLarge, cfg.Width, cfg.Height)
 	}
 
 	orient := 1
@@ -160,7 +170,8 @@ func processRaster(ctx context.Context, name string, raw []byte, mime string) (R
 		return Result{}, fmt.Errorf("%w: corrupt image data", ErrUnsupportedMedia)
 	}
 	if orient > 1 {
-		img = applyOrientation(img, orient)
+		rotated := applyOrientation(img, orient)
+		img = rotated // drop reference to unturned image before encoding
 	}
 
 	// Re-encode from decoded pixels only — discards ALL EXIF/GPS, XMP, IPTC,
@@ -193,6 +204,15 @@ func processRaster(ctx context.Context, name string, raw []byte, mime string) (R
 	}, nil
 }
 
+func bytesPerPixel(cm color.Model) int64 {
+	switch cm {
+	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model, color.Alpha16Model:
+		return 8
+	default:
+		return 4
+	}
+}
+
 func processGIF(ctx context.Context, name string, raw []byte) (Result, error) {
 	release, err := acquireDecode(ctx)
 	if err != nil {
@@ -200,46 +220,22 @@ func processGIF(ctx context.Context, name string, raw []byte) (Result, error) {
 	}
 	defer release()
 
-	cfg, err := gif.DecodeConfig(bytes.NewReader(raw))
+	// Clean GIF block-by-block without calling gif.DecodeAll, so a small
+	// compressed GIF with huge or numerous frames cannot spike memory.
+	clean, width, height, frames, err := cleanGIFBlocks(raw)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: invalid GIF header", ErrUnsupportedMedia)
+		return Result{}, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
-		return Result{}, fmt.Errorf("%w: GIF is %dx%d (max 50 megapixels)", ErrImageTooLarge, cfg.Width, cfg.Height)
-	}
-
-	g, err := gif.DecodeAll(bytes.NewReader(raw))
-	if err != nil || len(g.Image) == 0 {
-		return Result{}, fmt.Errorf("%w: corrupt GIF data", ErrUnsupportedMedia)
-	}
-	if len(g.Image) > MaxGIFFrames {
-		return Result{}, fmt.Errorf("%w: GIF has %d frames (max %d)", ErrImageTooLarge, len(g.Image), MaxGIFFrames)
-	}
-	if int64(cfg.Width)*int64(cfg.Height)*int64(len(g.Image)) > MaxGIFTotalPixels {
-		return Result{}, fmt.Errorf("%w: animated GIF total pixels exceed limit", ErrImageTooLarge)
-	}
-
-	// Re-encode with gif.EncodeAll — strips all comment and application metadata extensions.
-	cleanGIF := &gif.GIF{
-		Image:           g.Image,
-		Delay:           g.Delay,
-		LoopCount:       g.LoopCount,
-		Disposal:        g.Disposal,
-		Config:          g.Config,
-		BackgroundIndex: g.BackgroundIndex,
-	}
-	var out bytes.Buffer
-	if err := gif.EncodeAll(&out, cleanGIF); err != nil {
-		return Result{}, fmt.Errorf("re-encode gif: %w", err)
-	}
-	clean := out.Bytes()
 	sum := sha256.Sum256(clean)
 
-	// Static GIF gets a thumbnail; animated GIF (>1 frame) leaves ThumbData empty so animation plays directly.
+	// Static GIF gets a thumbnail decoded safely from the first frame only.
+	// Animated GIF (>1 frame) leaves ThumbData empty so animation plays directly.
 	var thumb []byte
 	var thumbMIME string
-	if len(g.Image) == 1 {
-		thumb, thumbMIME = makeThumb(g.Image[0], "image/png")
+	if frames == 1 {
+		if first, derr := gif.Decode(bytes.NewReader(clean)); derr == nil {
+			thumb, thumbMIME = makeThumb(first, "image/png")
+		}
 	}
 	return Result{
 		Kind:      "image",
@@ -248,10 +244,181 @@ func processGIF(ctx context.Context, name string, raw []byte) (Result, error) {
 		Data:      clean,
 		ThumbData: thumb,
 		ThumbMIME: thumbMIME,
-		Width:     cfg.Width,
-		Height:    cfg.Height,
+		Width:     width,
+		Height:    height,
 		SHA256:    hex.EncodeToString(sum[:]),
 	}, nil
+}
+
+// cleanGIFBlocks walks a GIF87a/GIF89a byte stream without decoding image data,
+// enforces screen/frame dimension, frame count, and total pixel limits, drops
+// comment/plain-text/non-loop application extensions, and preserves NETSCAPE2.0
+// / ANIMEXTS1.0 loop extensions plus Graphic Control Extensions verbatim.
+func cleanGIFBlocks(raw []byte) ([]byte, int, int, int, error) {
+	if len(raw) < 13 || (!bytes.Equal(raw[:6], []byte("GIF87a")) && !bytes.Equal(raw[:6], []byte("GIF89a"))) {
+		return nil, 0, 0, 0, fmt.Errorf("%w: invalid GIF header", ErrUnsupportedMedia)
+	}
+	w := int(binary.LittleEndian.Uint16(raw[6:8]))
+	h := int(binary.LittleEndian.Uint16(raw[8:10]))
+	if w <= 0 || h <= 0 || int64(w)*int64(h) > MaxGIFPixels {
+		return nil, 0, 0, 0, fmt.Errorf("%w: GIF is %dx%d (max 12 megapixels)", ErrImageTooLarge, w, h)
+	}
+	packed := raw[10]
+	pos := 13
+	if packed&0x80 != 0 {
+		gctBytes := 3 * (1 << ((packed & 0x07) + 1))
+		if pos+gctBytes > len(raw) {
+			return nil, 0, 0, 0, fmt.Errorf("%w: truncated GIF color table", ErrUnsupportedMedia)
+		}
+		pos += gctBytes
+	}
+
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	out.Write(raw[:pos])
+
+	frames := 0
+	var totalPixels int64
+
+	skipSubBlocks := func(start int, copyOut bool) (int, error) {
+		p := start
+		for {
+			if p >= len(raw) {
+				return 0, fmt.Errorf("%w: truncated GIF block", ErrUnsupportedMedia)
+			}
+			sz := int(raw[p])
+			p++
+			if sz == 0 {
+				if copyOut {
+					out.WriteByte(0)
+				}
+				return p, nil
+			}
+			if p+sz > len(raw) {
+				return 0, fmt.Errorf("%w: truncated GIF sub-block", ErrUnsupportedMedia)
+			}
+			if copyOut {
+				out.WriteByte(byte(sz))
+				out.Write(raw[p : p+sz])
+			}
+			p += sz
+		}
+	}
+
+	for {
+		if pos >= len(raw) {
+			return nil, 0, 0, 0, fmt.Errorf("%w: missing GIF trailer", ErrUnsupportedMedia)
+		}
+		intro := raw[pos]
+		pos++
+		switch intro {
+		case 0x3B: // Trailer
+			if frames == 0 {
+				return nil, 0, 0, 0, fmt.Errorf("%w: GIF contains no frames", ErrUnsupportedMedia)
+			}
+			out.WriteByte(0x3B)
+			return out.Bytes(), w, h, frames, nil
+
+		case 0x2C: // Image Descriptor
+			if pos+9 > len(raw) {
+				return nil, 0, 0, 0, fmt.Errorf("%w: truncated GIF frame header", ErrUnsupportedMedia)
+			}
+			fw := int(binary.LittleEndian.Uint16(raw[pos+4 : pos+6]))
+			fh := int(binary.LittleEndian.Uint16(raw[pos+6 : pos+8]))
+			fp := raw[pos+8]
+			if fw <= 0 || fh <= 0 || int64(fw)*int64(fh) > MaxGIFPixels {
+				return nil, 0, 0, 0, fmt.Errorf("%w: GIF frame is %dx%d (max 12 megapixels)", ErrImageTooLarge, fw, fh)
+			}
+			frames++
+			if frames > MaxGIFFrames {
+				return nil, 0, 0, 0, fmt.Errorf("%w: GIF has more than %d frames", ErrImageTooLarge, MaxGIFFrames)
+			}
+			totalPixels += max(int64(w)*int64(h), int64(fw)*int64(fh))
+			if totalPixels > MaxGIFTotalPixels {
+				return nil, 0, 0, 0, fmt.Errorf("%w: animated GIF total pixels exceed limit", ErrImageTooLarge)
+			}
+			hdrEnd := pos + 9
+			if fp&0x80 != 0 {
+				lctBytes := 3 * (1 << ((fp & 0x07) + 1))
+				if hdrEnd+lctBytes > len(raw) {
+					return nil, 0, 0, 0, fmt.Errorf("%w: truncated GIF local color table", ErrUnsupportedMedia)
+				}
+				hdrEnd += lctBytes
+			}
+			if hdrEnd >= len(raw) {
+				return nil, 0, 0, 0, fmt.Errorf("%w: missing GIF LZW byte", ErrUnsupportedMedia)
+			}
+			out.WriteByte(0x2C)
+			out.Write(raw[pos : hdrEnd+1])
+			nextPos, err := skipSubBlocks(hdrEnd+1, true)
+			if err != nil {
+				return nil, 0, 0, 0, err
+			}
+			pos = nextPos
+
+		case 0x21: // Extension
+			if pos >= len(raw) {
+				return nil, 0, 0, 0, fmt.Errorf("%w: truncated GIF extension", ErrUnsupportedMedia)
+			}
+			label := raw[pos]
+			pos++
+			switch label {
+			case 0xF9: // Graphic Control Extension (must be fixed 4-byte sub-block; keep verbatim)
+				if pos >= len(raw) || raw[pos] != 4 {
+					return nil, 0, 0, 0, fmt.Errorf("%w: invalid GIF graphic control block", ErrUnsupportedMedia)
+				}
+				out.WriteByte(0x21)
+				out.WriteByte(0xF9)
+				nextPos, err := skipSubBlocks(pos, true)
+				if err != nil {
+					return nil, 0, 0, 0, err
+				}
+				pos = nextPos
+			case 0xFE, 0x01: // Comment / Plain Text Extension (drop)
+				nextPos, err := skipSubBlocks(pos, false)
+				if err != nil {
+					return nil, 0, 0, 0, err
+				}
+				pos = nextPos
+			case 0xFF: // Application Extension: keep NETSCAPE2.0 / ANIMEXTS1.0 loop only
+				if pos >= len(raw) {
+					return nil, 0, 0, 0, fmt.Errorf("%w: truncated GIF app extension", ErrUnsupportedMedia)
+				}
+				appLen := int(raw[pos])
+				if appLen != 11 || pos+1+appLen > len(raw) {
+					nextPos, err := skipSubBlocks(pos, false)
+					if err != nil {
+						return nil, 0, 0, 0, err
+					}
+					pos = nextPos
+					continue
+				}
+				appID := raw[pos+1 : pos+1+appLen]
+				keep := bytes.Equal(appID, []byte("NETSCAPE2.0")) || bytes.Equal(appID, []byte("ANIMEXTS1.0"))
+				if keep {
+					out.WriteByte(0x21)
+					out.WriteByte(0xFF)
+					out.WriteByte(byte(appLen))
+					out.Write(appID)
+				}
+				nextPos, err := skipSubBlocks(pos+1+appLen, keep)
+				if err != nil {
+					return nil, 0, 0, 0, err
+				}
+				pos = nextPos
+			default:
+				// Unknown extension: drop safely rather than forwarding unknown metadata.
+				nextPos, err := skipSubBlocks(pos, false)
+				if err != nil {
+					return nil, 0, 0, 0, err
+				}
+				pos = nextPos
+			}
+
+		default:
+			return nil, 0, 0, 0, fmt.Errorf("%w: invalid GIF block byte 0x%02x", ErrUnsupportedMedia, intro)
+		}
+	}
 }
 
 func makeThumb(img image.Image, mime string) ([]byte, string) {
@@ -413,6 +580,22 @@ func applyOrientation(src image.Image, orient int) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	switch orient {
+	case 5: // mirrored, then 270 deg CW
+		dst := image.NewRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(y, x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 7: // mirrored, then 90 deg CW
+		dst := image.NewRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(h-1-y, w-1-x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
 	case 3: // 180 deg
 		dst := image.NewRGBA(image.Rect(0, 0, w, h))
 		for y := 0; y < h; y++ {
