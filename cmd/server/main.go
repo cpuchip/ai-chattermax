@@ -367,6 +367,9 @@ func personalSlug(name string) string {
 // client-side routes.
 func spaHandler(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		clean := strings.TrimPrefix(r.URL.Path, "/")
 		if clean == "" {
 			clean = "index.html"
