@@ -335,7 +335,7 @@ export const actions = {
       state.filesAvailable = true
       return res
     } catch (e: unknown) {
-      if (e instanceof Error && /not available|unreachable/i.test(e.message)) {
+      if ((e as { status?: number } | null)?.status === 503) {
         state.filesAvailable = false
       }
       throw e

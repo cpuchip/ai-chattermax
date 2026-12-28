@@ -5,12 +5,15 @@ import (
 )
 
 func TestFileStoreDefaultsOffAndRejectsHalfConfigured(t *testing.T) {
-	for _, k := range []string{"FILE_STORE_MODE", "FILE_STORE_DIR", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"} {
+	for _, k := range []string{"FILE_STORE_MODE", "FILE_STORE_DIR", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_ACCESS_KEY", "S3_SECRET_KEY", "FILE_SERVER_QUOTA_BYTES"} {
 		t.Setenv(k, "")
 	}
 	cfg := Load()
 	if cfg.FileStoreEnabled() {
 		t.Fatalf("expected file store OFF by default, got mode=%q", cfg.FileStoreMode)
+	}
+	if cfg.FileServerQuotaBytes != 5*1024*1024*1024 {
+		t.Fatalf("expected 5 GB default server quota, got %d", cfg.FileServerQuotaBytes)
 	}
 	if err := cfg.ValidateFileStore(); err != nil {
 		t.Fatalf("ValidateFileStore when off: %v", err)
@@ -35,8 +38,8 @@ func TestFileStoreDefaultsOffAndRejectsHalfConfigured(t *testing.T) {
 		t.Fatal("expected error for FILE_STORE_MODE=s3 missing credentials")
 	}
 
-	t.Setenv("S3_ACCESS_KEY", "ak")
-	t.Setenv("S3_SECRET_KEY", "sk")
+	t.Setenv("S3_ACCESS_KEY_ID", "ak")
+	t.Setenv("S3_SECRET_ACCESS_KEY", "sk")
 	if err := Load().ValidateFileStore(); err != nil {
 		t.Fatalf("valid s3 config failed: %v", err)
 	}

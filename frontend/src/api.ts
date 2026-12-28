@@ -135,7 +135,9 @@ export const api = {
     })
     if (!res.ok) {
       const msg = await res.json().catch(() => ({ error: res.statusText }))
-      throw new Error(msg.error || `upload failed (${res.status})`)
+      const err = new Error(msg.error || `upload failed (${res.status})`) as Error & { status?: number }
+      err.status = res.status
+      throw err
     }
     return res.json()
   },

@@ -228,13 +228,10 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 			}
 			g, err := giphy.ValidateGIF(raw)
 			if err != nil {
-				continue
+				c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid GIF attachment"}))
+				return
 			}
 			validGIFs = append(validGIFs, g)
-		}
-		if len(validGIFs) == 0 && f.Body == "" && len(f.AttachmentIDs) == 0 {
-			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid GIF attachment"}))
-			return
 		}
 	}
 	// Slash commands (DH-1/D3): same surface for humans and personas. A
@@ -263,6 +260,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	switch {
 	case human != nil && kind == "dm":
 		msg, err = h.store.InsertDMUserMessage(ctx, f.Channel, human.ID, f.Body)
+	case human != nil && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0):
+		uid := human.ID
+		msg, err = h.store.InsertRoomMessageWithAttachments(ctx, f.Channel, &uid, nil, nil, f.Body, f.AttachmentIDs, validGIFs)
+		if len(msg.Attachments) > 0 {
+			transformed = true // echo authoritative message with resolved URLs/ids to sender
+		}
 	case human != nil:
 		msg, err = h.store.InsertRoomUserMessage(ctx, f.Channel, human.ID, f.Body)
 	case persona != nil && kind == "dm":
@@ -283,36 +286,24 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 				log.Printf("gateway cast resolve %q: %v", f.SubPersona, serr)
 			}
 		}
-		msg, err = h.store.InsertRoomPersonaMessage(ctx, f.Channel, persona.ID, subID, f.Body)
+		if len(f.AttachmentIDs) > 0 || len(validGIFs) > 0 {
+			pid := persona.ID
+			msg, err = h.store.InsertRoomMessageWithAttachments(ctx, f.Channel, nil, &pid, subID, f.Body, f.AttachmentIDs, validGIFs)
+			if len(msg.Attachments) > 0 {
+				transformed = true
+			}
+		} else {
+			msg, err = h.store.InsertRoomPersonaMessage(ctx, f.Channel, persona.ID, subID, f.Body)
+		}
 	}
 	if err != nil {
+		if err == store.ErrNoValidAttachments {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "could not attach those files"}))
+			return
+		}
 		log.Printf("gateway persist message: %v", err)
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "could not send message"}))
 		return
-	}
-	if kind == "room" && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0) {
-		var uid, pid *string
-		if human != nil {
-			uid = &human.ID
-		} else if persona != nil {
-			pid = &persona.ID
-		}
-		if len(f.AttachmentIDs) > 0 {
-			if bound, berr := h.store.BindAttachmentsToMessage(ctx, f.Channel, msg.ID, uid, pid, f.AttachmentIDs); berr != nil {
-				log.Printf("gateway bind attachments: %v", berr)
-			} else if len(bound) > 0 {
-				msg.Attachments = append(msg.Attachments, bound...)
-				transformed = true // echo authoritative message with resolved attachment URLs to sender
-			}
-		}
-		if len(validGIFs) > 0 {
-			if saved, gerr := h.store.InsertGIFAttachments(ctx, f.Channel, msg.ID, uid, pid, validGIFs); gerr != nil {
-				log.Printf("gateway insert gifs: %v", gerr)
-			} else if len(saved) > 0 {
-				msg.Attachments = append(msg.Attachments, saved...)
-				transformed = true // echo authoritative message with stored GIF ids to sender
-			}
-		}
 	}
 	h.hub.broadcast(f.Channel, marshal(messageFrame{Type: "message", Channel: f.Channel, Message: msg}), broadcastExcept(c, transformed, f.Echo))
 	if kind == "room" {

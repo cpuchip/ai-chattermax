@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +44,7 @@ func (l FileLimits) withDefaults() FileLimits {
 		l.UserHourlyLimit = 20
 	}
 	if l.ServerQuotaBytes <= 0 {
-		l.ServerQuotaBytes = 2 * 1024 * 1024 * 1024 // 2 GB
+		l.ServerQuotaBytes = 5 * 1024 * 1024 * 1024 // 5 GB
 	}
 	return l
 }
@@ -51,12 +53,15 @@ func (l FileLimits) withDefaults() FileLimits {
 // without a live Postgres instance).
 type FileDB interface {
 	ValidatePersonaKey(ctx context.Context, rawKey string) (store.Persona, bool, error)
-	CanUserAccessRoom(ctx context.Context, userID, roomID string) (bool, error)
+	UserCanAccessRoom(ctx context.Context, roomID, userID string) (bool, error)
 	PersonaCanAccessRoom(ctx context.Context, personaID, roomID string) (bool, error)
-	CreatePendingAttachment(ctx context.Context, in store.PendingAttachmentInput) (store.Attachment, error)
+	ReservePendingAttachment(ctx context.Context, in store.PendingAttachmentInput, limits store.AttachmentReserveLimits) (store.Attachment, error)
+	SetAttachmentThumbKey(ctx context.Context, id, thumbKey, thumbMIME string) error
+	DeleteAttachmentRow(ctx context.Context, id string) error
 	GetAttachment(ctx context.Context, id string) (store.StoredAttachment, error)
 	MarkAttachmentRemoved(ctx context.Context, id string) (store.StoredAttachment, error)
-	CanUserRemoveAttachment(ctx context.Context, userID string, att store.StoredAttachment) (bool, error)
+	ClearAttachmentStorageKeys(ctx context.Context, id string) error
+	CanRemoveAttachment(ctx context.Context, userID, personaID *string, att store.StoredAttachment) (bool, error)
 	AttachmentUsageTotals(ctx context.Context, uploaderUserID, uploaderPersonaID *string, since time.Time) (int64, int, int64, error)
 }
 
@@ -104,22 +109,41 @@ type fileCaller struct {
 	persona *store.Persona
 }
 
+func (c fileCaller) ids() (uid, pid *string) {
+	if c.user != nil {
+		uid = &c.user.ID
+	} else if c.persona != nil {
+		pid = &c.persona.ID
+	}
+	return uid, pid
+}
+
+func (c fileCaller) isUploader(att store.StoredAttachment) bool {
+	if c.user != nil && att.UploaderUserID != nil && *att.UploaderUserID == c.user.ID {
+		return true
+	}
+	if c.persona != nil && att.UploaderPersonaID != nil && *att.UploaderPersonaID == c.persona.ID {
+		return true
+	}
+	return false
+}
+
+// resolveCaller accepts either a human session cookie or a persona key sent in
+// the Authorization: Bearer header. Query-string keys (?key=) are intentionally
+// refused on file routes so secrets do not land in HTTP access logs.
 func (fh *FileHandlers) resolveCaller(r *http.Request) (fileCaller, bool) {
 	if fh.userFromReq != nil {
 		if u, ok := fh.userFromReq(r); ok {
 			return fileCaller{user: &u}, true
 		}
 	}
-	key := strings.TrimSpace(r.URL.Query().Get("key"))
-	if key == "" {
-		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-			key = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		}
-	}
-	if key != "" {
-		p, ok, err := fh.db.ValidatePersonaKey(r.Context(), key)
-		if err == nil && ok {
-			return fileCaller{persona: &p}, true
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		key := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		if key != "" {
+			p, ok, err := fh.db.ValidatePersonaKey(r.Context(), key)
+			if err == nil && ok {
+				return fileCaller{persona: &p}, true
+			}
 		}
 	}
 	return fileCaller{}, false
@@ -127,7 +151,7 @@ func (fh *FileHandlers) resolveCaller(r *http.Request) (fileCaller, bool) {
 
 func (fh *FileHandlers) canAccessRoom(ctx context.Context, c fileCaller, roomID string) (bool, error) {
 	if c.user != nil {
-		return fh.db.CanUserAccessRoom(ctx, c.user.ID, roomID)
+		return fh.db.UserCanAccessRoom(ctx, roomID, c.user.ID)
 	}
 	if c.persona != nil {
 		return fh.db.PersonaCanAccessRoom(ctx, c.persona.ID, roomID)
@@ -155,8 +179,16 @@ func (fh *FileHandlers) health(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
 	}
-	ok := fh.fs != nil && fh.fs.Health(r.Context()) == nil
-	writeJSON(w, http.StatusOK, map[string]bool{"available": ok})
+	if fh.fs == nil {
+		writeJSON(w, http.StatusOK, map[string]bool{"available": false})
+		return
+	}
+	if err := fh.fs.Health(r.Context()); err != nil {
+		log.Printf("files health check failed: %v", err)
+		writeJSON(w, http.StatusOK, map[string]bool{"available": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"available": true})
 }
 
 func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
@@ -175,8 +207,34 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "no access to this channel")
 		return
 	}
-	if fh.fs == nil || fh.fs.Health(r.Context()) != nil {
+	if fh.fs == nil {
 		writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")
+		return
+	}
+	if err := fh.fs.Health(r.Context()); err != nil {
+		log.Printf("files upload health check failed: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")
+		return
+	}
+
+	uid, pid := caller.ids()
+	// Fast pre-check before reading up to 100 MB of multipart body.
+	preUserBytes, preUserCount, preServerBytes, err := fh.db.AttachmentUsageTotals(r.Context(), uid, pid, time.Now().Add(-time.Hour))
+	if err != nil {
+		log.Printf("files upload pre-check usage: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not check storage limits")
+		return
+	}
+	if preUserCount >= fh.limits.UserHourlyLimit {
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
+		return
+	}
+	if preUserBytes >= fh.limits.UserQuotaBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Personal storage limit reached (%s).", formatBytes(fh.limits.UserQuotaBytes)))
+		return
+	}
+	if preServerBytes >= fh.limits.ServerQuotaBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Server storage is full (%s total limit). Remove old files to free space.", formatBytes(fh.limits.ServerQuotaBytes)))
 		return
 	}
 
@@ -202,22 +260,37 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("Too many files at once (limit is %d).", fh.limits.MaxFilesPerUpload))
 		return
 	}
-
-	var uid, pid *string
-	if caller.user != nil {
-		uid = &caller.user.ID
-	} else if caller.persona != nil {
-		pid = &caller.persona.ID
-	}
-
-	userBytes, userCount, serverBytes, err := fh.db.AttachmentUsageTotals(r.Context(), uid, pid, time.Now().Add(-time.Hour))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not check storage limits")
-		return
-	}
-	if userCount+len(headers) > fh.limits.UserHourlyLimit {
+	if preUserCount+len(headers) > fh.limits.UserHourlyLimit {
 		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
 		return
+	}
+
+	type createdObj struct {
+		id       string
+		key      string
+		thumbKey string
+	}
+	var created []createdObj
+	rollback := func() {
+		for _, c := range created {
+			if err := fh.fs.Delete(r.Context(), c.key); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+				log.Printf("files upload rollback delete %s: %v", c.key, err)
+			}
+			if c.thumbKey != "" {
+				if err := fh.fs.Delete(r.Context(), c.thumbKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+					log.Printf("files upload rollback delete thumb %s: %v", c.thumbKey, err)
+				}
+			}
+			if err := fh.db.DeleteAttachmentRow(r.Context(), c.id); err != nil {
+				log.Printf("files upload rollback delete row %s: %v", c.id, err)
+			}
+		}
+	}
+
+	reserveLimits := store.AttachmentReserveLimits{
+		UserHourlyLimit:  fh.limits.UserHourlyLimit,
+		UserQuotaBytes:   fh.limits.UserQuotaBytes,
+		ServerQuotaBytes: fh.limits.ServerQuotaBytes,
 	}
 
 	attachments := make([]store.Attachment, 0, len(headers))
@@ -225,27 +298,32 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 
 	for _, hdr := range headers {
 		if hdr.Size > fh.limits.MaxFileBytes {
+			rollback()
 			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File too large (%s). Limit is %s per file.", formatBytes(hdr.Size), formatBytes(fh.limits.MaxFileBytes)))
 			return
 		}
 		f, err := hdr.Open()
 		if err != nil {
+			rollback()
 			writeErr(w, http.StatusBadRequest, "could not read uploaded file")
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, fh.limits.MaxFileBytes+1))
 		f.Close()
 		if err != nil {
+			rollback()
 			writeErr(w, http.StatusBadRequest, "could not read uploaded file")
 			return
 		}
 		if int64(len(raw)) > fh.limits.MaxFileBytes {
+			rollback()
 			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("File too large. Limit is %s per file.", formatBytes(fh.limits.MaxFileBytes)))
 			return
 		}
 
 		res, err := media.Process(r.Context(), hdr.Filename, raw)
 		if err != nil {
+			rollback()
 			status := http.StatusBadRequest
 			if errors.Is(err, media.ErrImageTooLarge) {
 				status = http.StatusRequestEntityTooLarge
@@ -254,18 +332,41 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		addBytes := int64(len(res.Data) + len(res.ThumbData))
-		if userBytes+addBytes > fh.limits.UserQuotaBytes {
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Personal storage limit reached (%s).", formatBytes(fh.limits.UserQuotaBytes)))
-			return
-		}
-		if serverBytes+addBytes > fh.limits.ServerQuotaBytes {
-			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Server storage limit reached (%s).", formatBytes(fh.limits.ServerQuotaBytes)))
+		key := "f_" + randomHex(16)
+		// Reserve count and quota atomically in DB BEFORE storing object bytes.
+		att, err := fh.db.ReservePendingAttachment(r.Context(), store.PendingAttachmentInput{
+			RoomID:            roomID,
+			UploaderUserID:    uid,
+			UploaderPersonaID: pid,
+			Kind:              res.Kind,
+			Name:              res.Name,
+			MIME:              res.MIME,
+			SizeBytes:         int64(len(res.Data)),
+			StorageKey:        key,
+			SHA256:            res.SHA256,
+			Width:             res.Width,
+			Height:            res.Height,
+		}, reserveLimits)
+		if err != nil {
+			rollback()
+			switch {
+			case errors.Is(err, store.ErrHourlyLimitReached):
+				writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
+			case errors.Is(err, store.ErrUserQuotaReached):
+				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Personal storage limit reached (%s).", formatBytes(fh.limits.UserQuotaBytes)))
+			case errors.Is(err, store.ErrServerQuotaReached):
+				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Server storage is full (%s total limit). Remove old files to free space.", formatBytes(fh.limits.ServerQuotaBytes)))
+			default:
+				log.Printf("files reserve attachment: %v", err)
+				writeErr(w, http.StatusInternalServerError, "could not record attachment")
+			}
 			return
 		}
 
-		key := "f_" + randomHex(16)
 		if err := fh.fs.Put(r.Context(), key, bytes.NewReader(res.Data), int64(len(res.Data)), res.MIME); err != nil {
+			log.Printf("files store put %s: %v", key, err)
+			_ = fh.db.DeleteAttachmentRow(r.Context(), att.ID)
+			rollback()
 			if errors.Is(err, filestore.ErrDiskFull) {
 				writeErr(w, http.StatusInsufficientStorage, "Server storage is nearly full. Messages still work.")
 				return
@@ -276,37 +377,19 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 
 		thumbKey := ""
 		if len(res.ThumbData) > 0 {
-			thumbKey = key + "_thumb"
-			if err := fh.fs.Put(r.Context(), thumbKey, bytes.NewReader(res.ThumbData), int64(len(res.ThumbData)), res.ThumbMIME); err != nil {
-				thumbKey = "" // non-fatal; full cleaned image still serves
+			candidate := key + "_thumb"
+			if err := fh.fs.Put(r.Context(), candidate, bytes.NewReader(res.ThumbData), int64(len(res.ThumbData)), res.ThumbMIME); err != nil {
+				log.Printf("files store put thumb %s: %v", candidate, err)
+			} else if err := fh.db.SetAttachmentThumbKey(r.Context(), att.ID, candidate, res.ThumbMIME); err != nil {
+				log.Printf("files set thumb key %s: %v", att.ID, err)
+				_ = fh.fs.Delete(r.Context(), candidate)
+			} else {
+				thumbKey = candidate
+				att.ThumbURL = "/api/files/" + att.ID + "/thumb"
 			}
 		}
 
-		att, err := fh.db.CreatePendingAttachment(r.Context(), store.PendingAttachmentInput{
-			RoomID:            roomID,
-			UploaderUserID:    uid,
-			UploaderPersonaID: pid,
-			Kind:              res.Kind,
-			Name:              res.Name,
-			MIME:              res.MIME,
-			SizeBytes:         int64(len(res.Data)),
-			StorageKey:        key,
-			ThumbKey:          thumbKey,
-			ThumbMIME:         res.ThumbMIME,
-			SHA256:            res.SHA256,
-			Width:             res.Width,
-			Height:            res.Height,
-		})
-		if err != nil {
-			_ = fh.fs.Delete(r.Context(), key)
-			if thumbKey != "" {
-				_ = fh.fs.Delete(r.Context(), thumbKey)
-			}
-			writeErr(w, http.StatusInternalServerError, "could not record attachment")
-			return
-		}
-		userBytes += addBytes
-		serverBytes += addBytes
+		created = append(created, createdObj{id: att.ID, key: key, thumbKey: thumbKey})
 		attachments = append(attachments, att)
 		if res.HiddenDataWarning {
 			warnings = append(warnings, fmt.Sprintf("%s: We can't remove hidden data from this file.", res.Name))
@@ -340,12 +423,18 @@ func (fh *FileHandlers) serveFile(w http.ResponseWriter, r *http.Request, thumb 
 			writeErr(w, http.StatusNotFound, "file not found")
 			return
 		}
+		log.Printf("files get attachment %s: %v", id, err)
 		writeErr(w, http.StatusInternalServerError, "could not look up file")
 		return
 	}
 	allowed, err := fh.canAccessRoom(r.Context(), caller, att.RoomID)
 	if err != nil || !allowed {
 		writeErr(w, http.StatusForbidden, "no access to this channel")
+		return
+	}
+	// Pending (unsent) uploads are visible only to their uploader.
+	if att.MessageID == nil && !caller.isUploader(att) {
+		writeErr(w, http.StatusForbidden, "file has not been shared yet")
 		return
 	}
 	if att.RemovedAt != nil {
@@ -359,11 +448,14 @@ func (fh *FileHandlers) serveFile(w http.ResponseWriter, r *http.Request, thumb 
 
 	key := att.StorageKey
 	ct := att.MIME
+	sendLen := false
 	if thumb && att.ThumbKey != "" {
 		key = att.ThumbKey
 		if att.ThumbMIME != "" {
 			ct = att.ThumbMIME
 		}
+	} else if att.Size > 0 {
+		sendLen = true
 	}
 	rc, err := fh.fs.Get(r.Context(), key)
 	if err != nil {
@@ -371,6 +463,7 @@ func (fh *FileHandlers) serveFile(w http.ResponseWriter, r *http.Request, thumb 
 			writeErr(w, http.StatusNotFound, "file not found")
 			return
 		}
+		log.Printf("files store get %s: %v", key, err)
 		writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")
 		return
 	}
@@ -391,8 +484,15 @@ func (fh *FileHandlers) serveFile(w http.ResponseWriter, r *http.Request, thumb 
 		w.Header().Set("Content-Type", ct)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, media.SanitizeName(att.Name)))
 	}
+	if sendLen {
+		w.Header().Set("Content-Length", strconv.FormatInt(att.Size, 10))
+	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, rc)
+	if _, err := io.Copy(w, rc); err != nil {
+		log.Printf("files stream %s interrupted: %v", id, err)
+		// Abort the HTTP connection so the client never mistakes a short read for complete.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
@@ -401,8 +501,8 @@ func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller, ok := fh.resolveCaller(r)
-	if !ok || caller.user == nil {
-		writeErr(w, http.StatusUnauthorized, "human sign-in required")
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
 	}
 	id := r.PathValue("id")
@@ -412,10 +512,12 @@ func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "file not found")
 			return
 		}
+		log.Printf("files remove lookup %s: %v", id, err)
 		writeErr(w, http.StatusInternalServerError, "could not look up file")
 		return
 	}
-	can, err := fh.db.CanUserRemoveAttachment(r.Context(), caller.user.ID, att)
+	uid, pid := caller.ids()
+	can, err := fh.db.CanRemoveAttachment(r.Context(), uid, pid, att)
 	if err != nil || !can {
 		writeErr(w, http.StatusForbidden, "only the sender or server owner can remove a file")
 		return
@@ -423,17 +525,38 @@ func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
 
 	prev, err := fh.db.MarkAttachmentRemoved(r.Context(), id)
 	if err != nil {
+		log.Printf("files mark removed %s: %v", id, err)
 		writeErr(w, http.StatusInternalServerError, "could not remove file")
 		return
 	}
+
+	// Keep storage keys in DB until the backing store confirms deletion so a
+	// transient outage can be retried by the caller or the hourly sweep.
+	deleteOK := true
 	if fh.fs != nil {
 		if prev.StorageKey != "" {
-			_ = fh.fs.Delete(r.Context(), prev.StorageKey)
+			if err := fh.fs.Delete(r.Context(), prev.StorageKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+				log.Printf("files delete object %s: %v", prev.StorageKey, err)
+				deleteOK = false
+			}
 		}
 		if prev.ThumbKey != "" {
-			_ = fh.fs.Delete(r.Context(), prev.ThumbKey)
+			if err := fh.fs.Delete(r.Context(), prev.ThumbKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+				log.Printf("files delete thumb %s: %v", prev.ThumbKey, err)
+				deleteOK = false
+			}
 		}
 	}
+	if !deleteOK {
+		writeErr(w, http.StatusServiceUnavailable, "Could not finish removing file from storage right now; please try again.")
+		return
+	}
+	if err := fh.db.ClearAttachmentStorageKeys(r.Context(), prev.ID); err != nil {
+		log.Printf("files clear storage keys %s: %v", prev.ID, err)
+		writeErr(w, http.StatusInternalServerError, "could not finalize file removal")
+		return
+	}
+
 	removedAt := time.Now().UTC()
 	if prev.RemovedAt != nil {
 		removedAt = *prev.RemovedAt

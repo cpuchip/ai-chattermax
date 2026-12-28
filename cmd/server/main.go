@@ -160,11 +160,28 @@ func main() {
 						continue
 					}
 					for _, att := range expired {
+						ok := true
 						if att.StorageKey != "" {
-							_ = fstore.Delete(ctx, att.StorageKey)
+							if derr := fstore.Delete(ctx, att.StorageKey); derr != nil && derr != filestore.ErrNotFound {
+								log.Printf("sweep delete object %s: %v", att.StorageKey, derr)
+								ok = false
+							}
 						}
 						if att.ThumbKey != "" {
-							_ = fstore.Delete(ctx, att.ThumbKey)
+							if derr := fstore.Delete(ctx, att.ThumbKey); derr != nil && derr != filestore.ErrNotFound {
+								log.Printf("sweep delete thumb %s: %v", att.ThumbKey, derr)
+								ok = false
+							}
+						}
+						if !ok {
+							continue // keep row/keys so the next sweep retries
+						}
+						if att.RemovedAt != nil {
+							if cerr := st.ClearAttachmentStorageKeys(ctx, att.ID); cerr != nil {
+								log.Printf("sweep clear keys %s: %v", att.ID, cerr)
+							}
+						} else if derr := st.DeleteAttachmentRow(ctx, att.ID); derr != nil {
+							log.Printf("sweep delete row %s: %v", att.ID, derr)
 						}
 					}
 				}

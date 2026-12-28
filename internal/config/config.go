@@ -65,10 +65,10 @@ func (c Config) ValidateFileStore() error {
 			missing = append(missing, "S3_BUCKET")
 		}
 		if c.S3AccessKey == "" {
-			missing = append(missing, "S3_ACCESS_KEY")
+			missing = append(missing, "S3_ACCESS_KEY_ID")
 		}
 		if c.S3SecretKey == "" {
-			missing = append(missing, "S3_SECRET_KEY")
+			missing = append(missing, "S3_SECRET_ACCESS_KEY")
 		}
 		if len(missing) > 0 {
 			return fmt.Errorf("FILE_STORE_MODE=s3 requires %s", strings.Join(missing, ", "))
@@ -100,12 +100,12 @@ func Load() Config {
 		FileMaxBytes:             envInt64("FILE_MAX_BYTES", 10*1024*1024),
 		FileUserQuotaBytes:       envInt64("FILE_USER_QUOTA_BYTES", 100*1024*1024),
 		FileUserHourlyLimit:      int(envInt64("FILE_USER_HOURLY_LIMIT", 20)),
-		FileServerQuotaBytes:     envInt64("FILE_SERVER_QUOTA_BYTES", 2*1024*1024*1024),
+		FileServerQuotaBytes:     envInt64("FILE_SERVER_QUOTA_BYTES", 5*1024*1024*1024),
 		S3Endpoint:               strings.TrimRight(strings.TrimSpace(os.Getenv("S3_ENDPOINT")), "/"),
 		S3Region:                 envOr("S3_REGION", "us-east-1"),
 		S3Bucket:                 strings.TrimSpace(os.Getenv("S3_BUCKET")),
-		S3AccessKey:              strings.TrimSpace(os.Getenv("S3_ACCESS_KEY")),
-		S3SecretKey:              strings.TrimSpace(os.Getenv("S3_SECRET_KEY")),
+		S3AccessKey:              strings.TrimSpace(envFirst("S3_ACCESS_KEY_ID", "S3_ACCESS_KEY")),
+		S3SecretKey:              strings.TrimSpace(envFirst("S3_SECRET_ACCESS_KEY", "S3_SECRET_KEY")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()
@@ -133,6 +133,15 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func envFirst(keys ...string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func envInt64(key string, def int64) int64 {

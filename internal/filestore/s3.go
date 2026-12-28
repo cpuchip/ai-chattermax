@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -52,7 +53,13 @@ func NewS3(cfg S3Config) (*S3Store, error) {
 	}
 	cl := cfg.Client
 	if cl == nil {
-		cl = &http.Client{Timeout: 30 * time.Second}
+		// Timeout only on headers/connection — never cap the full response body
+		// so a slow phone downloading a large file receives all bytes intact.
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		tr.TLSHandshakeTimeout = 10 * time.Second
+		tr.ResponseHeaderTimeout = 30 * time.Second
+		cl = &http.Client{Transport: tr}
 	}
 	return &S3Store{
 		endpoint:  ep,
@@ -76,6 +83,8 @@ func (s *S3Store) objectURL(key string) (string, error) {
 
 // Put uploads an object to the configured bucket.
 func (s *S3Store) Put(ctx context.Context, key string, r io.Reader, _ int64, contentType string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	u, err := s.objectURL(key)
 	if err != nil {
 		return err
@@ -134,6 +143,8 @@ func (s *S3Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 
 // Delete removes an object from the configured bucket.
 func (s *S3Store) Delete(ctx context.Context, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	u, err := s.objectURL(key)
 	if err != nil {
 		return err
@@ -157,6 +168,8 @@ func (s *S3Store) Delete(ctx context.Context, key string) error {
 
 // Health issues a signed HEAD against the bucket.
 func (s *S3Store) Health(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	u, _ := s.objectURL("")
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
 	if err != nil {

@@ -213,4 +213,39 @@ func TestGatewayGIFMessages(t *testing.T) {
 			return len(msgs[1].Attachments)
 		}())
 	}
+
+	// 5. Empty message with forged/broken attachment IDs must NOT persist or broadcast.
+	h.handleMessage(client, clientFrame{
+		Type:          "message",
+		Channel:       room.ID,
+		Body:          "",
+		AttachmentIDs: []string{"11111111-1111-1111-1111-111111111111", "nonsense"},
+	}, &owner, nil)
+	frames = drain()
+	if len(frames) != 1 || frames[0]["type"] != "error" {
+		t.Fatalf("expected error frame for forged attachment IDs, got %#v", frames)
+	}
+	msgs, _ = st.ListRoomMessages(ctx, room.ID, 20)
+	if len(msgs) != 2 {
+		t.Fatalf("forged attachment IDs must not persist an empty message; got %d messages", len(msgs))
+	}
+
+	// 6. Non-empty body with ONE valid GIF and ONE invalid GIF must be refused completely.
+	h.handleMessage(client, clientFrame{
+		Type:    "message",
+		Channel: room.ID,
+		Body:    "mixed",
+		Gifs: []giphy.GIF{
+			{Provider: "giphy", ExternalID: "goodMix1", Title: "ok"},
+			{Provider: "tenor", ExternalID: "badMix2", Title: "no"},
+		},
+	}, &owner, nil)
+	frames = drain()
+	if len(frames) != 1 || frames[0]["type"] != "error" {
+		t.Fatalf("expected error frame when any GIF is invalid, got %#v", frames)
+	}
+	msgs, _ = st.ListRoomMessages(ctx, room.ID, 20)
+	if len(msgs) != 2 {
+		t.Fatalf("invalid GIF must refuse entire message; got %d messages", len(msgs))
+	}
 }

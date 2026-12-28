@@ -19,6 +19,18 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
+type failingDeleteStore struct {
+	filestore.Store
+	fail bool
+}
+
+func (f *failingDeleteStore) Delete(ctx context.Context, key string) error {
+	if f.fail {
+		return io.ErrUnexpectedEOF
+	}
+	return f.Store.Delete(ctx, key)
+}
+
 type fakeFileDB struct {
 	users       map[string]store.User
 	personas    map[string]store.Persona // key -> persona
@@ -44,13 +56,23 @@ func (f *fakeFileDB) ValidatePersonaKey(_ context.Context, rawKey string) (store
 	p, ok := f.personas[rawKey]
 	return p, ok, nil
 }
-func (f *fakeFileDB) CanUserAccessRoom(_ context.Context, userID, roomID string) (bool, error) {
+func (f *fakeFileDB) UserCanAccessRoom(_ context.Context, roomID, userID string) (bool, error) {
 	return f.userRooms[userID+":"+roomID], nil
 }
 func (f *fakeFileDB) PersonaCanAccessRoom(_ context.Context, personaID, roomID string) (bool, error) {
 	return f.personaRoom[personaID+":"+roomID], nil
 }
-func (f *fakeFileDB) CreatePendingAttachment(_ context.Context, in store.PendingAttachmentInput) (store.Attachment, error) {
+func (f *fakeFileDB) ReservePendingAttachment(_ context.Context, in store.PendingAttachmentInput, limits store.AttachmentReserveLimits) (store.Attachment, error) {
+	ub, uc, sb, _ := f.AttachmentUsageTotals(context.Background(), in.UploaderUserID, in.UploaderPersonaID, time.Now().Add(-time.Hour))
+	if limits.UserHourlyLimit > 0 && uc+1 > limits.UserHourlyLimit {
+		return store.Attachment{}, store.ErrHourlyLimitReached
+	}
+	if limits.UserQuotaBytes > 0 && ub+in.SizeBytes > limits.UserQuotaBytes {
+		return store.Attachment{}, store.ErrUserQuotaReached
+	}
+	if limits.ServerQuotaBytes > 0 && sb+in.SizeBytes > limits.ServerQuotaBytes {
+		return store.Attachment{}, store.ErrServerQuotaReached
+	}
 	f.seq++
 	id := "att-" + string(rune('0'+f.seq))
 	sa := store.StoredAttachment{
@@ -72,23 +94,35 @@ func (f *fakeFileDB) CreatePendingAttachment(_ context.Context, in store.Pending
 		ThumbMIME:         in.ThumbMIME,
 		CreatedAt:         time.Now().UTC(),
 	}
-	if in.ThumbKey != "" {
-		sa.Attachment.ThumbURL = "/api/files/" + id + "/thumb"
-	}
 	f.atts[id] = sa
 	return sa.Attachment, nil
+}
+func (f *fakeFileDB) SetAttachmentThumbKey(_ context.Context, id, thumbKey, thumbMIME string) error {
+	sa, ok := f.atts[id]
+	if !ok {
+		return store.ErrAttachmentNotFound
+	}
+	sa.ThumbKey = thumbKey
+	sa.ThumbMIME = thumbMIME
+	sa.Attachment.ThumbURL = "/api/files/" + id + "/thumb"
+	f.atts[id] = sa
+	return nil
+}
+func (f *fakeFileDB) DeleteAttachmentRow(_ context.Context, id string) error {
+	delete(f.atts, id)
+	return nil
 }
 func (f *fakeFileDB) GetAttachment(_ context.Context, id string) (store.StoredAttachment, error) {
 	sa, ok := f.atts[id]
 	if !ok {
-		return store.StoredAttachment{}, filestore.ErrNotFound
+		return store.StoredAttachment{}, store.ErrAttachmentNotFound
 	}
 	return sa, nil
 }
 func (f *fakeFileDB) MarkAttachmentRemoved(_ context.Context, id string) (store.StoredAttachment, error) {
 	sa, ok := f.atts[id]
 	if !ok {
-		return store.StoredAttachment{}, filestore.ErrNotFound
+		return store.StoredAttachment{}, store.ErrAttachmentNotFound
 	}
 	now := time.Now().UTC()
 	sa.RemovedAt = &now
@@ -96,11 +130,27 @@ func (f *fakeFileDB) MarkAttachmentRemoved(_ context.Context, id string) (store.
 	f.atts[id] = sa
 	return sa, nil
 }
-func (f *fakeFileDB) CanUserRemoveAttachment(_ context.Context, userID string, att store.StoredAttachment) (bool, error) {
-	if att.UploaderUserID != nil && *att.UploaderUserID == userID {
+func (f *fakeFileDB) ClearAttachmentStorageKeys(_ context.Context, id string) error {
+	sa, ok := f.atts[id]
+	if !ok {
+		return store.ErrAttachmentNotFound
+	}
+	sa.StorageKey = ""
+	sa.ThumbKey = ""
+	f.atts[id] = sa
+	return nil
+}
+func (f *fakeFileDB) CanRemoveAttachment(_ context.Context, userID, personaID *string, att store.StoredAttachment) (bool, error) {
+	if userID != nil && att.UploaderUserID != nil && *att.UploaderUserID == *userID {
 		return true, nil
 	}
-	return f.serverOwner[att.RoomID] == userID, nil
+	if personaID != nil && att.UploaderPersonaID != nil && *att.UploaderPersonaID == *personaID {
+		return true, nil
+	}
+	if userID != nil && f.serverOwner[att.RoomID] == *userID {
+		return true, nil
+	}
+	return false, nil
 }
 func (f *fakeFileDB) AttachmentUsageTotals(_ context.Context, uid, pid *string, _ time.Time) (int64, int, int64, error) {
 	var ub, sb int64
@@ -199,13 +249,28 @@ func TestFileUploadDownloadRevocationRemovalAndHeaders(t *testing.T) {
 	}
 	attID := upResp.Attachments[0].ID
 
-	// 3. Persona with active key and room grant can fetch; safe headers set.
+	// 3. Persona with active key (header only — query ?key= must be refused) and room grant can fetch; safe headers set.
+	mid := "msg-1"
+	sa := db.atts[attID]
+	sa.MessageID = &mid
+	db.atts[attID] = sa
+
+	req = httptest.NewRequest(http.MethodGet, "https://chat.example.test/api/files/"+attID+"?key=key_active", nil)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("query-string ?key= must be refused on file routes: got %d want 401", rec.Code)
+	}
+
 	req = httptest.NewRequest(http.MethodGet, "https://chat.example.test/api/files/"+attID, nil)
 	req.Header.Set("Authorization", "Bearer key_active")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("persona fetch: got %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Length") == "" {
+		t.Fatalf("missing Content-Length header on download")
 	}
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("missing nosniff header")
@@ -280,4 +345,112 @@ func TestFileUploadDownloadRevocationRemovalAndHeaders(t *testing.T) {
 		t.Fatalf("fetch after remove: got %d want 410", rec.Code)
 	}
 	_, _ = io.Copy(io.Discard, rec.Body)
+}
+
+func TestFileRemovalKeepsKeyWhenStoreFailsAndInvalidIDIs404(t *testing.T) {
+	db := newFakeFileDB()
+	disk, err := filestore.NewDisk(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("NewDisk: %v", err)
+	}
+	fds := &failingDeleteStore{Store: disk}
+	userFromReq := func(r *http.Request) (store.User, bool) {
+		if id := r.Header.Get("X-Test-User"); id != "" {
+			u, ok := db.users[id]
+			return u, ok
+		}
+		return store.User{}, false
+	}
+	fh := NewFileHandlers(db, fds, userFromReq, FileLimits{MaxFileBytes: 1024 * 1024})
+	mux := http.NewServeMux()
+	fh.Register(mux)
+
+	// Nonsense id -> 404 (not 500).
+	req := httptest.NewRequest(http.MethodGet, "https://chat.example.test/api/files/nonsense", nil)
+	req.Header.Set("X-Test-User", "u1")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("invalid id: got %d want 404", rec.Code)
+	}
+
+	// Upload then fail Delete -> 503 and storage key is preserved for retry!
+	body, ct := multipartUpload(t, "files", "keep.txt", []byte("hello"))
+	req = httptest.NewRequest(http.MethodPost, "https://chat.example.test/api/rooms/r1/files", body)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("X-Test-User", "u1")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var upResp struct {
+		Attachments []store.Attachment `json:"attachments"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &upResp)
+	id := upResp.Attachments[0].ID
+
+	fds.fail = true
+	req = httptest.NewRequest(http.MethodDelete, "https://chat.example.test/api/files/"+id, nil)
+	req.Header.Set("X-Test-User", "u1")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("delete while store down: got %d want 503", rec.Code)
+	}
+	if db.atts[id].StorageKey == "" {
+		t.Fatal("storage key must remain in DB when store delete fails")
+	}
+
+	// Retry once store recovers -> 200 and key cleared.
+	fds.fail = false
+	req = httptest.NewRequest(http.MethodDelete, "https://chat.example.test/api/files/"+id, nil)
+	req.Header.Set("X-Test-User", "u1")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry delete: got %d want 200", rec.Code)
+	}
+	if db.atts[id].StorageKey != "" {
+		t.Fatal("storage key should be cleared after successful delete")
+	}
+}
+
+func TestPendingUploadHiddenFromOtherMembers(t *testing.T) {
+	db := newFakeFileDB()
+	db.userRooms["u2:r1"] = true
+	disk, _ := filestore.NewDisk(t.TempDir(), 0)
+	userFromReq := func(r *http.Request) (store.User, bool) {
+		u, ok := db.users[r.Header.Get("X-Test-User")]
+		return u, ok
+	}
+	fh := NewFileHandlers(db, disk, userFromReq, FileLimits{MaxFileBytes: 1024 * 1024})
+	mux := http.NewServeMux()
+	fh.Register(mux)
+
+	body, ct := multipartUpload(t, "files", "draft.txt", []byte("secret draft"))
+	req := httptest.NewRequest(http.MethodPost, "https://chat.example.test/api/rooms/r1/files", body)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("X-Test-User", "u1")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var upResp struct {
+		Attachments []store.Attachment `json:"attachments"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &upResp)
+	id := upResp.Attachments[0].ID
+
+	// Another room member cannot fetch an unsent pending upload.
+	req = httptest.NewRequest(http.MethodGet, "https://chat.example.test/api/files/"+id, nil)
+	req.Header.Set("X-Test-User", "u2")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("other member reading pending upload: got %d want 403", rec.Code)
+	}
+	// Uploader can read it.
+	req = httptest.NewRequest(http.MethodGet, "https://chat.example.test/api/files/"+id, nil)
+	req.Header.Set("X-Test-User", "u1")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("uploader reading own pending upload: got %d want 200", rec.Code)
+	}
 }
