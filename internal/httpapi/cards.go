@@ -169,6 +169,9 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrCardForbidden):
 		writeErr(w, http.StatusForbidden, "this card is not waiting on you")
 		return
+	case errors.Is(err, store.ErrCardLocked):
+		writeErr(w, http.StatusConflict, "this card was withdrawn and cannot be changed")
+		return
 	case errors.Is(err, store.ErrCardUndoExpired):
 		writeErr(w, http.StatusConflict, store.ErrCardUndoExpired.Error())
 		return

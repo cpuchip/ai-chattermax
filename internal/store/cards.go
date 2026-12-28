@@ -1010,7 +1010,10 @@ func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (Card
 	}
 
 	now := time.Now()
-	if c.notifiedAt != nil {
+	if c.state == "withdrawn" || c.notifiedAt != nil {
+		if c.state == "withdrawn" {
+			return CardView{}, ErrCardLocked
+		}
 		return CardView{}, ErrCardUndoExpired
 	}
 	if c.pendingUntil != nil && !now.Before(*c.pendingUntil) {
@@ -1264,6 +1267,29 @@ func (s *Store) settleCardsMissingWaiters(ctx context.Context, now time.Time) {
 		WHERE c.state = 'open'
 		  AND c.notified_at IS NULL
 		  AND EXISTS (SELECT 1 FROM card_answers a WHERE a.card_id = c.id)
+		  AND EXISTS (
+		    SELECT 1 FROM unnest(c.waiting_on_ids) AS wid
+		    WHERE EXISTS (
+		      SELECT 1 FROM rooms r
+		      JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = wid
+		      WHERE r.id = c.room_id
+		        AND (r.visibility = 'public'
+		             OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = wid))
+		    )
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM unnest(c.waiting_on_ids) AS wid
+		    WHERE EXISTS (
+		      SELECT 1 FROM rooms r
+		      JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = wid
+		      WHERE r.id = c.room_id
+		        AND (r.visibility = 'public'
+		             OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = wid))
+		    )
+		    AND NOT EXISTS (
+		      SELECT 1 FROM card_answers a WHERE a.card_id = c.id AND a.user_id = wid
+		    )
+		  )
 		ORDER BY c.updated_at ASC
 		LIMIT 25`)
 	if err != nil {
