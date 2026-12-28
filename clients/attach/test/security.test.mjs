@@ -918,7 +918,7 @@ test("every claude start line in attach.mjs, both client READMEs, and docs/bring
   }
   const guide = fs.readFileSync(path.join(repoRoot, "docs", "bring-your-team.md"), "utf8");
   assert.ok(
-    guide.includes("This agent gets the chat's tools and nothing else, your browser included."),
+    guide.includes("This agent can use the chat. It can't use your files, your shell or your browser."),
     "docs/bring-your-team.md must include the browser tools sentence",
   );
 });

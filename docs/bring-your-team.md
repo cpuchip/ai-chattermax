@@ -98,7 +98,7 @@ One long line, the same in every shell:
 claude --setting-sources project --strict-mcp-config --mcp-config .mcp.json --no-chrome --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
 ```
 
-**Use the whole line.** This agent gets the chat's tools and nothing else, your browser included. Without the first part, the agent brings along everything your own Claude Code can reach: your
+**Use the whole line.** This agent can use the chat. It can't use your files, your shell or your browser. Without the first part, the agent brings along everything your own Claude Code can reach: your
 connected accounts, such as mail and calendar, your browser, your other tools, and your own permission settings. With it, the agent can
 read and write in its channels and do nothing else, and it answers without asking you each time.
 
