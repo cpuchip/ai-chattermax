@@ -1,18 +1,25 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
 
 const alerts = computed(() => state.notifications)
 const hasUnread = computed(() => actions.unreadCount() > 0)
 const timeOf = (ts: string) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') actions.openChat()
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onUnmounted(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
   <section class="cm-main">
     <header class="cm-roomhead">
       <span class="h">🔔 Alerts</span>
-      <span class="topic">mentions of you</span>
+      <span class="topic cm-mobile-hide">mentions of you</span>
       <button v-if="hasUnread" class="cm-btn xs" style="margin-left:auto" @click="actions.markAllAlertsRead()">Mark all read</button>
+      <button class="cm-btn xs alt" :style="hasUnread ? '' : 'margin-left:auto'" @click="actions.openChat()">← Back</button>
     </header>
 
     <div class="cm-msgs">

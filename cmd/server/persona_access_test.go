@@ -20,10 +20,14 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/httpapi"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type accessTestEnv struct {
+	pool    *pgxpool.Pool
 	st      *store.Store
+	hub     *gateway.Hub
+	gw      *gateway.Handler
 	srv     *httptest.Server
 	wsBase  string
 	httpCli *http.Client
@@ -71,6 +75,7 @@ func setupAccessTestEnv(t *testing.T) *accessTestEnv {
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)
+	root.HandleFunc("GET /api/persona/messages/{num}", api.PersonaMessageByNumHandler)
 	root.HandleFunc("POST /api/auth/login", authSvc.LoginHandler)
 	root.Handle("GET /gateway", gw)
 	root.Handle("/api/", authSvc.Required(protected))
@@ -79,7 +84,10 @@ func setupAccessTestEnv(t *testing.T) *accessTestEnv {
 	t.Cleanup(srv.Close)
 
 	return &accessTestEnv{
+		pool:    pool,
 		st:      st,
+		hub:     hub,
+		gw:      gw,
 		srv:     srv,
 		wsBase:  "ws" + strings.TrimPrefix(srv.URL, "http"),
 		httpCli: srv.Client(),

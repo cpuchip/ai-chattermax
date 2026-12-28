@@ -15,6 +15,20 @@ type DMSummary struct {
 	OtherKind string `json:"otherKind"` // human | persona
 }
 
+// DMOtherPersonaID returns the persona participant id in a DM thread other than
+// senderID, or "" if the DM has no other persona participant.
+func (s *Store) DMOtherPersonaID(ctx context.Context, dmID, senderID string) (string, error) {
+	var pid string
+	err := s.pool.QueryRow(ctx, `
+		SELECT persona_id::text FROM dm_participants
+		WHERE dm_id = $1 AND persona_id IS NOT NULL AND persona_id::text <> $2
+		LIMIT 1`, dmID, senderID).Scan(&pid)
+	if err != nil {
+		return "", nil //nolint:nilerr // no persona participant in user_user DM
+	}
+	return pid, nil
+}
+
 // OpenDMWithPersona finds (or creates) the 1:1 DM between a user and a persona on
 // the persona's server. The persona must have dm_enabled. Idempotent — repeated
 // calls return the same thread.
@@ -189,24 +203,34 @@ func (s *Store) DeleteDM(ctx context.Context, dmID string) error {
 
 // InsertDMUserMessage stores a human's DM message and returns it resolved.
 func (s *Store) InsertDMUserMessage(ctx context.Context, dmID, userID, body string) (Message, error) {
-	return s.insertDMMessage(ctx, dmID, &userID, nil, body)
+	return s.insertDMMessage(ctx, dmID, &userID, nil, nil, body)
+}
+
+// InsertDMUserMessageReply stores a human's DM reply and returns it resolved.
+func (s *Store) InsertDMUserMessageReply(ctx context.Context, dmID, userID, body string, replyToID *string) (Message, error) {
+	return s.insertDMMessage(ctx, dmID, &userID, nil, replyToID, body)
 }
 
 // InsertDMPersonaMessage stores a persona's DM message and returns it resolved.
 func (s *Store) InsertDMPersonaMessage(ctx context.Context, dmID, personaID, body string) (Message, error) {
-	return s.insertDMMessage(ctx, dmID, nil, &personaID, body)
+	return s.insertDMMessage(ctx, dmID, nil, &personaID, nil, body)
 }
 
-func (s *Store) insertDMMessage(ctx context.Context, dmID string, userID, personaID *string, body string) (Message, error) {
+// InsertDMPersonaMessageReply stores a persona's DM reply and returns it resolved.
+func (s *Store) InsertDMPersonaMessageReply(ctx context.Context, dmID, personaID, body string, replyToID *string) (Message, error) {
+	return s.insertDMMessage(ctx, dmID, nil, &personaID, replyToID, body)
+}
+
+func (s *Store) insertDMMessage(ctx context.Context, dmID string, userID, personaID, replyToID *string, body string) (Message, error) {
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (dm_id, sender_user_id, sender_persona_id, body)
-			VALUES ($1, $2, $3, $4)
-			RETURNING id, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, body, created_at
+			INSERT INTO messages (dm_id, sender_user_id, sender_persona_id, reply_to_id, body)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	m, err := scanMessage(s.pool.QueryRow(ctx, q, dmID, userID, personaID, body))
+	m, err := scanMessage(s.pool.QueryRow(ctx, q, dmID, userID, personaID, replyToID, body))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert dm message: %w", err)
 	}
@@ -227,6 +251,87 @@ func (s *Store) ListDMMessages(ctx context.Context, dmID string, limit int) ([]M
 			LIMIT $2
 		) t ORDER BY t.created_at ASC`
 	rows, err := s.pool.Query(ctx, q, dmID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachReactions(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListDMMessagesAfter returns messages in dmID strictly newer than afterID,
+// oldest-first. Falls back to ListDMMessages if afterID is not found.
+func (s *Store) ListDMMessagesAfter(ctx context.Context, dmID, afterID string, limit int) ([]Message, error) {
+	if afterID == "" {
+		return s.ListDMMessages(ctx, dmID, limit)
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	var anchorCreated any
+	if err := s.pool.QueryRow(ctx,
+		`SELECT created_at FROM messages WHERE id = $1 AND dm_id = $2`, afterID, dmID,
+	).Scan(&anchorCreated); err != nil {
+		return s.ListDMMessages(ctx, dmID, limit)
+	}
+	q := `
+		SELECT ` + resolvedCols + `
+		FROM messages m ` + resolvedJoins + `
+		WHERE m.dm_id = $1
+		  AND (m.created_at > $2 OR (m.created_at = $2 AND m.id::text > $3))
+		ORDER BY m.created_at ASC, m.id ASC
+		LIMIT $4`
+	rows, err := s.pool.Query(ctx, q, dmID, anchorCreated, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachReactions(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListDMMessagesAfterNum returns messages in dmID with num > afterNum,
+// ordered oldest-first (by monotonic num).
+func (s *Store) ListDMMessagesAfterNum(ctx context.Context, dmID string, afterNum int64, limit int) ([]Message, error) {
+	if afterNum <= 0 {
+		return s.ListDMMessages(ctx, dmID, limit)
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	q := `
+		SELECT ` + resolvedCols + `
+		FROM messages m ` + resolvedJoins + `
+		WHERE m.dm_id = $1 AND m.num > $2
+		ORDER BY m.num ASC
+		LIMIT $3`
+	rows, err := s.pool.Query(ctx, q, dmID, afterNum, limit)
 	if err != nil {
 		return nil, err
 	}

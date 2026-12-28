@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/cpuchip/ai-chattermax/internal/auth"
@@ -19,6 +20,7 @@ type AccessSyncer interface {
 	DisconnectPersonaKey(personaID, keyID string)
 	DisconnectPersona(personaID string)
 	UnsubscribePersonaChannel(personaID, channel string)
+	UpdatePersonaPolicy(personaID, policy string)
 }
 
 // API holds the dependencies for the REST handlers.
@@ -80,6 +82,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/personas/{id}/grants/{roomId}", a.revokePersonaGrant)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", a.roomMessages)
 	mux.HandleFunc("GET /api/rooms/{id}/search", a.roomSearch)
+	mux.HandleFunc("GET /api/messages/by-num/{num}", a.messageByNum)
 	mux.HandleFunc("GET /api/commands", a.listCommands)
 	a.registerDND(mux)
 	mux.HandleFunc("GET /api/notifications", a.listNotifications)
@@ -88,6 +91,66 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/dms", a.openDM)
 	mux.HandleFunc("GET /api/dms/{id}/messages", a.dmMessages)
 	mux.HandleFunc("DELETE /api/dms/{id}", a.deleteDM)
+}
+
+// PersonaMessageByNumHandler returns a single message by its monotonic #num,
+// authed by persona key and gated on room/DM access.
+func (a *API) PersonaMessageByNumHandler(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("key")
+	if key == "" {
+		key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	p, ok, err := a.store.ValidatePersonaKey(r.Context(), strings.TrimSpace(key))
+	if err != nil || !ok {
+		writeErr(w, 401, "invalid persona key")
+		return
+	}
+	num, err := strconv.ParseInt(strings.TrimPrefix(r.PathValue("num"), "#"), 10, 64)
+	if err != nil || num <= 0 {
+		writeErr(w, 400, "invalid message number")
+		return
+	}
+	m, err := a.store.GetMessageByNum(r.Context(), num)
+	if err != nil {
+		writeErr(w, 404, "message not found")
+		return
+	}
+	allowed := false
+	if m.RoomID != "" {
+		allowed, _ = a.store.PersonaCanAccessRoom(r.Context(), p.ID, m.RoomID)
+	} else if m.DMID != "" {
+		allowed, _ = a.store.PersonaCanAccessDM(r.Context(), m.DMID, p.ID)
+	}
+	if !allowed {
+		writeErr(w, 404, "message not found")
+		return
+	}
+	writeJSON(w, 200, m)
+}
+
+func (a *API) messageByNum(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	num, err := strconv.ParseInt(strings.TrimPrefix(r.PathValue("num"), "#"), 10, 64)
+	if err != nil || num <= 0 {
+		writeErr(w, 400, "invalid message number")
+		return
+	}
+	m, err := a.store.GetMessageByNum(r.Context(), num)
+	if err != nil {
+		writeErr(w, 404, "message not found")
+		return
+	}
+	allowed := false
+	if m.RoomID != "" {
+		allowed, _ = a.store.UserCanAccessRoom(r.Context(), m.RoomID, u.ID)
+	} else if m.DMID != "" {
+		allowed, _ = a.store.UserCanAccessDM(r.Context(), m.DMID, u.ID)
+	}
+	if !allowed {
+		writeErr(w, 404, "message not found")
+		return
+	}
+	writeJSON(w, 200, m)
 }
 
 // PersonaRoomsHandler is authed by a PERSONA KEY (not the user cookie): a host
@@ -570,7 +633,7 @@ func (a *API) listPersonas(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.member(w, r, serverID, u.ID); !ok {
 		return
 	}
-	personas, err := a.store.ListPersonasForServer(r.Context(), serverID)
+	personas, err := a.store.ListPersonasForServer(r.Context(), serverID, u.ID)
 	if err != nil {
 		writeErr(w, 500, "could not list personas")
 		return
@@ -711,6 +774,9 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "could not update persona")
 			return
 		}
+		if a.syncer != nil {
+			a.syncer.UpdatePersonaPolicy(p.ID, *in.RespondPolicy)
+		}
 	}
 	np, err := a.store.GetPersona(r.Context(), p.ID)
 	if err != nil {
@@ -817,7 +883,7 @@ func (a *API) registry(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not load registry")
 		return
 	}
-	personas, err := a.store.ListPersonasForServer(r.Context(), serverID)
+	personas, err := a.store.ListPersonasForServer(r.Context(), serverID, u.ID)
 	if err != nil {
 		writeErr(w, 500, "could not load registry")
 		return

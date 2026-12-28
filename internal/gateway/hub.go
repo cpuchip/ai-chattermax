@@ -121,6 +121,58 @@ func (h *Hub) DisconnectPersonaKey(personaID, keyID string) {
 	})
 }
 
+// BroadcastRestarting tells every connected human and persona client that the
+// server is about to restart cleanly, so pages show "back in a minute" instead
+// of an error and clients reconnect without starting a turn.
+func (h *Hub) BroadcastRestarting(message string, retryMs int) {
+	if message == "" {
+		message = "Back in a minute"
+	}
+	if retryMs <= 0 {
+		retryMs = 1500
+	}
+	payload := marshal(noticeFrame{
+		Type:    "notice",
+		Code:    "restarting",
+		Message: message,
+		RetryMs: retryMs,
+	})
+	h.mu.RLock()
+	targets := make([]*Client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
+// UpdatePersonaPolicy updates the in-memory respondPolicy on every live
+// connection for personaID and pushes a "policy" frame so agent clients switch
+// immediately without reconnecting.
+func (h *Hub) UpdatePersonaPolicy(personaID, policy string) {
+	if personaID == "" || policy == "" {
+		return
+	}
+	h.mu.Lock()
+	var targets []*Client
+	for c := range h.clients {
+		if c.who.Kind == "persona" && c.who.ID == personaID {
+			c.who.RespondPolicy = policy
+			targets = append(targets, c)
+		}
+	}
+	h.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	payload := marshal(policyFrame{Type: "policy", RespondPolicy: policy})
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
 // DisconnectPersona closes every live connection belonging to the given persona.
 func (h *Hub) DisconnectPersona(personaID string) {
 	if personaID == "" {
@@ -132,18 +184,21 @@ func (h *Hub) DisconnectPersona(personaID string) {
 }
 
 // UnsubscribePersonaChannel removes a persona's live connections from one channel
-// while keeping their sockets and other channel subscriptions open.
+// while keeping their sockets and other channel subscriptions open, and sends an
+// "unsubscribed" frame so the client drops local subscription state immediately.
 func (h *Hub) UnsubscribePersonaChannel(personaID, channel string) {
 	if personaID == "" || channel == "" {
 		return
 	}
 	h.mu.Lock()
 	var leftWho *Participant
+	var targets []*Client
 	if set := h.subs[channel]; set != nil {
 		for c := range set {
 			if c.who.Kind == "persona" && c.who.ID == personaID {
 				delete(set, c)
 				delete(c.subs, channel)
+				targets = append(targets, c)
 				if leftWho == nil {
 					w := c.who
 					leftWho = &w
@@ -156,6 +211,12 @@ func (h *Hub) UnsubscribePersonaChannel(personaID, channel string) {
 	}
 	h.mu.Unlock()
 
+	if len(targets) > 0 {
+		payload := marshal(unsubscribedFrame{Type: "unsubscribed", Channel: channel})
+		for _, c := range targets {
+			c.enqueue(payload)
+		}
+	}
 	if leftWho != nil {
 		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
 	}
@@ -261,6 +322,22 @@ func (h *Hub) roster(channel string) []Participant {
 		}
 	}
 	return out
+}
+
+// IsSubscribed reports whether participantID currently holds at least one live
+// connection subscribed to channel.
+func (h *Hub) IsSubscribed(channel, participantID string) bool {
+	if channel == "" || participantID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.subs[channel] {
+		if c.who.ID == participantID {
+			return true
+		}
+	}
+	return false
 }
 
 // enqueue pushes a payload to the client's send buffer, dropping it if the

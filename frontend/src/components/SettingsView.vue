@@ -273,9 +273,9 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           </label>
 
           <label class="cm-label" style="margin-top:12px">Responds to</label>
-          <select class="cm-select" :value="p.respondPolicy || 'all'" @change="setPolicy(p, ($event.target as HTMLSelectElement).value)">
+          <select class="cm-select" :value="p.respondPolicy || 'mentioned'" @change="setPolicy(p, ($event.target as HTMLSelectElement).value)">
+            <option value="mentioned">Only when named (default)</option>
             <option value="all">Every message (may stay silent)</option>
-            <option value="mentioned">Only when mentioned by name</option>
             <option value="judgment">Its own judgment (licensed to chime in)</option>
           </select>
 

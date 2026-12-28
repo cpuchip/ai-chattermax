@@ -143,13 +143,27 @@ func (s *Store) DeleteAttachmentRow(ctx context.Context, id string) error {
 }
 
 // InsertRoomMessageWithAttachments persists a room message, binds valid pending
-// attachment IDs, and inserts validated GIF references in one transaction. If
-// body is empty and nothing binds/saves, the transaction rolls back and
-// ErrNoValidAttachments is returned so empty messages never enter a channel.
+// attachment IDs, and inserts validated GIF references in one transaction.
 func (s *Store) InsertRoomMessageWithAttachments(
 	ctx context.Context,
 	roomID string,
 	userID, personaID, subPersonaID *string,
+	body string,
+	attachmentIDs []string,
+	gifs []giphy.GIF,
+) (Message, error) {
+	return s.InsertRoomMessageWithAttachmentsReply(ctx, roomID, userID, personaID, subPersonaID, nil, body, attachmentIDs, gifs)
+}
+
+// InsertRoomMessageWithAttachmentsReply persists a room message (optionally
+// replying to another message), binds valid pending attachment IDs, and
+// inserts validated GIF references in one transaction. If body is empty and
+// nothing binds/saves, the transaction rolls back and ErrNoValidAttachments is
+// returned so empty messages never enter a channel.
+func (s *Store) InsertRoomMessageWithAttachmentsReply(
+	ctx context.Context,
+	roomID string,
+	userID, personaID, subPersonaID, replyToID *string,
 	body string,
 	attachmentIDs []string,
 	gifs []giphy.GIF,
@@ -180,13 +194,13 @@ func (s *Store) InsertRoomMessageWithAttachments(
 
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, body)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, body, created_at
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, body))
+	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, body))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}

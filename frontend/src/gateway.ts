@@ -2,8 +2,16 @@
 // and re-subscribes to the channels it had open.
 import type { GifSendItem, InitiativeRound, Message, Notification, Participant, SubPersona } from './api'
 
+export interface ServerNotice {
+  code: string
+  message: string
+  channel?: string
+  retryMs?: number
+  names?: string[]
+}
+
 export interface GatewayHandlers {
-  onReady?: (who: Participant) => void
+  onReady?: (who: Participant, version?: string) => void
   onMessage?: (channel: string, msg: Message) => void
   onHistory?: (channel: string, msgs: Message[]) => void
   onPresenceSnapshot?: (channel: string, roster: Participant[]) => void
@@ -17,6 +25,8 @@ export interface GatewayHandlers {
   onProgram?: (channel: string, op: string) => void
   onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
   onCustomEmojiChanged?: (serverId: string) => void
+  onNotice?: (n: ServerNotice) => void
+  onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
 }
 
@@ -25,6 +35,7 @@ export class Gateway {
   private subs = new Set<string>()
   private closedByUser = false
   private backoff = 500
+  private nextRetryMs: number | null = null
 
   constructor(private handlers: GatewayHandlers) {}
 
@@ -35,12 +46,19 @@ export class Gateway {
     this.ws = ws
     ws.onopen = () => {
       this.backoff = 500
+      this.nextRetryMs = null
       this.handlers.onStatus?.(true)
       for (const ch of this.subs) this.rawSubscribe(ch)
     }
     ws.onclose = () => {
       this.handlers.onStatus?.(false)
-      if (!this.closedByUser) setTimeout(() => this.connect(), this.backoff = Math.min(this.backoff * 2, 8000))
+      if (!this.closedByUser) {
+        const baseDelay = this.nextRetryMs ?? this.backoff
+        this.nextRetryMs = null
+        this.backoff = Math.min(this.backoff * 2, 8000)
+        const jitter = Math.floor(Math.random() * 1500)
+        setTimeout(() => this.connect(), baseDelay + jitter)
+      }
     }
     ws.onmessage = (ev) => this.handle(ev.data)
   }
@@ -56,10 +74,12 @@ export class Gateway {
     this.rawSubscribe(channel)
   }
 
-  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
+  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { replyTo?: string; echo?: boolean }) {
     const frame: Record<string, unknown> = { type: 'message', channel, body }
     if (attachmentIds && attachmentIds.length) frame.attachmentIds = attachmentIds
     if (gifs && gifs.length) frame.gifs = gifs
+    if (opts?.replyTo) frame.replyTo = opts.replyTo
+    if (opts?.echo) frame.echo = true
     this.rawSend(frame)
   }
 
@@ -83,7 +103,7 @@ export class Gateway {
     let f: any
     try { f = JSON.parse(data) } catch { return }
     switch (f.type) {
-      case 'ready': this.handlers.onReady?.(f.session); break
+      case 'ready': this.handlers.onReady?.(f.session, typeof f.version === 'string' ? f.version : undefined); break
       case 'message': this.handlers.onMessage?.(f.channel, f.message); break
       case 'history': this.handlers.onHistory?.(f.channel, f.messages ?? []); break
       case 'presence':
@@ -104,6 +124,15 @@ export class Gateway {
         break
       case 'emoji.changed':
         if (f.serverId) this.handlers.onCustomEmojiChanged?.(f.serverId)
+        break
+      case 'notice':
+        if (f.code === 'restarting' && typeof f.retryMs === 'number' && f.retryMs > 0) {
+          this.nextRetryMs = f.retryMs
+        }
+        this.handlers.onNotice?.({ code: f.code ?? 'info', message: f.message ?? '', channel: f.channel, retryMs: f.retryMs, names: f.names })
+        break
+      case 'error':
+        if (f.message) this.handlers.onError?.(f.message)
         break
     }
   }

@@ -11,7 +11,7 @@ import (
 // Client→server frame types: "subscribe", "message", "history", "typing",
 // "reaction", "mood". Server→client frame types: "ready", "message", "history",
 // "presence", "typing", "reaction", "mood", "cast", "program", "initiative",
-// "notification", "error".
+// "notification", "policy", "notice", "unsubscribed", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -25,6 +25,8 @@ type clientFrame struct {
 	Channels []string `json:"channels,omitempty"`
 	Body     string   `json:"body,omitempty"`
 	Limit    int      `json:"limit,omitempty"`
+	AfterID  string   `json:"afterId,omitempty"`  // history catch-up cursor (messages strictly newer than this id)
+	AfterNum int64    `json:"afterNum,omitempty"` // history catch-up cursor (messages with num > afterNum)
 	// Reaction fields (type == "reaction").
 	MessageID string `json:"messageId,omitempty"`
 	Emoji     string `json:"emoji,omitempty"`
@@ -47,33 +49,62 @@ type clientFrame struct {
 	// Gifs (type == "message", room channels): external GIF id references
 	// (no media URLs are ever stored; readers resolve ids directly).
 	Gifs []giphy.GIF `json:"gifs,omitempty"`
+	// ReplyTo (type == "message"): optional target message UUID or "#num"/"num"
+	// in the same channel that this message replies to.
+	ReplyTo string `json:"replyTo,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).
 type Participant struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"` // human | persona
-	Avatar string `json:"avatar,omitempty"`
-	Mood   string `json:"mood,omitempty"` // emoji status (humans, REM-3)
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"` // human | persona
+	Avatar        string `json:"avatar,omitempty"`
+	Mood          string `json:"mood,omitempty"`          // emoji status (humans, REM-3)
+	RespondPolicy string `json:"respondPolicy,omitempty"` // personas: mentioned | all | judgment
 }
 
 // Outbound frame shapes.
 type readyFrame struct {
 	Type    string      `json:"type"` // "ready"
 	Session Participant `json:"session"`
+	Version string      `json:"version,omitempty"`
 }
 
 type messageFrame struct {
-	Type    string        `json:"type"` // "message"
-	Channel string        `json:"channel"`
-	Message store.Message `json:"message"`
+	Type        string        `json:"type"` // "message"
+	Channel     string        `json:"channel"`
+	ChannelKind string        `json:"channelKind,omitempty"` // room | dm
+	Message     store.Message `json:"message"`
+	Addressed   []string      `json:"addressed,omitempty"` // persona IDs addressed by this message
+}
+
+type policyFrame struct {
+	Type          string `json:"type"` // "policy"
+	RespondPolicy string `json:"respondPolicy"`
+}
+
+type unsubscribedFrame struct {
+	Type    string `json:"type"` // "unsubscribed"
+	Channel string `json:"channel"`
 }
 
 type historyFrame struct {
-	Type     string          `json:"type"` // "history"
-	Channel  string          `json:"channel"`
-	Messages []store.Message `json:"messages"`
+	Type        string          `json:"type"` // "history"
+	Channel     string          `json:"channel"`
+	ChannelKind string          `json:"channelKind,omitempty"` // room | dm
+	AfterID     string          `json:"afterId,omitempty"`
+	AfterNum    int64           `json:"afterNum,omitempty"`
+	Messages    []store.Message `json:"messages"`
+}
+
+type noticeFrame struct {
+	Type    string   `json:"type"` // "notice"
+	Code    string   `json:"code"` // restarting | agent_offline
+	Message string   `json:"message"`
+	Channel string   `json:"channel,omitempty"`
+	RetryMs int      `json:"retryMs,omitempty"`
+	Names   []string `json:"names,omitempty"`
 }
 
 type presenceFrame struct {

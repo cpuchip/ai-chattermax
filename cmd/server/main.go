@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -238,6 +240,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("static fs: %v", err)
 	}
+	serverVersion := computeServerVersion(buildTag, staticFS)
+	gw.SetVersion(serverVersion)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -247,11 +251,13 @@ func main() {
 	root.HandleFunc("GET /api/config", api.ConfigHandler)
 	root.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"build":"` + buildTag + `"}`))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"build":"` + buildTag + `","version":"` + serverVersion + `"}`))
 	})
-	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)       // persona-key auth
-	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)           // persona-key auth
-	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler) // persona-key auth
+	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)                  // persona-key auth
+	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)                      // persona-key auth
+	root.HandleFunc("GET /api/persona/messages/{num}", api.PersonaMessageByNumHandler) // persona-key auth
+	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler)            // persona-key auth
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
 	}
@@ -279,10 +285,23 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	hub.BroadcastRestarting("Back in a minute", 1500)
+	time.Sleep(150 * time.Millisecond)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	log.Printf("stopped")
+}
+
+// computeServerVersion combines buildTag with a short hash of the embedded
+// index.html so both backend and frontend deploys produce a fresh version token.
+func computeServerVersion(tag string, staticFS fs.FS) string {
+	raw, err := fs.ReadFile(staticFS, "index.html")
+	if err != nil || len(raw) == 0 {
+		return tag
+	}
+	sum := sha256.Sum256(raw)
+	return tag + "-" + hex.EncodeToString(sum[:4])
 }
 
 // personalSlug builds a unique, URL-safe server slug from a display name.

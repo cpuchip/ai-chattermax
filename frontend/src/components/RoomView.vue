@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { state, actions } from '../store'
 import type { Attachment } from '../api'
 import { renderMarkdown } from '../lib/markdown'
@@ -106,26 +106,24 @@ function onEmojiImgError(ev: Event) {
     target.parentNode.replaceChild(document.createTextNode(label), target)
   }
 }
-const stickToBottom = ref(true)
 const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
 const activeCh = computed(() => state.currentDMId || state.currentRoomId)
 const messages = computed(() => state.messages[activeCh.value] ?? [])
-
-function scrollBottom() {
-  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
-}
-
-function onScroll() {
-  const el = scroller.value
-  if (!el) return
-  stickToBottom.value = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 80
-}
-
-function onMediaLoad() {
-  if (stickToBottom.value) scrollBottom()
-}
+const replyTarget = computed(() => state.replyTarget && state.replyTarget.channel === activeCh.value ? state.replyTarget : null)
 const placeholder = computed(() => dm.value ? `Message ${dm.value.otherName}` : `Message #${room.value?.name ?? ''}`)
+
+function startReply(m: typeof messages.value[number]) {
+  actions.setReplyTarget(m)
+  nextTick(() => taRef.value?.focus())
+}
+function scrollToMsg(id: string) {
+  const el = scroller.value?.querySelector(`[data-msg-id="${CSS.escape(id)}"]`) as HTMLElement | null
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  el.classList.add('cm-flash')
+  setTimeout(() => el.classList.remove('cm-flash'), 1200)
+}
 
 // Initiative strip (DH-1/D8): visible while a round runs in this room.
 const initiative = computed(() => state.initiative[state.currentRoomId])
@@ -181,9 +179,11 @@ watch(
 watch(() => [state.giphy.apiKey, state.giphy.rating], () => { resolvedGifs.value = {} })
 watch(() => state.ui.view, (v) => { if (v === 'chat') tapToLoadGifs.value = getTapToLoadGifs() })
 function onGifSelect(gif: GifSelection) {
-  stickToBottom.value = true
+  nearBottom.value = true
   actions.send('', undefined, [gif])
-  nextTick(scrollBottom)
+  nextTick(() => {
+    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  })
 }
 function onEmojiSelect(emoji: string) {
   const el = taRef.value
@@ -469,7 +469,10 @@ function submit() {
   const roomId = activeRoomKey.value
   const ids = pendingAtts.value.map((a) => a.id)
   if (!text.value.trim() && !ids.length) return
-  stickToBottom.value = true
+  nearBottom.value = true
+  if (activeCh.value && state.channelNotice[activeCh.value]) {
+    delete state.channelNotice[activeCh.value]
+  }
   actions.send(text.value, ids.length ? ids : undefined)
   text.value = ''
   if (roomId) {
@@ -480,7 +483,9 @@ function submit() {
   }
   uploadError.value = ''
   acToken.value = null
-  nextTick(scrollBottom)
+  nextTick(() => {
+    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  })
 }
 
 // Autocomplete (DH-1/D3): one popup, two triggers — "/" at the start of the
@@ -531,16 +536,28 @@ const acItems = computed(() => {
       .map((c) => ({ key: c.name, label: '/' + c.name, hint: c.args ?? '', help: c.help ?? '', insert: '/' + c.name + ' ' }))
   }
   const ch = state.currentDMId || state.currentRoomId
+  const meId = state.me?.id ?? ''
   const seen = new Set<string>()
   const people: { name: string; kind: string; hint: string }[] = []
   for (const p of state.roster[ch] ?? []) {
+    if (meId && p.id === meId) continue
     if (!seen.has(p.name)) { seen.add(p.name); people.push({ name: p.name, kind: p.kind, hint: p.kind === 'persona' ? 'agent' : '' }) }
+  }
+  // Granted offline agents stay selectable in @ autocomplete (marked offline).
+  if (!state.currentDMId && state.currentRoomId) {
+    for (const p of state.personas) {
+      if (p.roomIds?.includes(state.currentRoomId) && !seen.has(p.displayName)) {
+        seen.add(p.displayName)
+        people.push({ name: p.displayName, kind: 'persona', hint: 'agent · not connected' })
+      }
+    }
   }
   // Cast members (DH-2): @Grimble routes to the persona who voices him.
   for (const sp of state.cast[ch] ?? []) {
     if (!seen.has(sp.displayName)) { seen.add(sp.displayName); people.push({ name: sp.displayName, kind: 'cast', hint: '▹ ' + (sp.personaName ?? 'cast') }) }
   }
   for (const m of state.registry) {
+    if (meId && m.userId === meId) continue
     if (!seen.has(m.displayName)) { seen.add(m.displayName); people.push({ name: m.displayName, kind: 'human', hint: '' }) }
   }
   return people
@@ -575,32 +592,121 @@ function onKeydown(e: KeyboardEvent) {
     submit()
   }
 }
+// Long message folding: keep long agent/human posts readable on 390 px screens.
+const expanded = reactive<Record<string, boolean>>({})
+function isLongMessage(body: string): boolean {
+  if (!body) return false
+  return body.length > 700 || body.split('\n').length > 10
+}
+function lineCount(body: string): number {
+  return body ? body.split('\n').length : 0
+}
+function toggleFold(id: string) {
+  expanded[id] = !expanded[id]
+}
+
+// Smart scroll, unread divider, and "Jump to newest" pill.
+const nearBottom = ref(true)
+const unreadBelow = ref(0)
+const firstUnreadId = ref('')
+
+function readKey(ch: string) { return `cm.lastRead.${ch}` }
+function saveLastRead(ch: string) {
+  const list = state.messages[ch]
+  if (!ch || !list?.length) return
+  const last = list[list.length - 1]
+  if (!last || last.id.startsWith('local-')) return
+  try { localStorage.setItem(readKey(ch), last.id) } catch { /* private mode */ }
+}
+function onScroll() {
+  const el = scroller.value
+  if (!el) return
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  nearBottom.value = atBottom
+  if (atBottom) {
+    unreadBelow.value = 0
+    saveLastRead(activeCh.value)
+  }
+}
+function jumpToNewest() {
+  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  nearBottom.value = true
+  unreadBelow.value = 0
+  firstUnreadId.value = ''
+  saveLastRead(activeCh.value)
+}
+
+watch(activeCh, async (ch, prevCh) => {
+  if (prevCh && state.channelNotice[prevCh]) {
+    delete state.channelNotice[prevCh]
+  }
+  unreadBelow.value = 0
+  firstUnreadId.value = ''
+  nearBottom.value = true
+  if (ch) {
+    try {
+      const saved = localStorage.getItem(readKey(ch))
+      const list = state.messages[ch] ?? []
+      if (saved && list.length) {
+        const idx = list.findIndex((m) => m.id === saved)
+        if (idx >= 0 && idx < list.length - 1) {
+          firstUnreadId.value = list[idx + 1].id
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  await nextTick()
+  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  if (ch) saveLastRead(ch)
+}, { immediate: true })
+
+watch(
+  () => [state.channelNotice[activeCh.value] ?? '', state.sendError, state.restarting && !state.connected],
+  async () => {
+    if (!nearBottom.value) return
+    await nextTick()
+    if (scroller.value) {
+      scroller.value.scrollTop = scroller.value.scrollHeight
+      nearBottom.value = true
+      unreadBelow.value = 0
+    }
+  },
+)
+
+function onMediaLoad() {
+  if (nearBottom.value && scroller.value) {
+    scroller.value.scrollTop = scroller.value.scrollHeight
+  }
+}
+
 async function deleteDM() {
   if (!dm.value) return
   if (!confirm(`Delete this conversation with ${dm.value.otherName}? Messages are removed for both of you.`)) return
   await actions.deleteDM(dm.value.id)
 }
-watch(activeCh, async () => {
-  stickToBottom.value = true
+watch(resolvedGifs, async () => {
+  if (!nearBottom.value) return
   await nextTick()
-  scrollBottom()
-}, { immediate: true })
-
-watch(() => messages.value.length, async () => {
-  const list = messages.value
-  const newest = list.length > 0 ? list[list.length - 1] : null
-  const isOwnNew = Boolean(newest && isMine(newest.senderId))
-  if (stickToBottom.value || isOwnNew) {
-    stickToBottom.value = true
-    await nextTick()
-    scrollBottom()
-  }
+  if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
 })
 
-watch(resolvedGifs, async () => {
-  if (!stickToBottom.value) return
-  await nextTick()
-  scrollBottom()
+watch(() => messages.value.length, async (newLen, oldLen) => {
+  const list = messages.value
+  const newest = newLen > 0 ? list[newLen - 1] : null
+  const isOwnNew = Boolean(newest && state.me && newest.senderId === state.me.id)
+  if (!oldLen || nearBottom.value || isOwnNew) {
+    nearBottom.value = true
+    await nextTick()
+    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+    if (isOwnNew) {
+      unreadBelow.value = 0
+      firstUnreadId.value = ''
+    }
+    saveLastRead(activeCh.value)
+  } else if (newLen > oldLen && newest) {
+    if (!firstUnreadId.value) firstUnreadId.value = newest.id
+    unreadBelow.value += newLen - oldLen
+  }
 })
 </script>
 
@@ -609,7 +715,7 @@ watch(resolvedGifs, async () => {
            @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
-    <header class="cm-roomhead">
+    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !state.dndCampaign[state.currentRoomId] }">
       <template v-if="dm">
         <span class="h">{{ dm.otherKind === 'persona' ? '◆' : '@' }} {{ dm.otherName }}</span>
         <span class="topic">direct message</span>
@@ -621,6 +727,20 @@ watch(resolvedGifs, async () => {
         <span v-if="room?.topic" class="topic">{{ room.topic }}</span>
       </template>
     </header>
+
+    <div v-if="state.restarting && !state.connected" class="cm-notice-bar" role="status" aria-live="polite">
+      {{ state.restartNote || 'Back in a minute' }} — reconnecting automatically and catching up.
+    </div>
+
+    <div v-if="state.sendError" class="cm-notice-bar error" role="alert">
+      <span>{{ state.sendError }}</span>
+      <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="state.sendError = ''">✕</button>
+    </div>
+
+    <div v-if="state.channelNotice[activeCh]" class="cm-notice-bar" role="status" aria-live="polite">
+      <span>{{ state.channelNotice[activeCh] }}</span>
+      <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="delete state.channelNotice[activeCh]">✕</button>
+    </div>
 
     <div v-if="initiative?.entries?.length" class="cm-initiative">
       <span class="cm-init-round">⚔️ ROUND {{ initiative.round }}</span>
@@ -635,65 +755,83 @@ watch(resolvedGifs, async () => {
 
     <div ref="scroller" class="cm-msgs" @scroll="onScroll" @error.capture="onEmojiImgError">
       <p v-if="!messages.length" class="cm-empty">No transmissions yet. Say hello.</p>
-      <div v-for="m in messages" :key="m.id" class="cm-msg" :class="{ mine: isMine(m.senderId) }">
-        <div class="cm-ava" :class="{ persona: m.senderKind === 'persona' }">
-          {{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}
-        </div>
-        <div class="cm-body">
-          <div class="cm-meta">
-            <span class="cm-who" :class="{ persona: m.senderKind === 'persona' }">{{ m.sender }}</span>
-            <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
-            <span class="cm-time">{{ timeOf(m.ts) }}</span>
+      <template v-for="m in messages" :key="m.id">
+        <div v-if="firstUnreadId === m.id" class="cm-unread-line" role="separator"><span>New messages</span></div>
+        <div :data-msg-id="m.id" class="cm-msg" :class="{ mine: isMine(m.senderId) }">
+          <div class="cm-ava" :class="{ persona: m.senderKind === 'persona' }">
+            {{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}
           </div>
-          <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
-            <template v-for="(tok, gi) in jumboEmojis(m.body)" :key="gi">
-              <span v-if="tok.kind === 'custom' && tok.custom && failedJumboUrls[customEmojiUrl(tok.custom, useStillEmoji)]">:{{ tok.custom.name }}:</span>
-              <img
-                v-else-if="tok.kind === 'custom' && tok.custom"
-                :src="customEmojiUrl(tok.custom, useStillEmoji)"
-                :alt="`:${tok.custom.name}:`"
-                :title="`:${tok.custom.name}:`"
-                :width="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-                :height="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-                class="cm-custom-emoji-jumbo"
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-              />
-              <AnimatedEmoji
-                v-else
-                :emoji="tok.value"
-                :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
-                :lazy-animate="true"
-              />
-            </template>
-          </div>
-          <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId) }" @click="onBodyClick" v-html="renderMessageBody(m.body)" />
-          <AttachmentList
-            v-if="m.attachments?.length"
-            :attachments="m.attachments"
-            :can-remove="canRemoveAtt(m.senderId)"
-            :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
-            :giphy-rating="state.giphy.rating"
-            :tap-to-load="tapToLoadGifs"
-            :resolved-gifs="resolvedGifs"
-            @remove="removeSentAttachment"
-            @media-load="onMediaLoad"
-          />
-          <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
-            <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
-                    :title="c.names.join(', ')" @click="actions.toggleReaction(m.id, c.emoji)">
-              {{ c.emoji }} <span class="n">{{ c.count }}</span>
+          <div class="cm-body">
+            <div class="cm-meta">
+              <span class="cm-who" :class="{ persona: m.senderKind === 'persona' }">{{ m.sender }}</span>
+              <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
+              <span class="cm-time">{{ timeOf(m.ts) }}</span>
+              <span v-if="m.num" class="cm-msg-num">#{{ m.num }}</span>
+            </div>
+            <button v-if="m.replyTo" type="button" class="cm-quote" @click="scrollToMsg(m.replyTo.id)">
+              <span class="cm-quote-who">↩ {{ m.replyTo.sender }}<template v-if="m.replyTo.num"> #{{ m.replyTo.num }}</template></span>
+              <span class="cm-quote-txt">{{ m.replyTo.quote }}</span>
             </button>
+            <div v-if="m.body && jumboEmojis(m.body)" class="cm-emoji-jumbo" :class="{ mine: isMine(m.senderId) }">
+              <template v-for="(tok, gi) in jumboEmojis(m.body)" :key="gi">
+                <span v-if="tok.kind === 'custom' && tok.custom && failedJumboUrls[customEmojiUrl(tok.custom, useStillEmoji)]">:{{ tok.custom.name }}:</span>
+                <img
+                  v-else-if="tok.kind === 'custom' && tok.custom"
+                  :src="customEmojiUrl(tok.custom, useStillEmoji)"
+                  :alt="`:${tok.custom.name}:`"
+                  :title="`:${tok.custom.name}:`"
+                  :width="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+                  :height="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+                  class="cm-custom-emoji-jumbo"
+                  loading="lazy"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                />
+                <AnimatedEmoji
+                  v-else
+                  :emoji="tok.value"
+                  :size="jumboEmojis(m.body)!.length <= 2 ? 48 : 40"
+                  :lazy-animate="true"
+                />
+              </template>
+            </div>
+            <div v-else-if="m.body" class="cm-bubble cm-md" :class="{ persona: m.senderKind === 'persona' && !isMine(m.senderId), folded: isLongMessage(m.body) && !expanded[m.id] }" @click="onBodyClick" v-html="renderMessageBody(m.body)" />
+            <button v-if="m.body && !jumboEmojis(m.body) && isLongMessage(m.body)" type="button" class="cm-fold-btn" @click="toggleFold(m.id)">
+              {{ expanded[m.id] ? 'Show less' : `Show more (${lineCount(m.body)} lines)` }}
+            </button>
+            <AttachmentList
+              v-if="m.attachments?.length"
+              :attachments="m.attachments"
+              :can-remove="canRemoveAtt(m.senderId)"
+              :giphy-key="state.giphy.enabled ? (state.giphy.apiKey || '') : ''"
+              :giphy-rating="state.giphy.rating"
+              :tap-to-load="tapToLoadGifs"
+              :resolved-gifs="resolvedGifs"
+              @remove="removeSentAttachment"
+              @media-load="onMediaLoad"
+            />
+            <div v-if="chips(m).length || pickerFor === m.id" class="cm-reactions">
+              <button v-for="c in chips(m)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
+                      :title="c.names.join(', ')" @click="actions.toggleReaction(m.id, c.emoji)">
+                {{ c.emoji }} <span class="n">{{ c.count }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="!m.id.startsWith('local-')" class="cm-reactwrap">
+            <button type="button" class="cm-react-btn" title="Reply" aria-label="Reply" @click.stop="startReply(m)">↩</button>
+            <button type="button" class="cm-react-btn" title="Add reaction" aria-label="Add reaction" @click.stop="togglePicker(m.id)">☺+</button>
+            <div v-if="pickerFor === m.id" class="cm-react-pop">
+              <button v-for="e in PALETTE" :key="e" class="cm-react-opt" @click.stop="pick(m.id, e)">{{ e }}</button>
+            </div>
           </div>
         </div>
-        <div v-if="!m.id.startsWith('local-')" class="cm-reactwrap">
-          <button class="cm-react-btn" title="Add reaction" @click.stop="togglePicker(m.id)">☺+</button>
-          <div v-if="pickerFor === m.id" class="cm-react-pop">
-            <button v-for="e in PALETTE" :key="e" class="cm-react-opt" @click.stop="pick(m.id, e)">{{ e }}</button>
-          </div>
-        </div>
-      </div>
+      </template>
+    </div>
+
+    <div v-if="!nearBottom || unreadBelow > 0" class="cm-jump-wrap">
+      <button type="button" class="cm-jump-btn" @click="jumpToNewest">
+        ↓ {{ unreadBelow > 0 ? `${unreadBelow} new · Jump to newest` : 'Jump to newest' }}
+      </button>
     </div>
 
     <div class="cm-typing" :class="{ on: !!typingLabel }">
@@ -738,6 +876,13 @@ watch(resolvedGifs, async () => {
         <span v-else-if="pendingMeta[a.id]?.convertedFromHeic" class="cm-att-tag">JPEG</span>
         <button type="button" class="cm-att-x" :aria-label="`Remove ${a.name}`" @click="removePending(a.id)">✕</button>
       </span>
+    </div>
+    <div v-if="replyTarget" class="cm-reply-bar" role="status">
+      <div class="cm-reply-bar-txt">
+        <span class="cm-reply-bar-who">Replying to {{ replyTarget.sender }}<template v-if="replyTarget.num"> #{{ replyTarget.num }}</template></span>
+        <span class="cm-reply-bar-quote">{{ replyTarget.quote }}</span>
+      </div>
+      <button type="button" class="cm-notice-dismiss" aria-label="Cancel reply" @click="actions.clearReplyTarget()">✕</button>
     </div>
 
     <form class="cm-composer" @submit.prevent="submit">

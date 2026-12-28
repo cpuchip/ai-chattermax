@@ -57,18 +57,37 @@ func (s *Store) UserIsRoomAdmin(ctx context.Context, roomID, userID string) (boo
 	return ok, err
 }
 
-var mentionToken = regexp.MustCompile(`@([\p{L}\p{N}_.-]+)`)
+var mentionToken = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_.-])@([\p{L}\p{N}_.-]+)`)
+
+// resolveMentionTokens extracts @tokens from body, preferring an exact
+// untrimmed match in known before stripping trailing '.', '-', or '_'
+// punctuation one character at a time (e.g. "Thanks @Quill." -> "quill", while
+// a slug ending with '_' still matches untrimmed first).
+func resolveMentionTokens(body string, known map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range mentionToken.FindAllStringSubmatch(body, -1) {
+		raw := strings.ToLower(m[1])
+		for t := raw; len(t) > 0; {
+			if known[t] {
+				out[t] = true
+				break
+			}
+			last := t[len(t)-1]
+			if last != '.' && last != '-' && last != '_' {
+				break
+			}
+			t = t[:len(t)-1]
+		}
+	}
+	return out
+}
 
 // MentionedUserIDs resolves the @tokens in a body against a member list. A
 // token matches a member when it equals (case-insensitively) the display name,
 // the display name with spaces stripped, or — when unique among members — the
 // display name's first word. The sender never mentions themselves.
 func MentionedUserIDs(body, senderID string, members []Member) []string {
-	tokens := map[string]bool{}
-	for _, m := range mentionToken.FindAllStringSubmatch(body, -1) {
-		tokens[strings.ToLower(m[1])] = true
-	}
-	if len(tokens) == 0 {
+	if !strings.Contains(body, "@") {
 		return nil
 	}
 	// First-word collision counting so "@michael" stays unambiguous.
@@ -78,6 +97,22 @@ func MentionedUserIDs(body, senderID string, members []Member) []string {
 		if fw != "" {
 			firstCount[fw]++
 		}
+	}
+	known := map[string]bool{}
+	for _, m := range members {
+		dn := strings.ToLower(m.DisplayName)
+		if dn != "" {
+			known[dn] = true
+			known[strings.ReplaceAll(dn, " ", "")] = true
+		}
+		first := strings.ToLower(strings.Fields(m.DisplayName + " ")[0])
+		if first != "" && firstCount[first] == 1 {
+			known[first] = true
+		}
+	}
+	tokens := resolveMentionTokens(body, known)
+	if len(tokens) == 0 {
+		return nil
 	}
 	var out []string
 	for _, m := range members {
@@ -92,6 +127,135 @@ func MentionedUserIDs(body, senderID string, members []Member) []string {
 		}
 	}
 	return out
+}
+
+// containsSpacedMention reports whether body contains "@<phrase>" preceded by
+// start-of-string or a non-identifier rune, and followed by end-of-string or a
+// non-identifier rune (case-insensitive). Allows matching multi-word names such
+// as "@DM Assistant".
+func containsSpacedMention(lowerBody, lowerPhrase string) bool {
+	if lowerPhrase == "" || !strings.Contains(lowerPhrase, " ") {
+		return false
+	}
+	needle := "@" + lowerPhrase
+	isWord := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+	}
+	for off := 0; off < len(lowerBody); {
+		idx := strings.Index(lowerBody[off:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		end := pos + len(needle)
+		beforeOK := pos == 0 || !isWord(lowerBody[pos-1])
+		afterOK := end == len(lowerBody) || !isWord(lowerBody[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		off = pos + 1
+	}
+	return false
+}
+
+// MentionedPersonaIDs resolves unambiguous @mentions in body against the
+// personas granted to a room (and any cast members voiced by them).
+func MentionedPersonaIDs(body, senderID string, personas []Persona, cast []SubPersona) []string {
+	ids, _ := ResolvePersonaMentions(body, senderID, personas, cast)
+	return ids
+}
+
+// ResolvePersonaMentions resolves @mentions in body against room personas and
+// cast members. Matches by slug (always unique), display name (with or without
+// spaces), unique first word, or cast display name. If a @display-name matches
+// more than one persona in the room, neither is woken and the ambiguous name is
+// returned so the server can inform the sender. The sender never addresses itself.
+func ResolvePersonaMentions(body, senderID string, personas []Persona, cast []SubPersona) (addressed []string, ambiguous []string) {
+	lowerBody := strings.ToLower(body)
+	if !strings.Contains(lowerBody, "@") {
+		return nil, nil
+	}
+	firstCount := map[string]int{}
+	nameCount := map[string]int{}
+	nospaceCount := map[string]int{}
+	for _, p := range personas {
+		dn := strings.ToLower(strings.TrimSpace(p.DisplayName))
+		if dn != "" {
+			nameCount[dn]++
+			nospaceCount[strings.ReplaceAll(dn, " ", "")]++
+		}
+		fw := strings.ToLower(strings.Fields(p.DisplayName + " ")[0])
+		if fw != "" {
+			firstCount[fw]++
+		}
+	}
+	known := map[string]bool{}
+	for _, p := range personas {
+		if slug := strings.ToLower(strings.TrimSpace(p.Slug)); slug != "" {
+			known[slug] = true
+		}
+		if dn := strings.ToLower(strings.TrimSpace(p.DisplayName)); dn != "" {
+			known[dn] = true
+			known[strings.ReplaceAll(dn, " ", "")] = true
+		}
+		if fw := strings.ToLower(strings.Fields(p.DisplayName + " ")[0]); fw != "" && firstCount[fw] == 1 {
+			known[fw] = true
+		}
+	}
+	for _, sp := range cast {
+		if dn := strings.ToLower(strings.TrimSpace(sp.DisplayName)); dn != "" {
+			known[dn] = true
+			known[strings.ReplaceAll(dn, " ", "")] = true
+		}
+	}
+	tokens := resolveMentionTokens(body, known)
+	seen := map[string]bool{}
+	ambSeen := map[string]bool{}
+	add := func(id string) {
+		if id == "" || id == senderID || seen[id] {
+			return
+		}
+		seen[id] = true
+		addressed = append(addressed, id)
+	}
+	addAmb := func(name string) {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" || ambSeen[key] {
+			return
+		}
+		ambSeen[key] = true
+		ambiguous = append(ambiguous, strings.TrimSpace(name))
+	}
+	for _, p := range personas {
+		dn := strings.ToLower(strings.TrimSpace(p.DisplayName))
+		nospace := strings.ReplaceAll(dn, " ", "")
+		slug := strings.ToLower(strings.TrimSpace(p.Slug))
+		first := strings.ToLower(strings.Fields(p.DisplayName + " ")[0])
+		if slug != "" && tokens[slug] {
+			add(p.ID)
+			continue
+		}
+		matchedName := (dn != "" && tokens[dn]) || (nospace != "" && tokens[nospace]) || containsSpacedMention(lowerBody, dn)
+		if matchedName {
+			if nameCount[dn] > 1 || nospaceCount[nospace] > 1 {
+				addAmb(p.DisplayName)
+			} else {
+				add(p.ID)
+			}
+			continue
+		}
+		if first != "" && firstCount[first] == 1 && tokens[first] {
+			add(p.ID)
+		}
+	}
+	for _, sp := range cast {
+		dn := strings.ToLower(strings.TrimSpace(sp.DisplayName))
+		nospace := strings.ReplaceAll(dn, " ", "")
+		if (dn != "" && tokens[dn]) || (nospace != "" && tokens[nospace]) || containsSpacedMention(lowerBody, dn) {
+			add(sp.PersonaID)
+		}
+	}
+	return addressed, ambiguous
 }
 
 // CreateMentionNotification writes one mention row, returning its id and

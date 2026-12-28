@@ -5,7 +5,7 @@ export interface Server { id: string; slug: string; name: string; ownerUserId: s
 export interface ServerInvite { id: string; serverId: string; createdBy: string; expiresAt: string; createdAt: string }
 export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
 export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string }
-export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; respondPolicy: string; avatarUrl?: string }
+export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[] }
 export interface Notification { id: string; kind: string; roomId: string; roomName?: string; messageId: string; from: string; snippet: string; createdAt: string; readAt?: string }
 export interface Command { name: string; args?: string; help?: string; group?: string }
 export interface SubPersona { id: string; personaId: string; personaName?: string; roomId: string; displayName: string }
@@ -55,7 +55,8 @@ export interface CustomEmojiListResponse {
   canManage: boolean
   emojis: CustomEmoji[]
 }
-export interface Message { id: string; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; reactions?: Reaction[]; attachments?: Attachment[] }
+export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string }
+export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; replyTo?: ReplyQuote; reactions?: Reaction[]; attachments?: Attachment[] }
 export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
 export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string }
@@ -134,6 +135,9 @@ export const api = {
   setPersonaRespondPolicy: (personaId: string, respondPolicy: string) =>
     req<Persona>('PATCH', `/api/personas/${personaId}`, { respondPolicy }),
   deletePersona: (personaId: string) => req<void>('DELETE', `/api/personas/${personaId}`),
+
+  // Build / version check (detects newer deploys for quiet reload prompt).
+  version: () => req<{ build: string; version?: string }>('GET', '/api/version'),
 
   // DH-1 — slash command registry (drives the composer autocomplete).
   commands: () => req<Command[]>('GET', '/api/commands'),

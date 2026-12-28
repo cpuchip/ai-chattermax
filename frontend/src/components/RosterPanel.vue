@@ -1,13 +1,48 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
 import { useCharacterPanel } from '../composables/useCharacterPanel'
 import { recordRecentEmoji } from '../lib/emoji'
 import EmojiPicker from './EmojiPicker.vue'
 
+const nowTick = ref(Date.now())
+let tickTimer: number | undefined
+onMounted(() => { tickTimer = window.setInterval(() => { nowTick.value = Date.now() }, 1000) })
+onUnmounted(() => { if (tickTimer) clearInterval(tickTimer) })
+
 const roster = computed(() => state.roster[state.currentRoomId] ?? [])
 const humans = computed(() => roster.value.filter((p) => p.kind === 'human'))
-const personas = computed(() => roster.value.filter((p) => p.kind === 'persona'))
+const onlinePersonaIds = computed(() => new Set(roster.value.filter((p) => p.kind === 'persona').map((p) => p.id)))
+const workingNames = computed(() => {
+  const m = state.typing[state.currentRoomId]
+  if (!m) return new Set<string>()
+  return new Set(Object.entries(m).filter(([, exp]) => exp > nowTick.value).map(([who]) => who))
+})
+
+// All agents in this channel: connected ones plus granted-but-offline ones,
+// with clear status: working, reachable, or not connected.
+const agents = computed(() => {
+  const byId = new Map<string, { id: string; name: string; status: 'working' | 'reachable' | 'not connected' }>()
+  for (const p of roster.value) {
+    if (p.kind !== 'persona') continue
+    byId.set(p.id, {
+      id: p.id,
+      name: p.name,
+      status: workingNames.value.has(p.name) ? 'working' : 'reachable',
+    })
+  }
+  for (const p of state.personas) {
+    if (!p.roomIds?.includes(state.currentRoomId)) continue
+    if (!byId.has(p.id)) {
+      byId.set(p.id, { id: p.id, name: p.displayName, status: 'not connected' })
+    }
+  }
+  return [...byId.values()].sort((a, b) => {
+    const rank = (s: string) => (s === 'working' ? 0 : s === 'reachable' ? 1 : 2)
+    return rank(a.status) - rank(b.status) || a.name.localeCompare(b.name)
+  })
+})
+const onlineAgentsCount = computed(() => agents.value.filter((a) => onlinePersonaIds.value.has(a.id)).length)
 // The cast (DH-2): named characters nested under the persona that voices them.
 const castOf = (personaId: string) =>
   (state.cast[state.currentRoomId] ?? []).filter((sp) => sp.personaId === personaId)
@@ -50,11 +85,13 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
     <div class="cm-rosterhead" :class="{ offline: !state.connected }">In Channel</div>
 
     <div class="cm-roster-scroll">
-      <template v-if="personas.length">
-        <div class="cm-rgroup">Agents — {{ personas.length }}</div>
-        <template v-for="p in personas" :key="p.id">
-          <div class="cm-rrow">
-            <span class="ico">◆</span><span class="cm-rname">{{ p.name }}</span>
+      <template v-if="agents.length">
+        <div class="cm-rgroup">Agents — {{ onlineAgentsCount }}/{{ agents.length }}</div>
+        <template v-for="p in agents" :key="p.id">
+          <div class="cm-rrow" :class="{ offline: p.status === 'not connected' }">
+            <span class="ico" :class="p.status === 'not connected' ? 'off' : ''">◆</span>
+            <span class="cm-rname">{{ p.name }}</span>
+            <span class="cm-agent-state" :class="p.status === 'working' ? 'working' : p.status === 'reachable' ? 'reachable' : 'offline'">{{ p.status }}</span>
             <button v-if="dmEnabled(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message agent" @click="actions.openDMWithPersona(p.id)">✉</button>
           </div>
           <div v-for="sp in castOf(p.id)" :key="sp.id" class="cm-rrow cm-rcast" :title="'voiced by ' + p.name">
@@ -109,6 +146,31 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cm-rrow.offline { opacity: 0.72; }
+.cm-rrow .ico.off { opacity: 0.45; }
+.cm-agent-state {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.cm-agent-state.reachable {
+  color: var(--ship-teal-light);
+  background: rgba(56, 178, 172, 0.16);
+  border: 1px solid rgba(56, 178, 172, 0.4);
+}
+.cm-agent-state.working {
+  color: var(--ship-gold-light);
+  background: rgba(212, 168, 83, 0.2);
+  border: 1px solid rgba(212, 168, 83, 0.55);
+}
+.cm-agent-state.offline {
+  color: var(--ship-text-muted);
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.3);
 }
 .cm-hpchip {
   margin-left: auto;

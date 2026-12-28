@@ -209,14 +209,17 @@ func TestStoreFullFlow(t *testing.T) {
 	}
 
 	// respond_policy + mood round trips
-	if p.RespondPolicy != "all" {
-		t.Fatalf("default respond_policy = %q, want all", p.RespondPolicy)
+	if p.RespondPolicy != "mentioned" {
+		t.Fatalf("default respond_policy = %q, want mentioned", p.RespondPolicy)
 	}
-	if err := st.SetPersonaRespondPolicy(ctx, p.ID, "mentioned"); err != nil {
+	if err := st.SetPersonaRespondPolicy(ctx, p.ID, "all"); err != nil {
 		t.Fatalf("set respond_policy: %v", err)
 	}
-	if np, _ := st.GetPersona(ctx, p.ID); np.RespondPolicy != "mentioned" {
+	if np, _ := st.GetPersona(ctx, p.ID); np.RespondPolicy != "all" {
 		t.Fatalf("respond_policy = %q after set", np.RespondPolicy)
+	}
+	if err := st.SetPersonaRespondPolicy(ctx, p.ID, "mentioned"); err != nil {
+		t.Fatalf("set respond_policy back to mentioned: %v", err)
 	}
 	if err := st.SetPersonaRespondPolicy(ctx, p.ID, "bogus"); err == nil {
 		t.Fatal("bogus respond_policy must be rejected by the CHECK")

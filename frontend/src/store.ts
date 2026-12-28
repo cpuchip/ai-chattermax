@@ -11,6 +11,13 @@ interface State {
   authMode: string
   me: User | null
   connected: boolean
+  restarting: boolean
+  restartNote: string
+  serverVersion: string
+  updateAvailable: boolean
+  sendError: string
+  channelNotice: Record<string, string>
+  replyTarget: { channel: string; id: string; num?: number; sender: string; quote: string } | null
   servers: Server[]
   currentServerId: string
   currentServerToken: string
@@ -42,6 +49,13 @@ export const state = reactive<State>({
   authMode: 'dev',
   me: null,
   connected: false,
+  restarting: false,
+  restartNote: '',
+  serverVersion: '',
+  updateAvailable: false,
+  sendError: '',
+  channelNotice: {},
+  replyTarget: null,
   servers: [],
   currentServerId: '',
   currentServerToken: '',
@@ -69,24 +83,97 @@ export const state = reactive<State>({
 })
 
 let gateway: Gateway | null = null
+let sendErrorTimer: ReturnType<typeof setTimeout> | undefined
+let lastVersionCheckMs = 0
+let visibilityHooked = false
+
+export function noteServerVersion(v?: string) {
+  const clean = (v ?? '').trim()
+  if (!clean) return
+  if (!state.serverVersion) {
+    state.serverVersion = clean
+  } else if (state.serverVersion !== clean) {
+    state.updateAvailable = true
+  }
+}
+
+async function checkServerVersion() {
+  const now = Date.now()
+  if (now - lastVersionCheckMs < 60_000) return
+  lastVersionCheckMs = now
+  try {
+    const res = await api.version()
+    noteServerVersion(res.version || res.build)
+  } catch { /* ignore transient offline errors */ }
+}
 
 function ensureGateway() {
   if (gateway) return
+  if (!visibilityHooked && typeof document !== 'undefined') {
+    visibilityHooked = true
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void checkServerVersion()
+    })
+  }
   let hadConnected = false
   gateway = new Gateway({
+    onReady: (_who, version) => {
+      noteServerVersion(version)
+    },
     onStatus: (c) => {
       state.connected = c
-      if (c && hadConnected) {
-        invalidateCustomEmojiCache()
-        if (state.filesEnabled && state.currentServerId) {
-          void loadCustomEmoji(state.currentServerId, true)
+      if (c) {
+        state.restarting = false
+        state.restartNote = ''
+        if (hadConnected) {
+          invalidateCustomEmojiCache()
+          if (state.filesEnabled && state.currentServerId) {
+            void loadCustomEmoji(state.currentServerId, true)
+          }
+        }
+        hadConnected = true
+      }
+    },
+    onNotice: (n) => {
+      if (n.code === 'restarting') {
+        state.restarting = true
+        state.restartNote = n.message || 'Back in a minute'
+      } else if ((n.code === 'agent_offline' || n.code === 'ambiguous_mention') && n.message) {
+        const ch = n.channel || state.currentDMId || state.currentRoomId
+        if (ch) {
+          const msgText = n.message
+          state.channelNotice[ch] = msgText
+          window.setTimeout(() => {
+            if (state.channelNotice[ch] === msgText) delete state.channelNotice[ch]
+          }, 12000)
         }
       }
-      if (c) hadConnected = true
+    },
+    onError: (msg) => {
+      // Remove any trailing optimistic local message that the server refused.
+      const ch = state.currentDMId || state.currentRoomId
+      const list = state.messages[ch]
+      if (list && list.length && list[list.length - 1].id.startsWith('local-')) {
+        list.pop()
+      }
+      state.sendError = msg
+      if (sendErrorTimer) clearTimeout(sendErrorTimer)
+      sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
     },
     onHistory: (ch, msgs) => { state.messages[ch] = msgs },
     onMessage: (ch, msg) => {
-      (state.messages[ch] ||= []).push(msg)
+      const list = (state.messages[ch] ||= [])
+      // Reconcile optimistic own echo: replace matching local-* message with the
+      // authoritative server message (carrying its real id, #num, and replyTo).
+      if (state.me && msg.senderId === state.me.id) {
+        const localIdx = list.findIndex((m) => m.id.startsWith('local-') && m.body === msg.body)
+        if (localIdx !== -1) {
+          list.splice(localIdx, 1, msg)
+          return
+        }
+        if (list.some((m) => m.id === msg.id)) return
+      }
+      list.push(msg)
       // A real message from a sender clears their "typing…" immediately.
       if (state.typing[ch]) delete state.typing[ch][msg.sender]
       // DH-4: command results that change sheets refresh the HP chips.
@@ -136,8 +223,12 @@ function ensureGateway() {
     onPresenceSnapshot: (ch, roster) => { state.roster[ch] = roster },
     onPresence: (ch, st, who) => {
       const list = state.roster[ch] ||= []
-      if (st === 'join') { if (!list.some((p) => p.id === who.id)) list.push(who) }
-      else state.roster[ch] = list.filter((p) => p.id !== who.id)
+      if (st === 'join') {
+        if (!list.some((p) => p.id === who.id)) list.push(who)
+        if (who.kind === 'persona' && state.channelNotice[ch]) delete state.channelNotice[ch]
+      } else {
+        state.roster[ch] = list.filter((p) => p.id !== who.id)
+      }
     },
   })
   gateway.connect()
@@ -152,6 +243,7 @@ export const actions = {
       state.filesEnabled = !!cfg.filesEnabled
       state.filesAvailable = !!cfg.filesEnabled
     } catch { /* ignore */ }
+    void checkServerVersion()
     try {
       state.me = await api.me()
     } catch {
@@ -381,6 +473,20 @@ export const actions = {
     state.giphy = cfg
   },
 
+  setReplyTarget(m: Message) {
+    const ch = state.currentDMId || state.currentRoomId
+    if (!ch || m.id.startsWith('local-')) return
+    const flat = m.body.replace(/\s+/g, ' ').trim()
+    state.replyTarget = {
+      channel: ch,
+      id: m.id,
+      num: m.num,
+      sender: m.sender,
+      quote: flat.length > 120 ? flat.slice(0, 117) + '...' : flat,
+    }
+  },
+  clearReplyTarget() { state.replyTarget = null },
+
   send(body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
     const ch = state.currentDMId || state.currentRoomId
     const hasAtts = !!(attachmentIds && attachmentIds.length)
@@ -392,16 +498,19 @@ export const actions = {
       if (state.currentRoomId) useCharacterPanel().open(state.currentRoomId, charCmd[1]?.trim() || undefined)
       return
     }
-    // optimistic — the server broadcasts to everyone except us. Slash commands
-    // and messages with attachments or GIFs are the exception: the server echoes
-    // the authoritative message back with resolved URLs/ids, so no optimistic copy.
+    const rep = state.replyTarget && state.replyTarget.channel === ch ? state.replyTarget : null
+    state.replyTarget = null
+    // Optimistic insert + echo:true so the server replaces local-* with the
+    // authoritative id/#num right away. Messages with attachments or GIFs wait
+    // for the authoritative echo with resolved URLs/ids instead of duplicating.
     if (!body.startsWith('/') && !hasAtts && !hasGifs) {
       ;(state.messages[ch] ||= []).push({
         id: 'local-' + Date.now(), senderId: state.me.id,
         sender: state.me.displayName, senderKind: 'human', body, ts: new Date().toISOString(),
+        replyTo: rep ? { id: rep.id, num: rep.num ?? 0, sender: rep.sender, senderKind: 'human', quote: rep.quote } : undefined,
       })
     }
-    gateway?.send(ch, body, attachmentIds, gifs)
+    gateway?.send(ch, body, attachmentIds, gifs, { replyTo: rep?.id, echo: true })
   },
 
   async createServer(name: string) {

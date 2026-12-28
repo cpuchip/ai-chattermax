@@ -108,3 +108,47 @@ func TestBroadcastExcept(t *testing.T) {
 		t.Error("both: sender must receive the frame")
 	}
 }
+
+func TestHubUnsubscribePersonaChannelNotifiesPersona(t *testing.T) {
+	h := NewHub()
+	persona := &Client{
+		send: make(chan []byte, 8),
+		who:  Participant{ID: "p1", Name: "Alpha", Kind: "persona"},
+		subs: make(map[string]bool),
+	}
+	other := newTestClient("u1")
+	h.register(persona)
+	h.register(other)
+	h.subscribe(persona, "r1")
+	h.subscribe(persona, "r2")
+	h.subscribe(other, "r1")
+
+	h.UnsubscribePersonaChannel("p1", "r1")
+
+	// Persona must receive an "unsubscribed" frame for r1 while keeping r2.
+	select {
+	case raw := <-persona.send:
+		got := string(raw)
+		want := `{"type":"unsubscribed","channel":"r1"}`
+		if got != want {
+			t.Fatalf("persona frame = %s, want %s", got, want)
+		}
+	default:
+		t.Fatal("persona did not receive unsubscribed frame")
+	}
+	if persona.subs["r1"] {
+		t.Error("persona should no longer be subscribed to r1")
+	}
+	if !persona.subs["r2"] {
+		t.Error("persona should still be subscribed to r2")
+	}
+	// Other client in r1 receives presence leave (not unsubscribed).
+	select {
+	case raw := <-other.send:
+		if got := string(raw); got == `{"type":"unsubscribed","channel":"r1"}` {
+			t.Fatalf("other client should not receive unsubscribed frame, got %s", got)
+		}
+	default:
+		t.Fatal("other client did not receive presence leave frame")
+	}
+}

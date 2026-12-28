@@ -76,6 +76,7 @@ type Persona struct {
 	// RespondPolicy: all | mentioned | judgment — how the persona's host decides
 	// to take a turn on a room message (REM-3).
 	RespondPolicy string    `json:"respondPolicy"`
+	RoomIDs       []string  `json:"roomIds,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
@@ -146,9 +147,20 @@ type PendingAttachmentInput struct {
 	Height            int
 }
 
+// ReplyQuote is the short reference attached to a message replying to another.
+type ReplyQuote struct {
+	ID         string `json:"id"`
+	Num        int64  `json:"num"`
+	SenderID   string `json:"senderId,omitempty"`
+	SenderName string `json:"sender"`
+	SenderKind string `json:"senderKind"` // human | persona
+	Quote      string `json:"quote"`
+}
+
 // Message is a stored message with its sender resolved for rendering.
 type Message struct {
 	ID           string       `json:"id"`
+	Num          int64        `json:"num,omitempty"`
 	RoomID       string       `json:"roomId,omitempty"`
 	DMID         string       `json:"dmId,omitempty"`
 	SenderID     string       `json:"senderId"`
@@ -157,6 +169,8 @@ type Message struct {
 	SenderAvatar string       `json:"senderAvatar,omitempty"`
 	Body         string       `json:"body"`
 	CreatedAt    time.Time    `json:"ts"`
+	ReplyTo      *ReplyQuote  `json:"replyTo,omitempty"`
 	Reactions    []Reaction   `json:"reactions,omitempty"`
 	Attachments  []Attachment `json:"attachments,omitempty"`
+	Addressed    []string     `json:"addressed,omitempty"`
 }

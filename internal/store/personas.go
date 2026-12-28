@@ -23,8 +23,10 @@ func (s *Store) CreatePersona(ctx context.Context, serverID, ownerUserID, slug, 
 }
 
 // ListPersonasForServer returns a server's ACTIVE personas (disabled ones are
-// soft-deleted and hidden).
-func (s *Store) ListPersonasForServer(ctx context.Context, serverID string) ([]Persona, error) {
+// soft-deleted and hidden). Each persona's RoomIDs are filtered to rooms
+// visible to viewerUserID (public rooms plus private rooms they belong to) so
+// private channels are never disclosed to non-members.
+func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserID string) ([]Persona, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, server_id, owner_user_id, slug, display_name, COALESCE(avatar_url,''), host_kind, COALESCE(host_ref,''), status, dm_enabled, respond_policy, created_at
 		FROM personas WHERE server_id = $1 AND status = 'active' ORDER BY display_name`, serverID)
@@ -40,7 +42,60 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID string) ([]P
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	// Attach granted room IDs visible to the viewer so clients can list offline
+	// room agents without leaking private channels the viewer cannot see.
+	var (
+		grantQuery string
+		grantArgs  []any
+	)
+	if viewerUserID != "" {
+		grantQuery = `
+			SELECT g.persona_id::text, g.room_id::text
+			FROM persona_room_grants g
+			JOIN personas p ON p.id = g.persona_id
+			JOIN rooms r ON r.id = g.room_id
+			WHERE p.server_id = $1 AND p.status = 'active'
+			  AND (r.visibility = 'public'
+			       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2))
+			ORDER BY g.granted_at`
+		grantArgs = []any{serverID, viewerUserID}
+	} else {
+		grantQuery = `
+			SELECT g.persona_id::text, g.room_id::text
+			FROM persona_room_grants g
+			JOIN personas p ON p.id = g.persona_id
+			JOIN rooms r ON r.id = g.room_id
+			WHERE p.server_id = $1 AND p.status = 'active'
+			  AND r.visibility = 'public'
+			ORDER BY g.granted_at`
+		grantArgs = []any{serverID}
+	}
+	grows, err := s.pool.Query(ctx, grantQuery, grantArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer grows.Close()
+	byPersona := map[string][]string{}
+	for grows.Next() {
+		var pid, rid string
+		if err := grows.Scan(&pid, &rid); err != nil {
+			return nil, err
+		}
+		byPersona[pid] = append(byPersona[pid], rid)
+	}
+	if err := grows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].RoomIDs = byPersona[out[i].ID]
+	}
+	return out, nil
 }
 
 // GetPersona loads a persona by id.
@@ -265,4 +320,27 @@ func (s *Store) PersonaCanAccessRoom(ctx context.Context, personaID, roomID stri
 		SELECT EXISTS (SELECT 1 FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2)`,
 		personaID, roomID).Scan(&ok)
 	return ok, err
+}
+
+// PersonasForRoom returns the active personas granted into a room.
+func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''),
+		       p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.respond_policy, p.created_at
+		FROM persona_room_grants g JOIN personas p ON p.id = g.persona_id
+		WHERE g.room_id = $1 AND p.status = 'active'
+		ORDER BY p.display_name`, roomID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Persona
+	for rows.Next() {
+		var p Persona
+		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.RespondPolicy, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

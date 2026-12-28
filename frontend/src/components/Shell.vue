@@ -17,10 +17,11 @@ const activeLabel = computed(() => {
   if (bridgeOpen.value) return 'Bridge'
   return dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax'))
 })
+const reloadPage = () => window.location.reload()
 </script>
 
 <template>
-  <div class="cm-app">
+  <div class="cm-app" :class="{ 'has-update': state.updateAvailable }">
     <header class="cm-topbar">
       <button type="button" class="cm-iconbtn" @click="actions.toggleDrawer()" aria-label="Menu">☰</button>
 
@@ -32,13 +33,14 @@ const activeLabel = computed(() => {
         </span>
       </div>
 
-      <span class="cm-brand-m" :class="{ offline: !state.connected }">
+      <span class="cm-brand-m" :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting }">
         <img src="/ship-badge-128.png" width="28" height="28" alt="" aria-hidden="true" />
         <span class="cm-brand-m-txt">{{ activeLabel }}</span>
-        <span v-if="!state.connected" class="cm-offline-tag">OFFLINE</span>
+        <span v-if="!state.connected && state.restarting" class="cm-restart-tag">{{ state.restartNote || 'Back in a minute' }}</span>
+        <span v-else-if="!state.connected" class="cm-offline-tag">OFFLINE</span>
       </span>
 
-      <div class="cm-bridge-bar" :class="{ offline: !state.connected }">
+      <div class="cm-bridge-bar" :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting }">
         <span class="cm-bridge-berries" aria-hidden="true">
           <span class="ship-berry" :class="state.connected ? 'lit' : 'off'" />
           <span class="ship-berry" :class="state.connected ? 'teal' : 'off'" />
@@ -46,9 +48,9 @@ const activeLabel = computed(() => {
         </span>
         <span class="cm-bridge-ship">USS Stuffleberry</span>
         <span class="cm-bridge-trim" aria-hidden="true" />
-        <span class="cm-readout" :class="{ offline: !state.connected }" role="status" aria-live="polite">
-          <span class="ship-berry" :class="state.connected ? 'teal' : 'off'" aria-hidden="true" />
-          <span>{{ state.connected ? 'LINK OK' : 'LINK LOST · RECONNECTING' }}</span>
+        <span class="cm-readout" :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting }" role="status" aria-live="polite">
+          <span class="ship-berry" :class="state.connected ? 'teal' : (state.restarting ? 'lit' : 'off')" aria-hidden="true" />
+          <span>{{ state.connected ? 'LINK OK' : (state.restarting ? (state.restartNote || 'Back in a minute') + ' · RECONNECTING' : 'LINK LOST · RECONNECTING') }}</span>
           <template v-if="bridgeOpen"> · Bridge</template>
           <template v-else-if="room"> · #{{ room.name }}</template>
         </span>
@@ -64,6 +66,11 @@ const activeLabel = computed(() => {
       </button>
       <button type="button" class="cm-iconbtn" @click="actions.toggleRoster()" aria-label="Roster" title="Roster">👥</button>
     </header>
+
+    <div v-if="state.updateAvailable" class="cm-version-bar" role="status" aria-live="polite">
+      <span>There&rsquo;s a newer version,</span>
+      <button type="button" class="cm-version-reload" @click="reloadPage">reload</button>
+    </div>
 
     <Sidebar />
 

@@ -55,6 +55,7 @@ type Handler struct {
 	store    *store.Store
 	resolve  UserResolver
 	dnd      *dnd.Client
+	version  string
 	upgrader websocket.Upgrader
 }
 
@@ -79,6 +80,12 @@ func (h *Handler) SetStrictOrigin(strict bool) {
 	h.upgrader.CheckOrigin = originChecker(strict)
 }
 
+// SetVersion attaches a server version string to every outbound "ready" frame
+// so browser tabs can detect a newer deploy on reconnect and prompt a reload.
+func (h *Handler) SetVersion(v string) {
+	h.version = strings.TrimSpace(v)
+}
+
 // ServeHTTP authenticates (session cookie → human, or ?key= → persona), upgrades
 // to WebSocket, and runs the read/write pumps.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +108,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		subs:  make(map[string]bool),
 	}
 	h.hub.register(c)
-	c.enqueue(marshal(readyFrame{Type: "ready", Session: who}))
+	c.enqueue(marshal(readyFrame{Type: "ready", Session: who, Version: h.version}))
 
 	go c.writePump()
 	h.readPump(c, human, persona)
@@ -115,7 +122,7 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 	if key := r.URL.Query().Get("key"); key != "" {
 		p, kid, found, err := h.store.ValidatePersonaKeyWithID(r.Context(), key)
 		if err == nil && found {
-			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL}
+			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL, RespondPolicy: p.RespondPolicy}
 			return who, nil, &p, kid, true
 		}
 	}
@@ -161,7 +168,7 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			h.handleMessage(c, f, human, persona)
 		case "history":
 			if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
-				h.sendHistory(c, f.Channel, kind, f.Limit)
+				h.sendHistory(c, f.Channel, kind, f.AfterID, f.AfterNum, f.Limit)
 			}
 		case "typing":
 			if f.Channel != "" {
@@ -189,7 +196,7 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		return // already subscribed
 	}
 	// History + roster snapshot to the new subscriber, then announce to others.
-	h.sendHistory(c, channel, kind, historyOnJoin)
+	h.sendHistory(c, channel, kind, "", 0, historyOnJoin)
 	c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.roster(channel)}))
 	// Active initiative round (DH-1/D8) — the panel survives reloads.
 	if kind == "room" {
@@ -254,23 +261,32 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 	}
 	ctx := context.Background()
+	var replyToID *string
+	if strings.TrimSpace(f.ReplyTo) != "" {
+		rid, rerr := h.store.ResolveMessageIDInChannel(ctx, f.Channel, f.ReplyTo)
+		if rerr != nil || rid == "" {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "replied message not found in this channel"}))
+			return
+		}
+		replyToID = &rid
+	}
 	var (
 		msg store.Message
 		err error
 	)
 	switch {
 	case human != nil && kind == "dm":
-		msg, err = h.store.InsertDMUserMessage(ctx, f.Channel, human.ID, f.Body)
+		msg, err = h.store.InsertDMUserMessageReply(ctx, f.Channel, human.ID, f.Body, replyToID)
 	case human != nil && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0):
 		uid := human.ID
-		msg, err = h.store.InsertRoomMessageWithAttachments(ctx, f.Channel, &uid, nil, nil, f.Body, f.AttachmentIDs, validGIFs)
+		msg, err = h.store.InsertRoomMessageWithAttachmentsReply(ctx, f.Channel, &uid, nil, nil, replyToID, f.Body, f.AttachmentIDs, validGIFs)
 		if len(msg.Attachments) > 0 {
 			transformed = true // echo authoritative message with resolved URLs/ids to sender
 		}
 	case human != nil:
-		msg, err = h.store.InsertRoomUserMessage(ctx, f.Channel, human.ID, f.Body)
+		msg, err = h.store.InsertRoomUserMessageReply(ctx, f.Channel, human.ID, f.Body, replyToID)
 	case persona != nil && kind == "dm":
-		msg, err = h.store.InsertDMPersonaMessage(ctx, f.Channel, persona.ID, f.Body)
+		msg, err = h.store.InsertDMPersonaMessageReply(ctx, f.Channel, persona.ID, f.Body, replyToID)
 	case persona != nil:
 		// Cast attribution (DH-2): a persona may speak as a named cast member,
 		// auto-created on first use ("Grimble exists because the DM spoke as
@@ -289,12 +305,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 		if len(f.AttachmentIDs) > 0 || len(validGIFs) > 0 {
 			pid := persona.ID
-			msg, err = h.store.InsertRoomMessageWithAttachments(ctx, f.Channel, nil, &pid, subID, f.Body, f.AttachmentIDs, validGIFs)
+			msg, err = h.store.InsertRoomMessageWithAttachmentsReply(ctx, f.Channel, nil, &pid, subID, replyToID, f.Body, f.AttachmentIDs, validGIFs)
 			if len(msg.Attachments) > 0 {
 				transformed = true
 			}
 		} else {
-			msg, err = h.store.InsertRoomPersonaMessage(ctx, f.Channel, persona.ID, subID, f.Body)
+			msg, err = h.store.InsertRoomPersonaMessageReply(ctx, f.Channel, persona.ID, subID, replyToID, f.Body)
 		}
 	}
 	if err != nil {
@@ -306,10 +322,102 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "could not send message"}))
 		return
 	}
-	h.hub.broadcast(f.Channel, marshal(messageFrame{Type: "message", Channel: f.Channel, Message: msg}), broadcastExcept(c, transformed, f.Echo))
+	addressed, ambiguous := h.addressedPersonas(ctx, f.Channel, kind, msg)
+	msg.Addressed = addressed
+	h.hub.broadcast(f.Channel, marshal(messageFrame{
+		Type:        "message",
+		Channel:     f.Channel,
+		ChannelKind: kind,
+		Message:     msg,
+		Addressed:   addressed,
+	}), broadcastExcept(c, transformed, f.Echo))
 	if kind == "room" {
 		h.notifyMentions(f.Channel, msg)
 	}
+	if human != nil && len(ambiguous) > 0 {
+		c.enqueue(marshal(noticeFrame{
+			Type:    "notice",
+			Code:    "ambiguous_mention",
+			Channel: f.Channel,
+			Names:   ambiguous,
+			Message: "More than one agent in this room is named " + strings.Join(ambiguous, ", ") + " — nobody was woken; use their @slug instead.",
+		}))
+	}
+	if human != nil && len(addressed) > 0 {
+		h.notifySenderOfflineAgents(ctx, c, f.Channel, addressed)
+	}
+}
+
+// notifySenderOfflineAgents sends a quiet sender-only notice when a human
+// addresses one or more agents that have no live connection in this channel,
+// so nobody waits for nothing.
+func (h *Handler) notifySenderOfflineAgents(ctx context.Context, c *Client, channel string, addressed []string) {
+	var offline []string
+	for _, pid := range addressed {
+		if h.hub.IsSubscribed(channel, pid) {
+			continue
+		}
+		if p, err := h.store.GetPersona(ctx, pid); err == nil && p.DisplayName != "" {
+			offline = append(offline, p.DisplayName)
+		}
+	}
+	if len(offline) == 0 {
+		return
+	}
+	verb := "is"
+	if len(offline) > 1 {
+		verb = "are"
+	}
+	c.enqueue(marshal(noticeFrame{
+		Type:    "notice",
+		Code:    "agent_offline",
+		Channel: channel,
+		Names:   offline,
+		Message: strings.Join(offline, ", ") + " " + verb + " not connected right now — your message is saved and they will catch up on reconnect.",
+	}))
+}
+
+// addressedPersonas resolves which granted personas a message is explicitly for:
+// in a DM, the other persona participant; in a room, personas named with @
+// (by slug, display name, unique first word, or cast character name) plus the
+// persona authored a replied-to message (if any).
+func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, msg store.Message) ([]string, []string) {
+	if kind == "dm" {
+		pid, err := h.store.DMOtherPersonaID(ctx, channel, msg.SenderID)
+		if err != nil || pid == "" {
+			return nil, nil
+		}
+		return []string{pid}, nil
+	}
+	personas, err := h.store.PersonasForRoom(ctx, channel)
+	if err != nil || len(personas) == 0 {
+		return nil, nil
+	}
+	cast, _ := h.store.RoomCast(ctx, channel)
+	ids, amb := store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
+	return mergeReplyPersona(ids, msg, personas), amb
+}
+
+func mergeReplyPersona(ids []string, msg store.Message, granted []store.Persona) []string {
+	if msg.ReplyTo == nil || msg.ReplyTo.SenderKind != "persona" || msg.ReplyTo.SenderID == "" || msg.ReplyTo.SenderID == msg.SenderID {
+		return ids
+	}
+	isGranted := false
+	for _, p := range granted {
+		if p.ID == msg.ReplyTo.SenderID {
+			isGranted = true
+			break
+		}
+	}
+	if !isGranted {
+		return ids
+	}
+	for _, existing := range ids {
+		if existing == msg.ReplyTo.SenderID {
+			return ids
+		}
+	}
+	return append(ids, msg.ReplyTo.SenderID)
 }
 
 // broadcastExcept decides who is excluded from a message broadcast — the one
@@ -489,27 +597,72 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 	}), nil)
 }
 
-func (h *Handler) sendHistory(c *Client, channel, kind string, limit int) {
+func (h *Handler) sendHistory(c *Client, channel, kind, afterID string, afterNum int64, limit int) {
 	if channel == "" {
 		return
 	}
 	if limit <= 0 {
 		limit = historyOnJoin
 	}
+	ctx := context.Background()
 	var (
 		msgs []store.Message
 		err  error
 	)
 	if kind == "dm" {
-		msgs, err = h.store.ListDMMessages(context.Background(), channel, limit)
+		switch {
+		case afterNum > 0:
+			msgs, err = h.store.ListDMMessagesAfterNum(ctx, channel, afterNum, limit)
+		case afterID != "":
+			msgs, err = h.store.ListDMMessagesAfter(ctx, channel, afterID, limit)
+		default:
+			msgs, err = h.store.ListDMMessages(ctx, channel, limit)
+		}
 	} else {
-		msgs, err = h.store.ListRoomMessages(context.Background(), channel, limit)
+		switch {
+		case afterNum > 0:
+			msgs, err = h.store.ListRoomMessagesAfterNum(ctx, channel, afterNum, limit)
+		case afterID != "":
+			msgs, err = h.store.ListRoomMessagesAfter(ctx, channel, afterID, limit)
+		default:
+			msgs, err = h.store.ListRoomMessages(ctx, channel, limit)
+		}
 	}
 	if err != nil {
 		log.Printf("gateway history: %v", err)
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "could not load history"}))
 		return
 	}
-	c.enqueue(marshal(historyFrame{Type: "history", Channel: channel, Messages: msgs}))
+	if len(msgs) > 0 && c.who.Kind == "persona" {
+		h.annotateAddressed(ctx, channel, kind, msgs)
+	}
+	c.enqueue(marshal(historyFrame{
+		Type:        "history",
+		Channel:     channel,
+		ChannelKind: kind,
+		AfterID:     afterID,
+		AfterNum:    afterNum,
+		Messages:    msgs,
+	}))
+}
+
+func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, msgs []store.Message) {
+	if kind == "dm" {
+		for i := range msgs {
+			if pid, err := h.store.DMOtherPersonaID(ctx, channel, msgs[i].SenderID); err == nil && pid != "" {
+				msgs[i].Addressed = []string{pid}
+			}
+		}
+		return
+	}
+	personas, err := h.store.PersonasForRoom(ctx, channel)
+	if err != nil || len(personas) == 0 {
+		return
+	}
+	cast, _ := h.store.RoomCast(ctx, channel)
+	for i := range msgs {
+		msgs[i].Addressed = mergeReplyPersona(store.MentionedPersonaIDs(msgs[i].Body, msgs[i].SenderID, personas, cast), msgs[i], personas)
+	}
 }
 
 // channelKind reports whether the connection may access a channel and whether it
@@ -525,7 +678,14 @@ func (h *Handler) channelKind(c *Client, channel string, human *store.User, pers
 			return "dm", true
 		}
 	case persona != nil:
-		if active, err := h.store.IsPersonaKeyActive(ctx, persona.ID, c.keyID); err != nil || !active {
+		active, err := h.store.IsPersonaKeyActive(ctx, persona.ID, c.keyID)
+		if err != nil {
+			// Transient DB hiccup: refuse this frame and keep the line open.
+			log.Printf("gateway key check %s: %v", persona.ID, err)
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
+			return "", false
+		}
+		if !active {
 			h.hub.DisconnectPersonaKey(persona.ID, c.keyID)
 			return "", false
 		}
