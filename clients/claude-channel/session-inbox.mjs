@@ -639,7 +639,7 @@ export function createSessionInbox({
     }
     if (inFlight && Array.isArray(inFlightBatch) && inFlightBatch.length > 0 && inFlightBatch.every(matchesFullStop)) {
       for (const sock of activeSockets) {
-        try { sock.destroy(); } catch {}
+        try { sock.destroy(Object.assign(new Error("stopped"), { code: "ESTOPPED" })); } catch {}
       }
     }
     return drained;

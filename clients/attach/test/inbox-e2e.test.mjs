@@ -847,6 +847,7 @@ test("inbox mode E2E: per-channel outage & recovery notices never leak other roo
     dms: [{ id: "dm-bob", otherName: "Bob" }],
   });
   const baseUrl = await mock.start();
+  try {
 
   // 1. Outage notice in #surprise-party must NEVER post to #general, and recovery notice posts "I can hear you again." ONLY in #surprise-party.
   const sock1 = makeSocketPath(tmp, "outage");
@@ -1033,9 +1034,34 @@ test("inbox mode E2E: per-channel outage & recovery notices never leak other roo
     await wait(350);
     const heardPersonAfterPause = earHang.posts.some((p) => (p.lines[0]?.message?.content || "").includes("person msg while hanging"));
     assert.equal(heardPersonAfterPause, false, "hanging in-flight person post must NOT be retried after persona pause");
+
+    // Unpause and send next message #72 -> held #71 must come along as a quiet context line (not lost as "delivered")!
+    mock.pushFrame({ type: "persona.paused", personaId: "p-scout", paused: false });
+    await wait(80);
+    mock.pushFrame({
+      type: "message",
+      channel: "r2",
+      channelKind: "room",
+      addressed: ["p-scout"],
+      message: { id: "hang-72", num: 72, senderId: "u-a", sender: "Alice", senderKind: "human", body: "@Scout back now", ts: "2026-12-28T17:01:20Z" },
+    });
+    assert.ok(
+      await until(() => earHang.posts.some((p) => (p.lines[0]?.message?.content || "").includes("back now")), 3000),
+      "next message #72 must arrive after unpause",
+    );
+    const resumePost = earHang.posts.find((p) => (p.lines[0]?.message?.content || "").includes("back now"))?.lines[0]?.message?.content || "";
+    assert.ok(
+      resumePost.includes("person msg while hanging"),
+      "held hanging message #71 must be demoted to a quiet line and arrive with the next wake #72",
+    );
   } finally {
     for (const c of heldConns) { try { c.destroy(); } catch {} }
-    if (hangSrv) await new Promise((r) => hangSrv.close(r));
+    heldConns.length = 0;
+    if (hangSrv) {
+      try { hangSrv.closeAllConnections?.(); } catch {}
+      await new Promise((r) => hangSrv.close(() => r()));
+    }
+    if (!sockHang.startsWith("\\\\.\\pipe\\")) { try { fs.unlinkSync(sockHang); } catch {} }
     await procHang.stop();
     await earHang.close();
   }
@@ -1102,6 +1128,8 @@ test("inbox mode E2E: per-channel outage & recovery notices never leak other roo
   } finally {
     await procMix.stop();
     await earMix.close();
+  }
+  } finally {
     await mock.close();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
