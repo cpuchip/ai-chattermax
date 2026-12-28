@@ -90,7 +90,9 @@ export function buildClaudeStartCommand({
   allowFolderTools = false,
   platform = process.platform,
   bin = "claude",
+  hear = "channel",
 }) {
+  const hearMode = hear === "inbox" ? "inbox" : "channel";
   const args = [
     "--setting-sources",
     "project",
@@ -103,19 +105,17 @@ export function buildClaudeStartCommand({
   if (!allowFolderTools) {
     args.push("--tools=");
   }
-  args.push(
-    "--allowedTools",
-    CLAUDE_ALLOWED_TOOLS,
-    "--dangerously-load-development-channels",
-    "server:chattermax",
-  );
+  args.push("--allowedTools", CLAUDE_ALLOWED_TOOLS);
+  if (hearMode === "channel") {
+    args.push("--dangerously-load-development-channels", "server:chattermax");
+  }
   // --tools= arrives intact in PowerShell 5.1, PowerShell 7, cmd, bash, zsh, and direct spawn.
   // Quote the comma-separated --allowedTools list so PowerShell does not split commas.
   const toolsPart = allowFolderTools ? "" : " --tools=";
+  const channelPart = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
   const claudeLine =
     `${bin} --setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
-    `--permission-mode manual${toolsPart} --allowedTools "${CLAUDE_ALLOWED_TOOLS}" ` +
-    `--dangerously-load-development-channels server:chattermax`;
+    `--permission-mode manual${toolsPart} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelPart}`;
   const isWin = platform === "win32";
   // PowerShell 5.1 does not support &&, so Windows prints a PowerShell-safe command.
   const display = isWin
@@ -243,6 +243,7 @@ export function parseAttachArgs(argv) {
     kind: "",
     url: DEFAULT_SERVER_URL,
     dir: "",
+    hear: "channel",
     allowAgentMessages: false,
     allowAgentIds: "",
     workingRooms: false,
@@ -274,6 +275,10 @@ export function parseAttachArgs(argv) {
       opts.dir = argv[++i];
     } else if (a.startsWith("--dir=")) {
       opts.dir = a.slice("--dir=".length);
+    } else if (a === "--hear" && argv[i + 1]) {
+      opts.hear = String(argv[++i]).trim().toLowerCase();
+    } else if (a.startsWith("--hear=")) {
+      opts.hear = a.slice("--hear=".length).trim().toLowerCase();
     } else if (a === "--allow-agent-ids" && argv[i + 1]) {
       opts.allowAgentIds = argv[++i];
     } else if (a.startsWith("--allow-agent-ids=")) {
@@ -324,6 +329,9 @@ export function parseAttachArgs(argv) {
     if (opts.kind !== "claude") {
       throw new Error('first argument must be "claude"');
     }
+    if (opts.hear !== "channel" && opts.hear !== "inbox") {
+      throw new Error('--hear must be "channel" or "inbox"');
+    }
     validateServerUrl(opts.url);
     if (opts.workingRooms && !opts.maxTurnsPerHourSet) {
       opts.maxTurnsPerHour = DEFAULT_WORK_MAX_TURNS_PER_HOUR;
@@ -345,6 +353,7 @@ function usageText() {
     "Options:",
     `  --url <url>                 Chattermax server URL (default: ${DEFAULT_SERVER_URL})`,
     "  --dir <folder>              Folder for this agent (default: ~/chattermax-agents/<persona>-<id>)",
+    "  --hear <channel|inbox>      How Claude hears chat messages: channel (default, Way 1) or inbox (Way 2, no channel warning)",
     `  --max-turns-per-hour <n>    Hourly turn ceiling stored on disk (default: ${DEFAULT_MAX_TURNS_PER_HOUR}, or ${DEFAULT_WORK_MAX_TURNS_PER_HOUR} with --working-rooms)`,
     "  --working-rooms             Opt in to multi-hour agent-to-agent coordination in server-marked working rooms (off by default)",
     "  --allow-agent-messages      Allow all other agents' messages to wake this agent (off by default)",
@@ -762,6 +771,7 @@ export async function runAttach(opts, {
       : `${requiredBin} found on PATH`;
 
   const workingRooms = Boolean(opts.workingRooms);
+  const hearMode = opts.hear === "inbox" ? "inbox" : "channel";
   const effectiveMaxTurns = opts.maxTurnsPerHourSet
     ? opts.maxTurnsPerHour
     : (workingRooms ? DEFAULT_WORK_MAX_TURNS_PER_HOUR : opts.maxTurnsPerHour);
@@ -776,6 +786,7 @@ export async function runAttach(opts, {
       "",
       `Chattermax attach (${opts.kind})`,
       `  Server:            ${baseUrl}`,
+      `  Hear mode:         ${hearMode === "inbox" ? "inbox (Way 2: session inbox, no channel warning)" : "channel (Way 1: Claude Code channel)"}`,
       `  Private key store: ${path.join(dataHome, "keys")} (user-only permissions)`,
       `  Agent folder:      ${opts.dir ? path.resolve(opts.dir) : path.join(os.homedir(), "chattermax-agents", "<persona>-<id>")}`,
       pkgLine,
@@ -919,6 +930,7 @@ export async function runAttach(opts, {
     CHATTERMAX_URL: baseUrl,
     CHATTERMAX_KEY_FILE: forwardSlashes(keyFile),
     CHATTERMAX_STATE_DIR: forwardSlashes(stateDir),
+    CHATTERMAX_HEAR: hearMode,
     CHATTERMAX_MAX_TURNS_PER_HOUR: String(effectiveMaxTurns),
     CHATTERMAX_ALLOW_AGENT_MESSAGES: opts.allowAgentMessages ? "1" : "0",
     CHATTERMAX_WORK_ENABLED: workingRooms ? "1" : "0",
@@ -951,6 +963,7 @@ export async function runAttach(opts, {
     allowFolderTools: opts.allowFolderTools,
     platform,
     bin: binInfo.bin || "claude",
+    hear: hearMode,
   });
 
   // Write a small next-day start script inside agentDir (never contains any key),
@@ -963,10 +976,10 @@ export async function runAttach(opts, {
     startScriptKeptExisting = true;
   } else {
     const toolsFlag = opts.allowFolderTools ? "" : " --tools=";
+    const channelFlag = hearMode === "channel" ? " --dangerously-load-development-channels server:chattermax" : "";
     const claudeArgsLine =
       `--setting-sources project --strict-mcp-config --mcp-config ${CLAUDE_MCP_CONFIG_FILE} ` +
-      `--permission-mode manual${toolsFlag} --allowedTools "${CLAUDE_ALLOWED_TOOLS}" ` +
-      `--dangerously-load-development-channels server:chattermax`;
+      `--permission-mode manual${toolsFlag} --allowedTools "${CLAUDE_ALLOWED_TOOLS}"${channelFlag}`;
     if (isWin) {
       const cmdBin = binInfo.bin || "claude";
       const cmdContent = [
@@ -1008,13 +1021,23 @@ export async function runAttach(opts, {
   } else if (!binInfo.canDirectRun) {
     lines.push(`  Claude CLI:   found (installed through npm), start it with the line below.`);
   }
-  lines.push(
-    "",
-    "When Claude starts:",
-    '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
-    '  2. Claude now warns about "development channels". Take that seriously: it means a program that isn\'t on Claude\'s own list of approved channels. This one is this chat\'s own connector, its code is open for anyone to read. If you\'re fine with that, press Enter. If you\'re not sure, choose Exit; nothing breaks.',
-    "",
-  );
+  if (hearMode === "inbox") {
+    lines.push(
+      "",
+      "When Claude starts:",
+      '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
+      "  2. No channel warning is shown. Right after Claude opens, the connector sends one startup check and waits for chattermax_status; if it doesn't hear back within a minute, both this window and the chat tell you.",
+      "",
+    );
+  } else {
+    lines.push(
+      "",
+      "When Claude starts:",
+      '  1. Claude asks "Trust this folder?". It\'s a new, empty folder made for this agent. "No, exit" is already selected: press the down arrow once, then Enter.',
+      '  2. Claude now warns about "development channels". Take that seriously: it means a program that isn\'t on Claude\'s own list of approved channels. This one is this chat\'s own connector, its code is open for anyone to read. If you\'re fine with that, press Enter. If you\'re not sure, choose Exit; nothing breaks.',
+      "",
+    );
+  }
   if (!opts.run || !binInfo.canDirectRun) {
     const startHeader = startCommand.shellLabel
       ? `Start command (${startCommand.shellLabel}):`

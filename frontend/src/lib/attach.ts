@@ -6,6 +6,7 @@
 export const ATTACH_CLIENT_REF = '16ac4287829a1bdb804ad6160e225c83ccd701c4'
 
 export type AttachPlatform = 'windows' | 'mac' | 'linux'
+export type AttachHearMode = 'channel' | 'inbox'
 
 export function detectAttachPlatform(): AttachPlatform {
   if (typeof navigator === 'undefined') return 'linux'
@@ -19,13 +20,15 @@ export function buildAttachOneLiner(
   origin: string,
   platform: AttachPlatform,
   ref = ATTACH_CLIENT_REF,
+  hear: AttachHearMode = 'channel',
 ): string {
   const cleanOrigin = String(origin || 'https://chat.cpuchip.net').replace(/\/+$/, '')
   const url = `https://raw.githubusercontent.com/cpuchip/ai-chattermax/${ref}/clients/attach/bootstrap.mjs`
+  const hearPart = hear === 'inbox' ? ' --hear inbox' : ''
   if (platform === 'windows') {
-    return `$f="$env:TEMP\\cm-$([guid]::NewGuid()).mjs"; try { irm "${url}" -OutFile $f; if ($?) { node $f --ref ${ref} claude --run --url ${cleanOrigin} } } finally { rm -EA 0 $f }`
+    return `$f="$env:TEMP\\cm-$([guid]::NewGuid()).mjs"; try { irm "${url}" -OutFile $f; if ($?) { node $f --ref ${ref} claude --run${hearPart} --url ${cleanOrigin} } } finally { rm -EA 0 $f }`
   }
-  return `(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT INT TERM && curl -fsSL "${url}" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref ${ref} claude --run --url ${cleanOrigin})`
+  return `(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT INT TERM && curl -fsSL "${url}" -o "$d/bootstrap.mjs" && node "$d/bootstrap.mjs" --ref ${ref} claude --run${hearPart} --url ${cleanOrigin})`
 }
 
 export function connectorSourceUrl(ref = ATTACH_CLIENT_REF): string {

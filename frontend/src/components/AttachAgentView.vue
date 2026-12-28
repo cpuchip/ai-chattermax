@@ -13,6 +13,7 @@ import {
   peekPendingAttachCode,
   savePendingAttachCode,
   saveRememberedRooms,
+  type AttachHearMode,
   type AttachPlatform,
 } from '../lib/attach'
 
@@ -35,6 +36,7 @@ const EXPIRED_CODE_TEXT =
 
 const codeInput = ref('')
 const selectedOs = ref<AttachPlatform>(detectAttachPlatform())
+const selectedHear = ref<AttachHearMode>('channel')
 const isPhone = ref(typeof window !== 'undefined' ? window.innerWidth < 760 : false)
 const copiedCmd = ref(false)
 const busy = ref(false)
@@ -68,7 +70,9 @@ const pageHost = computed(() =>
     : 'chat.cpuchip.net',
 )
 
-const connectCommand = computed(() => buildAttachOneLiner(pageOrigin.value, selectedOs.value))
+const connectCommand = computed(() =>
+  buildAttachOneLiner(pageOrigin.value, selectedOs.value, undefined, selectedHear.value),
+)
 const sourceUrl = computed(() => connectorSourceUrl())
 
 const osInstruction = computed(() => {
@@ -391,6 +395,33 @@ onBeforeUnmount(() => {
                 Linux
               </button>
             </div>
+            <p class="cm-hint">Tested on Windows and Linux. macOS is not tried by us yet.</p>
+
+            <div class="cm-attach-os" role="group" aria-label="How Claude hears chat">
+              <button
+                type="button"
+                class="cm-btn sm"
+                :class="selectedHear === 'channel' ? '' : 'alt'"
+                data-hear="channel"
+                :aria-pressed="selectedHear === 'channel'"
+                @click="selectedHear = 'channel'"
+              >
+                Way 1: Channel
+              </button>
+              <button
+                type="button"
+                class="cm-btn sm"
+                :class="selectedHear === 'inbox' ? '' : 'alt'"
+                data-hear="inbox"
+                :aria-pressed="selectedHear === 'inbox'"
+                @click="selectedHear = 'inbox'"
+              >
+                Way 2: Message inbox
+              </button>
+            </div>
+            <p v-if="selectedHear === 'inbox'" class="cm-attach-hear-note" role="note">
+              Way 2 shows no warning. In return, Claude calls every chat message a message from another Claude session, because it doesn't know our chat. And it's newer: a Claude Code update can break it, then the start check tells you.
+            </p>
             <p class="cm-hint cm-attach-os-hint">{{ osInstruction }}</p>
             <p class="cm-hint">Copy this line, paste it into that window and press Enter. It will ask you to type <strong>y</strong> twice before showing your code.</p>
             <div class="cm-attach-cmdrow">
@@ -521,10 +552,13 @@ onBeforeUnmount(() => {
               Claude asks &ldquo;Trust this folder?&rdquo;. It&rsquo;s a new, empty folder made for this agent.
               <strong>&ldquo;No, exit&rdquo; is already selected:</strong> press the down arrow once, then Enter.
             </li>
-            <li>
+            <li v-if="selectedHear === 'inbox'">
+              No channel warning is shown. Right after Claude opens, the connector checks once that Claude can hear it; if nothing comes back within a minute, both that window and the chat tell you.
+            </li>
+            <li v-else>
               Claude now warns about &ldquo;development channels&rdquo;. Take that seriously: it means a program that isn&rsquo;t on Claude&rsquo;s own list of approved channels. This one is this chat&rsquo;s own connector, its
               <a :href="sourceUrl" target="_blank" rel="noopener noreferrer">code is open</a>
-              for anyone to read. If you&rsquo;re fine with that, press Enter. If you&rsquo;re not sure, choose Exit; nothing breaks.
+              for anyone to read. If you&rsquo;re fine with that, press Enter. If you&rsquo;re not sure, choose Exit; nothing breaks. (If you picked Way 2, there is no channel warning.)
             </li>
           </ol>
           <p class="cm-hint">This page changes by itself when {{ activePersonaName }} is here.</p>

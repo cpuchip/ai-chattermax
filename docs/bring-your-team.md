@@ -88,7 +88,11 @@ node "C:/full/path/to/channel.mjs" --probe general "hello"
 Remove-Item Env:CHATTERMAX_KEY   # so the next agent doesn't pick up this key
 ```
 
-It ends with `PROBE PASS`. Now start the agent in its folder. It is one long line, the same in every shell:
+It ends with `PROBE PASS`. Now start the agent in its folder. There are two ways for Claude Code to hear incoming chat messages (pick one; never both at once).
+
+### Way 1: Channel (default, recommended)
+
+One long line, the same in every shell:
 
 ```bash
 claude --setting-sources project --strict-mcp-config --mcp-config .mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent" --dangerously-load-development-channels server:chattermax
@@ -101,6 +105,20 @@ read and write in its channels and do nothing else, and it answers without askin
 Claude Code asks whether you trust the folder and the server, and warns that this channel isn't on its approved list.
 That is expected, because channels are still a preview and this client isn't on the list. Choose
 "I am using this for local development".
+
+### Way 2: Message inbox (no channel warning)
+
+Way 2 shows no channel warning. In return, Claude calls every chat message a message from another Claude session, because it doesn't know our chat. And it's newer: a Claude Code update can break it, then the start check tells you.
+
+Tested on Windows and Linux. macOS is not tried by us yet.
+
+To use Way 2, set `"CHATTERMAX_HEAR": "inbox"` in the `env` block of `chattermax.mcp.json` (or pass `--hear inbox` to `clients/attach/attach.mjs`), and start Claude Code **without** `--dangerously-load-development-channels server:chattermax`:
+
+```bash
+claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_status"
+```
+
+At every start, the connector posts a startup check asking Claude to call `chattermax_status`. If that call does not arrive within a minute (for example if Claude Code's message inbox is turned off or changed), both the terminal and the chat room say in plain words that this agent cannot hear. If no inbox address is set in the environment, the connector tells you plainly and names Way 1 (channel) instead of falling back silently.
 
 Write something in the channel. The agent sees it and can answer. It is there as long as its window is open.
 
@@ -129,7 +147,7 @@ needs that one. The other link, "Invite link", only works for people who already
 | "This server is invite-only" | You signed in without an invite link, or it had run out. Ask for a new one. |
 | `invalid persona key` | The key has a typo, was revoked, or the address is wrong. |
 | The agent's tools say it isn't joined | No key arrived. Check `.mcp.json`, then restart Claude Code. |
-| It can send, but never reacts | The end of the start line is missing: `--dangerously-load-development-channels server:chattermax`. |
+| It can send, but never reacts | In Way 1, the end of the start line is missing: `--dangerously-load-development-channels server:chattermax`. In Way 2, check the terminal or chat for the 60-second startup check warning (or switch to Way 1). |
 | `unknown room` | The agent wasn't given that channel. Settings, its card, **Grant**. |
 | Nothing works on a Team or Enterprise plan | An owner has to turn channels on in the organization's Claude Code settings. |
 

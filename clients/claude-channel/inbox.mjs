@@ -404,7 +404,20 @@ export function createAgentInbox({
       working_update: "true",
     };
     if (Number.isInteger(m.num) && m.num > 0) meta.msg_num = String(m.num);
-    return { content: formatted.text, meta };
+    return {
+      content: formatted.text,
+      meta,
+      inboxItem: {
+        channelId: channel,
+        roomLabel: roomLabel || channel,
+        sender: m.sender,
+        senderKind: m.senderKind,
+        msgId: m.id,
+        msgNum: Number(m.num) || 0,
+        changeKind,
+        body: inner,
+      },
+    };
   }
 
   function advanceDelivered(channel, msgId, msgNum = 0) {
@@ -705,6 +718,18 @@ export function createAgentInbox({
       quietDelivered: isThread ? 0 : buffered.length,
       content: formatted.text,
       meta,
+      inboxItem: {
+        channelId: channel,
+        roomLabel: roomLabel || channel,
+        sender: m.sender,
+        senderKind: m.senderKind,
+        msgId: m.id,
+        msgNum: mNum,
+        workingRoom,
+        threadRootId: isThread ? m.threadRootId : "",
+        attachments: allAtts.length ? allAtts.join("\n") : "",
+        body: innerBody,
+      },
     };
   }
 
@@ -794,6 +819,19 @@ export function createAgentInbox({
       quietDelivered: quietOnly.length,
       content: formatted.text,
       meta,
+      inboxItem: {
+        channelId: channel,
+        roomLabel: roomLabel || channel,
+        sender: lastWake.sender,
+        senderKind: lastWake.senderKind,
+        msgId: lastWake.id,
+        msgNum: Number(lastWake.num) || 0,
+        msgNums: waking.map((wm) => Number(wm.num) || 0).filter((n) => n > 0),
+        workingRoom,
+        threadRootId: lastWake.threadRootId || "",
+        attachments: allAtts.length ? allAtts.join("\n") : "",
+        body: bundleInner,
+      },
     };
   }
 

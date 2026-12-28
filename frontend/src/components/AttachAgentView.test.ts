@@ -55,6 +55,22 @@ describe('AttachAgentView', () => {
     expect(cmdText()).toContain('irm "https://raw.githubusercontent.com/cpuchip/ai-chattermax/')
     expect(cmdText()).toContain('finally { rm -EA 0 $f }')
     expect(cmdText()).toContain('--run --url')
+    expect(cmdText()).not.toContain('--hear inbox')
+
+    // Way 1 (channel) is FIRST and default; macOS untested note is shown.
+    expect(w.text()).toContain('macOS is not tried by us')
+    const hearBtns = w.findAll('button[data-hear]')
+    expect(hearBtns.map((b) => b.attributes('data-hear'))).toEqual(['channel', 'inbox'])
+    expect(hearBtns[0].attributes('aria-pressed')).toBe('true')
+
+    // Choosing Way 2 (message inbox) adds --hear inbox and displays the honest disclosure.
+    await w.find('button[data-hear="inbox"]').trigger('click')
+    expect(cmdText()).toContain('--hear inbox')
+    expect(w.text()).toContain(
+      "Way 2 shows no warning. In return, Claude calls every chat message a message from another Claude session, because it doesn't know our chat. And it's newer: a Claude Code update can break it, then the start check tells you.",
+    )
+    await w.find('button[data-os="linux"]').trigger('click')
+    expect(cmdText()).toContain('--hear inbox')
     w.unmount()
 
     // Phone (<760px): shows computer-first guidance and folds card 1 by default.

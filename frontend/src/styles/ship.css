@@ -2800,6 +2800,16 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-attach-os .cm-btn { min-height: 44px; }
 .cm-attach-os-hint { color: var(--ship-text-primary); font-weight: 600; }
+.cm-attach-hear-note {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--ship-radius-sm);
+  background: rgba(229, 185, 92, 0.1);
+  border: 1px solid rgba(229, 185, 92, 0.45);
+  color: var(--ship-text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+}
 .cm-attach-steps {
   margin: 12px 0;
   padding-left: 20px;

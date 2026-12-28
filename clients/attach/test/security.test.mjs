@@ -161,6 +161,70 @@ test("buildClaudeStartCommand uses --tools= and chattermax.mcp.json, prints Powe
   assert.ok(!withFolder.args.includes("--tools="));
   assert.ok(withFolder.args.includes("--strict-mcp-config"));
   assert.ok(withFolder.args.includes("manual"));
+
+  // Way 2 (inbox): omits --dangerously-load-development-channels server:chattermax on both POSIX and Windows.
+  const inboxPosix = buildClaudeStartCommand({ agentDir: "/tmp/agent", allowFolderTools: false, platform: "linux", hear: "inbox" });
+  assert.ok(!inboxPosix.args.includes("--dangerously-load-development-channels"));
+  assert.ok(!inboxPosix.args.includes("server:chattermax"));
+  assert.ok(!inboxPosix.display.includes("dangerously-load-development-channels"));
+
+  const inboxWin = buildClaudeStartCommand({ agentDir: "C:\\Users\\alice\\agent", allowFolderTools: false, platform: "win32", hear: "inbox" });
+  assert.ok(!inboxWin.args.includes("--dangerously-load-development-channels"));
+  assert.ok(!inboxWin.display.includes("dangerously-load-development-channels"));
+});
+
+test("attach claude --hear defaults to channel and supports --hear inbox without channel flag in start scripts", async () => {
+  assert.equal(parseAttachArgs(["claude"]).hear, "channel");
+  assert.equal(parseAttachArgs(["claude", "--hear", "inbox"]).hear, "inbox");
+  assert.equal(parseAttachArgs(["claude", "--hear=channel"]).hear, "channel");
+  assert.throws(() => parseAttachArgs(["claude", "--hear", "both"]), /--hear must be/i);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-attach-hear-"));
+  try {
+    const fakeProbe = async () => ({
+      persona: { id: "11111111-2222-3333-4444-555555555555", slug: "scout", displayName: "Scout" },
+      session: { id: "11111111-2222-3333-4444-555555555555", name: "Scout" },
+      rooms: [{ id: "r1", slug: "general", name: "general" }],
+    });
+    const fakeKey = "cmk_test_hear_mode_1234567890abcdef";
+
+    const dirInbox = path.join(tmp, "agent-inbox");
+    let outInbox = "";
+    const resInbox = await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirInbox, "--hear", "inbox", "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "/usr/bin/claude" }),
+        output: { write(s) { outInbox += s; } },
+        dataHome: path.join(tmp, "data"),
+        platform: "linux",
+      },
+    );
+    const cfgInbox = JSON.parse(fs.readFileSync(path.join(dirInbox, "chattermax.mcp.json"), "utf8"));
+    assert.equal(cfgInbox.mcpServers.chattermax.env.CHATTERMAX_HEAR, "inbox");
+    assert.ok(!resInbox.startCommand.args.includes("--dangerously-load-development-channels"));
+    const shInbox = fs.readFileSync(path.join(dirInbox, "start.sh"), "utf8");
+    assert.ok(!shInbox.includes("--dangerously-load-development-channels"));
+    assert.ok(!outInbox.includes('warns about "development channels"'));
+
+    const dirInboxWin = path.join(tmp, "agent-inbox-win");
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--dir", dirInboxWin, "--hear", "inbox", "--yes", "--skip-npm-install"]),
+      {
+        readKey: async () => fakeKey,
+        probe: fakeProbe,
+        findClaude: () => ({ found: true, canDirectRun: true, kind: "native", bin: "claude", resolvedPath: "C:\\claude.exe" }),
+        output: { write() {} },
+        dataHome: path.join(tmp, "data-win"),
+        platform: "win32",
+      },
+    );
+    const cmdInbox = fs.readFileSync(path.join(dirInboxWin, "start.cmd"), "utf8");
+    assert.ok(!cmdInbox.includes("--dangerously-load-development-channels"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("CLAUDE_ALLOWED_TOOLS includes chattermax_get and chattermax_react and matches both READMEs", () => {

@@ -2,8 +2,8 @@
 
 One command to configure an agent folder, store the persona key with user-only
 permissions, verify the connection, and print or run the isolated start command.
-Works on Windows, macOS, and Linux with Node.js 22 or newer and no administrator
-rights.
+Works on Windows and Linux with Node.js 22 or newer and no administrator rights
+(macOS is not tried by us yet).
 
 ## From a checkout
 
@@ -18,8 +18,9 @@ number. Open the link on your phone or browser (or click **Connect an agent** in
 the matching number. Then confirm `y` at your computer keyboard before any
 persona or key is created.
 
-Add `--run` to start the agent immediately after setup succeeds, or pass
-`--key-prompt` to paste a pre-minted key manually.
+Add `--run` to start the agent immediately after setup succeeds, pass `--hear inbox`
+for Way 2 (message inbox without the channel warning; Way 1 `channel` is the default),
+or pass `--key-prompt` to paste a pre-minted key manually.
 
 ## One command from GitHub (pinned version)
 
