@@ -194,8 +194,30 @@ function openFilePicker() {
   fileInput.value?.click()
 }
 
+const MAX_429_RETRIES = 3
+const RETRY_429_DELAY_MS = 2000
+
+async function uploadWithRetry(file: File) {
+  let attempt = 0
+  while (true) {
+    try {
+      return await actions.uploadFiles([file])
+    } catch (e: unknown) {
+      const status = (e as { status?: number } | null)?.status
+      const message = e instanceof Error ? e.message : ''
+      // Only retry the concurrent running-upload 429, never the hourly quota 429.
+      if (status === 429 && message.startsWith('You already have') && attempt < MAX_429_RETRIES) {
+        attempt++
+        await new Promise((r) => window.setTimeout(r, RETRY_429_DELAY_MS))
+        continue
+      }
+      throw e
+    }
+  }
+}
+
 async function uploadSinglePrepared(item: PreparedPhoto) {
-  const res = await actions.uploadFiles([item.file])
+  const res = await uploadWithRetry(item.file)
   for (const att of res.attachments) {
     pendingAtts.value.push(att)
     pendingMeta.value[att.id] = {

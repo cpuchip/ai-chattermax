@@ -105,4 +105,66 @@ describe('RoomView per-file upload, shrink label, and slow-upload retry', () => 
     expect(w.find('.cm-att-tag').exists()).toBe(false)
     expect(w.find('button.cm-att-orig').exists()).toBe(false)
   })
+
+  it('waits and retries quietly on HTTP 429 without showing an error banner', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = new File([new Uint8Array(100)], 'second-tab.jpg', { type: 'image/jpeg' })
+      vi.spyOn(photoPrep, 'preparePhotoForUpload').mockResolvedValue({
+        file: f,
+        originalFile: f,
+        shrunk: false,
+        convertedFromHeic: false,
+        originalSize: f.size,
+        finalSize: f.size,
+      })
+      let calls = 0
+      const uploadSpy = vi.spyOn(actions, 'uploadFiles').mockImplementation(async () => {
+        calls++
+        if (calls === 1) {
+          throw Object.assign(new Error('You already have 3 uploads running.'), { status: 429 })
+        }
+        return {
+          attachments: [{ id: 'att-ok', kind: 'image', name: 'second-tab.jpg', mime: 'image/jpeg', size: f.size }],
+        }
+      })
+
+      const w = mount(RoomView)
+      const input = w.find('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [f], configurable: true })
+      await input.trigger('change')
+      await vi.advanceTimersByTimeAsync(2100)
+      await flushPromises()
+
+      expect(uploadSpy).toHaveBeenCalledTimes(2)
+      expect(w.text()).toContain('second-tab.jpg')
+      expect(w.find('.cm-att-banner.err').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry hourly quota HTTP 429 errors', async () => {
+    const f = new File([new Uint8Array(100)], 'quota.jpg', { type: 'image/jpeg' })
+    vi.spyOn(photoPrep, 'preparePhotoForUpload').mockResolvedValue({
+      file: f,
+      originalFile: f,
+      shrunk: false,
+      convertedFromHeic: false,
+      originalSize: f.size,
+      finalSize: f.size,
+    })
+    const uploadSpy = vi.spyOn(actions, 'uploadFiles').mockRejectedValue(
+      Object.assign(new Error('You can upload 20 files per hour. Please wait a bit.'), { status: 429 }),
+    )
+
+    const w = mount(RoomView)
+    const input = w.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [f], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(w.text()).toContain('You can upload 20 files per hour.')
+  })
 })
