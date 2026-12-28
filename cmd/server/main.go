@@ -28,7 +28,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "persona-access-sync-2026-12-27"
+const buildTag = "pictures-as-links-2026-12-28"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
