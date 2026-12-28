@@ -23,9 +23,10 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
-func signBridgePayload(priv ed25519.PrivateKey, serverID string, raw []byte) string {
-	msg := append([]byte(bridge.SignatureDomain+serverID+"\n"), raw...)
-	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, msg))
+func signBridgeHeaders(priv ed25519.PrivateKey, serverID, asOf string, raw []byte) (string, string) {
+	sumHex := bridge.BodySHA256Hex(raw)
+	msg := bridge.SignedHeaderMessage(serverID, asOf, sumHex)
+	return sumHex, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, msg))
 }
 
 func TestServerBridgeAPI(t *testing.T) {
@@ -132,8 +133,14 @@ func TestServerBridgeAPI(t *testing.T) {
 		return rr
 	}
 
-	callIngest := func(a *API, sig string, raw []byte) *httptest.ResponseRecorder {
+	callIngest := func(a *API, asOf, sumHex, sig string, raw []byte) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/bridge/ingest", bytes.NewReader(raw))
+		if asOf != "" {
+			req.Header.Set(bridge.AsOfHeader, asOf)
+		}
+		if sumHex != "" {
+			req.Header.Set(bridge.BodySHA256Header, sumHex)
+		}
 		if sig != "" {
 			req.Header.Set(bridge.SignatureHeader, sig)
 		}
@@ -144,7 +151,7 @@ func TestServerBridgeAPI(t *testing.T) {
 
 	// Default unconfigured -> ingest 404, read enabled:false, unauth 401, outsider 403
 	apiOff := New(st, "dev", dnd.New("", ""))
-	if rr := callIngest(apiOff, "", []byte("{}")); rr.Code != http.StatusNotFound {
+	if rr := callIngest(apiOff, "", "", "", []byte("{}")); rr.Code != http.StatusNotFound {
 		t.Fatalf("unconfigured ingest = %d, want 404", rr.Code)
 	}
 	if rr := callGet(apiOff, "", "", sv1.ID); rr.Code != http.StatusUnauthorized {
@@ -202,21 +209,31 @@ func TestServerBridgeAPI(t *testing.T) {
 		}
 	}
 
-	// Ingest wrong signature -> 401, oversized -> 413, valid -> 200
+	// Ingest wrong signature -> 401 (headers rejected before reading body!), oversized -> 413, valid -> 200
+	asOfStr := now.Format(time.RFC3339)
 	payload, _ := json.Marshal(bridge.IngestPayload{
-		AsOf: now.Format(time.RFC3339),
+		AsOf: asOfStr,
 		Issues: []bridge.RawIssue{
-			{Number: 42, Title: "Final light", Labels: []string{"roadblock", "owner:alice", "waiting-on:bob"}, Body: "Stopped here.\nMore detail.", UpdatedAt: now.Format(time.RFC3339)},
+			{Number: 42, Title: "Final light", Labels: []string{"roadblock", "owner:alice", "waiting-on:bob"}, Body: "Stopped here.\nMore detail.", UpdatedAt: asOfStr},
 		},
 	})
-	if rr := callIngest(apiOn, "bad-sig", payload); rr.Code != http.StatusUnauthorized {
+	sumOK, sigOK := signBridgeHeaders(priv, sv1.ID, asOfStr, payload)
+	if rr := callIngest(apiOn, asOfStr, sumOK, "bad-sig", payload); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("bad sig ingest = %d, want 401", rr.Code)
 	}
+	// Missing signature MUST return 401 without reading body bytes
+	unsignedReq := httptest.NewRequest(http.MethodPost, "/api/bridge/ingest", &failOnReadReader{})
+	rrUnsigned := httptest.NewRecorder()
+	apiOn.BridgeIngestHandler(rrUnsigned, unsignedReq)
+	if rrUnsigned.Code != http.StatusUnauthorized {
+		t.Fatalf("unsigned ingest = %d, want 401 without reading body", rrUnsigned.Code)
+	}
 	huge := make([]byte, bridge.MaxIngestBytes+1)
-	if rr := callIngest(apiOn, signBridgePayload(priv, sv1.ID, huge), huge); rr.Code != http.StatusRequestEntityTooLarge {
+	sumHuge, sigHuge := signBridgeHeaders(priv, sv1.ID, asOfStr, huge)
+	if rr := callIngest(apiOn, asOfStr, sumHuge, sigHuge, huge); rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("huge ingest = %d, want 413", rr.Code)
 	}
-	if rr := callIngest(apiOn, signBridgePayload(priv, sv1.ID, payload), payload); rr.Code != http.StatusOK {
+	if rr := callIngest(apiOn, asOfStr, sumOK, sigOK, payload); rr.Code != http.StatusOK {
 		t.Fatalf("valid ingest = %d (%s), want 200", rr.Code, rr.Body.String())
 	}
 
@@ -235,4 +252,10 @@ func TestServerBridgeAPI(t *testing.T) {
 	if out.Items[0].Link != "https://github.com/org/shared-repo/issues/42" {
 		t.Fatalf("unexpected link: %q", out.Items[0].Link)
 	}
+}
+
+type failOnReadReader struct{}
+
+func (f *failOnReadReader) Read(_ []byte) (int, error) {
+	panic("body must not be read when signature headers are missing or invalid")
 }

@@ -113,7 +113,7 @@ func ProjectIssues(repo string, raw []RawIssue) []Item {
 			continue
 		}
 
-		cleanedBody := CleanPlainText(r.Body, 2000, false)
+		cleanedBody := CleanPlainText(truncateRunes(r.Body, 2000), 2000, false)
 		var stopped, text string
 		if level == LevelRoadblock && cleanedBody != "" {
 			parts := strings.SplitN(cleanedBody, "\n", 2)

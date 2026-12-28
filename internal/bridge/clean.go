@@ -10,49 +10,62 @@ import (
 )
 
 var (
-	htmlCommentRe      = regexp.MustCompile(`(?s)<!--.*?-->`)
-	refCommentParenRe  = regexp.MustCompile(`\[//\]:\s*#\s*\([^)]*\)`)
-	refCommentQuoteRe  = regexp.MustCompile(`\[//\]:\s*#\s*(?:"[^"]*"|'[^']*')`)
-	fencedBacktickRe   = regexp.MustCompile("(?s)```.*?```")
-	fencedTildeRe      = regexp.MustCompile("(?s)~~~.*?~~~")
-	mdImageRe          = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
-	mdLinkRe           = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
-	mdRefDefRe         = regexp.MustCompile(`(?m)^\[[^\]]+\]:\s+\S.*$`)
-	mdRefLinkRe        = regexp.MustCompile(`\[([^\]]+)\]\[[^\]]*\]`)
-	autolinkRe         = regexp.MustCompile(`<(?:https?|ftp)://[^>]*>`)
-	bareURLRe          = regexp.MustCompile(`https?://\S+`)
-	htmlTagRe          = regexp.MustCompile(`(?s)<[^>]+>`)
-	inlineSpaceRe      = regexp.MustCompile(`[ \t\f\v]+`)
-	mdHeadingPrefixRe  = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s+`)
-	mdQuotePrefixRe    = regexp.MustCompile(`(?m)^\s{0,3}>\s?`)
-	mdFenceMarkerClean = strings.NewReplacer("`", "", "**", "", "__", "", "~~", "", "*", "")
+	htmlCommentRe     = regexp.MustCompile(`(?s)<!--.*?-->`)
+	refCommentParenRe = regexp.MustCompile(`\[//\]:\s*#\s*\([^)]*\)`)
+	refCommentQuoteRe = regexp.MustCompile(`\[//\]:\s*#\s*(?:"[^"]*"|'[^']*')`)
+	fencedBacktickRe  = regexp.MustCompile("(?s)```.*?```")
+	fencedTildeRe     = regexp.MustCompile(`(?ms)^[ \t]*~~~.*?^[ \t]*~~~[ \t]*$`)
+	fencedTildeOpenRe = regexp.MustCompile(`(?ms)^[ \t]*~~~.*`)
+	inlineCodeRe      = regexp.MustCompile("`([^`\n]+)`")
+	mdImageRe         = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+	mdLinkRe          = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
+	mdRefDefRe        = regexp.MustCompile(`(?m)^\[[^\]]+\]:\s+\S.*$`)
+	mdRefLinkRe       = regexp.MustCompile(`\[([^\]]+)\]\[[^\]]*\]`)
+	autolinkRe        = regexp.MustCompile(`<(?:https?|ftp)://[^>]*>`)
+	bareURLRe         = regexp.MustCompile(`https?://\S+`)
+	htmlTagRe         = regexp.MustCompile(`(?s)</?[A-Za-z][^>]*>`)
+	inlineSpaceRe     = regexp.MustCompile(`[ \t\f\v]+`)
+	mdHeadingPrefixRe = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s+`)
+	mdQuotePrefixRe   = regexp.MustCompile(`(?m)^\s{0,3}>\s?`)
 )
 
 // CleanPlainText strips comments (including unclosed HTML comments and unclosed
-// fenced code blocks), code blocks, images, links in every form, HTML tags,
-// markdown formatting, control chars, and invisible/bidi characters in a
-// fixed-point loop, then truncates cleanly by Unicode runes.
+// fenced code blocks), fenced code blocks, images, links in every form, HTML
+// tags (only where a letter or '/' follows '<'), control chars, and invisible/bidi
+// characters in a true fixed-point loop. Inline code contents are kept as plain
+// text so literals like `<!--` do not erase the rest of a sentence, and ordinary
+// math/identifiers like "x < 5", "2*3 = 6", and "__init__" are preserved.
 func CleanPlainText(raw string, maxRunes int, singleLine bool) string {
-	s := strings.ReplaceAll(raw, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
+	// Cap raw input defensively before regex work so pathological payloads stay fast.
+	s := truncateRunes(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), 2000)
+	s = stripInvisibleAndControl(s)
 
-	for pass := 0; pass < 8; pass++ {
+	// Strip fenced code blocks before preserving inline code spans.
+	s = fencedBacktickRe.ReplaceAllString(s, " ")
+	if idx := strings.Index(s, "```"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = fencedTildeRe.ReplaceAllString(s, " ")
+	s = fencedTildeOpenRe.ReplaceAllString(s, " ")
+
+	// Extract inline code contents first so literal markers inside backticks stay intact.
+	var savedCode []string
+	s = inlineCodeRe.ReplaceAllStringFunc(s, func(match string) string {
+		inner := match[1 : len(match)-1]
+		token := "\x00IC" + itoa(len(savedCode)) + "\x00"
+		savedCode = append(savedCode, inner)
+		return token
+	})
+
+	// Run strip pass until nothing changes (no arbitrary low pass cap).
+	for {
 		prev := s
-		s = stripInvisibleAndControl(s)
 		s = htmlCommentRe.ReplaceAllString(s, " ")
 		if idx := strings.Index(s, "<!--"); idx >= 0 {
 			s = s[:idx]
 		}
 		s = refCommentParenRe.ReplaceAllString(s, "")
 		s = refCommentQuoteRe.ReplaceAllString(s, "")
-		s = fencedBacktickRe.ReplaceAllString(s, " ")
-		if idx := strings.Index(s, "```"); idx >= 0 {
-			s = s[:idx]
-		}
-		s = fencedTildeRe.ReplaceAllString(s, " ")
-		if idx := strings.Index(s, "~~~"); idx >= 0 {
-			s = s[:idx]
-		}
 		s = mdImageRe.ReplaceAllString(s, " ")
 		s = mdLinkRe.ReplaceAllString(s, "$1")
 		s = mdRefDefRe.ReplaceAllString(s, "")
@@ -62,11 +75,16 @@ func CleanPlainText(raw string, maxRunes int, singleLine bool) string {
 		s = htmlTagRe.ReplaceAllString(s, " ")
 		s = mdHeadingPrefixRe.ReplaceAllString(s, "")
 		s = mdQuotePrefixRe.ReplaceAllString(s, "")
-		s = mdFenceMarkerClean.Replace(s)
 		if s == prev {
 			break
 		}
 	}
+
+	// Restore inline code literals as plain text (without backticks).
+	for i, inner := range savedCode {
+		s = strings.ReplaceAll(s, "\x00IC"+itoa(i)+"\x00", inner)
+	}
+	s = strings.ReplaceAll(s, "`", "")
 
 	if singleLine {
 		s = strings.ReplaceAll(s, "\n", " ")
@@ -83,6 +101,20 @@ func CleanPlainText(raw string, maxRunes int, singleLine bool) string {
 		}
 	}
 	return truncateRunes(strings.Join(out, "\n"), maxRunes)
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }
 
 func stripInvisibleAndControl(s string) string {

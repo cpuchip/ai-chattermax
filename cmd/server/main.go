@@ -109,7 +109,7 @@ func main() {
 		UserMap:   cfg.BridgeUserMap,
 	})
 	if berr != nil {
-		log.Fatalf("bridge config: %v", berr)
+		log.Printf("bridge disabled (invalid config): %v", berr)
 	}
 	api.SetBridgeService(bridgeSvc)
 	if bridgeSvc.Enabled() {

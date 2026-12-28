@@ -2,7 +2,10 @@ package bridge
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,14 +25,21 @@ const (
 	UnknownAfter = 24 * time.Hour
 	// MaxFutureSkew rejects as_of timestamps more than 2 minutes ahead of server time.
 	MaxFutureSkew = 2 * time.Minute
-	// SignatureDomain prefixes every signed payload so signatures cannot be replayed elsewhere.
+	// SignatureDomain prefixes every signed header string so signatures cannot be replayed elsewhere.
 	SignatureDomain = "chattermax-bridge-v1\n"
-	// SignatureHeader carries the base64-encoded Ed25519 signature.
+	// SignatureHeader carries the base64-encoded Ed25519 signature over the signed header string.
 	SignatureHeader = "X-Bridge-Signature"
+	// AsOfHeader carries the RFC3339 timestamp signed in the header.
+	AsOfHeader = "X-Bridge-As-Of"
+	// BodySHA256Header carries the lowercase hex SHA-256 digest of the raw request body.
+	BodySHA256Header = "X-Bridge-Body-SHA256"
+	// IngestReadTimeout caps how long the server waits to receive a signed ingest body.
+	IngestReadTimeout = 10 * time.Second
 )
 
 var (
 	repoRe = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	hexRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 	ErrDisabled     = errors.New("bridge not configured")
 	ErrTooLarge     = errors.New("payload exceeds 1 MiB")
@@ -56,14 +66,16 @@ type IngestPayload struct {
 }
 
 // Response is returned by GET /api/servers/{id}/bridge for authorized members.
+// HasMore and Items intentionally omit `omitempty` so an empty open-issues list
+// serializes as "items":[] (calm), never missing (unreadable).
 type Response struct {
 	Enabled     bool   `json:"enabled"`
 	AsOf        string `json:"as_of,omitempty"`
 	StaleAfterS int    `json:"stale_after_s,omitempty"`
 	Status      string `json:"status,omitempty"`
-	HasMore     bool   `json:"has_more,omitempty"`
+	HasMore     bool   `json:"has_more"`
 	Me          string `json:"me"`
-	Items       []Item `json:"items,omitempty"`
+	Items       []Item `json:"items"`
 }
 
 // ParseRepo validates an "owner/repo" string without slashes or traversal.
@@ -115,35 +127,6 @@ func ParseUserMap(raw string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-// VerifySignature checks an Ed25519 signature over:
-//
-//	"chattermax-bridge-v1\n" + serverID + "\n" + rawBody
-func VerifySignature(pub ed25519.PublicKey, serverID, sigHeader string, rawBody []byte) bool {
-	if len(pub) != ed25519.PublicKeySize || serverID == "" {
-		return false
-	}
-	sigHeader = strings.TrimSpace(sigHeader)
-	if sigHeader == "" {
-		return false
-	}
-	sig, err := base64.StdEncoding.DecodeString(sigHeader)
-	if err != nil {
-		sig, err = base64.RawStdEncoding.DecodeString(sigHeader)
-		if err != nil {
-			return false
-		}
-	}
-	if len(sig) != ed25519.SignatureSize {
-		return false
-	}
-	signed := make([]byte, 0, len(SignatureDomain)+len(serverID)+1+len(rawBody))
-	signed = append(signed, SignatureDomain...)
-	signed = append(signed, serverID...)
-	signed = append(signed, '\n')
-	signed = append(signed, rawBody...)
-	return ed25519.Verify(pub, signed, sig)
 }
 
 // Service holds the Bridge configuration and in-memory issue snapshot.
@@ -208,16 +191,84 @@ func (s *Service) SetClock(fn func() time.Time) {
 	}
 }
 
-// Ingest validates size, Ed25519 signature over raw bytes, and as_of before
-// projecting and replacing the in-memory snapshot.
-func (s *Service) Ingest(sigHeader string, rawBody []byte) (int, error) {
+// SignedHeaderMessage builds the exact byte string signed by the sender:
+//
+//	"chattermax-bridge-v1\n" + serverID + "\n" + asOf + "\n" + bodySHA256Hex + "\n"
+func SignedHeaderMessage(serverID, asOf, bodySHA256Hex string) []byte {
+	return []byte(SignatureDomain + serverID + "\n" + asOf + "\n" + bodySHA256Hex + "\n")
+}
+
+// VerifyHeaders validates as_of format/skew/freshness, sha256 hex format, and
+// the Ed25519 signature BEFORE a single byte of the HTTP request body is read.
+func (s *Service) VerifyHeaders(asOfHeader, sha256Header, sigHeader string) (time.Time, string, int, error) {
+	if !s.Enabled() {
+		return time.Time{}, "", http.StatusNotFound, ErrDisabled
+	}
+	asOfRaw := strings.TrimSpace(asOfHeader)
+	sumHex := strings.ToLower(strings.TrimSpace(sha256Header))
+	sigRaw := strings.TrimSpace(sigHeader)
+	if asOfRaw == "" || !hexRe.MatchString(sumHex) || sigRaw == "" {
+		return time.Time{}, "", http.StatusUnauthorized, ErrBadSignature
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigRaw)
+	if err != nil {
+		sig, err = base64.RawStdEncoding.DecodeString(sigRaw)
+		if err != nil {
+			return time.Time{}, "", http.StatusUnauthorized, ErrBadSignature
+		}
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return time.Time{}, "", http.StatusUnauthorized, ErrBadSignature
+	}
+	msg := SignedHeaderMessage(s.serverID, asOfRaw, sumHex)
+	if !ed25519.Verify(s.pubKey, msg, sig) {
+		return time.Time{}, "", http.StatusUnauthorized, ErrBadSignature
+	}
+	asOf, err := time.Parse(time.RFC3339, asOfRaw)
+	if err != nil {
+		return time.Time{}, "", http.StatusBadRequest, fmt.Errorf("%w: invalid as_of", ErrBadPayload)
+	}
+	asOf = asOf.UTC()
+	now := s.nowFn().UTC()
+	if asOf.After(now.Add(MaxFutureSkew)) {
+		return time.Time{}, "", http.StatusBadRequest, ErrAsOfFuture
+	}
+	s.mu.RLock()
+	last := s.asOf
+	s.mu.RUnlock()
+	if !last.IsZero() && asOf.Before(last) {
+		return time.Time{}, "", http.StatusConflict, ErrAsOfOlder
+	}
+	return asOf, sumHex, http.StatusOK, nil
+}
+
+// BodySHA256Hex computes the lowercase hex SHA-256 digest of raw.
+func BodySHA256Hex(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Ingest verifies headers, checks body size and SHA-256 digest, parses JSON,
+// and projects/replaces the in-memory snapshot.
+func (s *Service) Ingest(asOfHeader, sha256Header, sigHeader string, rawBody []byte) (int, error) {
+	asOf, sumHex, code, err := s.VerifyHeaders(asOfHeader, sha256Header, sigHeader)
+	if err != nil {
+		return code, err
+	}
+	return s.IngestVerified(asOf, sumHex, rawBody)
+}
+
+// IngestVerified checks size, body SHA-256 digest, JSON body, and replaces the
+// in-memory snapshot after VerifyHeaders has already succeeded.
+func (s *Service) IngestVerified(headerAsOf time.Time, expectedSHA256 string, rawBody []byte) (int, error) {
 	if !s.Enabled() {
 		return http.StatusNotFound, ErrDisabled
 	}
 	if len(rawBody) > MaxIngestBytes {
 		return http.StatusRequestEntityTooLarge, ErrTooLarge
 	}
-	if !VerifySignature(s.pubKey, s.serverID, sigHeader, rawBody) {
+	gotHex := BodySHA256Hex(rawBody)
+	if subtle.ConstantTimeCompare([]byte(gotHex), []byte(expectedSHA256)) != 1 {
 		return http.StatusUnauthorized, ErrBadSignature
 	}
 
@@ -225,22 +276,17 @@ func (s *Service) Ingest(sigHeader string, rawBody []byte) (int, error) {
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		return http.StatusBadRequest, fmt.Errorf("%w: %v", ErrBadPayload, err)
 	}
-	asOf, err := time.Parse(time.RFC3339, strings.TrimSpace(payload.AsOf))
-	if err != nil {
-		return http.StatusBadRequest, fmt.Errorf("%w: invalid as_of", ErrBadPayload)
-	}
-	asOf = asOf.UTC()
-	now := s.nowFn().UTC()
-	if asOf.After(now.Add(MaxFutureSkew)) {
-		return http.StatusBadRequest, ErrAsOfFuture
+	bodyAsOf, err := time.Parse(time.RFC3339, strings.TrimSpace(payload.AsOf))
+	if err != nil || !bodyAsOf.UTC().Equal(headerAsOf.UTC()) {
+		return http.StatusBadRequest, fmt.Errorf("%w: as_of header mismatch", ErrBadPayload)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.asOf.IsZero() && asOf.Before(s.asOf) {
+	if !s.asOf.IsZero() && headerAsOf.Before(s.asOf) {
 		return http.StatusConflict, ErrAsOfOlder
 	}
-	s.asOf = asOf
+	s.asOf = headerAsOf
 	if payload.Withdrawn {
 		s.withdrawn = true
 		s.hasMore = false

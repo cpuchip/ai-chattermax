@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/auth"
 	"github.com/cpuchip/ai-chattermax/internal/bridge"
@@ -305,19 +306,30 @@ func (a *API) getServer(w http.ResponseWriter, r *http.Request) {
 }
 
 // BridgeIngestHandler receives signed whole-list issue snapshots from the
-// external sender. It is registered on the public mux and authenticates strictly
-// via Ed25519 signature over domain + server ID + raw bytes before JSON parsing.
+// external sender. It verifies the Ed25519 signature over the short headers
+// BEFORE reading a single byte of the body, then reads at most 1 MiB with a
+// 10-second deadline and verifies the SHA-256 digest.
 func (a *API) BridgeIngestHandler(w http.ResponseWriter, r *http.Request) {
 	if a.bridge == nil || !a.bridge.Enabled() {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, bridge.MaxIngestBytes+1))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "could not read body")
+	asOf, sumHex, code, verr := a.bridge.VerifyHeaders(
+		r.Header.Get(bridge.AsOfHeader),
+		r.Header.Get(bridge.BodySHA256Header),
+		r.Header.Get(bridge.SignatureHeader),
+	)
+	if verr != nil {
+		writeErr(w, code, verr.Error())
 		return
 	}
-	code, ierr := a.bridge.Ingest(r.Header.Get(bridge.SignatureHeader), raw)
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bridge.IngestReadTimeout))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, bridge.MaxIngestBytes+1))
+	if err != nil {
+		writeErr(w, http.StatusRequestTimeout, "could not read body in time")
+		return
+	}
+	code, ierr := a.bridge.IngestVerified(asOf, sumHex, raw)
 	if ierr != nil {
 		writeErr(w, code, ierr.Error())
 		return
