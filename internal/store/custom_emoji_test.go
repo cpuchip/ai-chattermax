@@ -14,9 +14,9 @@ import (
 )
 
 func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
 	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
+		t.Skip("CHATTERMAX_TEST_DSN not set")
 	}
 	ctx := context.Background()
 	pool, err := db.Open(ctx, dsn)
@@ -45,11 +45,17 @@ func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
 		t.Fatalf("default policy = %q err=%v, want members", pol, err)
 	}
 
+	_, _, baseBytes, err := st.AttachmentUsageTotals(ctx, &u.ID, nil, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("baseline AttachmentUsageTotals: %v", err)
+	}
+	quota := baseBytes + 5000
+
 	// Insert first emoji
 	e1, err := st.InsertCustomEmoji(ctx, store.CustomEmojiInsertInput{
 		ServerID: sv.ID, Name: "yay-fox", MIME: "image/png", SizeBytes: 1000,
 		Width: 64, Height: 64, StorageKey: "custom-emoji/k1.png", CreatedBy: u.ID,
-	}, store.CustomEmojiLimits{MaxPerServer: 2, UserHourlyLimit: 2, ServerQuotaBytes: 5000})
+	}, store.CustomEmojiLimits{MaxPerServer: 2, UserHourlyLimit: 2, ServerQuotaBytes: quota})
 	if err != nil {
 		t.Fatalf("insert e1: %v", err)
 	}
@@ -58,7 +64,7 @@ func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
 	if _, err := st.InsertCustomEmoji(ctx, store.CustomEmojiInsertInput{
 		ServerID: sv.ID, Name: "yay-fox", MIME: "image/png", SizeBytes: 1000,
 		Width: 64, Height: 64, StorageKey: "custom-emoji/k2.png", CreatedBy: u.ID,
-	}, store.CustomEmojiLimits{MaxPerServer: 2, UserHourlyLimit: 2, ServerQuotaBytes: 5000}); !errors.Is(err, store.ErrCustomEmojiNameTaken) {
+	}, store.CustomEmojiLimits{MaxPerServer: 2, UserHourlyLimit: 2, ServerQuotaBytes: quota}); !errors.Is(err, store.ErrCustomEmojiNameTaken) {
 		t.Fatalf("duplicate name = %v, want ErrCustomEmojiNameTaken", err)
 	}
 
@@ -79,7 +85,7 @@ func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
 	if _, err := st.InsertCustomEmoji(ctx, store.CustomEmojiInsertInput{
 		ServerID: sv.ID, Name: "yay-fox", MIME: "image/png", SizeBytes: 1000,
 		Width: 64, Height: 64, StorageKey: "custom-emoji/k3.png", CreatedBy: u.ID,
-	}, store.CustomEmojiLimits{MaxPerServer: 2, UserHourlyLimit: 2, ServerQuotaBytes: 5000}); err != nil {
+	}, store.CustomEmojiLimits{MaxPerServer: 2, UserHourlyLimit: 2, ServerQuotaBytes: quota}); err != nil {
 		t.Fatalf("reuse removed name: %v", err)
 	}
 
@@ -87,7 +93,7 @@ func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
 	if _, err := st.InsertCustomEmoji(ctx, store.CustomEmojiInsertInput{
 		ServerID: sv.ID, Name: "third-one", MIME: "image/png", SizeBytes: 1000,
 		Width: 64, Height: 64, StorageKey: "custom-emoji/k4.png", CreatedBy: u.ID,
-	}, store.CustomEmojiLimits{MaxPerServer: 10, UserHourlyLimit: 2, ServerQuotaBytes: 5000}); !errors.Is(err, store.ErrHourlyLimitReached) {
+	}, store.CustomEmojiLimits{MaxPerServer: 10, UserHourlyLimit: 2, ServerQuotaBytes: quota}); !errors.Is(err, store.ErrHourlyLimitReached) {
 		t.Fatalf("removed emoji bypassed hourly limit! got %v", err)
 	}
 
@@ -96,15 +102,15 @@ func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AttachmentUsageTotals: %v", err)
 	}
-	if hourly != 2 || serverBytes != 1000 {
-		t.Fatalf("AttachmentUsageTotals = hourly:%d bytes:%d, want 2 and 1000", hourly, serverBytes)
+	if hourly != 2 || serverBytes-baseBytes != 1000 {
+		t.Fatalf("AttachmentUsageTotals = hourly:%d deltaBytes:%d, want 2 and 1000", hourly, serverBytes-baseBytes)
 	}
 
 	// Active per-server cap check
 	if _, err := st.InsertCustomEmoji(ctx, store.CustomEmojiInsertInput{
 		ServerID: sv.ID, Name: "over-cap", MIME: "image/png", SizeBytes: 500,
 		Width: 64, Height: 64, StorageKey: "custom-emoji/k5.png", CreatedBy: u.ID,
-	}, store.CustomEmojiLimits{MaxPerServer: 1, UserHourlyLimit: 10, ServerQuotaBytes: 5000}); !errors.Is(err, store.ErrCustomEmojiLimitReached) {
+	}, store.CustomEmojiLimits{MaxPerServer: 1, UserHourlyLimit: 10, ServerQuotaBytes: quota}); !errors.Is(err, store.ErrCustomEmojiLimitReached) {
 		t.Fatalf("expected ErrCustomEmojiLimitReached, got %v", err)
 	}
 
@@ -112,7 +118,7 @@ func TestCustomEmojiStoreQuotasAndLifecycle(t *testing.T) {
 	if _, err := st.InsertCustomEmoji(ctx, store.CustomEmojiInsertInput{
 		ServerID: sv.ID, Name: "over-bytes", MIME: "image/png", SizeBytes: 4500,
 		Width: 64, Height: 64, StorageKey: "custom-emoji/k6.png", CreatedBy: u.ID,
-	}, store.CustomEmojiLimits{MaxPerServer: 10, UserHourlyLimit: 10, ServerQuotaBytes: 5000}); !errors.Is(err, store.ErrServerQuotaReached) {
+	}, store.CustomEmojiLimits{MaxPerServer: 10, UserHourlyLimit: 10, ServerQuotaBytes: quota}); !errors.Is(err, store.ErrServerQuotaReached) {
 		t.Fatalf("expected ErrServerQuotaReached, got %v", err)
 	}
 }
