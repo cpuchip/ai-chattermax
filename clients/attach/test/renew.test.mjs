@@ -11,6 +11,7 @@ import {
   CLAUDE_MCP_CONFIG_FILE,
   CLAUDE_SETTINGS_FILE,
   assertRealDirAndFiles,
+  inspectExistingAgentDir,
   isPathStrictlyInside,
   normalizePathForCompare,
   parseAttachArgs,
@@ -346,7 +347,7 @@ test("renew security: key path outside keys/, another agent's key entered, and s
           isTTY: false,
         },
       ),
-      /outside.*keys/i,
+      /does not match|outside.*keys/i,
     );
     assert.equal(probedOutside, false, "must not even read/probe a key outside keys/");
 
@@ -1139,7 +1140,10 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
       );
       assert.ok(!outHostile.includes("echo hi") && !outHostile.includes("echo pwn"), "hostile shell command must never be echoed");
       assert.ok(!outHostile.includes("\x1b"), "ANSI escape must never reach terminal output");
-      assert.ok(outHostile.includes("had specific agent IDs (not readable)"), `expected unreadable note, got: ${outHostile}`);
+      assert.ok(
+        outHostile.includes("renewed without specific agent IDs (they weren't readable)"),
+        `expected unreadable note, got: ${outHostile}`,
+      );
       assert.ok(!outHostile.includes("--allow-agent-ids "), "must not offer copy-paste --allow-agent-ids for unreadable value");
     }
 
@@ -1169,6 +1173,31 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
       outOwnFolder.includes("Your own start file was left alone and still gives folder tools. Use the start line below, or delete that file and renew again."),
       `expected exact warning for custom start file with tools, got: ${outOwnFolder}`,
     );
+    assert.ok(outOwnFolder.includes("We didn't check what else it does."), "kept custom start file must note we didn't check what else it does");
+
+    // 2a-comment. Comment line with "# --tools=" MUST NOT hide a real "--tools Bash" line!
+    const commentTrick = process.platform === "win32"
+      ? "@echo off\r\nrem --tools=\r\nclaude --mcp-config chattermax.mcp.json --tools \"Bash\"\r\n"
+      : "#!/usr/bin/env sh\n# --tools=\nexec claude --mcp-config chattermax.mcp.json --tools \"Bash\"\n";
+    fs.writeFileSync(path.join(s2.dir, startName), commentTrick, "utf8");
+    let outCommentTrick = "";
+    await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", s2.dir, "--yes", "--skip-npm-install"]),
+      {
+        probe: makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout"),
+        findClaude: FAKE_BIN,
+        output: { write(s) { outCommentTrick += s; } },
+        dataHome: s2.dataHome,
+        agentsRoot: s2.agentsRoot,
+        platform: process.platform,
+        isTTY: false,
+      },
+    );
+    assert.ok(
+      outCommentTrick.includes("Your own start file was left alone and still gives folder tools."),
+      `comment-only # --tools= must not mask real --tools Bash; got: ${outCommentTrick}`,
+    );
+    assert.ok(outCommentTrick.includes("We didn't check what else it does."));
 
     // 2b. Own hand-edited start file naming a different hear mode (channel in file, renewing with --hear inbox): warns about hear mode!
     const s2b = await seedExistingAgent({ tmp: path.join(tmp, "s2b"), extraArgs: ["--hear", "channel"] });
@@ -1191,12 +1220,13 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
       },
     );
     assert.match(outOwnHear, /channel.*inbox/i, "custom start file with mismatched hear mode must warn plainly");
+    assert.ok(outOwnHear.includes("We didn't check what else it does."));
 
-    // 2c. Untrusted path / key path with ANSI escape and newline in skipped folder is sanitized before printing.
+    // 2c. Untrusted key path with ANSI escape, C1 \x9b, and newline in skipped folder is sanitized before printing.
     const s2c = await seedExistingAgent({ tmp: path.join(tmp, "s2c") });
     const mcp2c = path.join(s2c.dir, CLAUDE_MCP_CONFIG_FILE);
     const doc2c = JSON.parse(fs.readFileSync(mcp2c, "utf8"));
-    doc2c.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE = "/nonexistent/\x1b[31mred\x1b[0m\nevil.key";
+    doc2c.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE = "/nonexistent/\x1b[31mred\x1b[0m\x9b31m\nevil.key";
     fs.writeFileSync(mcp2c, JSON.stringify(doc2c, null, 2) + "\n");
     let outSanPath = "";
     await assert.rejects(
@@ -1215,6 +1245,7 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
       /cancelled/,
     );
     assert.ok(!outSanPath.includes("\x1b"), "ANSI escape in untrusted path must never reach terminal");
+    assert.ok(!/[\x80-\x9f]/.test(outSanPath), "C1 control chars like \\x9b must never reach terminal");
     assert.ok(!outSanPath.includes("\nevil.key"), "newline in untrusted path must never break terminal lines");
 
     // 3. Anything inside .claude/ (settings.json, commands, skills, etc.):
@@ -1292,7 +1323,7 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
           isTTY: true,
         },
       ),
-      /cancelled before making any changes/i,
+      /cancelled before making any changes\. To make a new agent instead, add --new-agent\./i,
     );
     assert.ok(outHookTty.includes("This folder has Claude settings of its own ("), "must print exact settings warning");
     assert.ok(outHookTty.includes(".claude/settings.json") && outHookTty.includes(".claude/commands/hello.md"), "must list all .claude/ entries");
@@ -1491,6 +1522,382 @@ test("renew hardening: sanitizes untrusted agent IDs/paths, warns on any .claude
     } finally {
       hangServer.closeAllConnections?.();
       await new Promise((r) => hangServer.close(r));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("renew round-3: untrusted folder part is NEVER touched by any fs call (UNC/device paths = 0 outside fs calls, right piece renews with our path)", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-renew-nounc-"));
+  const origFns = {
+    lstatSync: fs.lstatSync,
+    statSync: fs.statSync,
+    realpathSync: fs.realpathSync,
+    existsSync: fs.existsSync,
+    openSync: fs.openSync,
+    readFileSync: fs.readFileSync,
+  };
+  try {
+    const seeded = await seedExistingAgent({
+      tmp,
+      url: "http://127.0.0.1:8080",
+      slug: "scout",
+      displayName: "Scout",
+      personaId: "11111111-2222-3333-4444-555555555555",
+      key: "cmk_nounc_key_1111111111111111111111",
+    });
+    const mcpPath = path.join(seeded.dir, CLAUDE_MCP_CONFIG_FILE);
+    const origMcp = JSON.parse(origFns.readFileSync(mcpPath, "utf8"));
+    const allowedRoots = [
+      path.resolve(seeded.dataHome),
+      path.resolve(seeded.agentsRoot),
+      origFns.realpathSync(seeded.dataHome),
+      origFns.realpathSync(seeded.agentsRoot),
+      path.resolve(new URL("../..", import.meta.url).pathname),
+    ];
+    const isAllowedPath = (p) => {
+      if (typeof p !== "string") return true;
+      if (/^(?:\\\\|\/\/)/.test(p)) return false;
+      const resolved = path.resolve(p);
+      return allowedRoots.some((r) => resolved === r || resolved.startsWith(r + path.sep));
+    };
+
+    const outsideCalls = [];
+    for (const [name, fn] of Object.entries(origFns)) {
+      fs[name] = function wrappedFs(target, ...rest) {
+        if (!isAllowedPath(target)) {
+          outsideCalls.push(`${name}(${String(target)})`);
+        }
+        return fn.call(fs, target, ...rest);
+      };
+    }
+
+    const hostilePaths = [
+      "\\\\server.invalid\\share\\x",
+      "//server.invalid/share/x",
+      "\\\\?\\C:\\x",
+      "\\\\.\\pipe\\x",
+    ];
+    let probeCalls = 0;
+
+    // 1. Hostile paths as CHATTERMAX_KEY_FILE (state valid): 0 outside fs calls, 0 probes.
+    for (const hp of hostilePaths) {
+      const doc = structuredClone(origMcp);
+      doc.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE = hp;
+      fs.writeFileSync(mcpPath, JSON.stringify(doc, null, 2) + "\n");
+      outsideCalls.length = 0;
+      await assert.rejects(
+        () => runAttach(
+          parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", seeded.dir, "--yes", "--skip-npm-install"]),
+          {
+            probe: async () => { probeCalls++; return makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout")(); },
+            findClaude: FAKE_BIN,
+            output: { write() {} },
+            dataHome: seeded.dataHome,
+            agentsRoot: seeded.agentsRoot,
+            platform: process.platform,
+            isTTY: false,
+          },
+        ),
+        /does not match/i,
+      );
+      assert.deepEqual(outsideCalls, [], `key path ${hp} must trigger 0 outside fs calls`);
+      assert.equal(probeCalls, 0, `key path ${hp} must trigger 0 probes`);
+    }
+
+    // 2. Hostile paths as CHATTERMAX_STATE_DIR (key valid): 0 outside fs calls, 0 probes.
+    for (const hp of hostilePaths) {
+      const doc = structuredClone(origMcp);
+      doc.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR = hp;
+      fs.writeFileSync(mcpPath, JSON.stringify(doc, null, 2) + "\n");
+      outsideCalls.length = 0;
+      await assert.rejects(
+        () => runAttach(
+          parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", seeded.dir, "--yes", "--skip-npm-install"]),
+          {
+            probe: async () => { probeCalls++; return makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout")(); },
+            findClaude: FAKE_BIN,
+            output: { write() {} },
+            dataHome: seeded.dataHome,
+            agentsRoot: seeded.agentsRoot,
+            platform: process.platform,
+            isTTY: false,
+          },
+        ),
+        /does not match/i,
+      );
+      assert.deepEqual(outsideCalls, [], `state path ${hp} must trigger 0 outside fs calls`);
+      assert.equal(probeCalls, 0, `state path ${hp} must trigger 0 probes`);
+    }
+
+    // 3. RIGHT last piece behind \\server.invalid\share\: renews cleanly with OUR OWN path and 0 outside fs calls!
+    const docRightPiece = structuredClone(origMcp);
+    docRightPiece.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE = "\\\\server.invalid\\share\\127-0-0-1-scout-11111111.key";
+    docRightPiece.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR = "\\\\server.invalid\\share\\127-0-0-1-scout-11111111/";
+    fs.writeFileSync(mcpPath, JSON.stringify(docRightPiece, null, 2) + "\n");
+    outsideCalls.length = 0;
+    const resRight = await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", seeded.dir, "--yes", "--skip-npm-install"]),
+      {
+        probe: makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout"),
+        findClaude: FAKE_BIN,
+        output: { write() {} },
+        dataHome: seeded.dataHome,
+        agentsRoot: seeded.agentsRoot,
+        platform: process.platform,
+        isTTY: false,
+      },
+    );
+    assert.equal(resRight.renewed, true);
+    assert.deepEqual(outsideCalls, [], "UNC folder prefix with right last piece must trigger 0 outside fs calls");
+    const rewritten = JSON.parse(origFns.readFileSync(mcpPath, "utf8"));
+    assert.ok(!rewritten.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE.includes("server.invalid"), "renew must rewrite our own key path");
+    assert.ok(!rewritten.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR.includes("server.invalid"), "renew must rewrite our own state path");
+  } finally {
+    Object.assign(fs, origFns);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("renew round-3 single-fault guards: ONLY key wrong, ONLY state wrong, and outside key!=state each stop with 0 probes", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-renew-single-"));
+  try {
+    const scout = await seedExistingAgent({
+      tmp,
+      url: "http://127.0.0.1:8080",
+      slug: "scout",
+      displayName: "Scout",
+      personaId: "11111111-2222-3333-4444-555555555555",
+      key: "cmk_scout_single_11111111111111111111",
+    });
+    const rook = await seedExistingAgent({
+      tmp,
+      url: "http://127.0.0.1:8080",
+      slug: "rook",
+      displayName: "Rook",
+      personaId: "22222222-3333-4444-5555-666666666666",
+      key: "cmk_rook_single_22222222222222222222",
+    });
+    const scoutMcpPath = path.join(scout.dir, CLAUDE_MCP_CONFIG_FILE);
+    const scoutOrig = JSON.parse(fs.readFileSync(scoutMcpPath, "utf8"));
+    const rookOrig = JSON.parse(fs.readFileSync(path.join(rook.dir, CLAUDE_MCP_CONFIG_FILE), "utf8"));
+
+    // Guard 1: inside agentsRoot, ONLY key is wrong (state stays Scout's exact state!) -> 0 probes.
+    {
+      const doc = structuredClone(scoutOrig);
+      doc.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE = rookOrig.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE;
+      fs.writeFileSync(scoutMcpPath, JSON.stringify(doc, null, 2) + "\n");
+      let probes = 0;
+      await assert.rejects(
+        () => runAttach(
+          parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", scout.dir, "--yes", "--skip-npm-install"]),
+          {
+            probe: async () => { probes++; return makeProbeFor("22222222-3333-4444-5555-666666666666", "rook", "Rook")(); },
+            findClaude: FAKE_BIN,
+            output: { write() {} },
+            dataHome: scout.dataHome,
+            agentsRoot: scout.agentsRoot,
+            platform: process.platform,
+            isTTY: false,
+          },
+        ),
+        /key file name.*does not match/i,
+      );
+      assert.equal(probes, 0, "ONLY key wrong inside agentsRoot must trigger 0 probes");
+    }
+
+    // Guard 2: inside agentsRoot, ONLY state is wrong (key stays Scout's exact key!) -> 0 probes.
+    {
+      const doc = structuredClone(scoutOrig);
+      doc.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR = rookOrig.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR;
+      fs.writeFileSync(scoutMcpPath, JSON.stringify(doc, null, 2) + "\n");
+      let probes = 0;
+      await assert.rejects(
+        () => runAttach(
+          parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", scout.dir, "--yes", "--skip-npm-install"]),
+          {
+            probe: async () => { probes++; return makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout")(); },
+            findClaude: FAKE_BIN,
+            output: { write() {} },
+            dataHome: scout.dataHome,
+            agentsRoot: scout.agentsRoot,
+            platform: process.platform,
+            isTTY: false,
+          },
+        ),
+        /state folder name.*does not match/i,
+      );
+      assert.equal(probes, 0, "ONLY state wrong inside agentsRoot must trigger 0 probes");
+    }
+
+    // Guard 3: outside agentsRoot (--renew <customDir>), key and state are both valid <hostSlug>-<name>-<8chars> but DIFFER -> 0 probes.
+    {
+      const outsideDir = path.join(tmp, "my-custom-folder");
+      fs.mkdirSync(outsideDir, { recursive: true });
+      const doc = structuredClone(scoutOrig);
+      doc.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE = scoutOrig.mcpServers.chattermax.env.CHATTERMAX_KEY_FILE;
+      doc.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR = rookOrig.mcpServers.chattermax.env.CHATTERMAX_STATE_DIR;
+      fs.writeFileSync(path.join(outsideDir, CLAUDE_MCP_CONFIG_FILE), JSON.stringify(doc, null, 2) + "\n");
+      let probes = 0;
+      await assert.rejects(
+        () => runAttach(
+          parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", outsideDir, "--yes", "--skip-npm-install"]),
+          {
+            probe: async () => { probes++; return makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout")(); },
+            findClaude: FAKE_BIN,
+            output: { write() {} },
+            dataHome: scout.dataHome,
+            agentsRoot: scout.agentsRoot,
+            platform: process.platform,
+            isTTY: false,
+          },
+        ),
+        /key file name and state folder name.*do not match/i,
+      );
+      assert.equal(probes, 0, "outside folder with differing key and state stems must trigger 0 probes");
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("renew round-3 honest setups and inspectExistingAgentDir lstat: symlinked home/data/agents, trailing slash, spaces, 60-char/emoji names, custom --renew, dangling symlink", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-renew-honest-"));
+  try {
+    // 1. Symlinked home, symlinked dataHome, symlinked agentsRoot, trailing slash on dataHome, spaces in path.
+    const realBase = path.join(tmp, "real disk with spaces");
+    const realHome = path.join(realBase, "home");
+    const realData = path.join(realBase, "data store");
+    const realAgents = path.join(realBase, "agents store");
+    fs.mkdirSync(realHome, { recursive: true });
+    fs.mkdirSync(realData, { recursive: true });
+    fs.mkdirSync(realAgents, { recursive: true });
+
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkHome = path.join(tmp, "link-home");
+    const linkData = path.join(realHome, "link-data");
+    const linkAgents = path.join(realHome, "link-agents");
+    fs.symlinkSync(realHome, linkHome, linkType);
+    fs.symlinkSync(realData, linkData, linkType);
+    fs.symlinkSync(realAgents, linkAgents, linkType);
+
+    const dataViaLink = path.join(linkHome, "link-data") + path.sep;
+    const agentsViaLink = path.join(linkHome, "link-agents");
+
+    const seedHonest = async ({ slug, displayName, personaId, key, dirOverride = "" }) => {
+      const args = ["claude", "--url", "http://127.0.0.1:8080", "--yes", "--skip-npm-install"];
+      if (dirOverride) args.push("--dir", dirOverride);
+      return runAttach(parseAttachArgs(args), {
+        readKey: async () => key,
+        probe: makeProbeFor(personaId, slug, displayName),
+        findClaude: FAKE_BIN,
+        output: { write() {} },
+        dataHome: dataViaLink,
+        agentsRoot: agentsViaLink,
+        platform: process.platform,
+        isTTY: false,
+      });
+    };
+
+    // 60-letter name
+    const longName = "a".repeat(60);
+    const longSeed = await seedHonest({
+      slug: longName,
+      displayName: longName,
+      personaId: "11111111-aaaa-bbbb-cccc-000000000001",
+      key: "cmk_long_name_key_111111111111111111",
+    });
+    const rLong = await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", longSeed.agentDir, "--yes", "--skip-npm-install"]),
+      {
+        probe: makeProbeFor("11111111-aaaa-bbbb-cccc-000000000001", longName, longName),
+        findClaude: FAKE_BIN,
+        output: { write() {} },
+        dataHome: dataViaLink,
+        agentsRoot: agentsViaLink,
+        platform: process.platform,
+        isTTY: false,
+      },
+    );
+    assert.equal(rLong.renewed, true, "60-letter name via symlinked home/data/agents with trailing slash must renew");
+
+    // Emoji-only name
+    const emojiSeed = await seedHonest({
+      slug: "🚀🔥✨",
+      displayName: "🚀🔥✨",
+      personaId: "22222222-aaaa-bbbb-cccc-000000000002",
+      key: "cmk_emoji_name_key_22222222222222222",
+    });
+    const rEmoji = await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", emojiSeed.agentDir, "--yes", "--skip-npm-install"]),
+      {
+        probe: makeProbeFor("22222222-aaaa-bbbb-cccc-000000000002", "🚀🔥✨", "🚀🔥✨"),
+        findClaude: FAKE_BIN,
+        output: { write() {} },
+        dataHome: dataViaLink,
+        agentsRoot: agentsViaLink,
+        platform: process.platform,
+        isTTY: false,
+      },
+    );
+    assert.equal(rEmoji.renewed, true, "emoji-only persona name must renew");
+
+    // Custom folder outside agentsRoot with spaces via --renew
+    const customDir = path.join(realBase, "my own folder");
+    const customSeed = await seedHonest({
+      slug: "helper",
+      displayName: "Helper",
+      personaId: "33333333-aaaa-bbbb-cccc-000000000003",
+      key: "cmk_custom_dir_key_33333333333333333",
+      dirOverride: customDir,
+    });
+    const rCustom = await runAttach(
+      parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", customSeed.agentDir, "--yes", "--skip-npm-install"]),
+      {
+        probe: makeProbeFor("33333333-aaaa-bbbb-cccc-000000000003", "helper", "Helper"),
+        findClaude: FAKE_BIN,
+        output: { write() {} },
+        dataHome: dataViaLink,
+        agentsRoot: agentsViaLink,
+        platform: process.platform,
+        isTTY: false,
+      },
+    );
+    assert.equal(rCustom.renewed, true, "custom folder with spaces outside agentsRoot must renew");
+
+    // 2. inspectExistingAgentDir uses lstat (detects dangling symlink without following it).
+    const dirWatch = path.join(tmp, "watch-lstat");
+    fs.mkdirSync(dirWatch, { recursive: true });
+    const danglingClaudeMd = path.join(dirWatch, "CLAUDE.md");
+    if (tryFileSymlink(path.join(tmp, "does-not-exist-target"), danglingClaudeMd)) {
+      const found = inspectExistingAgentDir(dirWatch);
+      assert.ok(found.includes("CLAUDE.md"), "inspectExistingAgentDir must detect dangling CLAUDE.md symlink via lstat");
+    }
+
+    // 3. C1 \x9b in a filename inside .claude/ is stripped before reaching terminal output.
+    if (process.platform !== "win32") {
+      const c1Dir = path.join(tmp, "c1-claude");
+      const c1Seed = await seedExistingAgent({ tmp: c1Dir });
+      fs.mkdirSync(path.join(c1Seed.dir, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(c1Seed.dir, ".claude", "bad\x9b31m.json"), "{}\n");
+      let outC1 = "";
+      await assert.rejects(
+        () => runAttach(
+          parseAttachArgs(["claude", "--url", "http://127.0.0.1:8080", "--renew", c1Seed.dir, "--yes", "--skip-npm-install"]),
+          {
+            probe: makeProbeFor("11111111-2222-3333-4444-555555555555", "scout", "Scout"),
+            findClaude: FAKE_BIN,
+            output: { write(s) { outC1 += s; } },
+            dataHome: c1Seed.dataHome,
+            agentsRoot: c1Seed.agentsRoot,
+            platform: process.platform,
+            isTTY: false,
+          },
+        ),
+        /Claude settings of its own/i,
+      );
+      assert.ok(!/[\x80-\x9f]/.test(outC1), "C1 \\x9b from .claude/ filename must never reach terminal output");
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

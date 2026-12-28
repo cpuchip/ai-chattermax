@@ -24,12 +24,13 @@ test("sanitizeField strips newlines, brackets, quotes, control chars, and bidi o
   assert.equal(sanitizeField("   \n\t  "), "unknown");
 });
 
-test("sanitizeTerminalLabel preserves apostrophes while stripping control chars, bidi, and brackets", () => {
+test("sanitizeTerminalLabel preserves apostrophes while stripping control chars, C1 escapes, bidi, and brackets", () => {
   assert.equal(sanitizeTerminalLabel("Alice's Server"), "Alice's Server");
-  const evil = `Alice's \n[Server]\r\u202e<ok>"\x1b[31m`;
+  const evil = `Alice's \n[Server]\r\u202e<ok>"\x1b[31m\x9b31mred\x9b0m\x85`;
   const safe = sanitizeTerminalLabel(evil);
   assert.ok(safe.includes("'"), `apostrophe lost: ${JSON.stringify(safe)}`);
-  assert.ok(!/[\r\n\x00-\x1f\u202e[\]<>"]/.test(safe), `unsafe chars survived: ${JSON.stringify(safe)}`);
+  assert.ok(!/[\r\n\x00-\x1f\x7f-\x9f\u202e[\]<>"]/.test(safe), `unsafe chars survived: ${JSON.stringify(safe)}`);
+  assert.ok(!safe.includes("31m"), `CSI sequence residue survived: ${JSON.stringify(safe)}`);
 });
 
 test("formatRoomMessage prevents header forgery and uses unique per-message random nonces", () => {

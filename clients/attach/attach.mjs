@@ -345,12 +345,19 @@ function formatClaudeSettingsList(files) {
 /**
  * Returns any existing config/instruction files in agentDir that Claude Code would
  * read under --setting-sources project or that attach would overwrite.
+ * Uses lstat so symlinks are detected without ever following them.
  */
 export function inspectExistingAgentDir(agentDir, { platform = process.platform } = {}) {
   const found = new Set(inspectClaudeDirEntries(agentDir, { platform }));
   for (const rel of EXISTING_DIR_WATCH_FILES) {
-    if (fs.existsSync(path.join(agentDir, ...rel.split("/")))) {
+    const target = path.join(agentDir, ...rel.split("/"));
+    try {
+      fs.lstatSync(target);
       found.add(rel);
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        found.add(rel);
+      }
     }
   }
   return [...found];
@@ -972,6 +979,21 @@ export function serverSidecarPathForKey(keyFile) {
   return String(keyFile).replace(/\.key$/i, ".server");
 }
 
+/**
+ * Pure-string extraction of the final path segment (splitting on both / and \
+ * on every platform after trimming trailing slashes). Never touches the filesystem.
+ */
+export function extractLastPathPiece(raw) {
+  const s = String(raw || "").trim().replace(/[\\/]+$/, "");
+  if (!s) return "";
+  const parts = s.split(/[\\/]+/);
+  const last = parts[parts.length - 1] || "";
+  if (!last || last === "." || last === ".." || last.includes("\0") || last.includes(":")) {
+    return "";
+  }
+  return last;
+}
+
 function parsePriorAgentIds(raw) {
   const trimmed = String(raw || "").trim();
   if (!trimmed) return { present: false, valid: true, ids: "" };
@@ -982,8 +1004,15 @@ function parsePriorAgentIds(raw) {
   return { present: true, valid: true, ids: parts.join(",") };
 }
 
+function stripStartScriptCommentLines(scriptText) {
+  return String(scriptText || "")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:#|::|rem(?:\s|$))/i.test(line))
+    .join("\n");
+}
+
 function inspectStartScriptCapabilities(scriptText) {
-  const text = String(scriptText || "");
+  const text = stripStartScriptCommentLines(scriptText);
   if (!text.trim() || !/\bclaude(?:\.cmd|\.exe)?\b/i.test(text)) {
     return { givesFolderTools: false, scriptHear: null };
   }
@@ -1069,7 +1098,7 @@ function computeRenewChoices(opts, prior) {
     } else {
       dropped.push({
         key: "allowAgentIds",
-        label: "had specific agent IDs (not readable)",
+        label: "specific agent IDs (they weren't readable)",
         flag: null,
       });
     }
@@ -1206,8 +1235,9 @@ export async function inspectRenewCandidate({
     return { match: false };
   }
 
-  // Validate keyFile, stateDir, exact filename shape, and optional .server sidecar
-  // BEFORE reading the key file or contacting the server.
+  // Never touch any path from the untrusted chattermax.mcp.json on disk.
+  // Extract only the final filename piece as pure text, validate its shape
+  // against this folder and host, and construct our own paths under dataHome.
   const keysRoot = realpathOrResolve(path.join(dataHome, "keys"), platform);
   const stateRoot = realpathOrResolve(path.join(dataHome, "state"), platform);
   const hostSlug = safeSlug(hostname, "server");
@@ -1219,62 +1249,36 @@ export async function inspectRenewCandidate({
   if (!rawKeyFile) {
     return fail(`missing CHATTERMAX_KEY_FILE in ${cleanDisplay(mcpPath)}`);
   }
-  let keyStat;
-  try {
-    keyStat = fs.lstatSync(rawKeyFile);
-  } catch {
-    return fail(`key file listed in ${cleanDisplay(mcpPath)} does not exist (${cleanDisplay(rawKeyFile)})`);
-  }
-  if (isLinkOrJunction(rawKeyFile, keyStat, { platform })) {
-    return fail(`key path is a symbolic link or junction (${cleanDisplay(rawKeyFile)})`);
-  }
-  if (!keyStat.isFile()) {
-    return fail(`key path is not a regular file (${cleanDisplay(rawKeyFile)})`);
-  }
-  const realKeyFile = fs.realpathSync(rawKeyFile);
-  if (!sameResolvedPath(path.dirname(realKeyFile), keysRoot, platform)) {
-    return fail(`key path points outside our keys folder (${cleanDisplay(keysRoot)})`);
-  }
-
   const rawStateDir = String(env.CHATTERMAX_STATE_DIR || "").trim();
   if (!rawStateDir) {
     return fail(`missing CHATTERMAX_STATE_DIR in ${cleanDisplay(mcpPath)}`);
   }
-  try {
-    const stStat = fs.lstatSync(rawStateDir);
-    if (isLinkOrJunction(rawStateDir, stStat, { platform })) {
-      return fail(`state path is a symbolic link or junction (${cleanDisplay(rawStateDir)})`);
-    }
-  } catch (err) {
-    if (err?.code !== "ENOENT") return fail(`could not inspect state path (${cleanDisplay(rawStateDir)})`);
-  }
-  const resolvedStateDir = realpathOrResolve(rawStateDir, platform);
-  if (!sameResolvedPath(path.dirname(resolvedStateDir), stateRoot, platform)) {
-    return fail(`state path points outside our state folder (${cleanDisplay(stateRoot)})`);
-  }
 
-  const keyFileName = path.basename(realKeyFile);
-  const stateBaseName = path.basename(resolvedStateDir);
-  if (!/\.key$/i.test(keyFileName)) {
+  const keyPiece = extractLastPathPiece(rawKeyFile);
+  if (!keyPiece || !/\.key$/i.test(keyPiece)) {
     return fail(`key file name in ${safeDir} does not match expected .key format`);
   }
-  const keyStem = keyFileName.slice(0, -4);
+  const keyStem = keyPiece.slice(0, -4);
+  const statePiece = extractLastPathPiece(rawStateDir);
+  if (!statePiece) {
+    return fail(`state folder name in ${safeDir} does not match expected format`);
+  }
+
+  const isWin = platform === "win32";
+  const eqName = (a, b) => (isWin ? a.toLowerCase() === b.toLowerCase() : a === b);
 
   if (isDirectlyInAgentsRoot) {
     const folderBase = path.basename(realDir);
-    const expectedPreKeyFile = path.join(keysRoot, `${hostSlug}-${folderBase}.key`);
-    const expectedPreStateDir = path.join(stateRoot, `${hostSlug}-${folderBase}`);
-    if (!sameResolvedPath(realKeyFile, expectedPreKeyFile, platform)) {
+    const expectedKeyPiece = `${hostSlug}-${folderBase}.key`;
+    const expectedStatePiece = `${hostSlug}-${folderBase}`;
+    if (!eqName(keyPiece, expectedKeyPiece)) {
       return fail(`key file name in ${safeDir} does not match this folder and host (${cleanDisplay(hostname, 128)})`);
     }
-    if (!sameResolvedPath(resolvedStateDir, expectedPreStateDir, platform)) {
+    if (!eqName(statePiece, expectedStatePiece)) {
       return fail(`state folder name in ${safeDir} does not match this folder and host (${cleanDisplay(hostname, 128)})`);
     }
   } else {
-    const sameStem = platform === "win32"
-      ? keyStem.toLowerCase() === stateBaseName.toLowerCase()
-      : keyStem === stateBaseName;
-    if (!sameStem) {
+    if (!eqName(keyStem, statePiece)) {
       return fail(`key file name and state folder name in ${safeDir} do not match each other`);
     }
     if (!matchesOutsideKeyStem(keyStem, hostSlug, platform)) {
@@ -1282,8 +1286,37 @@ export async function inspectRenewCandidate({
     }
   }
 
-  // Check <same name>.server beside the key BEFORE reading the key or probing.
-  const serverFile = serverSidecarPathForKey(realKeyFile);
+  // Construct our own key and state paths under our trusted dataHome.
+  const ownKeyFile = path.join(keysRoot, keyPiece);
+  const ownStateDir = path.join(stateRoot, statePiece);
+
+  let keyStat;
+  try {
+    keyStat = fs.lstatSync(ownKeyFile);
+  } catch {
+    return fail(`key file gone (${cleanDisplay(ownKeyFile)})`);
+  }
+  if (isLinkOrJunction(ownKeyFile, keyStat, { platform })) {
+    return fail(`key path is a symbolic link or junction (${cleanDisplay(ownKeyFile)})`);
+  }
+  if (!keyStat.isFile()) {
+    return fail(`key path is not a regular file (${cleanDisplay(ownKeyFile)})`);
+  }
+
+  try {
+    const stStat = fs.lstatSync(ownStateDir);
+    if (isLinkOrJunction(ownStateDir, stStat, { platform })) {
+      return fail(`state path is a symbolic link or junction (${cleanDisplay(ownStateDir)})`);
+    }
+    if (!stStat.isDirectory()) {
+      return fail(`state path is not a directory (${cleanDisplay(ownStateDir)})`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") return fail(`could not inspect state path (${cleanDisplay(ownStateDir)})`);
+  }
+
+  // Check <same name>.server beside our key BEFORE reading the key or probing.
+  const serverFile = serverSidecarPathForKey(ownKeyFile);
   let srvStat = null;
   try {
     srvStat = fs.lstatSync(serverFile);
@@ -1312,10 +1345,10 @@ export async function inspectRenewCandidate({
     }
   }
 
-  // Read and validate key format, then probe the live server.
+  // Read and validate key format from our own key file, then probe the live server.
   let key;
   try {
-    key = validateKeyFormat(fs.readFileSync(realKeyFile, "utf8").trim());
+    key = validateKeyFormat(fs.readFileSync(ownKeyFile, "utf8").trim());
   } catch {
     return fail(`saved key file in ${safeDir} is not a valid persona key`);
   }
@@ -1344,19 +1377,19 @@ export async function inspectRenewCandidate({
   const expectedKeyFile = path.join(keysRoot, `${hostSlug}-${identitySlug}.key`);
   const expectedStateDir = path.join(stateRoot, `${hostSlug}-${identitySlug}`);
 
-  if (!sameResolvedPath(realKeyFile, expectedKeyFile, platform)) {
+  if (!sameResolvedPath(ownKeyFile, expectedKeyFile, platform)) {
     return fail(
       `key path in ${safeDir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
     );
   }
-  if (!sameResolvedPath(resolvedStateDir, expectedStateDir, platform)) {
+  if (!sameResolvedPath(ownStateDir, expectedStateDir, platform)) {
     return fail(
       `state path in ${safeDir} does not match expected path for server persona "${personaName}" (${identitySlug})`,
     );
   }
   if (isPathStrictlyInside(realDir, realAgentsRoot, platform)) {
     const folderBase = path.basename(realDir);
-    const sameFolder = platform === "win32"
+    const sameFolder = isWin
       ? folderBase.toLowerCase() === identitySlug.toLowerCase()
       : folderBase === identitySlug;
     if (!sameFolder) {
@@ -1366,7 +1399,7 @@ export async function inspectRenewCandidate({
     }
   }
 
-  const startScriptName = platform === "win32" ? "start.cmd" : "start.sh";
+  const startScriptName = isWin ? "start.cmd" : "start.sh";
   const prior = parsePriorEnvChoices(env, path.join(realDir, startScriptName));
   const claudeSettingsFiles = inspectClaudeDirEntries(realDir, { platform });
 
@@ -1375,8 +1408,8 @@ export async function inspectRenewCandidate({
     ok: true,
     dir: realDir,
     key,
-    keyFile: realKeyFile,
-    stateDir: resolvedStateDir,
+    keyFile: ownKeyFile,
+    stateDir: ownStateDir,
     probed,
     personaName,
     personaSlug,
@@ -1577,7 +1610,7 @@ export async function runAttach(opts, {
       if (!opts.allowExistingDir) {
         if (!isTTY) {
           throw new Error(
-            `Cannot renew ${cleanDisplay(candidate.dir)} without a terminal: ${warning} Run interactively to confirm or pass --allow-existing-dir.`,
+            `Cannot renew ${cleanDisplay(candidate.dir)} without a terminal: ${warning} Run interactively to confirm or pass --allow-existing-dir. To make a new agent instead, add --new-agent.`,
           );
         }
         const ok = await confirmRenewSettings(
@@ -1585,7 +1618,7 @@ export async function runAttach(opts, {
           `Renew ${candidate.personaName} (${candidate.identitySlug}) and keep these settings? [y/N] `,
         );
         if (!ok) {
-          throw new Error("cancelled before making any changes");
+          throw new Error("cancelled before making any changes. To make a new agent instead, add --new-agent.");
         }
       }
     }
@@ -1639,7 +1672,11 @@ export async function runAttach(opts, {
           ? await confirmRenew(scannedCandidates, promptText, { defaultNo: needsSettingsConfirm })
           : await promptRenewChoice(scannedCandidates, { promptText, defaultNo: needsSettingsConfirm });
         if (!choice || choice.action === "cancel") {
-          throw new Error("cancelled before making any changes");
+          throw new Error(
+            needsSettingsConfirm
+              ? "cancelled before making any changes. To make a new agent instead, add --new-agent."
+              : "cancelled before making any changes",
+          );
         }
         if (choice.action === "renew") {
           renewCandidate = choice.candidate || c;
@@ -1681,7 +1718,7 @@ export async function runAttach(opts, {
               `Renew ${picked.personaName} (${picked.identitySlug}) and keep these settings? [y/N] `,
             );
             if (!ok) {
-              throw new Error("cancelled before making any changes");
+              throw new Error("cancelled before making any changes. To make a new agent instead, add --new-agent.");
             }
           }
         }
@@ -2050,12 +2087,12 @@ function isExactGeneratedStartScript(existingScript, { platform, bin }) {
   let startFileLine;
   if (keptWithFolderTools) {
     startFileLine =
-      "  Start file:   Your own start file was left alone and still gives folder tools. Use the start line below, or delete that file and renew again.";
+      "  Start file:   Your own start file was left alone and still gives folder tools. Use the start line below, or delete that file and renew again. We didn't check what else it does.";
   } else if (keptHearMismatch) {
     startFileLine =
-      `  Start file:   Your own ${startScriptName} was left alone and still uses ${keptStartScriptInfo.scriptHear} mode (this renew configured ${hearMode} mode). Use the start line below, or delete that file and renew again.`;
+      `  Start file:   Your own ${startScriptName} was left alone and still uses ${keptStartScriptInfo.scriptHear} mode (this renew configured ${hearMode} mode). Use the start line below, or delete that file and renew again. We didn't check what else it does.`;
   } else if (startScriptKeptExisting) {
-    startFileLine = `  Start file:   left existing ${startScriptName} untouched (make sure it matches ${hearMode} mode).`;
+    startFileLine = `  Start file:   left existing ${startScriptName} untouched (make sure it matches ${hearMode} mode). We didn't check what else it does.`;
   } else if (startScriptUpdated) {
     startFileLine = `  Start file:   Updated ${startScriptName} for ${hearMode} mode (${cleanDisplay(startScriptPath)}).`;
   } else {

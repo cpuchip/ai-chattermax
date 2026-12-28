@@ -19,14 +19,15 @@ export const AGENT_TURNS_IN_A_ROW = 3;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
-// Strips ASCII control chars, line breaks, Unicode line/paragraph separators,
-// Unicode bidirectional override/isolate controls, quotes, and framing punctuation.
-const UNSAFE_FIELD_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>'"]/g;
+// Strips ASCII control chars, C1 control chars (\x80-\x9f, including 8-bit CSI \x9b),
+// line breaks, Unicode line/paragraph separators, Unicode bidirectional override/isolate
+// controls, quotes, and framing punctuation.
+const UNSAFE_FIELD_RE = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>'"]/g;
 // Terminal display labels preserve plain ASCII apostrophes (e.g. "Alice's Server")
-// while stripping ANSI escape sequences, control chars, line breaks, bidi overrides,
-// brackets, and double quotes.
-const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-const UNSAFE_TERMINAL_LABEL_RE = /[\x00-\x1f\x7f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>"]/g;
+// while stripping 7-bit and 8-bit ANSI/C1 escape sequences, control chars, line breaks,
+// bidi overrides, brackets, and double quotes.
+const ANSI_ESCAPE_RE = /(?:\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))|\x9b[0-9;?]*[ -/]*[@-~]|\x9d[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c))/g;
+const UNSAFE_TERMINAL_LABEL_RE = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069[\]<>"]/g;
 
 /**
  * Reduces a sender name, room name, or id to a single safe display token that
