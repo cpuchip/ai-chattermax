@@ -28,12 +28,14 @@ type AccessSyncer interface {
 
 // API holds the dependencies for the REST handlers.
 type API struct {
-	store        *store.Store
-	authMode     string
-	dnd          *dnd.Client
-	syncer       AccessSyncer
-	filesEnabled bool
-	bridge       *bridge.Service
+	store            *store.Store
+	authMode         string
+	dnd              *dnd.Client
+	syncer           AccessSyncer
+	filesEnabled     bool
+	bridge           *bridge.Service
+	cardBroadcaster  CardBroadcaster
+	cardUserResolver func(*http.Request) (store.User, bool)
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
@@ -84,6 +86,8 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/personas/{id}/grants/{roomId}", a.revokePersonaGrant)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", a.roomMessages)
 	mux.HandleFunc("GET /api/rooms/{id}/search", a.roomSearch)
+	mux.HandleFunc("GET /api/rooms/{id}/cards", a.listRoomCards)
+	mux.HandleFunc("GET /api/cards/{id}", a.getCard)
 	mux.HandleFunc("GET /api/messages/by-num/{num}", a.messageByNum)
 	mux.HandleFunc("GET /api/commands", a.listCommands)
 	a.registerDND(mux)

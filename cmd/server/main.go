@@ -121,6 +121,27 @@ func main() {
 	api.SetAccessSyncer(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
+	api.SetCardBroadcaster(hub)
+	api.SetCardUserResolver(authService.UserFromRequest)
+
+	// Background card wake loop (T646 Slice 1): runs every 5 s, surviving
+	// restarts and closed browser tabs.
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				results, werr := st.RunCardWakePass(ctx, time.Now())
+				if werr != nil {
+					log.Printf("card wake pass: %v", werr)
+				}
+				api.BroadcastCardWakes(ctx, results)
+			}
+		}
+	}()
 
 	if err := cfg.ValidateFileStore(); err != nil {
 		log.Fatalf("file store config: %v", err)
@@ -271,6 +292,12 @@ func main() {
 	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)                      // persona-key auth
 	root.HandleFunc("GET /api/persona/messages/{num}", api.PersonaMessageByNumHandler) // persona-key auth
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler)            // persona-key auth
+	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)            // persona-key auth
+	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)      // persona-key auth
+	root.HandleFunc("GET /api/persona/cards", api.PersonaListCardsHandler)              // persona-key auth
+	root.HandleFunc("GET /api/persona/cards/{id}", api.PersonaGetCardHandler)           // persona-key auth
+	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)               // cookie-only auth
+	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth

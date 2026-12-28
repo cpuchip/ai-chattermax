@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cpuchip/ai-chattermax/internal/store"
 	"github.com/gorilla/websocket"
 )
 
@@ -246,6 +247,57 @@ func (h *Hub) BroadcastCustomEmojiChanged(serverID string, userIDs []string) {
 	})
 	for _, uid := range userIDs {
 		h.sendToUser(uid, payload)
+	}
+}
+
+// BroadcastRoomMessage fans a committed server-authored room message (such as
+// a card wake notice) out to subscribers of roomID with explicit addressed IDs.
+func (h *Hub) BroadcastRoomMessage(roomID string, msg store.Message, addressed []string) {
+	h.broadcast(roomID, marshal(messageFrame{
+		Type:        "message",
+		Channel:     roomID,
+		ChannelKind: "room",
+		Message:     msg,
+		Addressed:   addressed,
+	}), nil)
+}
+
+// BroadcastCardChanged sends a room-scoped card.changed frame to subscribers of
+// roomID, delivering distinct human vs persona views so pending or partial
+// answers are never pushed to agent connections before the 60 s undo window
+// passes. Passing personaCard == nil sends NOTHING to persona subscribers.
+func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, personaCard *store.CardView) {
+	humanPayload := marshal(cardChangedFrame{
+		Type:    "card.changed",
+		Channel: roomID,
+		Card:    humanCard,
+	})
+	var personaPayload []byte
+	if personaCard != nil {
+		personaPayload = marshal(cardChangedFrame{
+			Type:    "card.changed",
+			Channel: roomID,
+			Card:    *personaCard,
+		})
+	}
+	h.mu.RLock()
+	subs := h.subs[roomID]
+	var humans, personas []*Client
+	for c := range subs {
+		if c.who.Kind == "persona" {
+			if personaPayload != nil {
+				personas = append(personas, c)
+			}
+		} else {
+			humans = append(humans, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range humans {
+		c.enqueue(humanPayload)
+	}
+	for _, c := range personas {
+		c.enqueue(personaPayload)
 	}
 }
 

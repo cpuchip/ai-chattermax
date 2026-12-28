@@ -15,17 +15,18 @@ const resolvedCols = `
 	COALESCE(m.num, 0),
 	COALESCE(m.room_id::text, ''),
 	COALESCE(m.dm_id::text, ''),
-	COALESCE(m.sender_persona_id::text, m.sender_user_id::text) AS sender_id,
-	COALESCE(sp.display_name, p.display_name, u.display_name) AS sender_name,
-	CASE WHEN m.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS sender_kind,
+	CASE WHEN m.sender_system THEN 'system' ELSE COALESCE(m.sender_persona_id::text, m.sender_user_id::text) END AS sender_id,
+	CASE WHEN m.sender_system THEN 'Chattermax' ELSE COALESCE(sp.display_name, p.display_name, u.display_name) END AS sender_name,
+	CASE WHEN m.sender_system THEN 'system' WHEN m.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS sender_kind,
 	COALESCE(p.avatar_url, u.avatar_url, '') AS sender_avatar,
 	m.body, m.created_at,
 	COALESCE(rm.id::text, '') AS reply_id,
 	COALESCE(rm.num, 0) AS reply_num,
-	COALESCE(rm.sender_persona_id::text, rm.sender_user_id::text, '') AS reply_sender_id,
-	COALESCE(rsp.display_name, rp.display_name, ru.display_name, '') AS reply_sender_name,
-	CASE WHEN rm.id IS NULL THEN '' WHEN rm.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS reply_sender_kind,
-	COALESCE(rm.body, '') AS reply_body`
+	CASE WHEN rm.sender_system THEN 'system' ELSE COALESCE(rm.sender_persona_id::text, rm.sender_user_id::text, '') END AS reply_sender_id,
+	CASE WHEN rm.sender_system THEN 'Chattermax' ELSE COALESCE(rsp.display_name, rp.display_name, ru.display_name, '') END AS reply_sender_name,
+	CASE WHEN rm.id IS NULL THEN '' WHEN rm.sender_system THEN 'system' WHEN rm.sender_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END AS reply_sender_kind,
+	COALESCE(rm.body, '') AS reply_body,
+	COALESCE(m.system_target_persona_id::text, '') AS system_target_persona_id`
 
 const resolvedJoins = `
 	LEFT JOIN users u           ON u.id   = m.sender_user_id
@@ -56,6 +57,7 @@ func scanMessage(row interface {
 		&m.SenderID, &m.SenderName, &m.SenderKind, &m.SenderAvatar,
 		&m.Body, &m.CreatedAt,
 		&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody,
+		&m.SystemTargetPersonaID,
 	)
 	if err == nil && repID != "" {
 		m.ReplyTo = &ReplyQuote{
@@ -96,7 +98,7 @@ func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, pe
 		WITH ins AS (
 			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
 			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at
+			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins

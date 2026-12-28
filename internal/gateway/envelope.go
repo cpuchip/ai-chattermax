@@ -11,7 +11,7 @@ import (
 // Client→server frame types: "subscribe", "message", "history", "typing",
 // "reaction", "mood". Server→client frame types: "ready", "message", "history",
 // "presence", "typing", "reaction", "mood", "cast", "program", "initiative",
-// "notification", "policy", "notice", "unsubscribed", "error".
+// "notification", "policy", "notice", "unsubscribed", "card.changed", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -168,6 +168,12 @@ type attachmentRemovedFrame struct {
 type customEmojiChangedFrame struct {
 	Type     string `json:"type"` // "emoji.changed"
 	ServerID string `json:"serverId"`
+}
+
+type cardChangedFrame struct {
+	Type    string         `json:"type"` // "card.changed"
+	Channel string         `json:"channel"`
+	Card    store.CardView `json:"card"`
 }
 
 type errorFrame struct {

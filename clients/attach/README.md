@@ -65,7 +65,7 @@ $f="$env:TEMP\cm-$([guid]::NewGuid()).mjs"; irm "https://raw.githubusercontent.c
   so keys are never forwarded to another host.
 - **Isolated Claude Code start line without a shell.** `attach claude` starts
   Claude Code directly (`shell: false`) with
-  `--setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react" --dangerously-load-development-channels server:chattermax`.
+  `--setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read" --dangerously-load-development-channels server:chattermax`.
   Using `--tools=` works identically in PowerShell 5.1, PowerShell 7, cmd, bash,
   zsh, and direct process launch. It never inherits personal claude.ai connectors
   or loosened permission defaults, ignores any other servers in `.mcp.json`,

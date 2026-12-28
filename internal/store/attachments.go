@@ -196,7 +196,7 @@ func (s *Store) InsertRoomMessageWithAttachmentsReply(
 		WITH ins AS (
 			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body)
 			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at
+			RETURNING id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, sender_system, system_target_persona_id
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins

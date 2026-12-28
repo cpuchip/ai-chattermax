@@ -159,18 +159,19 @@ type ReplyQuote struct {
 
 // Message is a stored message with its sender resolved for rendering.
 type Message struct {
-	ID           string       `json:"id"`
-	Num          int64        `json:"num,omitempty"`
-	RoomID       string       `json:"roomId,omitempty"`
-	DMID         string       `json:"dmId,omitempty"`
-	SenderID     string       `json:"senderId"`
-	SenderName   string       `json:"sender"`
-	SenderKind   string       `json:"senderKind"` // human | persona
-	SenderAvatar string       `json:"senderAvatar,omitempty"`
-	Body         string       `json:"body"`
-	CreatedAt    time.Time    `json:"ts"`
-	ReplyTo      *ReplyQuote  `json:"replyTo,omitempty"`
-	Reactions    []Reaction   `json:"reactions,omitempty"`
-	Attachments  []Attachment `json:"attachments,omitempty"`
-	Addressed    []string     `json:"addressed,omitempty"`
+	ID                    string       `json:"id"`
+	Num                   int64        `json:"num,omitempty"`
+	RoomID                string       `json:"roomId,omitempty"`
+	DMID                  string       `json:"dmId,omitempty"`
+	SenderID              string       `json:"senderId"`
+	SenderName            string       `json:"sender"`
+	SenderKind            string       `json:"senderKind"` // human | persona | system
+	SenderAvatar          string       `json:"senderAvatar,omitempty"`
+	Body                  string       `json:"body"`
+	CreatedAt             time.Time    `json:"ts"`
+	ReplyTo               *ReplyQuote  `json:"replyTo,omitempty"`
+	Reactions             []Reaction   `json:"reactions,omitempty"`
+	Attachments           []Attachment `json:"attachments,omitempty"`
+	Addressed             []string     `json:"addressed,omitempty"`
+	SystemTargetPersonaID string       `json:"-"`
 }

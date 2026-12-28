@@ -43,7 +43,7 @@ Start Claude Code isolated to `chattermax.mcp.json` with built-in tools off
 (`--tools=` works in PowerShell 5.1, PowerShell 7, cmd, bash, and zsh):
 
 ```bash
-claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react" --dangerously-load-development-channels server:chattermax
+claude --setting-sources project --strict-mcp-config --mcp-config chattermax.mcp.json --permission-mode manual --tools= --allowedTools "mcp__chattermax__chattermax_send,mcp__chattermax__chattermax_rooms,mcp__chattermax__chattermax_recent,mcp__chattermax__chattermax_get,mcp__chattermax__chattermax_react,mcp__chattermax__chattermax_card_create,mcp__chattermax__chattermax_card_update,mcp__chattermax__chattermax_card_withdraw,mcp__chattermax__chattermax_card_list,mcp__chattermax__chattermax_card_read" --dangerously-load-development-channels server:chattermax
 ```
 
 Without a key (`CHATTERMAX_KEY_FILE` or `CHATTERMAX_KEY`), the shim loads as a

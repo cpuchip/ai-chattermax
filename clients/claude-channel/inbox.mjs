@@ -11,6 +11,7 @@ import {
   formatRoomMessage,
   isHumanSender,
   sanitizeField,
+  senderKindLabel,
 } from "../attach/lib/frame.mjs";
 import { redactSecrets } from "../attach/lib/security.mjs";
 
@@ -56,7 +57,7 @@ function formatAttSuffix(m) {
 function formatQuietLine(m) {
   const num = Number.isInteger(m.num) && m.num > 0 ? `#${m.num} ` : "";
   const safeSender = sanitizeField(m.sender, 64, "unknown");
-  const safeKind = isHumanSender(m.senderKind) ? "human" : "persona";
+  const safeKind = senderKindLabel(m.senderKind);
   const body = sanitizeInlineText(m.body, 240);
   return `  - ${num}${safeSender} (${safeKind}): ${body}${formatAttSuffix(m)}`;
 }
@@ -68,7 +69,7 @@ function formatBodyWithReply(m, markContinuations = false) {
     const rNum = Number.isInteger(m.replyTo.num) && m.replyTo.num > 0 ? `#${m.replyTo.num} ` : "";
     const safeReplySender = sanitizeField(m.replyTo.sender, 64, "unknown");
     const safeReplyKind = m.replyTo.senderKind
-      ? ` (${isHumanSender(m.replyTo.senderKind) ? "human" : "persona"})`
+      ? ` (${senderKindLabel(m.replyTo.senderKind)})`
       : "";
     const safeQuote = sanitizeQuote(m.replyTo.quote);
     return `[verified reply to ${rNum}${safeReplySender}${safeReplyKind}: "${safeQuote}"]\n${body}`;
@@ -82,7 +83,7 @@ function formatBodyWithReply(m, markContinuations = false) {
 function formatWakingFullLine(m) {
   const num = Number.isInteger(m.num) && m.num > 0 ? `#${m.num} ` : "";
   const safeSender = sanitizeField(m.sender, 64, "unknown");
-  const safeKind = isHumanSender(m.senderKind) ? "human" : "persona";
+  const safeKind = senderKindLabel(m.senderKind);
   const body = formatBodyWithReply(m, false);
   const indented = body.replace(LINE_BREAK_RE, "\n    | ");
   return `  - ${num}${safeSender} (${safeKind}):\n    | ${indented}${formatAttSuffix(m)}`;
@@ -108,7 +109,7 @@ function attachReplyMeta(meta, m) {
     if (m.replyTo.senderId) meta.reply_to_sender_id = sanitizeField(m.replyTo.senderId, 64, "unknown");
     if (m.replyTo.sender) meta.reply_to_from = sanitizeField(m.replyTo.sender, 64, "unknown");
     if (m.replyTo.senderKind) {
-      meta.reply_to_sender_kind = isHumanSender(m.replyTo.senderKind) ? "human" : "persona";
+      meta.reply_to_sender_kind = senderKindLabel(m.replyTo.senderKind);
     }
     // Never place the quoted person's free text outside the random-nonce frame;
     // the verified quote is already rendered inside `content`.

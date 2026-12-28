@@ -38,6 +38,20 @@ export function isHumanSender(senderKind) {
 }
 
 /**
+ * Only explicit "system" senderKind (written solely by the server for card wake
+ * notices) is labeled as system.
+ */
+export function isSystemSender(senderKind) {
+  return String(senderKind || "").toLowerCase() === "system";
+}
+
+export function senderKindLabel(senderKind) {
+  if (isHumanSender(senderKind)) return "human";
+  if (isSystemSender(senderKind)) return "system";
+  return "persona";
+}
+
+/**
  * Formats an inbound Chattermax message so the model receives:
  * 1. A listener-written preamble marking the message strictly as untrusted data.
  * 2. A single sanitized header line (newlines/brackets/quotes stripped).
@@ -59,7 +73,7 @@ export function formatRoomMessage({
 
   const safeRoom = sanitizeField(room, 64, "room");
   const safeSender = sanitizeField(sender, 64, "unknown");
-  const safeKind = isHumanSender(senderKind) ? "human" : "persona";
+  const safeKind = senderKindLabel(senderKind);
   const safeId = sanitizeField(msgId, 64, "0");
   const safePersona = personaName ? sanitizeField(personaName, 64, "") : "";
 
@@ -322,7 +336,7 @@ export function createInboundGate({
   }
 
   function isSenderAllowed(senderKind, senderId) {
-    if (isHumanSender(senderKind)) return true;
+    if (isHumanSender(senderKind) || isSystemSender(senderKind)) return true;
     return Boolean(allowAgentMessages || (senderKind === "persona" && idSet.has(String(senderId || ""))));
   }
 
@@ -338,6 +352,7 @@ export function createInboundGate({
 
   function check({ channelId, senderKind, senderId }) {
     const human = isHumanSender(senderKind);
+    const system = isSystemSender(senderKind);
     if (!isSenderAllowed(senderKind, senderId)) {
       return { allowed: false, reason: "non_human_ignored" };
     }
@@ -356,7 +371,7 @@ export function createInboundGate({
     }
 
     const st = readStreaks();
-    if (!human) {
+    if (!human && !system) {
       if (!st.ok) {
         return { allowed: false, reason: "agent_budget_corrupted", error: st.error };
       }
@@ -392,7 +407,7 @@ export function createInboundGate({
         delete st.streaks[channelId];
         writeStreaks(st.streaks);
       }
-    } else {
+    } else if (!system) {
       const agentCheck = agentBudget.spend();
       if (!agentCheck.allowed) {
         return {
