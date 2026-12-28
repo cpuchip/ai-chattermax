@@ -101,13 +101,13 @@ const uploadWarnings = ref<string[]>([])
 const dragging = ref(false)
 
 function openFilePicker() {
-  if (dm.value || !state.filesAvailable || uploading.value) return
+  if (dm.value || !state.filesEnabled || !state.filesAvailable || uploading.value) return
   fileInput.value?.click()
 }
 
 async function handleSelectedFiles(fileList: FileList | File[]) {
   const files = Array.from(fileList)
-  if (!files.length || dm.value) return
+  if (!files.length || dm.value || !state.filesEnabled) return
   uploadError.value = ''
   uploading.value = true
   try {
@@ -270,7 +270,7 @@ watch(() => messages.value.length, async () => {
 
 <template>
   <section class="cm-main" :class="{ dragging }"
-           @dragover.prevent="!dm && (dragging = true)"
+           @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
     <header class="cm-roomhead">
@@ -331,7 +331,7 @@ watch(() => messages.value.length, async () => {
       <span v-if="typingLabel"><span class="cm-typing-dots"><i></i><i></i><i></i></span>{{ typingLabel }}</span>
     </div>
 
-    <div v-if="!dm && !state.filesAvailable" class="cm-att-banner warn">
+    <div v-if="!dm && state.filesEnabled && !state.filesAvailable" class="cm-att-banner warn">
       Files aren&rsquo;t available right now. Messages still work.
     </div>
     <div v-if="uploadError" class="cm-att-banner err" role="alert">
@@ -360,10 +360,10 @@ watch(() => messages.value.length, async () => {
           <span v-if="it.help" class="help">{{ it.help }}</span>
         </button>
       </div>
-      <input v-if="!dm" ref="fileInput" type="file" multiple class="cm-sr-only"
+      <input v-if="!dm && state.filesEnabled" ref="fileInput" type="file" multiple class="cm-sr-only"
              accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
              @change="onFileChange" />
-      <button v-if="!dm" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
+      <button v-if="!dm && state.filesEnabled" type="button" class="cm-attach-btn" :disabled="!state.filesAvailable || uploading"
               title="Add pictures or files" aria-label="Add pictures or files" @click="openFilePicker">+</button>
       <textarea ref="taRef" v-model="text" class="cm-input" rows="1" :placeholder="placeholder"
                 @keydown="onKeydown" @paste="onPaste" @input="updateToken" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />

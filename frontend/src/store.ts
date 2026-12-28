@@ -28,6 +28,7 @@ interface State {
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
   dndCharacters: Record<string, DndCharacter[]> // room → campaign roster (DH-4 HP chips)
   dndCampaign: Record<string, string> // room → bound campaign name ('' = D&D off)
+  filesEnabled: boolean
   filesAvailable: boolean
   error: string
   ui: { drawer: boolean; rosterOpen: boolean; view: 'chat' | 'settings' | 'alerts' }
@@ -56,7 +57,8 @@ export const state = reactive<State>({
   cast: {},
   dndCharacters: {},
   dndCampaign: {},
-  filesAvailable: true,
+  filesEnabled: false,
+  filesAvailable: false,
   error: '',
   ui: { drawer: false, rosterOpen: false, view: 'chat' },
 })
@@ -125,7 +127,10 @@ export const actions = {
   async init() {
     state.loading = true
     try {
-      state.authMode = (await api.config()).authMode
+      const cfg = await api.config()
+      state.authMode = cfg.authMode
+      state.filesEnabled = !!cfg.filesEnabled
+      state.filesAvailable = !!cfg.filesEnabled
     } catch { /* ignore */ }
     try {
       state.me = await api.me()
@@ -303,6 +308,10 @@ export const actions = {
   },
 
   async checkFilesHealth() {
+    if (!state.filesEnabled) {
+      state.filesAvailable = false
+      return
+    }
     try {
       const h = await api.filesHealth()
       state.filesAvailable = !!h.available

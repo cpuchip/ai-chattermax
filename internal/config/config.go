@@ -40,6 +40,45 @@ type Config struct {
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
 func (c Config) DevMode() bool { return c.AuthMode == "dev" }
 
+// FileStoreEnabled reports whether channel file uploads are configured.
+func (c Config) FileStoreEnabled() bool {
+	return c.FileStoreMode != "" && c.FileStoreMode != "off"
+}
+
+// ValidateFileStore refuses halfway file-store configurations so deployments
+// cannot silently lose files into ephemeral container storage.
+func (c Config) ValidateFileStore() error {
+	switch c.FileStoreMode {
+	case "", "off":
+		return nil
+	case "disk":
+		if c.FileStoreDir == "" {
+			return fmt.Errorf("FILE_STORE_MODE=disk requires FILE_STORE_DIR to be set to a persistent directory")
+		}
+		return nil
+	case "s3":
+		var missing []string
+		if c.S3Endpoint == "" {
+			missing = append(missing, "S3_ENDPOINT")
+		}
+		if c.S3Bucket == "" {
+			missing = append(missing, "S3_BUCKET")
+		}
+		if c.S3AccessKey == "" {
+			missing = append(missing, "S3_ACCESS_KEY")
+		}
+		if c.S3SecretKey == "" {
+			missing = append(missing, "S3_SECRET_KEY")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("FILE_STORE_MODE=s3 requires %s", strings.Join(missing, ", "))
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown FILE_STORE_MODE %q (use off, disk, or s3)", c.FileStoreMode)
+	}
+}
+
 // Load resolves configuration from the environment, applying local-friendly
 // defaults so `go run` / local docker compose work with zero config.
 func Load() Config {
@@ -55,8 +94,8 @@ func Load() Config {
 		GoogleLinkBecomingEmails: strings.TrimSpace(os.Getenv("GOOGLE_LINK_BECOMING_EMAILS")),
 		DNDURL:                   strings.TrimRight(os.Getenv("DND_URL"), "/"),
 		DNDAPIKey:                os.Getenv("DND_API_KEY"),
-		FileStoreMode:            strings.ToLower(envOr("FILE_STORE_MODE", "disk")),
-		FileStoreDir:             envOr("FILE_STORE_DIR", "./data/files"),
+		FileStoreMode:            strings.ToLower(strings.TrimSpace(os.Getenv("FILE_STORE_MODE"))),
+		FileStoreDir:             strings.TrimSpace(os.Getenv("FILE_STORE_DIR")),
 		FileStoreMinFreeMB:       envInt64("FILE_STORE_MIN_FREE_MB", 512),
 		FileMaxBytes:             envInt64("FILE_MAX_BYTES", 10*1024*1024),
 		FileUserQuotaBytes:       envInt64("FILE_USER_QUOTA_BYTES", 100*1024*1024),

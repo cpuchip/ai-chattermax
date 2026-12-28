@@ -23,11 +23,16 @@ type AccessSyncer interface {
 
 // API holds the dependencies for the REST handlers.
 type API struct {
-	store    *store.Store
-	authMode string
-	dnd      *dnd.Client
-	syncer   AccessSyncer
+	store        *store.Store
+	authMode     string
+	dnd          *dnd.Client
+	syncer       AccessSyncer
+	filesEnabled bool
 }
+
+// SetFilesEnabled records whether channel file attachments are active so
+// GET /api/config can tell browsers and agent clients.
+func (a *API) SetFilesEnabled(on bool) { a.filesEnabled = on }
 
 // New builds the API. dndClient may be disabled (no URL) — the /api/dnd/*
 // routes then answer 501.
@@ -215,7 +220,10 @@ func (a *API) PersonaProfileHandler(w http.ResponseWriter, r *http.Request) {
 
 // ConfigHandler is public — tells the client which auth mode is in effect.
 func (a *API) ConfigHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"authMode": a.authMode})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authMode":     a.authMode,
+		"filesEnabled": a.filesEnabled,
+	})
 }
 
 // --- servers ----------------------------------------------------------------

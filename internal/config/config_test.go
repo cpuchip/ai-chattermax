@@ -1,0 +1,49 @@
+package config
+
+import (
+	"testing"
+)
+
+func TestFileStoreDefaultsOffAndRejectsHalfConfigured(t *testing.T) {
+	for _, k := range []string{"FILE_STORE_MODE", "FILE_STORE_DIR", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"} {
+		t.Setenv(k, "")
+	}
+	cfg := Load()
+	if cfg.FileStoreEnabled() {
+		t.Fatalf("expected file store OFF by default, got mode=%q", cfg.FileStoreMode)
+	}
+	if err := cfg.ValidateFileStore(); err != nil {
+		t.Fatalf("ValidateFileStore when off: %v", err)
+	}
+
+	// Halfway disk config (no FILE_STORE_DIR) must fail startup validation.
+	t.Setenv("FILE_STORE_MODE", "disk")
+	if err := Load().ValidateFileStore(); err == nil {
+		t.Fatal("expected error for FILE_STORE_MODE=disk without FILE_STORE_DIR")
+	}
+
+	t.Setenv("FILE_STORE_DIR", "/data/files")
+	if err := Load().ValidateFileStore(); err != nil {
+		t.Fatalf("valid disk config failed: %v", err)
+	}
+
+	// Halfway S3 config must fail startup validation.
+	t.Setenv("FILE_STORE_MODE", "s3")
+	t.Setenv("S3_ENDPOINT", "https://s3.example.test")
+	t.Setenv("S3_BUCKET", "chat")
+	if err := Load().ValidateFileStore(); err == nil {
+		t.Fatal("expected error for FILE_STORE_MODE=s3 missing credentials")
+	}
+
+	t.Setenv("S3_ACCESS_KEY", "ak")
+	t.Setenv("S3_SECRET_KEY", "sk")
+	if err := Load().ValidateFileStore(); err != nil {
+		t.Fatalf("valid s3 config failed: %v", err)
+	}
+
+	// Unknown mode must fail.
+	t.Setenv("FILE_STORE_MODE", "memory")
+	if err := Load().ValidateFileStore(); err == nil {
+		t.Fatal("expected error for unknown FILE_STORE_MODE")
+	}
+}

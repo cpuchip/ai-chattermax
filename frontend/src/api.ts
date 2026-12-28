@@ -64,7 +64,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 export const api = {
-  config: () => req<{ authMode: string }>('GET', '/api/config'),
+  config: () => req<{ authMode: string; filesEnabled?: boolean }>('GET', '/api/config'),
   me: () => req<User>('GET', '/api/me'),
   login: (name?: string) => req<User>('POST', '/api/auth/login', name ? { name } : {}),
   logout: () => req<void>('POST', '/api/auth/logout'),

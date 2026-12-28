@@ -35,4 +35,19 @@ running that stack.
   platform owns membership + the key. See `.spec/proposals/platform-design.md`
   and `persona-apps-and-roadmap.md`.
 
+## Files
+
+Channel image and file uploads are **off by default** so a container without
+persistent storage cannot lose uploaded files on redeploy. Enable them by
+setting `FILE_STORE_MODE`:
+
+- **Local disk (self-hosting):** set `FILE_STORE_MODE=disk` and
+  `FILE_STORE_DIR=/data/files`, and mount a persistent volume at `/data/files`.
+- **S3-compatible bucket:** set `FILE_STORE_MODE=s3` along with `S3_ENDPOINT`,
+  `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` (and optional `S3_REGION`).
+
+The server refuses to start if `FILE_STORE_MODE` is partially configured.
+Supported images (JPEG, PNG, GIF) have all EXIF/GPS metadata stripped on the
+server before storage; downloads are channel-gated with no public URLs.
+
 Stack & conventions in `CLAUDE.md`. License: MIT.

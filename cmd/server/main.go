@@ -106,68 +106,71 @@ func main() {
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 
+	if err := cfg.ValidateFileStore(); err != nil {
+		log.Fatalf("file store config: %v", err)
+	}
+
 	var fstore filestore.Store
-	switch cfg.FileStoreMode {
-	case "s3":
-		s3st, ferr := filestore.NewS3(filestore.S3Config{
-			Endpoint:  cfg.S3Endpoint,
-			Region:    cfg.S3Region,
-			Bucket:    cfg.S3Bucket,
-			AccessKey: cfg.S3AccessKey,
-			SecretKey: cfg.S3SecretKey,
-		})
-		if ferr != nil {
-			log.Printf("file store (s3) disabled: %v", ferr)
-		} else {
+	var fileHandlers *httpapi.FileHandlers
+	if cfg.FileStoreEnabled() {
+		switch cfg.FileStoreMode {
+		case "s3":
+			s3st, ferr := filestore.NewS3(filestore.S3Config{
+				Endpoint:  cfg.S3Endpoint,
+				Region:    cfg.S3Region,
+				Bucket:    cfg.S3Bucket,
+				AccessKey: cfg.S3AccessKey,
+				SecretKey: cfg.S3SecretKey,
+			})
+			if ferr != nil {
+				log.Fatalf("file store (s3): %v", ferr)
+			}
 			fstore = s3st
 			log.Printf("file store enabled (s3 bucket=%s)", cfg.S3Bucket)
-		}
-	default:
-		dst, ferr := filestore.NewDisk(cfg.FileStoreDir, uint64(cfg.FileStoreMinFreeMB)*1024*1024)
-		if ferr != nil {
-			log.Printf("file store (disk) disabled: %v", ferr)
-		} else {
+		case "disk":
+			dst, ferr := filestore.NewDisk(cfg.FileStoreDir, uint64(cfg.FileStoreMinFreeMB)*1024*1024)
+			if ferr != nil {
+				log.Fatalf("file store (disk): %v", ferr)
+			}
 			fstore = dst
 			log.Printf("file store enabled (disk dir=%s)", cfg.FileStoreDir)
 		}
-	}
-	fileHandlers := httpapi.NewFileHandlers(st, fstore, authService.UserFromRequest, httpapi.FileLimits{
-		MaxFileBytes:       cfg.FileMaxBytes,
-		UserQuotaBytes:     cfg.FileUserQuotaBytes,
-		UserHourlyLimit:    cfg.FileUserHourlyLimit,
-		ServerQuotaBytes:   cfg.FileServerQuotaBytes,
-		StrictOriginChecks: cfg.AuthMode == "google",
-	})
-	fileHandlers.SetBroadcaster(hub)
+		api.SetFilesEnabled(true)
+		fileHandlers = httpapi.NewFileHandlers(st, fstore, authService.UserFromRequest, httpapi.FileLimits{
+			MaxFileBytes:       cfg.FileMaxBytes,
+			UserQuotaBytes:     cfg.FileUserQuotaBytes,
+			UserHourlyLimit:    cfg.FileUserHourlyLimit,
+			ServerQuotaBytes:   cfg.FileServerQuotaBytes,
+			StrictOriginChecks: cfg.AuthMode == "google",
+		})
+		fileHandlers.SetBroadcaster(hub)
 
-	// Sweep unattached pending uploads older than 1 hour every 10 minutes.
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if fstore == nil {
-					continue
-				}
-				expired, serr := st.SweepExpiredPendingAttachments(ctx, time.Now().Add(-time.Hour))
-				if serr != nil {
-					log.Printf("sweep pending attachments: %v", serr)
-					continue
-				}
-				for _, att := range expired {
-					if att.StorageKey != "" {
-						_ = fstore.Delete(ctx, att.StorageKey)
+		// Sweep unattached pending uploads older than 1 hour every 10 minutes.
+		go func() {
+			ticker := time.NewTicker(10 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					expired, serr := st.SweepExpiredPendingAttachments(ctx, time.Now().Add(-time.Hour))
+					if serr != nil {
+						log.Printf("sweep pending attachments: %v", serr)
+						continue
 					}
-					if att.ThumbKey != "" {
-						_ = fstore.Delete(ctx, att.ThumbKey)
+					for _, att := range expired {
+						if att.StorageKey != "" {
+							_ = fstore.Delete(ctx, att.StorageKey)
+						}
+						if att.ThumbKey != "" {
+							_ = fstore.Delete(ctx, att.ThumbKey)
+						}
 					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
 	// Protected API routes (the user is required + placed in context).
 	protected := http.NewServeMux()
@@ -193,7 +196,9 @@ func main() {
 	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)       // persona-key auth
 	root.HandleFunc("GET /api/persona/dms", api.PersonaDMsHandler)           // persona-key auth
 	root.HandleFunc("PATCH /api/persona/profile", api.PersonaProfileHandler) // persona-key auth
-	fileHandlers.Register(root)                                              // dual cookie + persona-key auth
+	if fileHandlers != nil {
+		fileHandlers.Register(root) // dual cookie + persona-key auth
+	}
 	root.HandleFunc("POST /api/auth/login", authService.LoginHandler)
 	root.HandleFunc("POST /api/auth/logout", authService.LogoutHandler)
 	root.HandleFunc("GET /auth/google/login", authService.GoogleLoginHandler)
