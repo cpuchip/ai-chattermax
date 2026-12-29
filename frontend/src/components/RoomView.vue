@@ -673,6 +673,8 @@ function onTaskCreated(task: TaskView) {
   })
 }
 
+const lastAttemptedEdit = ref<{ id: string; body: string } | null>(null)
+
 function startEdit(m: typeof messages.value[number]) {
   if (!canEditMessage(m)) return
   menuFor.value = ''
@@ -680,6 +682,7 @@ function startEdit(m: typeof messages.value[number]) {
   editingMsgId.value = m.id
   editDraft.value = m.body
   editError.value = ''
+  lastAttemptedEdit.value = null
   nextTick(() => {
     const el = scroller.value?.querySelector(`[data-msg-id="${CSS.escape(m.id)}"] textarea.cm-edit-input`) as HTMLTextAreaElement | null
     if (el) {
@@ -696,14 +699,35 @@ function cancelEdit() {
   editError.value = ''
   editSaving.value = false
   showEditChecking.value = false
+  lastAttemptedEdit.value = null
 }
+
+watch(
+  () => {
+    if (!editingMsgId.value) return null
+    const live = messages.value.find((x) => x.id === editingMsgId.value)
+    return live ? { id: live.id, body: live.body, deletedAt: live.deletedAt } : null
+  },
+  (live) => {
+    if (!editingMsgId.value || !live) return
+    if (live.deletedAt) {
+      cancelEdit()
+      return
+    }
+    const attempted = lastAttemptedEdit.value
+    if (attempted && attempted.id === live.id && live.body.trim() === attempted.body) {
+      cancelEdit()
+    }
+  },
+)
 
 const showEditChecking = ref(false)
 
 async function saveEdit(m: typeof messages.value[number]) {
   const ch = activeCh.value
   if (!ch || editSaving.value) return
-  if (!editDraft.value.trim()) {
+  const next = editDraft.value.trim()
+  if (!next) {
     editError.value = 'Message text cannot be empty.'
     return
   }
@@ -713,6 +737,7 @@ async function saveEdit(m: typeof messages.value[number]) {
   }
   editSaving.value = true
   editError.value = ''
+  lastAttemptedEdit.value = { id: m.id, body: next }
   if (actions.isCheckingLiveness()) {
     const expectedMsgId = editingMsgId.value
     const labelTimer = setTimeout(() => {
@@ -735,6 +760,11 @@ async function saveEdit(m: typeof messages.value[number]) {
     await actions.editMessage(ch, !!dm.value, m.id, editDraft.value)
     cancelEdit()
   } catch (e: unknown) {
+    const live = messages.value.find((x) => x.id === m.id)
+    if (live && (live.deletedAt || live.body.trim() === next)) {
+      cancelEdit()
+      return
+    }
     editError.value = e instanceof Error ? e.message : 'Could not save edit.'
     editSaving.value = false
   }

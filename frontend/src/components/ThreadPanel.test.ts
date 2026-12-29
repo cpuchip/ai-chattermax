@@ -108,4 +108,30 @@ describe('ThreadPanel', () => {
     deleteSpy.mockRestore()
     confirmSpy.mockRestore()
   })
+
+  it('closes the thread reply edit box cleanly when a live update confirms the edit after a dropped HTTP response', async () => {
+    const editSpy = vi.spyOn(actions, 'editMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const w = mount(ThreadPanel)
+
+    await w.find('button[aria-label="Edit reply"]').trigger('click')
+    await nextTick()
+    await w.find('textarea.cm-thread-edit-input').setValue('Thread edit committed')
+
+    // WS delivers the edited reply right as HTTP drops
+    state.threadMessages['m-root'][0] = {
+      ...state.threadMessages['m-root'][0],
+      body: 'Thread edit committed',
+      editedAt: '2026-12-28T07:04:00Z',
+    }
+    await w.find('button.cm-thread-edit-save').trigger('click')
+    await Promise.resolve()
+    await nextTick()
+
+    expect(w.find('textarea.cm-thread-edit-input').exists()).toBe(false)
+    expect(w.text()).toContain('Thread edit committed')
+    expect(w.text()).not.toContain('Failed to fetch')
+
+    editSpy.mockRestore()
+    w.unmount()
+  })
 })

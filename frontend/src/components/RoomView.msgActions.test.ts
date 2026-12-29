@@ -250,4 +250,49 @@ describe('Message actions: edit, delete, pins, and message links', () => {
 
     w.unmount()
   })
+
+  it('closes the edit box cleanly when a live update confirms the edit after a dropped HTTP response', async () => {
+    vi.spyOn(api, 'editRoomMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('Saved despite drop')
+
+    // Simulate WS message.edited arriving before/while HTTP response drops
+    state.messages.r1[0] = {
+      ...state.messages.r1[0],
+      body: 'Saved despite drop',
+      editedAt: '2026-12-28T01:06:00Z',
+    }
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(m1Row.text()).toContain('Saved despite drop')
+    expect(m1Row.text()).not.toContain('Failed to fetch')
+
+    // Also handle WS arriving AFTER the fetch rejection
+    vi.spyOn(api, 'editRoomMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('Saved slightly later')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(true)
+
+    state.messages.r1[0] = {
+      ...state.messages.r1[0],
+      body: 'Saved slightly later',
+      editedAt: '2026-12-28T01:07:00Z',
+    }
+    await flushPromises()
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(m1Row.text()).not.toContain('Failed to fetch')
+
+    w.unmount()
+  })
 })
