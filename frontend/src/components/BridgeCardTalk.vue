@@ -234,7 +234,7 @@ watch(
     )
     if (confirmed) return ''
     const failedLocal = msgs.find(
-      (m) => m.id.startsWith('local-') && m.notSent && m.body === s.body,
+      (m) => m.id.startsWith('local-') && Boolean(state.unsentIds[m.id]) && m.body === s.body,
     )
     if (failedLocal) return state.sendError || 'Could not send right now. Your words are kept above.'
     return ''
