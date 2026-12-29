@@ -3,6 +3,7 @@ import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import WaitsForMeView from './WaitsForMeView.vue'
 import AlertsView from './AlertsView.vue'
 import QuestionCard from './QuestionCard.vue'
+import Sidebar from './Sidebar.vue'
 import { actions, state } from '../store'
 import { api } from '../api'
 import { formatSystemNoticeForPerson } from '../lib/cardWire'
@@ -363,5 +364,93 @@ describe('Waits for me view and QuestionCard', () => {
     expect(nSpy).toHaveBeenCalledTimes(1)
     expect(state.ui.view).toBe('alerts')
     expect(state.notifications[0].cardTitle).toBe('Fresh live title?')
+  })
+
+  it('keeps total waiting badge across servers and shows other-server empty prompt with Show all', async () => {
+    vi.mocked(actions.loadMeOpen).mockRestore()
+    state.servers = [
+      { id: 's1', slug: 'alice', name: 'Alice Home', ownerUserId: 'u1' },
+      { id: 's2', slug: 'bob', name: 'Bob Ship', ownerUserId: 'u2' },
+    ]
+    state.currentServerId = 's1'
+    state.openScope = 'server'
+    state.openBoard = null
+    state.openAllWaitingCount = 0
+
+    const emptyBoard = {
+      serverId: 's1', waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '2026-12-29T00:00:00Z',
+    }
+    const otherBoard = {
+      serverId: '', waitingCount: 7, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '2026-12-29T00:00:00Z',
+    }
+    const meOpenSpy = vi.spyOn(api, 'meOpen').mockImplementation(async (serverId?: string) => {
+      return serverId === 's1' ? emptyBoard : otherBoard
+    })
+
+    await actions.loadMeOpen('server')
+    await flushPromises()
+
+    // 1. Menu badge always counts all servers even while filtered to s1.
+    const wSide = mount(Sidebar)
+    const badge = wSide.find('.cm-waits-nav .cm-room-calls-badge')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toBe('7')
+    expect(badge.attributes('aria-label')).toBe('7 waiting for you')
+
+    // 2. Completely empty on this server, 7 waiting on other servers.
+    const wEmpty = mount(WaitsForMeView)
+    await flushPromises()
+    expect(wEmpty.text()).toContain('Nothing on this server. 7 wait for you on other servers.')
+    expect(wEmpty.text()).not.toContain('Nothing is waiting for you right now.')
+    const showAllBtn = wEmpty.find('button.cm-waits-show-all')
+    expect(showAllBtn.exists()).toBe(true)
+    expect(showAllBtn.text()).toBe('Show all')
+
+    // Clicking Show all switches scope to all and reloads without serverId.
+    await showAllBtn.trigger('click')
+    await flushPromises()
+    expect(state.openScope).toBe('all')
+    expect(meOpenSpy).toHaveBeenCalledWith(undefined)
+
+    // 3. Back on s1 with 1 non-waiting item ("Being worked on"), 0 waiting on s1, 7 on other servers.
+    state.openScope = 'server'
+    meOpenSpy.mockImplementation(async (serverId?: string) => {
+      if (serverId === 's1') {
+        return {
+          serverId: 's1',
+          waitingCount: 0,
+          waitsForYou: [],
+          stuck: [],
+          working: [
+            {
+              id: 't-local', kind: 'task', group: 'working', serverId: 's1', serverName: 'Alice Home',
+              roomId: 'r1', roomName: 'general', roomVisibility: 'public', roomKind: 'people', roomStopped: false,
+              title: 'Local task', needed: 'Working', state: 'in_progress', waiterCount: 0, countsOnBadge: false,
+              createdAt: '2026-12-29T00:00:00Z', updatedAt: '2026-12-29T00:00:00Z',
+            },
+          ],
+          finishedWeek: [],
+          generatedAt: '2026-12-29T00:00:00Z',
+        }
+      }
+      return otherBoard
+    })
+    await actions.loadMeOpen('server')
+    const wPartial = mount(WaitsForMeView)
+    await flushPromises()
+    expect(wPartial.find('.cm-waits-group.is-primary').text()).toContain('Nothing on this server. 7 wait for you on other servers.')
+    expect(wPartial.find('.cm-waits-group.is-primary button.cm-waits-show-all').exists()).toBe(true)
+
+    // 4. Twin: really nothing waits anywhere -> plain sentence, no Show all button, no badge.
+    meOpenSpy.mockImplementation(async (serverId?: string) => ({
+      serverId: serverId ?? '', waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '2026-12-29T00:00:00Z',
+    }))
+    await actions.loadMeOpen('server')
+    await flushPromises()
+    expect(wSide.find('.cm-waits-nav .cm-room-calls-badge').exists()).toBe(false)
+    const wNone = mount(WaitsForMeView)
+    await flushPromises()
+    expect(wNone.text()).toContain('Nothing is waiting for you right now.')
+    expect(wNone.find('button.cm-waits-show-all').exists()).toBe(false)
   })
 })

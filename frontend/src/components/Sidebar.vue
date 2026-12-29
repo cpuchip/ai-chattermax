@@ -18,6 +18,10 @@ const unreadCallsByRoom = computed(() => {
   return counts
 })
 
+const totalWaitingCount = computed(() =>
+  Math.max(state.openAllWaitingCount, state.openBoard?.waitingCount ?? 0),
+)
+
 function roomCallsLabel(roomId: string): string {
   const c = unreadCallsByRoom.value.get(roomId) ?? 0
   if (!c) return ''
@@ -109,10 +113,10 @@ async function dmUser(id: string) {
         <span class="ico">◎</span>
         <span class="cm-pill-label">Waits for me</span>
         <span
-          v-if="(state.openBoard?.waitingCount ?? 0) > 0"
+          v-if="totalWaitingCount > 0"
           class="cm-room-calls-badge"
-          :aria-label="`${state.openBoard?.waitingCount} waiting for you`"
-        >{{ state.openBoard?.waitingCount }}</span>
+          :aria-label="`${totalWaitingCount} waiting for you`"
+        >{{ totalWaitingCount }}</span>
       </button>
       <button v-if="state.bridgeEnabled" type="button" class="cm-pill" :class="{ active: state.ui.view === 'bridge' }" @click="actions.openBridge()">
         <span class="ico">✦</span><span class="cm-pill-label">Bridge</span>

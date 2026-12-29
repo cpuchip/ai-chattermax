@@ -193,6 +193,15 @@ onUnmounted(() => {
 const hasAny = computed(() =>
   sections.value.some((s) => s.items.length > 0),
 )
+const otherServersWaitingCount = computed(() => {
+  if (scope.value !== 'server') return 0
+  return Math.max(0, state.openAllWaitingCount - (board.value?.waitingCount ?? 0))
+})
+const otherServersEmptyText = computed(() => {
+  const n = otherServersWaitingCount.value
+  if (n === 1) return 'Nothing on this server. 1 waits for you on another server.'
+  return `Nothing on this server. ${n} wait for you on other servers.`
+})
 </script>
 
 <template>
@@ -221,7 +230,13 @@ const hasAny = computed(() =>
     <div class="cm-msgs cm-waits-body">
       <p v-if="state.openFocusNotice" class="cm-waits-notice" role="status">{{ state.openFocusNotice }}</p>
       <p v-if="state.openLoading && !board" class="cm-empty">Reading your open items…</p>
-      <p v-else-if="!hasAny" class="cm-empty">Nothing is waiting for you right now.</p>
+      <div v-else-if="!hasAny" class="cm-empty cm-waits-other-empty">
+        <template v-if="otherServersWaitingCount > 0">
+          <span>{{ otherServersEmptyText }}</span>
+          <button type="button" class="cm-btn sm cm-waits-show-all" @click="actions.setOpenScope('all')">Show all</button>
+        </template>
+        <template v-else>Nothing is waiting for you right now.</template>
+      </div>
 
       <template v-else>
         <section
@@ -235,7 +250,13 @@ const hasAny = computed(() =>
             <span>{{ sec.title }}</span>
             <span v-if="sec.count > 0" class="cm-waits-cnt">{{ sec.count }}</span>
           </h2>
-          <p v-if="!sec.items.length && sec.empty" class="cm-waits-empty">{{ sec.empty }}</p>
+          <div v-if="!sec.items.length && sec.empty" class="cm-waits-empty cm-waits-other-empty">
+            <template v-if="sec.key === 'waits_for_you' && otherServersWaitingCount > 0">
+              <span>{{ otherServersEmptyText }}</span>
+              <button type="button" class="cm-btn sm cm-waits-show-all" @click="actions.setOpenScope('all')">Show all</button>
+            </template>
+            <template v-else>{{ sec.empty }}</template>
+          </div>
 
           <article
             v-for="item in sec.items"

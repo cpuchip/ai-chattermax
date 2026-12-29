@@ -3385,6 +3385,20 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-muted);
   font-size: 14px;
 }
+.cm-waits-other-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.cm-waits-empty.cm-waits-other-empty {
+  justify-content: space-between;
+}
+.cm-waits-show-all {
+  min-height: 44px;
+  padding: 0 16px;
+}
 .cm-wait-row {
   display: flex;
   flex-direction: column;

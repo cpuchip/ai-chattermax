@@ -104,6 +104,7 @@ interface State {
   roomNotifPrefs: Record<string, RoomNotificationPref>
   roomNotifOpen: boolean
   openBoard: OpenBoard | null
+  openAllWaitingCount: number
   openScope: 'server' | 'all'
   openLoading: boolean
   openFocusCardId: string
@@ -177,6 +178,7 @@ export const state = reactive<State>({
   roomNotifPrefs: {},
   roomNotifOpen: false,
   openBoard: null,
+  openAllWaitingCount: 0,
   openScope: 'server',
   openLoading: false,
   openFocusCardId: '',
@@ -967,6 +969,10 @@ function pruneRoomFromOpenBoard(ch: string) {
   for (const item of waitsForYou) {
     if (item.countsOnBadge) waitingCount++
   }
+  const delta = Math.max(0, board.waitingCount - waitingCount)
+  if (delta > 0) {
+    state.openAllWaitingCount = Math.max(0, state.openAllWaitingCount - delta)
+  }
   state.openBoard = {
     ...board,
     waitsForYou,
@@ -1473,7 +1479,7 @@ export const actions = {
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
-    state.openBoard = null; state.openLoading = false; state.openScope = 'server'
+    state.openBoard = null; state.openAllWaitingCount = 0; state.openLoading = false; state.openScope = 'server'
     state.openFocusCardId = ''; state.openFocusNotice = ''
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
@@ -2055,15 +2061,24 @@ export const actions = {
     if (!state.me) return
     const targetScope = scope ?? state.openScope
     const serverParam = targetScope === 'server' ? (state.currentServerId || undefined) : undefined
+    const needAllBoard = Boolean(serverParam && state.servers.length > 1)
     const seq = ++openFetchSeq
     state.openLoading = true
     try {
-      const board = await api.meOpen(serverParam)
+      const [board, allBoard] = await Promise.all([
+        api.meOpen(serverParam),
+        needAllBoard ? api.meOpen(undefined).catch(() => null) : Promise.resolve(null),
+      ])
       if (!state.me) return
       if (seq !== openFetchSeq) return
       if (state.openScope !== targetScope) return
       if (targetScope === 'server' && (serverParam ?? '') !== (state.currentServerId || '')) return
       state.openBoard = board
+      if (needAllBoard) {
+        state.openAllWaitingCount = allBoard ? allBoard.waitingCount : Math.max(state.openAllWaitingCount, board.waitingCount)
+      } else {
+        state.openAllWaitingCount = board.waitingCount
+      }
     } catch {
       // Non-fatal: keep previous list until next refresh.
     } finally {
