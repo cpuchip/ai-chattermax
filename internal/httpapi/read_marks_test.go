@@ -185,6 +185,12 @@ func TestRoomReadMarksEndToEnd(t *testing.T) {
 		return m
 	}
 
+	// Simulate pre-migration state where Alice has no room_read_marks rows yet.
+	if pool, err := db.Open(ctx, os.Getenv("CHATTERMAX_TEST_DSN")); err == nil {
+		_, _ = pool.Exec(ctx, `DELETE FROM room_read_marks WHERE user_id = $1::uuid`, alice.ID)
+		pool.Close()
+	}
+
 	// 1. First time WITHOUT old browser mark: nobody starts with historical unread counts.
 	uMap := getUnreadMap(aliceTok)
 	if uMap[pubA.ID].HasMark || uMap[pubA.ID].UnreadCount != 0 {
@@ -364,4 +370,215 @@ func TestRoomReadMarksEndToEnd(t *testing.T) {
 	if got := getUnreadMap(aliceTok)[pubA.ID].UnreadCount; got != 100 {
 		t.Fatalf("101 messages expected unreadCount capped at 100, got %d", got)
 	}
+}
+
+func TestRoomReadMarksFirstInitAndNewRooms(t *testing.T) {
+	st, ctx := setupReadMarkTestDB(t)
+	pool, err := db.Open(ctx, os.Getenv("CHATTERMAX_TEST_DSN"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer pool.Close()
+	suf := strconv.FormatInt(time.Now().UnixNano(), 36)
+
+	// Point 8: room_read_marks must NOT have an updated_at column.
+	var hasUpdatedAt bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_name = 'room_read_marks' AND column_name = 'updated_at'
+		)`).Scan(&hasUpdatedAt); err != nil {
+		t.Fatalf("check updated_at column: %v", err)
+	}
+	if hasUpdatedAt {
+		t.Errorf("Point 8: room_read_marks must not have updated_at column")
+	}
+
+	// Point 10: migration 0030 must set SET LOCAL lock_timeout = '5s'; at the top.
+	migBytes, err := os.ReadFile("../../migrations/0030_room_read_marks.sql")
+	if err != nil {
+		t.Fatalf("read migration 0030: %v", err)
+	}
+	if !bytes.Contains(migBytes, []byte("SET LOCAL lock_timeout = '5s';")) {
+		t.Errorf("Point 10: migration 0030 must contain SET LOCAL lock_timeout = '5s';")
+	}
+
+	alice, err := st.UpsertUserBySubject(ctx, "m1-a-"+suf, "Alice "+suf, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, "m1-b-"+suf, "Bob "+suf, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := st.UpsertUserBySubject(ctx, "m1-c-"+suf, "Carol "+suf, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, "m1-sv-"+suf, "Mend1 "+suf, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Point 11a: New public channel created while alice & bob are already in server:
+	// bob gets mark at 0 immediately in the same transaction, so the very first message counts as 1 unread.
+	pubNew, err := st.CreateRoom(ctx, sv.ID, "m1-pub-"+suf, "Fresh", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mFirst, err := st.InsertRoomUserMessage(ctx, pubNew.ID, alice.ID, "welcome to fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobUnreads, err := st.ListRoomUnreadsForUser(ctx, sv.ID, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundPub bool
+	for _, u := range bobUnreads {
+		if u.RoomID == pubNew.ID {
+			foundPub = true
+			if !u.HasMark || u.LastReadNum != 0 || u.UnreadCount != 1 {
+				t.Errorf("Point 11a: new public room for existing member bob want hasMark=true lastReadNum=0 unread=1, got %+v", u)
+			}
+		}
+	}
+	if !foundPub {
+		t.Fatalf("Point 11a: pubNew not in bobUnreads")
+	}
+
+	// Point 11b: Locked room with 2 prior messages; adding bob sets mark at newest (#2) in same tx,
+	// so prior 2 are read and #3 counts as 1 unread immediately.
+	priv, err := st.CreateRoom(ctx, sv.ID, "m1-priv-"+suf, "Vault", "private", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, priv.ID, alice.ID, "moderator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertRoomUserMessage(ctx, priv.ID, alice.ID, "prior 1"); err != nil {
+		t.Fatal(err)
+	}
+	mPrior2, err := st.InsertRoomUserMessage(ctx, priv.ID, alice.ID, "prior 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddPrivateRoomMember(ctx, priv.ID, alice.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	bobUnreadsAfterAdd, err := st.ListRoomUnreadsForUser(ctx, sv.ID, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range bobUnreadsAfterAdd {
+		if u.RoomID == priv.ID {
+			if !u.HasMark || u.LastReadNum != mPrior2.Num || u.UnreadCount != 0 {
+				t.Errorf("Point 11b: newly added private member bob want hasMark=true lastReadNum=%d unread=0, got %+v", mPrior2.Num, u)
+			}
+		}
+	}
+	mAfterAdd, err := st.InsertRoomUserMessage(ctx, priv.ID, alice.ID, "after bob joined")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobUnreadsAfterMsg, err := st.ListRoomUnreadsForUser(ctx, sv.ID, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range bobUnreadsAfterMsg {
+		if u.RoomID == priv.ID {
+			if u.UnreadCount != 1 {
+				t.Errorf("Point 11b: message after bob added to locked room must count as 1, got %+v", u)
+			}
+		}
+	}
+
+	// Point 11c & MUST 1: Carol joins the server AFTER pubNew exists -> she has NO mark yet (hasReadMark=false).
+	// Real JSON of GET /api/servers/{id}/rooms MUST include explicit "hasReadMark": false, "unreadCount": 0, "countedToNum": 0.
+	if err := st.AddServerMember(ctx, sv.ID, carol.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	persona, err := st.CreatePersona(ctx, sv.ID, alice.ID, "m1-bot-"+suf, "Bot", "", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.GrantPersonaRoom(ctx, persona.ID, pubNew.ID, alice.ID)
+	rawPersonaKey, err := st.MintPersonaKey(ctx, persona.ID, "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	api := New(st, "dev", dnd.New("", ""))
+	regMux := http.NewServeMux()
+	api.Register(regMux)
+	root := authSvc.Required(regMux)
+
+	carolTok, _ := st.CreateSession(ctx, carol.ID)
+	bobTok, _ := st.CreateSession(ctx, bob.ID)
+
+	req := httptest.NewRequest("GET", "/api/servers/"+sv.ID+"/rooms", nil)
+	req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: carolTok})
+	rec := httptest.NewRecorder()
+	root.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("carol listRooms status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rawRooms []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawRooms); err != nil {
+		t.Fatal(err)
+	}
+	if len(rawRooms) != 1 {
+		t.Fatalf("carol expected 1 room, got %d", len(rawRooms))
+	}
+	vHasMark, okHasMark := rawRooms[0]["hasReadMark"]
+	vUnread, okUnread := rawRooms[0]["unreadCount"]
+	_, okCountedTo := rawRooms[0]["countedToNum"]
+	if !okHasMark || vHasMark != false {
+		t.Errorf("MUST 1: real GET /rooms JSON for user without mark must include hasReadMark=false, got present=%v val=%v raw=%s", okHasMark, vHasMark, rec.Body.String())
+	}
+	if !okUnread || vUnread != float64(0) {
+		t.Errorf("MUST 1: real GET /rooms JSON for user without mark must include unreadCount=0, got present=%v val=%v", okUnread, vUnread)
+	}
+	if !okCountedTo {
+		t.Errorf("Point 7: real GET /rooms JSON must include countedToNum, raw=%s", rec.Body.String())
+	}
+
+	// Persona rooms endpoint MUST NOT emit hasReadMark, unreadCount, lastReadNum, lastReadId, or countedToNum.
+	pReq := httptest.NewRequest("GET", "/api/persona/rooms", nil)
+	pReq.Header.Set("Authorization", "Bearer "+rawPersonaKey)
+	pRec := httptest.NewRecorder()
+	api.PersonaRoomsHandler(pRec, pReq)
+	if pRec.Code != 200 {
+		t.Fatalf("persona rooms status=%d", pRec.Code)
+	}
+	var pRaw []map[string]any
+	_ = json.Unmarshal(pRec.Body.Bytes(), &pRaw)
+	for _, pr := range pRaw {
+		for _, forbidden := range []string{"hasReadMark", "unreadCount", "lastReadNum", "lastReadId", "countedToNum"} {
+			if _, exists := pr[forbidden]; exists {
+				t.Errorf("MUST 1: persona room JSON must omit %q, got %v", forbidden, pr)
+			}
+		}
+	}
+
+	// Point 7: PUT /api/rooms/{id}/read returns countedToNum.
+	// In priv, bob has lastReadNum=mPrior2.Num and mAfterAdd unread -> PUT read at mPrior2.Num returns unreadCount=1, countedToNum=mAfterAdd.Num.
+	bodyBytes, _ := json.Marshal(map[string]any{"messageNum": mPrior2.Num})
+	putReq := httptest.NewRequest("PUT", "/api/rooms/"+priv.ID+"/read", bytes.NewReader(bodyBytes))
+	putReq.AddCookie(&http.Cookie{Name: "chattermax_session", Value: bobTok})
+	putRec := httptest.NewRecorder()
+	root.ServeHTTP(putRec, putReq)
+	if putRec.Code != 200 {
+		t.Fatalf("bob PUT read status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+	var putJSON map[string]any
+	_ = json.Unmarshal(putRec.Body.Bytes(), &putJSON)
+	if got, ok := putJSON["countedToNum"].(float64); !ok || int64(got) != mAfterAdd.Num {
+		t.Errorf("Point 7: PUT /read countedToNum want %d, got present=%v val=%v raw=%s", mAfterAdd.Num, ok, putJSON["countedToNum"], putRec.Body.String())
+	}
+	_ = mFirst
 }

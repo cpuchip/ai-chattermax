@@ -159,10 +159,19 @@ type RoomWorkPatch struct {
 	PeopleOnly    *bool
 }
 
-// CreateRoom creates a channel in a server.
+// CreateRoom creates a channel in a server and seeds initial read marks in the
+// same transaction: every member who can see a new public channel gets a mark
+// at 0 (so the first messages count as unread), and the maker gets a mark at
+// the newest message (0 for a brand-new room).
 func (s *Store) CreateRoom(ctx context.Context, serverID, slug, name, visibility, topic, createdBy string) (Room, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Room{}, fmt.Errorf("begin create room: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var r Room
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO rooms (server_id, slug, name, visibility, topic, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
@@ -170,6 +179,31 @@ func (s *Store) CreateRoom(ctx context.Context, serverID, slug, name, visibility
 	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt)
 	if err != nil {
 		return Room{}, fmt.Errorf("insert room: %w", err)
+	}
+	if r.Visibility == "public" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id)
+			SELECT sm.user_id, $2::uuid, 0, NULL
+			FROM server_members sm
+			WHERE sm.server_id = $1::uuid
+			ON CONFLICT (user_id, room_id) DO NOTHING`,
+			r.ServerID, r.ID); err != nil {
+			return Room{}, fmt.Errorf("seed public room read marks: %w", err)
+		}
+	}
+	if IsValidUUID(createdBy) {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id)
+			SELECT u.id, $2::uuid, 0, NULL
+			FROM users u
+			WHERE u.id = $1::uuid
+			ON CONFLICT (user_id, room_id) DO NOTHING`,
+			createdBy, r.ID); err != nil {
+			return Room{}, fmt.Errorf("seed maker room read mark: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Room{}, fmt.Errorf("commit create room: %w", err)
 	}
 	return r, nil
 }
@@ -570,6 +604,35 @@ func (s *Store) AddPrivateRoomMember(ctx context.Context, roomID, actorUserID, t
 		INSERT INTO room_members (room_id, user_id, role)
 		VALUES ($1, $2, 'member')
 		ON CONFLICT (room_id, user_id) DO NOTHING`, r.ID, targetUserID); err != nil {
+		return Room{}, err
+	}
+	// Seed the newly added member's read mark at the newest countable message at
+	// the moment of adding, in the same transaction, so prior history counts as
+	// read and everything written after they join counts as unread immediately.
+	var latestNum int64
+	var latestID *string
+	var mid string
+	var mnum int64
+	if merr := tx.QueryRow(ctx, `
+		SELECT id::text, num
+		FROM messages
+		WHERE room_id = $1::uuid
+		  AND deleted_at IS NULL
+		  AND thread_root_id IS NULL
+		  AND NOT system_notice
+		  AND NOT sender_system
+		ORDER BY num DESC
+		LIMIT 1`, r.ID).Scan(&mid, &mnum); merr == nil {
+		latestNum = mnum
+		latestID = &mid
+	} else if !errors.Is(merr, pgx.ErrNoRows) {
+		return Room{}, merr
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid)
+		ON CONFLICT (user_id, room_id) DO NOTHING`,
+		targetUserID, r.ID, latestNum, latestID); err != nil {
 		return Room{}, err
 	}
 	r.Stops, err = loadRoomStopsTx(ctx, tx, r.ID)

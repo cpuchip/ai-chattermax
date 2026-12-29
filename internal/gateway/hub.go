@@ -533,17 +533,18 @@ func (h *Hub) SetRoomAccessFilter(fn func(ctx context.Context, roomID string, us
 
 // SendRoomReadMark pushes a person's updated read watermark ONLY to that
 // person's own open human connections (never other users, never personas).
-func (h *Hub) SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int) {
+func (h *Hub) SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int, countedToNum int64) {
 	if userID == "" || roomID == "" {
 		return
 	}
 	payload := marshal(roomReadFrame{
-		Type:        "room.read",
-		ServerID:    serverID,
-		Channel:     roomID,
-		LastReadNum: lastReadNum,
-		LastReadID:  lastReadID,
-		UnreadCount: unreadCount,
+		Type:         "room.read",
+		ServerID:     serverID,
+		Channel:      roomID,
+		LastReadNum:  lastReadNum,
+		LastReadID:   lastReadID,
+		UnreadCount:  unreadCount,
+		CountedToNum: countedToNum,
 	})
 	h.mu.RLock()
 	targets := make([]*Client, 0, 2)
@@ -762,7 +763,10 @@ func (h *Hub) BroadcastCustomEmojiChanged(serverID string, userIDs []string) {
 }
 
 // BroadcastRoomMessage fans a committed server-authored room message (such as
-// a card wake notice) out to subscribers of roomID with explicit addressed IDs.
+// a card wake notice or a picture spot-pin note) out to subscribers of roomID
+// with explicit addressed IDs. Countable non-system top-level messages (e.g.,
+// picture notes) also emit live room.unread op="add" frames to authorized
+// humans; system wake messages are excluded on purpose.
 func (h *Hub) BroadcastRoomMessage(roomID string, msg store.Message, addressed []string) {
 	h.EvictUnauthorizedInRoom(context.Background(), roomID)
 	h.broadcast(roomID, marshal(messageFrame{
@@ -772,6 +776,13 @@ func (h *Hub) BroadcastRoomMessage(roomID string, msg store.Message, addressed [
 		Message:     msg,
 		Addressed:   addressed,
 	}), nil)
+	if msg.ThreadRootID == "" && !msg.SystemNotice && msg.SenderKind != "system" && msg.Num > 0 {
+		excludeUID := ""
+		if msg.SenderKind == "human" {
+			excludeUID = msg.SenderID
+		}
+		h.BroadcastRoomUnread(context.Background(), roomID, excludeUID, msg.Num, "add")
+	}
 }
 
 // BroadcastPictureNote fans a newly posted spot-pin note out to subscribers of
@@ -870,13 +881,6 @@ func (h *Hub) BroadcastMessageEdited(channel, kind string, msg store.Message, ca
 		} else {
 			c.enqueue(basePayload)
 		}
-	}
-	if kind == "room" && msg.ThreadRootID == "" && !msg.SystemNotice && msg.SenderKind != "system" && msg.Num > 0 {
-		excludeUID := ""
-		if msg.SenderKind == "human" {
-			excludeUID = msg.SenderID
-		}
-		h.BroadcastRoomUnread(context.Background(), channel, excludeUID, msg.Num, "remove")
 	}
 }
 

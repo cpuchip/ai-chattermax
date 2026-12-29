@@ -304,12 +304,13 @@ type roomUnreadFrame struct {
 }
 
 type roomReadFrame struct {
-	Type        string `json:"type"` // "room.read"
-	ServerID    string `json:"serverId"`
-	Channel     string `json:"channel"`
-	LastReadNum int64  `json:"lastReadNum"`
-	LastReadID  string `json:"lastReadId,omitempty"`
-	UnreadCount int    `json:"unreadCount"`
+	Type         string `json:"type"` // "room.read"
+	ServerID     string `json:"serverId"`
+	Channel      string `json:"channel"`
+	LastReadNum  int64  `json:"lastReadNum"`
+	LastReadID   string `json:"lastReadId,omitempty"`
+	UnreadCount  int    `json:"unreadCount"`
+	CountedToNum int64  `json:"countedToNum"`
 }
 
 type serverRolesChangedFrame struct {

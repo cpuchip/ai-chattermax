@@ -32,7 +32,7 @@ type AccessSyncer interface {
 	UnsubscribePersonaChannel(personaID, channel string)
 	UnsubscribeUserChannel(userID, channel string)
 	SendRoomAdded(userID string, room store.Room)
-	SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int)
+	SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int, countedToNum int64)
 	BroadcastRoomMembersChanged(roomID string)
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
 	BroadcastSharedLinesChanged(serverID string, userIDs []string)

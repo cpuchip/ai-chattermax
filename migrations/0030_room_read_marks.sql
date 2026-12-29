@@ -2,12 +2,13 @@
 -- "New messages" divider. Holds only the newest mark per person and channel
 -- (no read history). Strictly additive; safe for prior binaries.
 
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS room_read_marks (
     user_id       uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     room_id       uuid NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
     last_read_num bigint NOT NULL DEFAULT 0,
     last_read_id  uuid REFERENCES messages(id) ON DELETE SET NULL,
-    updated_at    timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, room_id)
 );
 

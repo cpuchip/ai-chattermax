@@ -80,7 +80,7 @@ func (a *API) markRoomRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.syncer != nil {
-		a.syncer.SendRoomReadMark(u.ID, serverID, roomID, mark.LastReadNum, mark.LastReadID, mark.UnreadCount)
+		a.syncer.SendRoomReadMark(u.ID, serverID, roomID, mark.LastReadNum, mark.LastReadID, mark.UnreadCount, mark.CountedToNum)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, mark)

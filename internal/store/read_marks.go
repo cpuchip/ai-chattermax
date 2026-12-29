@@ -15,11 +15,12 @@ const RoomUnreadCap = 100
 // RoomUnread holds one user's private read watermark and capped unread count
 // for a single accessible room. Never exposed to other users or agents.
 type RoomUnread struct {
-	RoomID      string `json:"roomId"`
-	HasMark     bool   `json:"hasReadMark"`
-	LastReadNum int64  `json:"lastReadNum"`
-	LastReadID  string `json:"lastReadId,omitempty"`
-	UnreadCount int    `json:"unreadCount"`
+	RoomID       string `json:"roomId"`
+	HasMark      bool   `json:"hasReadMark"`
+	LastReadNum  int64  `json:"lastReadNum"`
+	LastReadID   string `json:"lastReadId,omitempty"`
+	UnreadCount  int    `json:"unreadCount"`
+	CountedToNum int64  `json:"countedToNum"`
 }
 
 // ListRoomUnreadsForUser returns the read mark and unread count (stopped at
@@ -38,16 +39,18 @@ func (s *Store) ListRoomUnreadsForUser(ctx context.Context, serverID, userID str
 			(rrm.last_read_num IS NOT NULL) AS has_mark,
 			COALESCE(rrm.last_read_num, 0) AS last_read_num,
 			COALESCE(rrm.last_read_id::text, '') AS last_read_id,
-			COALESCE(u.unread_count, 0) AS unread_count
+			COALESCE(u.unread_count, 0) AS unread_count,
+			GREATEST(COALESCE(rrm.last_read_num, 0), COALESCE(u.max_unread_num, 0)) AS counted_to_num
 		FROM rooms r
 		JOIN server_members sm
 		  ON sm.server_id = r.server_id AND sm.user_id = $2::uuid
 		LEFT JOIN room_read_marks rrm
 		  ON rrm.room_id = r.id AND rrm.user_id = $2::uuid
 		LEFT JOIN LATERAL (
-			SELECT count(*)::int AS unread_count
+			SELECT count(*)::int AS unread_count,
+			       COALESCE(MAX(sub.num), 0)::bigint AS max_unread_num
 			FROM (
-				SELECT 1
+				SELECT m.num
 				FROM messages m
 				WHERE rrm.last_read_num IS NOT NULL
 				  AND m.room_id = r.id
@@ -72,7 +75,7 @@ func (s *Store) ListRoomUnreadsForUser(ctx context.Context, serverID, userID str
 	var out []RoomUnread
 	for rows.Next() {
 		var u RoomUnread
-		if err := rows.Scan(&u.RoomID, &u.HasMark, &u.LastReadNum, &u.LastReadID, &u.UnreadCount); err != nil {
+		if err := rows.Scan(&u.RoomID, &u.HasMark, &u.LastReadNum, &u.LastReadID, &u.UnreadCount, &u.CountedToNum); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -97,10 +100,15 @@ func (s *Store) AttachRoomUnreadsForUser(ctx context.Context, serverID, userID s
 	}
 	for i := range rooms {
 		if u, ok := byID[rooms[i].ID]; ok {
-			rooms[i].HasReadMark = u.HasMark
-			rooms[i].LastReadNum = u.LastReadNum
+			hasMark := u.HasMark
+			lastReadNum := u.LastReadNum
+			unreadCount := u.UnreadCount
+			countedToNum := u.CountedToNum
+			rooms[i].HasReadMark = &hasMark
+			rooms[i].LastReadNum = &lastReadNum
 			rooms[i].LastReadID = u.LastReadID
-			rooms[i].UnreadCount = u.UnreadCount
+			rooms[i].UnreadCount = &unreadCount
+			rooms[i].CountedToNum = &countedToNum
 		}
 	}
 	return nil
@@ -190,8 +198,8 @@ func (s *Store) InitServerReadMarks(ctx context.Context, serverID, userID string
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4::uuid, now())
+			INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id)
+			VALUES ($1::uuid, $2::uuid, $3, $4::uuid)
 			ON CONFLICT (user_id, room_id) DO NOTHING`,
 			userID, roomID, targetNum, targetID); err != nil {
 			return nil, err
@@ -290,27 +298,24 @@ func (s *Store) AdvanceRoomReadMark(ctx context.Context, userID, roomID, message
 	out.RoomID = roomID
 	out.HasMark = true
 	if err := s.pool.QueryRow(ctx, `
-		INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id, updated_at)
-		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, now())
+		INSERT INTO room_read_marks (user_id, room_id, last_read_num, last_read_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid)
 		ON CONFLICT (user_id, room_id) DO UPDATE SET
 			last_read_id = CASE
 				WHEN EXCLUDED.last_read_num > room_read_marks.last_read_num THEN EXCLUDED.last_read_id
 				ELSE room_read_marks.last_read_id
 			END,
-			last_read_num = GREATEST(room_read_marks.last_read_num, EXCLUDED.last_read_num),
-			updated_at = CASE
-				WHEN EXCLUDED.last_read_num > room_read_marks.last_read_num THEN now()
-				ELSE room_read_marks.updated_at
-			END
+			last_read_num = GREATEST(room_read_marks.last_read_num, EXCLUDED.last_read_num)
 		RETURNING last_read_num, COALESCE(last_read_id::text, '')`,
 		userID, roomID, targetNum, targetID).Scan(&out.LastReadNum, &out.LastReadID); err != nil {
 		return RoomUnread{}, "", err
 	}
 
+	var maxUnreadNum int64
 	if err := s.pool.QueryRow(ctx, `
-		SELECT count(*)::int
+		SELECT count(*)::int, COALESCE(MAX(sub.num), 0)::bigint
 		FROM (
-			SELECT 1
+			SELECT m.num
 			FROM messages m
 			WHERE m.room_id = $1::uuid
 			  AND m.num > $2
@@ -321,8 +326,12 @@ func (s *Store) AdvanceRoomReadMark(ctx context.Context, userID, roomID, message
 			  AND (m.sender_user_id IS NULL OR m.sender_user_id <> $3::uuid)
 			ORDER BY m.num ASC
 			LIMIT 100
-		) sub`, roomID, out.LastReadNum, userID).Scan(&out.UnreadCount); err != nil {
+		) sub`, roomID, out.LastReadNum, userID).Scan(&out.UnreadCount, &maxUnreadNum); err != nil {
 		return RoomUnread{}, "", err
+	}
+	out.CountedToNum = out.LastReadNum
+	if maxUnreadNum > out.CountedToNum {
+		out.CountedToNum = maxUnreadNum
 	}
 
 	return out, serverID, nil

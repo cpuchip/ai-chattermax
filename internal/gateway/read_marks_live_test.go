@@ -126,7 +126,7 @@ func TestLiveRoomUnreadAndReadMarks(t *testing.T) {
 	_ = drainType(coraClient, "room.unread")
 
 	// 2. Alice's read mark syncs ONLY to Alice's two devices (never Bob or persona).
-	hub.SendRoomReadMark(alice.ID, sv.ID, roomB.ID, 42, "m-42", 0)
+	hub.SendRoomReadMark(alice.ID, sv.ID, roomB.ID, 42, "m-42", 0, 42)
 	if got := drainType(aliceDev1, "room.read"); len(got) != 1 || got[0]["channel"] != roomB.ID {
 		t.Fatalf("aliceDev1 expected room.read, got %+v", got)
 	}
@@ -176,5 +176,51 @@ func TestLiveRoomUnreadAndReadMarks(t *testing.T) {
 	}
 	if got := drainType(personaClient, "room.unread"); len(got) != 0 {
 		t.Fatalf("persona must never receive room.unread op=remove, got %+v", got)
+	}
+
+	// 5. Editing an unread message (human or agent) must never emit room.unread.
+	msgHumanEdit, err := st.InsertRoomUserMessage(ctx, roomB.ID, bob.ID, "edit me human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BroadcastMessageEdited(roomB.ID, "room", msgHumanEdit, nil)
+	if got := drainType(aliceDev1, "room.unread"); len(got) != 0 {
+		t.Fatalf("human edit must emit ZERO room.unread frames, got %+v", got)
+	}
+	msgAgentEdit, err := st.InsertRoomPersonaMessage(ctx, roomB.ID, persona.ID, nil, "edit me agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BroadcastMessageEdited(roomB.ID, "room", msgAgentEdit, nil)
+	if got := drainType(aliceDev1, "room.unread"); len(got) != 0 {
+		t.Fatalf("agent edit must emit ZERO room.unread frames, got %+v", got)
+	}
+
+	// 6. BroadcastRoomMessage for a human/agent picture note emits room.unread op=add,
+	// whereas BroadcastRoomMessage for a system wake message emits none.
+	picNoteMsg, err := st.InsertRoomUserMessage(ctx, roomB.ID, bob.ID, "note on picture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BroadcastRoomMessage(roomB.ID, picNoteMsg, nil)
+	if got := drainType(aliceDev1, "room.unread"); len(got) != 1 || got[0]["op"] != "add" || got[0]["channel"] != roomB.ID {
+		t.Fatalf("BroadcastRoomMessage for human note expected 1 room.unread add, got %+v", got)
+	}
+	if got := drainType(bobClient, "room.unread"); len(got) != 0 {
+		t.Fatalf("sender bob must not get room.unread for own picture note, got %+v", got)
+	}
+	if got := drainType(personaClient, "room.unread"); len(got) != 0 {
+		t.Fatalf("persona must never get room.unread from BroadcastRoomMessage, got %+v", got)
+	}
+	sysWakeMsg := store.Message{
+		ID:         picNoteMsg.ID,
+		Num:        picNoteMsg.Num + 100,
+		RoomID:     roomB.ID,
+		SenderKind: "system",
+		Body:       "wake notice",
+	}
+	hub.BroadcastRoomMessage(roomB.ID, sysWakeMsg, nil)
+	if got := drainType(aliceDev1, "room.unread"); len(got) != 0 {
+		t.Fatalf("system wake BroadcastRoomMessage must emit ZERO room.unread frames, got %+v", got)
 	}
 }
