@@ -1,0 +1,227 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import Shell from './Shell.vue'
+import SearchModal from './SearchModal.vue'
+import SettingsView from './SettingsView.vue'
+import Sidebar from './Sidebar.vue'
+import { state, actions } from '../store'
+import { api } from '../api'
+
+function resetState() {
+  state.me = { id: 'u-alice', displayName: 'Alice' }
+  state.connected = true
+  state.restarting = false
+  state.filesEnabled = true
+  state.servers = [{ id: 's1', slug: 'ship', name: 'Bridge Ship', ownerUserId: 'u-alice' }]
+  state.currentServerId = 's1'
+  state.rooms = [
+    { id: 'r-gen', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' },
+    { id: 'r-ops', serverId: 's1', slug: 'ops', name: 'ops', visibility: 'private' },
+  ]
+  state.dms = [
+    { id: 'dm-bob', kind: 'user', otherKind: 'human', otherId: 'u-bob', otherName: 'Bob' },
+  ]
+  state.currentRoomId = 'r-gen'
+  state.currentDMId = ''
+  state.messages = { 'r-gen': [], 'r-ops': [] }
+  state.roster = { 'r-gen': [{ id: 'u-alice', name: 'Alice', kind: 'human' }] }
+  state.registry = [{ userId: 'u-alice', displayName: 'Alice', role: 'owner', personas: [] }]
+  state.personas = []
+  state.notifications = []
+  state.pins = {}
+  state.tasks = {}
+  state.threadRoots = {}
+  state.threadMessages = {}
+  state.activeThread = null
+  state.highlightThreadMessageId = ''
+  state.ui.view = 'chat'
+  state.ui.drawer = false
+  state.ui.rosterOpen = false
+  state.ui.searchOpen = false
+  state.ui.switcherOpen = false
+}
+
+describe('Search, Quick Switcher, and Profile Pictures', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    resetState()
+  })
+  afterEach(() => {
+    state.ui.searchOpen = false
+    state.ui.switcherOpen = false
+  })
+
+  it('opens QuickSwitcher on Ctrl+K / Cmd+K, filters channels and DMs, and jumps on Enter', async () => {
+    const selectRoomSpy = vi.spyOn(actions, 'selectRoom').mockResolvedValue()
+    const selectDMSpy = vi.spyOn(actions, 'selectDM').mockResolvedValue()
+
+    const w = mount(Shell, {
+      global: {
+        stubs: {
+          RoomView: true,
+          RosterPanel: true,
+          SettingsView: true,
+          AttachAgentView: true,
+          AlertsView: true,
+          BridgeView: true,
+          ScripturePanel: true,
+          CharacterPanel: true,
+          PicturePanel: true,
+          ThreadPanel: true,
+        },
+      },
+    })
+
+    // Ctrl+K opens switcher
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }))
+    await nextTick()
+    expect(state.ui.switcherOpen).toBe(true)
+    expect(w.find('.cm-switcher-modal').exists()).toBe(true)
+
+    const input = w.find('input.cm-switcher-input')
+    await input.setValue('bob')
+    await nextTick()
+    expect(w.findAll('.cm-switcher-item')).toHaveLength(1)
+    expect(w.find('.cm-switcher-item').text()).toContain('Bob')
+
+    await w.find('.cm-switcher-bg').trigger('keydown', { key: 'Enter' })
+    await nextTick()
+    expect(selectDMSpy).toHaveBeenCalledWith('dm-bob')
+    expect(state.ui.switcherOpen).toBe(false)
+
+    // Cmd+K opens switcher and jumps to locked room
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, cancelable: true }))
+    await nextTick()
+    await w.find('input.cm-switcher-input').setValue('ops')
+    await nextTick()
+    await w.find('.cm-switcher-item').trigger('click')
+    expect(selectRoomSpy).toHaveBeenCalledWith('r-ops')
+    w.unmount()
+  })
+
+  it('opens SearchModal on Ctrl+Shift+F and topbar button, and never steals plain Ctrl+F', async () => {
+    const w = mount(Shell, {
+      global: {
+        stubs: {
+          RoomView: true,
+          RosterPanel: true,
+          SettingsView: true,
+          AttachAgentView: true,
+          AlertsView: true,
+          BridgeView: true,
+          ScripturePanel: true,
+          CharacterPanel: true,
+          PicturePanel: true,
+          ThreadPanel: true,
+        },
+      },
+    })
+
+    // Plain Ctrl+F MUST NOT open SearchModal
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, shiftKey: false, cancelable: true }))
+    await nextTick()
+    expect(state.ui.searchOpen).toBe(false)
+
+    // Ctrl+Shift+F opens SearchModal
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', ctrlKey: true, shiftKey: true, cancelable: true }))
+    await nextTick()
+    expect(state.ui.searchOpen).toBe(true)
+    expect(w.find('.cm-search-modal').exists()).toBe(true)
+
+    // Esc closes SearchModal even when focus is on body
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await nextTick()
+    expect(state.ui.searchOpen).toBe(false)
+
+    // Topbar search button opens SearchModal
+    await w.find('button.cm-search-btn').trigger('click')
+    await nextTick()
+    expect(state.ui.searchOpen).toBe(true)
+    w.unmount()
+  })
+
+  it('runs cross-room search with filters, shows room/thread badges, and jumps to clicked hit', async () => {
+    const searchSpy = vi.spyOn(api, 'searchServer').mockResolvedValue({
+      hits: [
+        {
+          id: 'm-thread-1',
+          roomId: 'r-ops',
+          roomName: 'ops',
+          roomVisibility: 'private',
+          threadRootId: 'm-root-1',
+          sender: 'Bob',
+          senderId: 'u-bob',
+          senderKind: 'human',
+          body: 'Found the anchor line in the thread',
+          ts: '2026-12-29T00:10:00Z',
+        },
+      ],
+    })
+    const openHitSpy = vi.spyOn(actions, 'openSearchHit').mockResolvedValue()
+
+    state.ui.searchOpen = true
+    const w = mount(SearchModal)
+    await w.find('input.cm-search-input').setValue('anchor')
+    await w.find('button.cm-search-filter-btn').trigger('click')
+    await w.find('.cm-search-filters input[type="text"]').setValue('Bob')
+    await w.find('form.cm-search-form').trigger('submit')
+    await flushPromises()
+
+    expect(searchSpy).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ q: 'anchor', sender: 'Bob', limit: 50 }),
+      expect.any(AbortSignal),
+    )
+    expect(w.find('.cm-search-room').text()).toContain('ops')
+    expect(w.find('.cm-search-thread-tag').text()).toBe('Thread')
+
+    await w.find('button.cm-search-hit').trigger('click')
+    expect(openHitSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'm-thread-1', threadRootId: 'm-root-1' }))
+    w.unmount()
+  })
+
+  it('uploads and removes a custom profile picture in Settings and renders it in Sidebar', async () => {
+    vi.spyOn(api, 'listInvites').mockResolvedValue([])
+    vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, rating: 'g' })
+    vi.spyOn(api, 'dndCampaigns').mockResolvedValue([])
+    const upSpy = vi.spyOn(api, 'uploadMyAvatar').mockResolvedValue({
+      id: 'u-alice',
+      displayName: 'Alice',
+      avatarUrl: '/api/avatars/av_0123456789abcdef0123456789abcdef.jpg',
+    })
+    const delSpy = vi.spyOn(api, 'deleteMyAvatar').mockResolvedValue({
+      id: 'u-alice',
+      displayName: 'Alice',
+    })
+
+    const wSet = mount(SettingsView)
+    const wSide = mount(Sidebar)
+    await flushPromises()
+
+    expect(wSet.find('button.cm-avatar-upload').text()).toContain('Upload picture')
+    expect(wSet.find('button.cm-avatar-remove').exists()).toBe(false)
+    expect(wSide.find('.cm-user-ava img.cm-ava-img').exists()).toBe(false)
+
+    const file = new File([new Uint8Array([1, 2, 3])], 'me.png', { type: 'image/png' })
+    const fileInput = wSet.find('input[type="file"]').element as HTMLInputElement
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true })
+    await wSet.find('input[type="file"]').trigger('change')
+    await flushPromises()
+
+    expect(upSpy).toHaveBeenCalledTimes(1)
+    expect(state.me?.avatarUrl).toBe('/api/avatars/av_0123456789abcdef0123456789abcdef.jpg')
+    expect(wSet.find('.cm-avatar-preview img.cm-ava-img').attributes('src')).toBe('/api/avatars/av_0123456789abcdef0123456789abcdef.jpg')
+    expect(wSide.find('.cm-user-ava img.cm-ava-img').attributes('src')).toBe('/api/avatars/av_0123456789abcdef0123456789abcdef.jpg')
+    expect(wSet.find('button.cm-avatar-remove').exists()).toBe(true)
+
+    await wSet.find('button.cm-avatar-remove').trigger('click')
+    await flushPromises()
+    expect(delSpy).toHaveBeenCalledTimes(1)
+    expect(state.me?.avatarUrl).toBeUndefined()
+    expect(wSide.find('.cm-user-ava img.cm-ava-img').exists()).toBe(false)
+
+    wSet.unmount()
+    wSide.unmount()
+  })
+})

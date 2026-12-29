@@ -21,7 +21,7 @@ func (s *Store) UpsertUserBySubject(ctx context.Context, subject, displayName, e
 		ON CONFLICT (external_subject) DO UPDATE SET
 			display_name = EXCLUDED.display_name,
 			email        = COALESCE(EXCLUDED.email, users.email),
-			avatar_url   = COALESCE(EXCLUDED.avatar_url, users.avatar_url),
+			avatar_url   = CASE WHEN users.avatar_url LIKE '/api/avatars/%' THEN users.avatar_url ELSE COALESCE(EXCLUDED.avatar_url, users.avatar_url) END,
 			last_seen_at = now()
 		RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
 		subject, displayName, nullIfEmpty(email), nullIfEmpty(avatar),
@@ -86,6 +86,59 @@ func (s *Store) SessionUser(ctx context.Context, token string) (User, bool, erro
 func (s *Store) SetUserMood(ctx context.Context, userID, mood string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE users SET mood = $2 WHERE id = $1`, userID, mood)
 	return err
+}
+
+// SetUserAvatar updates a user's avatar_url ("" clears it), returning the
+// previous avatar_url and the updated User row.
+func (s *Store) SetUserAvatar(ctx context.Context, userID, avatarURL string) (prevURL string, updated User, err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", User{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(avatar_url,'') FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&prevURL); err != nil {
+		return "", User{}, err
+	}
+	err = tx.QueryRow(ctx, `
+		UPDATE users
+		SET avatar_url = $2
+		WHERE id = $1
+		RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
+		userID, nullIfEmpty(avatarURL),
+	).Scan(&updated.ID, &updated.ExternalSubject, &updated.DisplayName, &updated.Email, &updated.AvatarURL, &updated.Mood, &updated.CreatedAt, &updated.LastSeenAt)
+	if err != nil {
+		return "", User{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", User{}, err
+	}
+	return prevURL, updated, nil
+}
+
+// ListUserPeerIDs returns distinct user IDs who share at least one server with
+// userID (including userID itself), used to broadcast live profile updates.
+func (s *Store) ListUserPeerIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT sm2.user_id::text
+		FROM server_members sm1
+		JOIN server_members sm2 ON sm2.server_id = sm1.server_id
+		WHERE sm1.user_id = $1::uuid
+		UNION
+		SELECT $1::uuid::text`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
 }
 
 // DeleteSession removes a session (logout).

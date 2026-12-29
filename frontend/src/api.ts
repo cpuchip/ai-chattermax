@@ -122,6 +122,7 @@ export interface ThreadSummary { count: number; lastAt: string; lastSender: stri
 export interface ThreadResponse { root: Message; messages: Message[]; total: number }
 export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string; deleted?: boolean }
 export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; editedAt?: string; deletedAt?: string; changeSeq?: number; systemNotice?: boolean; replyTo?: ReplyQuote; threadRootId?: string; thread?: ThreadSummary; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef; callsMe?: boolean }
+export interface SearchHit extends Message { roomName: string; roomVisibility: string }
 export interface RoomPin {
   roomId: string
   messageId: string
@@ -388,6 +389,37 @@ export const api = {
   rooms: (serverId: string) => req<Room[]>('GET', `/api/servers/${serverId}/rooms`),
   createRoom: (serverId: string, name: string, visibility: string) =>
     req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }),
+  searchServer: (
+    serverId: string,
+    opts: { q: string; roomId?: string; sender?: string; after?: string; before?: string; limit?: number },
+    signal?: AbortSignal,
+  ) => {
+    const p = new URLSearchParams()
+    p.set('q', opts.q)
+    if (opts.roomId) p.set('roomId', opts.roomId)
+    if (opts.sender) p.set('sender', opts.sender)
+    if (opts.after) p.set('after', opts.after)
+    if (opts.before) p.set('before', opts.before)
+    if (opts.limit) p.set('limit', String(opts.limit))
+    return req<{ hits: SearchHit[] }>('GET', `/api/servers/${serverId}/search?${p.toString()}`, undefined, signal)
+  },
+  async uploadMyAvatar(file: File): Promise<User> {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await fetch('/api/me/avatar', {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    if (!res.ok) {
+      const msg = await res.json().catch(() => ({ error: res.statusText }))
+      const err = new Error(msg.error || `upload failed (${res.status})`) as ApiError
+      err.status = res.status
+      throw err
+    }
+    return res.json()
+  },
+  deleteMyAvatar: () => req<User>('DELETE', '/api/me/avatar'),
   updateRoomWork: (
     roomId: string,
     patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean },

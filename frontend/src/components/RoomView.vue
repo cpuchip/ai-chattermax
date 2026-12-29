@@ -29,6 +29,7 @@ import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type Prepa
 
 const { openDirect } = useScripturePanel()
 const copyTimers = new WeakMap<HTMLButtonElement, number>()
+const brokenAvatars = reactive<Record<string, boolean>>({})
 
 async function copyTextToClipboard(val: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -2352,12 +2353,26 @@ watch(
           </div>
           <div v-else :data-msg-id="item.message.id" class="cm-msg" :class="{ mine: isMine(item.message.senderId), grouped: !item.breakGroup && isGroupedWithPrev(item.msgIndex), 'calls-me': isCallsMe(item.message) }" @click="onMessageTap($event, item.message)">
             <div class="cm-ava" :class="{ persona: item.message.senderKind === 'persona' }">
-              {{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}
+              <img
+                v-if="item.message.senderAvatar && !brokenAvatars[item.message.senderAvatar]"
+                :src="item.message.senderAvatar"
+                alt=""
+                class="cm-ava-img"
+                @error="brokenAvatars[item.message.senderAvatar] = true"
+              />
+              <template v-else>{{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}</template>
             </div>
             <div class="cm-body">
               <div class="cm-meta">
                 <span class="cm-ava-inline" :class="{ persona: item.message.senderKind === 'persona' }" aria-hidden="true">
-                  {{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}
+                  <img
+                    v-if="item.message.senderAvatar && !brokenAvatars[item.message.senderAvatar]"
+                    :src="item.message.senderAvatar"
+                    alt=""
+                    class="cm-ava-img"
+                    @error="brokenAvatars[item.message.senderAvatar] = true"
+                  />
+                  <template v-else>{{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}</template>
                 </span>
                 <span class="cm-who" :class="{ persona: item.message.senderKind === 'persona' }">{{ item.message.sender }}</span>
                 <span v-if="item.message.senderKind === 'persona'" class="cm-badge">agent</span>

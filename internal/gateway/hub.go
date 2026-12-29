@@ -342,6 +342,32 @@ func (h *Hub) BroadcastAttachmentRemoved(roomID, messageID, attachmentID string,
 	}), nil)
 }
 
+// BroadcastUserAvatar notifies connected peers that userID changed or cleared
+// their profile picture, and updates in-memory Client.who.Avatar on live sockets.
+func (h *Hub) BroadcastUserAvatar(userID, avatarURL string, peerIDs []string) {
+	if userID == "" {
+		return
+	}
+	h.mu.Lock()
+	for c := range h.clients {
+		if c.who.Kind == "human" && c.who.ID == userID {
+			c.who.Avatar = avatarURL
+		}
+	}
+	h.mu.Unlock()
+	if len(peerIDs) == 0 {
+		return
+	}
+	payload := marshal(userAvatarFrame{
+		Type:      "user.avatar",
+		UserID:    userID,
+		AvatarURL: avatarURL,
+	})
+	for _, uid := range peerIDs {
+		h.sendToUser(uid, payload)
+	}
+}
+
 // BroadcastCustomEmojiChanged notifies every connected client belonging to a
 // member of serverID so open pages refresh the custom emoji list immediately.
 func (h *Hub) BroadcastCustomEmojiChanged(serverID string, userIDs []string) {

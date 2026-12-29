@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import type { Message } from '../api'
 import { messageCallsMe, renderThreadMentions } from '../lib/markdown'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import AttachmentList from './AttachmentList.vue'
+
+const brokenAvatars = reactive<Record<string, boolean>>({})
 
 const active = computed(() => state.activeThread)
 const root = computed(() => {
@@ -482,7 +484,14 @@ onUnmounted(() => {
       <div v-if="root" class="cm-thread-root" :class="{ 'calls-me': isCallsMe(root) }">
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: root.senderKind === 'persona' }">
-            {{ root.senderKind === 'persona' ? '◆' : initial(root.sender) }}
+            <img
+              v-if="root.senderAvatar && !brokenAvatars[root.senderAvatar]"
+              :src="root.senderAvatar"
+              alt=""
+              class="cm-ava-img"
+              @error="brokenAvatars[root.senderAvatar] = true"
+            />
+            <template v-else>{{ root.senderKind === 'persona' ? '◆' : initial(root.sender) }}</template>
           </span>
           <span class="cm-thread-who" :class="{ persona: root.senderKind === 'persona' }">{{ root.sender }}</span>
           <span v-if="root.senderKind === 'persona'" class="cm-badge">agent</span>
@@ -518,7 +527,14 @@ onUnmounted(() => {
       >
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: m.senderKind === 'persona' }">
-            {{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}
+            <img
+              v-if="m.senderAvatar && !brokenAvatars[m.senderAvatar]"
+              :src="m.senderAvatar"
+              alt=""
+              class="cm-ava-img"
+              @error="brokenAvatars[m.senderAvatar] = true"
+            />
+            <template v-else>{{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}</template>
           </span>
           <span class="cm-thread-who" :class="{ persona: m.senderKind === 'persona' }">{{ m.sender }}</span>
           <span v-if="m.senderKind === 'persona'" class="cm-badge">agent</span>
@@ -746,6 +762,7 @@ onUnmounted(() => {
   width: 22px;
   height: 22px;
   border-radius: 50%;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;

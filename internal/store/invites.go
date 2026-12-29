@@ -238,7 +238,7 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 			UPDATE users
 			SET display_name = $2,
 			    email        = $3,
-			    avatar_url   = COALESCE($4, users.avatar_url),
+			    avatar_url   = CASE WHEN users.avatar_url LIKE '/api/avatars/%' THEN users.avatar_url ELSE COALESCE($4, users.avatar_url) END,
 			    last_seen_at = now()
 			WHERE id = $1
 			RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
@@ -295,7 +295,7 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 				    google_linked_at = now(),
 				    display_name     = COALESCE(NULLIF($2, ''), users.display_name),
 				    email            = $3,
-				    avatar_url       = COALESCE($4, users.avatar_url),
+				    avatar_url       = CASE WHEN users.avatar_url LIKE '/api/avatars/%' THEN users.avatar_url ELSE COALESCE($4, users.avatar_url) END,
 				    last_seen_at     = now()
 				WHERE id = $5
 				  AND external_subject LIKE 'becoming:%'

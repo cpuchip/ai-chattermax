@@ -17,7 +17,7 @@ import (
 // "program", "initiative", "notification", "policy", "notice", "unsubscribed",
 // "room.updated", "persona.paused", "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
-// "attachment.removed", "emoji.changed", "error".
+// "attachment.removed", "emoji.changed", "user.avatar", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -253,6 +253,12 @@ type attachmentRemovedFrame struct {
 type customEmojiChangedFrame struct {
 	Type     string `json:"type"` // "emoji.changed"
 	ServerID string `json:"serverId"`
+}
+
+type userAvatarFrame struct {
+	Type      string `json:"type"` // "user.avatar"
+	UserID    string `json:"userId"`
+	AvatarURL string `json:"avatarUrl"`
 }
 
 type roomUpdatedFrame struct {

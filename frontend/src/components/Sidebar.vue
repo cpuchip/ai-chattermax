@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { state, actions } from '../store'
 import BridgeModal from './BridgeModal.vue'
+
+const avatarErr = ref(false)
+watch(() => state.me?.avatarUrl, () => { avatarErr.value = false })
 
 const unreadCallsByRoom = computed(() => {
   const counts = new Map<string, number>()
@@ -88,6 +91,18 @@ async function dmUser(id: string) {
 
     <!-- scrollable navigation lists -->
     <div class="cm-nav-scroll">
+      <button
+        type="button"
+        class="cm-jump-btn"
+        aria-label="Jump to channel"
+        title="Jump to channel (Ctrl+K)"
+        @click="actions.openSwitcher()"
+      >
+        <span class="ico" aria-hidden="true">⚡</span>
+        <span class="cm-jump-label">Jump to channel...</span>
+        <kbd class="cm-jump-kbd">Ctrl+K</kbd>
+      </button>
+
       <button v-if="state.bridgeEnabled" type="button" class="cm-pill" :class="{ active: state.ui.view === 'bridge' }" @click="actions.openBridge()">
         <span class="ico">✦</span><span class="cm-pill-label">Bridge</span>
       </button>
@@ -146,7 +161,16 @@ async function dmUser(id: string) {
       </button>
 
       <div class="cm-user">
-        <span class="cm-user-ava" aria-hidden="true">{{ initials(state.me?.displayName ?? '?') }}</span>
+        <span class="cm-user-ava" aria-hidden="true">
+          <img
+            v-if="state.me?.avatarUrl && !avatarErr"
+            :src="state.me.avatarUrl"
+            alt=""
+            class="cm-ava-img"
+            @error="avatarErr = true"
+          />
+          <template v-else>{{ initials(state.me?.displayName ?? '?') }}</template>
+        </span>
         <span class="name" :title="state.me?.displayName">
           {{ state.me?.displayName }}
           <small :class="{ offline: !state.connected }">{{ state.connected ? 'online' : 'reconnecting…' }}</small>

@@ -350,6 +350,7 @@ func main() {
 	root.HandleFunc("DELETE /api/persona/tasks/{id}/links/{linkId}", api.PersonaRemoveTaskLinkHandler)                // persona-key auth
 	root.HandleFunc("GET /api/persona/rooms/{id}/attachments/{attachmentId}/notes", api.PersonaListPictureNotesHandler) // persona-key auth
 	root.HandleFunc("GET /api/persona/rooms/{id}/threads/{messageId}", api.PersonaRoomThreadHandler)           // persona-key auth
+	root.HandleFunc("GET /api/persona/search", api.PersonaSearchHandler)                                       // persona-key auth
 	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)               // cookie-only auth
 	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
 	root.HandleFunc("POST /api/tasks/{id}/check", api.CheckTaskHandler)                 // cookie-only auth

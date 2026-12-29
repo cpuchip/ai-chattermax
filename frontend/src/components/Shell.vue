@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
 import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
@@ -12,6 +12,8 @@ import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
 import PicturePanel from './PicturePanel.vue'
 import ThreadPanel from './ThreadPanel.vue'
+import SearchModal from './SearchModal.vue'
+import QuickSwitcher from './QuickSwitcher.vue'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
@@ -26,7 +28,30 @@ const canOpenChannelMenu = computed(() => state.ui.view === 'chat' && (!!state.c
 const toggleChannelMenu = () => { if (canOpenChannelMenu.value) channelMenuOpen.value = !channelMenuOpen.value }
 const openPinsFromMenu = () => { channelMenuOpen.value = false; actions.togglePinsPanel() }
 const openRosterFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoster() }
+const openSearchFromMenu = () => { channelMenuOpen.value = false; actions.openSearch() }
+const openSwitcherFromMenu = () => { channelMenuOpen.value = false; actions.openSwitcher() }
 const reloadPage = () => window.location.reload()
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+  const key = e.key.toLowerCase()
+  if (key === 'k' && !e.shiftKey) {
+    e.preventDefault()
+    actions.toggleSwitcher()
+    return
+  }
+  if (key === 'f' && e.shiftKey) {
+    e.preventDefault()
+    actions.toggleSearch()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 </script>
 
 <template>
@@ -98,6 +123,14 @@ const reloadPage = () => window.location.reload()
       >
         📌<span v-if="roomPinCount" class="cm-bell-badge">{{ roomPinCount }}</span>
       </button>
+      <button
+        type="button"
+        class="cm-iconbtn cm-search-btn"
+        :aria-expanded="state.ui.searchOpen"
+        aria-label="Search messages"
+        title="Search messages (Ctrl+Shift+F)"
+        @click="actions.openSearch()"
+      >🔍</button>
       <button type="button" class="cm-iconbtn cm-bell" @click="actions.openAlerts()" aria-label="Alerts" title="Alerts">
         🔔<span v-if="actions.unreadCount()" class="cm-bell-badge">{{ actions.unreadCountLabel() }}</span>
       </button>
@@ -123,6 +156,22 @@ const reloadPage = () => window.location.reload()
           @click="channelMenuOpen = false; actions.toggleWorkPanel()"
         >
           📊 Room usage
+        </button>
+        <button
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="openSearchFromMenu"
+        >
+          🔍 Search messages
+        </button>
+        <button
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="openSwitcherFromMenu"
+        >
+          ⚡ Jump to channel
         </button>
         <button
           type="button"
@@ -159,5 +208,7 @@ const reloadPage = () => window.location.reload()
 
     <ScripturePanel />
     <CharacterPanel />
+    <SearchModal v-if="state.ui.searchOpen" />
+    <QuickSwitcher v-if="state.ui.switcherOpen" />
   </div>
 </template>

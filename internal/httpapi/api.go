@@ -32,6 +32,7 @@ type AccessSyncer interface {
 	UpdatePersonaPaused(personaID string, paused bool)
 	BroadcastRoomUpdated(room store.Room)
 	BroadcastSystemMessage(roomID string, msg store.Message)
+	BroadcastUserAvatar(userID, avatarURL string, peerIDs []string)
 }
 
 // API holds the dependencies for the REST handlers.
@@ -89,6 +90,10 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/servers/{id}/invites/{inviteId}", a.revokeInvite)
 	mux.HandleFunc("GET /api/servers/{id}/rooms", a.listRooms)
 	mux.HandleFunc("POST /api/servers/{id}/rooms", a.createRoom)
+	mux.HandleFunc("GET /api/servers/{id}/search", a.serverSearch)
+	mux.HandleFunc("POST /api/me/avatar", a.uploadMyAvatar)
+	mux.HandleFunc("DELETE /api/me/avatar", a.deleteMyAvatar)
+	mux.HandleFunc("GET /api/avatars/{key}", a.serveAvatar)
 	mux.HandleFunc("GET /api/servers/{id}/registry", a.registry)
 	mux.HandleFunc("GET /api/servers/{id}/personas", a.listPersonas)
 	mux.HandleFunc("POST /api/servers/{id}/personas", a.createPersona)

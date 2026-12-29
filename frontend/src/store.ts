@@ -13,6 +13,7 @@ import {
   type InitiativeRound,
   type PictureNote,
   type RoomPin,
+  type SearchHit,
   type SubPersona,
   type TaskCheckInput,
   type TaskGoalInput,
@@ -115,7 +116,7 @@ interface State {
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' }
 }
 
 export const state = reactive<State>({
@@ -180,7 +181,7 @@ export const state = reactive<State>({
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   attachInitialCode: '',
   error: '',
-  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, view: 'chat' },
+  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, searchOpen: false, switcherOpen: false, view: 'chat' },
 })
 
 let gateway: Gateway | null = null
@@ -843,6 +844,35 @@ export function upsertTask(roomId: string, incoming: TaskView) {
   }
 }
 
+function applyUserAvatarToState(userId: string, avatarUrl: string) {
+  if (!userId) return
+  const val = avatarUrl || undefined
+  if (state.me && state.me.id === userId) {
+    state.me.avatarUrl = val
+  }
+  for (const m of state.registry) {
+    if (m.userId === userId) m.avatarUrl = val
+  }
+  for (const list of Object.values(state.roster)) {
+    for (const p of list) {
+      if (p.kind === 'human' && p.id === userId) p.avatar = val
+    }
+  }
+  for (const list of Object.values(state.messages)) {
+    for (const m of list) {
+      if (m.senderKind === 'human' && m.senderId === userId) m.senderAvatar = val
+    }
+  }
+  for (const root of Object.values(state.threadRoots)) {
+    if (root.senderKind === 'human' && root.senderId === userId) root.senderAvatar = val
+  }
+  for (const list of Object.values(state.threadMessages)) {
+    for (const m of list) {
+      if (m.senderKind === 'human' && m.senderId === userId) m.senderAvatar = val
+    }
+  }
+}
+
 export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room): Room {
   if (!existing) return incoming
   const curRev = existing.workRev ?? 0
@@ -1027,6 +1057,9 @@ function ensureGateway() {
       if (state.filesEnabled && serverId) {
         void loadCustomEmoji(serverId, true)
       }
+    },
+    onUserAvatar: (userId, avatarUrl) => {
+      applyUserAvatarToState(userId, avatarUrl)
     },
     onRoomUpdated: (ch, roomKind, workingUntil, workingPaused, stops, workingPausedOrphan, workRev) => {
       const r = state.rooms.find((x) => x.id === ch)
@@ -2443,6 +2476,58 @@ export const actions = {
     if (code) state.attachInitialCode = code
     state.ui.view = 'attach'
     state.ui.drawer = false
+  },
+
+  openSearch() {
+    state.ui.switcherOpen = false
+    state.ui.drawer = false
+    state.ui.searchOpen = true
+  },
+  closeSearch() {
+    state.ui.searchOpen = false
+  },
+  toggleSearch() {
+    if (state.ui.searchOpen) this.closeSearch()
+    else this.openSearch()
+  },
+
+  openSwitcher() {
+    state.ui.searchOpen = false
+    state.ui.drawer = false
+    state.ui.switcherOpen = true
+  },
+  closeSwitcher() {
+    state.ui.switcherOpen = false
+  },
+  toggleSwitcher() {
+    if (state.ui.switcherOpen) this.closeSwitcher()
+    else this.openSwitcher()
+  },
+
+  async openSearchHit(hit: SearchHit) {
+    state.ui.searchOpen = false
+    if (!hit.roomId) return
+    if (hit.threadRootId) {
+      if (state.currentRoomId !== hit.roomId || state.currentDMId || state.ui.view !== 'chat') {
+        this.selectRoom(hit.roomId)
+      }
+      state.highlightThreadMessageId = hit.id
+      await this.openThreadById(hit.roomId, hit.threadRootId)
+      return
+    }
+    await this.openMessageLink(hit.roomId, hit.id)
+  },
+
+  async uploadMyAvatar(file: File): Promise<User> {
+    const updated = await api.uploadMyAvatar(file)
+    applyUserAvatarToState(updated.id, updated.avatarUrl ?? '')
+    return updated
+  },
+
+  async deleteMyAvatar(): Promise<User> {
+    const updated = await api.deleteMyAvatar()
+    applyUserAvatarToState(updated.id, '')
+    return updated
   },
 
   mintKey(personaId: string) {

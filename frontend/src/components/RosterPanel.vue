@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
 import { useCharacterPanel } from '../composables/useCharacterPanel'
 import { recordRecentEmoji } from '../lib/emoji'
 import EmojiPicker from './EmojiPicker.vue'
+
+const brokenAvatars = reactive<Record<string, boolean>>({})
 
 const nowTick = ref(Date.now())
 let tickTimer: number | undefined
@@ -124,7 +126,15 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
 
       <div class="cm-rgroup">Online — {{ humans.length }}</div>
       <div v-for="p in humans" :key="p.id" class="cm-rrow">
-        <span class="on" /><span class="cm-rname">{{ p.name }}</span>
+        <span class="on" />
+        <img
+          v-if="p.avatar && !brokenAvatars[p.avatar]"
+          :src="p.avatar"
+          alt=""
+          class="cm-roster-ava"
+          @error="brokenAvatars[p.avatar] = true"
+        />
+        <span class="cm-rname">{{ p.name }}</span>
         <span v-if="p.mood" class="cm-rmood">{{ p.mood }}</span>
         <button v-if="hpByPlayer(p.name)" type="button" class="cm-hpchip" :title="hpByPlayer(p.name)!.name + ' — open sheet'"
                 @click="openSheet(hpByPlayer(p.name)!.name)">❤ {{ hpByPlayer(p.name)!.hp_current }}/{{ hpByPlayer(p.name)!.hp_max }}</button>

@@ -183,6 +183,55 @@ async function deletePersona(p: Persona) {
   if (!confirm(`Delete persona "${p.displayName}"? Its keys stop working and it leaves the server. Past messages are kept.`)) return
   await actions.deletePersona(p.id)
 }
+const avatarInput = ref<HTMLInputElement | null>(null)
+const avatarBusy = ref(false)
+const avatarErr = ref('')
+const avatarMsg = ref('')
+const avatarImgErr = ref(false)
+watch(() => state.me?.avatarUrl, () => { avatarImgErr.value = false })
+
+function meInitial(name?: string) {
+  return ((name || '?').trim()[0] || '?').toUpperCase()
+}
+
+function pickAvatarFile() {
+  avatarErr.value = ''
+  avatarMsg.value = ''
+  avatarInput.value?.click()
+}
+
+async function onAvatarSelected(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  avatarBusy.value = true
+  avatarErr.value = ''
+  avatarMsg.value = ''
+  try {
+    await actions.uploadMyAvatar(file)
+    avatarMsg.value = 'Picture updated.'
+  } catch (err) {
+    avatarErr.value = err instanceof Error ? err.message : 'Could not upload picture.'
+  } finally {
+    avatarBusy.value = false
+  }
+}
+
+async function removeAvatar() {
+  avatarBusy.value = true
+  avatarErr.value = ''
+  avatarMsg.value = ''
+  try {
+    await actions.deleteMyAvatar()
+    avatarMsg.value = 'Picture removed.'
+  } catch (err) {
+    avatarErr.value = err instanceof Error ? err.message : 'Could not remove picture.'
+  } finally {
+    avatarBusy.value = false
+  }
+}
+
 const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
 </script>
 
@@ -195,10 +244,52 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
     <div class="cm-settings-body">
       <div class="cm-sec">Account</div>
       <div class="cm-card">
-        <div class="row">
-          <div><span class="pname">{{ state.me?.displayName }}</span><div class="pmeta">{{ state.connected ? 'connected' : 'offline' }}</div></div>
-          <button class="cm-btn sm alt" @click="actions.logout()">Log out</button>
+        <div class="row cm-account-row">
+          <div class="cm-account-who">
+            <span class="cm-avatar-preview" aria-hidden="true">
+              <img
+                v-if="state.me?.avatarUrl && !avatarImgErr"
+                :src="state.me.avatarUrl"
+                alt=""
+                class="cm-ava-img"
+                @error="avatarImgErr = true"
+              />
+              <template v-else>{{ meInitial(state.me?.displayName) }}</template>
+            </span>
+            <div>
+              <span class="pname">{{ state.me?.displayName }}</span>
+              <div class="pmeta">{{ state.connected ? 'connected' : 'offline' }}</div>
+            </div>
+          </div>
+          <button type="button" class="cm-btn sm alt" @click="actions.logout()">Log out</button>
         </div>
+        <div v-if="state.filesEnabled || state.me?.avatarUrl" class="cm-avatar-acts">
+          <input
+            ref="avatarInput"
+            type="file"
+            accept="image/jpeg,image/png"
+            class="sr-only"
+            aria-label="Choose profile picture"
+            @change="onAvatarSelected"
+          />
+          <button
+            v-if="state.filesEnabled"
+            type="button"
+            class="cm-btn sm cm-avatar-upload"
+            :disabled="avatarBusy"
+            @click="pickAvatarFile"
+          >{{ avatarBusy ? 'Uploading...' : (state.me?.avatarUrl ? 'Change picture' : 'Upload picture') }}</button>
+          <button
+            v-if="state.me?.avatarUrl"
+            type="button"
+            class="cm-btn sm alt cm-avatar-remove"
+            :disabled="avatarBusy"
+            @click="removeAvatar"
+          >Remove picture</button>
+        </div>
+        <p v-if="state.filesEnabled" class="cm-hint">JPEG or PNG up to 5 MB. Location and photo details are removed automatically.</p>
+        <p v-if="avatarMsg" class="cm-hint" role="status">{{ avatarMsg }}</p>
+        <p v-if="avatarErr" class="cm-err" style="text-align:left" role="alert">{{ avatarErr }}</p>
       </div>
 
       <div class="cm-sec">Server — {{ actions.currentServer()?.name }}</div>

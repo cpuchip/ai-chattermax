@@ -32,6 +32,7 @@ export interface GatewayHandlers {
   onAttachmentRemoved?: (channel: string, messageId: string, attachmentId: string, removedAt: string) => void
   onPictureNote?: (channel: string, attachmentId: string, note: PictureNote) => void
   onCustomEmojiChanged?: (serverId: string) => void
+  onUserAvatar?: (userId: string, avatarUrl: string) => void
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number) => void
   onPersonaPaused?: (personaId: string, paused: boolean) => void
   onTaskChanged?: (channel: string, task: TaskView) => void
@@ -337,6 +338,11 @@ export class Gateway {
         break
       case 'emoji.changed':
         if (f.serverId) this.handlers.onCustomEmojiChanged?.(f.serverId)
+        break
+      case 'user.avatar':
+        if (typeof f.userId === 'string' && f.userId) {
+          this.handlers.onUserAvatar?.(f.userId, typeof f.avatarUrl === 'string' ? f.avatarUrl : '')
+        }
         break
       case 'room.updated':
         if (f.channel) {
