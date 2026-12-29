@@ -100,9 +100,9 @@ func main() {
 		}
 	}
 
-	dndClient := dnd.New(cfg.DNDURL, cfg.DNDAPIKey)
+	dndClient := dnd.NewWithServers(cfg.DNDURL, cfg.DNDAPIKey, cfg.DNDServerIDs)
 	if dndClient.Enabled() {
-		log.Printf("dnd-tools integration enabled: %s", cfg.DNDURL)
+		log.Printf("dnd-tools integration enabled: %s (servers=%d)", cfg.DNDURL, len(dndClient.AllowedServerIDs()))
 	}
 	api := httpapi.New(st, cfg.AuthMode, dndClient)
 	trustedProxies, perr := httpapi.ParseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs)

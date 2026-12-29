@@ -19,9 +19,21 @@ func (h *Handler) dndErr(c *Client, msg string) (string, bool) {
 	return "", true
 }
 
-// dndReady guards every D&D command behind a configured service.
-func (h *Handler) dndReady(c *Client) bool {
-	if h.dnd.Enabled() {
+// dndEnabledForRoom reports whether D&D is configured for the server owning channel.
+func (h *Handler) dndEnabledForRoom(ctx context.Context, channel string) bool {
+	if !h.dnd.Enabled() || channel == "" || h.store == nil {
+		return false
+	}
+	room, err := h.store.GetRoom(ctx, channel)
+	if err != nil {
+		return false
+	}
+	return h.dnd.EnabledForServer(room.ServerID)
+}
+
+// dndReady guards every D&D command behind a configured service for the room's server.
+func (h *Handler) dndReady(c *Client, channel, kind string) bool {
+	if kind == "room" && h.dndEnabledForRoom(context.Background(), channel) {
 		return true
 	}
 	c.enqueue(marshal(errorFrame{Type: "error", Message: "D&D commands need a dnd-tools service configured (DND_URL) — ask the server owner"}))
@@ -40,8 +52,8 @@ func d20Line(mod int) (string, int) {
 }
 
 // handleDndCheck runs /check <skill|ability> and /save <ability>.
-func (h *Handler) handleDndCheck(c *Client, channel, args string, save bool) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleDndCheck(c *Client, channel, kind, args string, save bool) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	if args == "" {
@@ -70,8 +82,8 @@ func (h *Handler) handleDndCheck(c *Client, channel, args string, save bool) (st
 
 // handleDndAttack runs /attack [target] [with <weapon>] — rolls to hit now;
 // the DM adjudicates; the damage roll is handed back ready to post.
-func (h *Handler) handleDndAttack(c *Client, channel, args string) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleDndAttack(c *Client, channel, kind, args string) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	target, weapon := args, ""
@@ -112,8 +124,8 @@ func cutLastWith(s string) (target, weapon string, found bool) {
 }
 
 // handleDndCast runs /cast <spell> [@slotLevel].
-func (h *Handler) handleDndCast(c *Client, channel, args string) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleDndCast(c *Client, channel, kind, args string) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	if args == "" {
@@ -153,8 +165,8 @@ func (h *Handler) handleDndCast(c *Client, channel, args string) (string, bool) 
 
 // handleDndHP runs /hp <delta> [character] — own character by default; naming
 // another sheet (the DM nudging a goblin) works for any room member, table-trust.
-func (h *Handler) handleDndHP(c *Client, channel, args string) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleDndHP(c *Client, channel, kind, args string) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	deltaStr, rest, _ := strings.Cut(args, " ")
@@ -188,11 +200,15 @@ func (h *Handler) handleDndHP(c *Client, channel, args string) (string, bool) {
 	return fmt.Sprintf("%s **%s**: %d/%d HP", icon, res.Character, res.HPCurrent, res.HPMax), false
 }
 
-// roomAdmin reports whether the sender may run room-scoped admin commands
-// (personas count — the DM persona IS the DM).
+// roomAdmin reports whether the sender may run room-scoped admin commands:
+// a human room admin, or a persona whose owner is an admin of that room.
 func (h *Handler) roomAdmin(channel string, human *store.User, persona *store.Persona) bool {
 	if persona != nil {
-		return true
+		if persona.OwnerUserID == "" {
+			return false
+		}
+		ok, err := h.store.UserIsRoomAdmin(context.Background(), channel, persona.OwnerUserID)
+		return err == nil && ok
 	}
 	if human == nil {
 		return false
@@ -204,12 +220,12 @@ func (h *Handler) roomAdmin(channel string, human *store.User, persona *store.Pe
 // handleProgram runs /archive and /resume — the holodeck session boundary.
 // Only rooms with a bound campaign have a "program"; the broadcast frame
 // tells persona hosts to close out / rotate their sessions.
-func (h *Handler) handleProgram(c *Client, channel, op string, human *store.User, persona *store.Persona) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleProgram(c *Client, channel, kind, op string, human *store.User, persona *store.Persona) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	if !h.roomAdmin(channel, human, persona) {
-		return h.dndErr(c, "/"+op+" is for room admins (or personas)")
+		return h.dndErr(c, "/"+op+" is for room admins")
 	}
 	campaign, err := h.dnd.CampaignByRoom(context.Background(), channel)
 	if err != nil {
@@ -225,8 +241,8 @@ func (h *Handler) handleProgram(c *Client, channel, op string, human *store.User
 // handleDndToggle runs /dnd enable [name] and /dnd disable — the room's D&D
 // switch IS the campaign binding (no separate flag to fall out of sync).
 // Bare /dnd enable creates (or reuses) a campaign named after the room.
-func (h *Handler) handleDndToggle(c *Client, channel, args string, human *store.User, persona *store.Persona) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleDndToggle(c *Client, channel, kind, args string, human *store.User, persona *store.Persona) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	sub, rest, _ := strings.Cut(args, " ")
@@ -267,8 +283,8 @@ func (h *Handler) handleDndToggle(c *Client, channel, args string, human *store.
 
 // handleCampaign runs /campaign [bind <name> | unbind] — view for everyone,
 // changes for room admins.
-func (h *Handler) handleCampaign(c *Client, channel, args string, human *store.User, persona *store.Persona) (string, bool) {
-	if !h.dndReady(c) {
+func (h *Handler) handleCampaign(c *Client, channel, kind, args string, human *store.User, persona *store.Persona) (string, bool) {
+	if !h.dndReady(c, channel, kind) {
 		return "", true
 	}
 	sub, rest, _ := strings.Cut(args, " ")

@@ -13,27 +13,75 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
 // Client calls the dnd-tools JSON API.
 type Client struct {
-	BaseURL string
-	APIKey  string
-	HTTP    *http.Client
+	BaseURL        string
+	APIKey         string
+	HTTP           *http.Client
+	allowedServers map[string]bool
+	serverIDList   []string
 }
 
-// New builds a client; baseURL == "" disables the integration (Enabled()).
+// ParseServerIDs parses a comma-separated list of server IDs, trimming space
+// and ignoring empty entries.
+func ParseServerIDs(raw string) ([]string, map[string]bool) {
+	seen := make(map[string]bool)
+	var list []string
+	for _, part := range strings.Split(raw, ",") {
+		id := strings.ToLower(strings.TrimSpace(part))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		list = append(list, id)
+	}
+	return list, seen
+}
+
+// New builds a client with no allowed servers (disabled everywhere).
 func New(baseURL, apiKey string) *Client {
+	return NewWithServers(baseURL, apiKey, "")
+}
+
+// NewWithServers builds a client enabled only for the comma-separated serverIDs.
+// Empty baseURL or empty serverIDs disables the integration everywhere.
+func NewWithServers(baseURL, apiKey, serverIDs string) *Client {
+	list, allowed := ParseServerIDs(serverIDs)
 	return &Client{
-		BaseURL: baseURL,
-		APIKey:  apiKey,
-		HTTP:    &http.Client{Timeout: 10 * time.Second},
+		BaseURL:        baseURL,
+		APIKey:         apiKey,
+		HTTP:           &http.Client{Timeout: 10 * time.Second},
+		allowedServers: allowed,
+		serverIDList:   list,
 	}
 }
 
-// Enabled reports whether a dnd-tools service is configured.
-func (c *Client) Enabled() bool { return c != nil && c.BaseURL != "" }
+// Enabled reports whether a dnd-tools service and at least one server are configured.
+func (c *Client) Enabled() bool {
+	return c != nil && c.BaseURL != "" && len(c.allowedServers) > 0
+}
+
+// EnabledForServer reports whether D&D is enabled for the given chat server ID.
+func (c *Client) EnabledForServer(serverID string) bool {
+	if !c.Enabled() {
+		return false
+	}
+	return c.allowedServers[strings.ToLower(strings.TrimSpace(serverID))]
+}
+
+// AllowedServerIDs returns a copy of the configured server IDs.
+func (c *Client) AllowedServerIDs() []string {
+	if c == nil || len(c.serverIDList) == 0 {
+		return nil
+	}
+	out := make([]string, len(c.serverIDList))
+	copy(out, c.serverIDList)
+	return out
+}
 
 // apiError carries the service's error message to the chat user.
 type apiError struct{ Msg string }

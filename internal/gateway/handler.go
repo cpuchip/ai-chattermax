@@ -1114,21 +1114,21 @@ func (h *Handler) runCommand(c *Client, f clientFrame, kind, trimmed string, hum
 		h.handleMood(c, clientFrame{Mood: args}, human)
 		return "", true
 	case "check":
-		return h.handleDndCheck(c, f.Channel, args, false)
+		return h.handleDndCheck(c, f.Channel, kind, args, false)
 	case "save":
-		return h.handleDndCheck(c, f.Channel, args, true)
+		return h.handleDndCheck(c, f.Channel, kind, args, true)
 	case "attack":
-		return h.handleDndAttack(c, f.Channel, args)
+		return h.handleDndAttack(c, f.Channel, kind, args)
 	case "cast":
-		return h.handleDndCast(c, f.Channel, args)
+		return h.handleDndCast(c, f.Channel, kind, args)
 	case "hp":
-		return h.handleDndHP(c, f.Channel, args)
+		return h.handleDndHP(c, f.Channel, kind, args)
 	case "archive", "resume":
-		return h.handleProgram(c, f.Channel, strings.ToLower(cmd), human, persona)
+		return h.handleProgram(c, f.Channel, kind, strings.ToLower(cmd), human, persona)
 	case "dnd":
-		return h.handleDndToggle(c, f.Channel, args, human, persona)
+		return h.handleDndToggle(c, f.Channel, kind, args, human, persona)
 	case "campaign":
-		return h.handleCampaign(c, f.Channel, args, human, persona)
+		return h.handleCampaign(c, f.Channel, kind, args, human, persona)
 	default:
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "unknown command /" + cmd + " — try /roll, /init, /check, /attack, /me, /mood"}))
 		return "", true

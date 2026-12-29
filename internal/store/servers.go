@@ -117,6 +117,49 @@ func (s *Store) ServerRole(ctx context.Context, serverID, userID string) (string
 	return role, true, nil
 }
 
+func filterValidUUIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if IsValidUUID(id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// UserIsMemberOfAnyServer reports whether userID is a member of at least one
+// server in serverIDs.
+func (s *Store) UserIsMemberOfAnyServer(ctx context.Context, userID string, serverIDs []string) (bool, error) {
+	valid := filterValidUUIDs(serverIDs)
+	if !IsValidUUID(userID) || len(valid) == 0 {
+		return false, nil
+	}
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM server_members
+			WHERE user_id = $1::uuid AND server_id = ANY($2::uuid[])
+		)`, userID, valid).Scan(&ok)
+	return ok, err
+}
+
+// UserIsAdminOfAnyServer reports whether userID is owner or admin of at least
+// one server in serverIDs.
+func (s *Store) UserIsAdminOfAnyServer(ctx context.Context, userID string, serverIDs []string) (bool, error) {
+	valid := filterValidUUIDs(serverIDs)
+	if !IsValidUUID(userID) || len(valid) == 0 {
+		return false, nil
+	}
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM server_members
+			WHERE user_id = $1::uuid AND server_id = ANY($2::uuid[])
+			  AND role IN ('owner', 'admin')
+		)`, userID, valid).Scan(&ok)
+	return ok, err
+}
+
 // ListServerMembers returns a server's members (the registry's human rows).
 func (s *Store) ListServerMembers(ctx context.Context, serverID string) ([]Member, error) {
 	rows, err := s.pool.Query(ctx, `

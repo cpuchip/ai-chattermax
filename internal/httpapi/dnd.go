@@ -70,6 +70,16 @@ func (a *API) dndCampaigns(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "dnd-tools is not configured on this server")
 		return
 	}
+	u, _ := auth.UserFrom(r.Context())
+	allowed := a.dnd.AllowedServerIDs()
+	if member, _ := a.store.UserIsMemberOfAnyServer(r.Context(), u.ID, allowed); !member {
+		writeErr(w, http.StatusNotImplemented, "dnd-tools is not configured on this server")
+		return
+	}
+	if admin, _ := a.store.UserIsAdminOfAnyServer(r.Context(), u.ID, allowed); !admin {
+		writeErr(w, http.StatusForbidden, "room admins only")
+		return
+	}
 	cs, err := a.dnd.Campaigns(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -78,8 +88,8 @@ func (a *API) dndCampaigns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cs)
 }
 
-// dndRoomAccess gates a request on the integration + room membership and
-// returns the room id.
+// dndRoomAccess gates a request on the integration, room membership, and
+// whether the room's server is in DND_SERVER_IDS.
 func (a *API) dndRoomAccess(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if !a.dnd.Enabled() {
 		writeErr(w, http.StatusNotImplemented, "dnd-tools is not configured on this server")
@@ -89,6 +99,11 @@ func (a *API) dndRoomAccess(w http.ResponseWriter, r *http.Request) (string, boo
 	roomID := r.PathValue("id")
 	if ok, _ := a.store.UserCanAccessRoom(r.Context(), roomID, u.ID); !ok {
 		writeErr(w, http.StatusForbidden, "no access to this room")
+		return "", false
+	}
+	room, err := a.store.GetRoom(r.Context(), roomID)
+	if err != nil || !a.dnd.EnabledForServer(room.ServerID) {
+		writeErr(w, http.StatusNotImplemented, "dnd-tools is not configured on this server")
 		return "", false
 	}
 	return roomID, true

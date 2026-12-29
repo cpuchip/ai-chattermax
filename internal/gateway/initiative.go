@@ -109,7 +109,7 @@ func (h *Handler) handleInitiative(c *Client, channel, kind, args string, human 
 		}
 		// Bare /init (DH-4/D8 tie-in): pull DEX from YOUR character sheet and
 		// join under the character's name — the sheet is the truth.
-		if strings.TrimSpace(args) == "" && h.dnd.Enabled() {
+		if strings.TrimSpace(args) == "" && h.dndEnabledForRoom(ctx, channel) {
 			r, ok, err := h.store.ActiveInitiative(ctx, channel)
 			if err != nil || !ok {
 				return fail("no initiative round is running — `/initiative start`")

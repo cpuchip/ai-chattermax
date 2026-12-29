@@ -49,6 +49,7 @@ services:
       # deployment env — commands stay politely disabled if unset).
       DND_URL: ${DND_URL:-http://dnd:8089}
       DND_API_KEY: ${DND_API_KEY:-}
+      DND_SERVER_IDS: ${DND_SERVER_IDS:-}
       # Optional channel file storage (off by default; set FILE_STORE_MODE=disk or s3).
       # Keeps the Go heap under mem_limit while a large photo is cleaned; internal/media counts on it.
       GOMEMLIMIT: ${GOMEMLIMIT:-400MiB}

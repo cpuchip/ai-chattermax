@@ -299,7 +299,15 @@ func (a *API) listCommands(w http.ResponseWriter, r *http.Request) {
 		{"name": "me", "args": "does something", "help": "Emote as yourself, in italics"},
 		{"name": "mood", "args": "😎 (empty clears)", "help": "Set your roster mood"},
 	}
+	showDND := false
 	if a.dnd.Enabled() {
+		if u, ok := auth.UserFrom(r.Context()); ok && u.ID != "" {
+			if member, err := a.store.UserIsMemberOfAnyServer(r.Context(), u.ID, a.dnd.AllowedServerIDs()); err == nil && member {
+				showDND = true
+			}
+		}
+	}
+	if showDND {
 		// The dnd: group is shown by the composer only in rooms with a bound
 		// campaign; /dnd + /campaign (the switch itself) show everywhere.
 		cmds = append(cmds,

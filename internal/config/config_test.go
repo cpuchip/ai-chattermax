@@ -53,3 +53,14 @@ func TestFileStoreDefaultsOffAndRejectsHalfConfigured(t *testing.T) {
 		t.Fatal("expected error for unknown FILE_STORE_MODE")
 	}
 }
+
+func TestDNDServerIDsLoadedAndTrimmed(t *testing.T) {
+	t.Setenv("DND_SERVER_IDS", "")
+	if got := Load().DNDServerIDs; got != "" {
+		t.Fatalf("empty DND_SERVER_IDS = %q, want empty", got)
+	}
+	t.Setenv("DND_SERVER_IDS", "  srv-a, srv-b  ")
+	if got := Load().DNDServerIDs; got != "srv-a, srv-b" {
+		t.Fatalf("trimmed DND_SERVER_IDS = %q, want %q", got, "srv-a, srv-b")
+	}
+}

@@ -231,14 +231,20 @@ func (s *Store) MembersForRoom(ctx context.Context, roomID string) ([]Member, er
 	return out, rows.Err()
 }
 
-// UserIsRoomAdmin reports whether the user is owner/admin of the room's server.
+// UserIsRoomAdmin reports whether the user is owner/admin of the room's server
+// and has access to the room (including membership for private rooms).
 func (s *Store) UserIsRoomAdmin(ctx context.Context, roomID, userID string) (bool, error) {
+	if !IsValidUUID(roomID) || !IsValidUUID(userID) {
+		return false, nil
+	}
 	var ok bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM rooms r
 			JOIN server_members m ON m.server_id = r.server_id
 			WHERE r.id = $1 AND m.user_id = $2 AND m.role IN ('owner','admin')
+			  AND (r.visibility = 'public'
+			       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2))
 		)`, roomID, userID).Scan(&ok)
 	return ok, err
 }

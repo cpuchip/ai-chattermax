@@ -23,6 +23,7 @@ type Config struct {
 	GoogleLinkBecomingEmails string // comma-separated allowlist for one-time becoming:<id> linking (empty by default)
 	DNDURL                   string // dnd-tools service base URL ("" disables D&D commands)
 	DNDAPIKey                string // bearer key for the dnd-tools service
+	DNDServerIDs             string // comma-separated server IDs where D&D is enabled (empty = off everywhere)
 	FileStoreMode            string // "disk" | "s3"
 	FileStoreDir             string // local directory when FileStoreMode == "disk"
 	FileStoreMinFreeMB       int64
@@ -100,6 +101,7 @@ func Load() Config {
 		GoogleLinkBecomingEmails: strings.TrimSpace(os.Getenv("GOOGLE_LINK_BECOMING_EMAILS")),
 		DNDURL:                   strings.TrimRight(os.Getenv("DND_URL"), "/"),
 		DNDAPIKey:                os.Getenv("DND_API_KEY"),
+		DNDServerIDs:             strings.TrimSpace(os.Getenv("DND_SERVER_IDS")),
 		FileStoreMode:            strings.ToLower(strings.TrimSpace(os.Getenv("FILE_STORE_MODE"))),
 		FileStoreDir:             strings.TrimSpace(os.Getenv("FILE_STORE_DIR")),
 		FileStoreMinFreeMB:       envInt64("FILE_STORE_MIN_FREE_MB", 20480),
