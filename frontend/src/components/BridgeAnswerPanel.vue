@@ -4,6 +4,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CardView, Room, TaskView, User } from '../api'
 import type { BridgeItem } from '../lib/bridge'
+import { clearCardDraft, loadCardDraft, saveCardDraft } from '../lib/drafts'
 import { renderMarkdown } from '../lib/markdown'
 import QuestionCard from './QuestionCard.vue'
 import TaskCard from './TaskCard.vue'
@@ -47,6 +48,26 @@ const pickedIndex = ref(-1)
 const listReplyText = ref('')
 const allowKeyboardSubmit = ref(false)
 let readyTimer: ReturnType<typeof setTimeout> | undefined
+let hydratingListDraft = false
+
+function listDraftKey(): string {
+  return props.item.id ? `list:${props.item.id}` : ''
+}
+
+function hydrateListDraft() {
+  hydratingListDraft = true
+  try {
+    const uid = props.me?.id ?? ''
+    const key = listDraftKey()
+    if (!uid || !key || props.item.card || props.item.taskId) {
+      listReplyText.value = ''
+      return
+    }
+    listReplyText.value = loadCardDraft(uid, key)
+  } finally {
+    hydratingListDraft = false
+  }
+}
 
 const ownerLabel = computed(() => props.item.owner || props.item.ownerSlug || 'the owner')
 const listBodyHtml = computed(() => (props.item.text ? renderMarkdown(props.item.text) : ''))
@@ -69,7 +90,7 @@ const siteHost = computed(() => {
 
 function armFocus() {
   pickedIndex.value = -1
-  listReplyText.value = ''
+  hydrateListDraft()
   allowKeyboardSubmit.value = false
   if (readyTimer) clearTimeout(readyTimer)
   readyTimer = setTimeout(() => {
@@ -92,7 +113,14 @@ function focusFirst() {
 }
 
 onMounted(armFocus)
-watch(() => props.item.id, armFocus)
+watch([() => props.item.id, () => props.me?.id], armFocus)
+watch(listReplyText, (val) => {
+  if (hydratingListDraft) return
+  const uid = props.me?.id ?? ''
+  const key = listDraftKey()
+  if (!uid || !key || props.item.card || props.item.taskId) return
+  saveCardDraft(uid, key, val)
+}, { flush: 'sync' })
 onBeforeUnmount(() => {
   if (readyTimer) clearTimeout(readyTimer)
 })
@@ -138,11 +166,15 @@ function onPanelKeydown(e: KeyboardEvent) {
 function onSubmitListReply() {
   const txt = listReplyText.value.trim()
   if (!txt || !props.canReplyList || props.busy) return
+  const uid = props.me?.id ?? ''
+  const key = listDraftKey()
   emit('send-list', {
     item: props.item,
     text: txt,
     done: () => {
-      listReplyText.value = ''
+      if (uid && key) clearCardDraft(uid, key)
+      hydratingListDraft = true
+      try { listReplyText.value = '' } finally { hydratingListDraft = false }
     },
   })
 }

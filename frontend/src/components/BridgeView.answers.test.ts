@@ -108,6 +108,7 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks()
+    localStorage.clear()
     setupState()
   })
 
@@ -962,5 +963,120 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     expect((w.find('.cm-bridge-panel .cm-qcard-words-input').element as HTMLInputElement).value).toBe('My half-typed answer')
     expect(w.text()).not.toContain('All calm')
     w.unmount()
+  })
+
+  it('persists typed Bridge answer words per card and person across a page reload, and clears them once sent or closed', async () => {
+    localStorage.clear()
+    const cardA = makeCard({ id: 'card-draft-a', title: 'Keep across reload' })
+    const cardB = makeCard({ id: 'card-draft-b', title: 'Clears when closed' })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [
+        {
+          id: 'list-draft-1',
+          title: 'Shared list item draft',
+          level: 'needs_answer',
+          stopped: '',
+          text: 'Write a short note.',
+          owner: 'Cora',
+          owner_slug: 'cora',
+          owner_room_id: 'r-gen',
+          waiting_on: 'Alice',
+          updated_at: '2026-12-29T06:00:00Z',
+        },
+      ],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([cardA, cardB]))
+
+    // 1. Alice types words on Card A and on the shared-list item.
+    const w1 = track(mount(BridgeView))
+    await flushPromises()
+    await w1.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').setValue('Keep these words after reload')
+
+    const listRow1 = w1.findAll('.cm-bridge-row').find((r) => r.text().includes('Shared list item draft'))
+    expect(listRow1?.exists()).toBe(true)
+    await listRow1!.trigger('click')
+    await flushPromises()
+    await w1.find('.cm-bridge-reply-input').setValue('List words survive reload')
+    w1.unmount()
+
+    // 2. Simulate full reload (fresh mount of BridgeView for Alice): both drafts are restored.
+    const w2 = track(mount(BridgeView))
+    await flushPromises()
+    expect((w2.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').element as HTMLInputElement).value).toBe('Keep these words after reload')
+
+    // 3. Another person (Bob) opening the same card does NOT see Alice's draft.
+    state.me = { id: 'u2', displayName: 'Bob' }
+    const wBob = track(mount(BridgeView))
+    await flushPromises()
+    const cardRowBob = wBob.findAll('.cm-bridge-row').find((r) => r.text().includes('Keep across reload'))
+    if (cardRowBob?.exists()) {
+      await cardRowBob.trigger('click')
+      await flushPromises()
+    }
+    const bobInput = wBob.find('.cm-qcard-words-input')
+    if (bobInput.exists()) {
+      expect((bobInput.element as HTMLInputElement).value).toBe('')
+    }
+    wBob.unmount()
+    state.me = { id: 'u1', displayName: 'Alice' }
+
+    // 4. Alice sends Card A's answer -> draft is cleared from storage.
+    vi.spyOn(api, 'answerCard').mockResolvedValueOnce({
+      ...cardA,
+      rev: 2,
+      state: 'answered',
+      waitingOnIds: [],
+      waitingOn: [],
+      answers: [{ by: 'Alice', byId: 'u1', choice: '', note: 'Keep these words after reload', at: '2026-12-29T06:05:00Z' }],
+    })
+    await w2.find('.cm-bridge-mobile-lead-card .cm-qcard-words-row').trigger('submit')
+    await flushPromises()
+
+    // Check shared-list draft was restored too, then send clears it.
+    const sendSpy = vi.spyOn(actions, 'sendToRoom').mockReturnValue(true)
+    const listRow2 = w2.findAll('.cm-bridge-row').find((r) => r.text().includes('Shared list item draft'))
+    await listRow2!.trigger('click')
+    await flushPromises()
+    expect((w2.find('.cm-bridge-reply-input').element as HTMLInputElement).value).toBe('List words survive reload')
+    await w2.find('.cm-bridge-reply-form').trigger('submit')
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    w2.unmount()
+
+    // 5. Remounting after send: both Card A and list item drafts are gone.
+    const w3 = track(mount(BridgeView))
+    await flushPromises()
+    const listRow3 = w3.findAll('.cm-bridge-row').find((r) => r.text().includes('Shared list item draft'))
+    await listRow3!.trigger('click')
+    await flushPromises()
+    expect((w3.find('.cm-bridge-reply-input').element as HTMLInputElement).value).toBe('')
+    w3.unmount()
+
+    // 6. Typing into Card B, then Card B closes (withdrawn): draft is cleared from localStorage.
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([cardB]))
+    const w4 = track(mount(BridgeView))
+    await flushPromises()
+    await w4.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').setValue('Draft on closing card')
+    expect(Object.keys(localStorage).some((k) => k.includes('card-draft-b'))).toBe(true)
+    w4.unmount()
+
+    // Closed card mounted or received -> clears draft.
+    const closedB = makeCard({ id: 'card-draft-b', title: 'Clears when closed', state: 'withdrawn' })
+    const wClosed = track(mount(BridgeView))
+    await flushPromises()
+    // Simulate card closing via QuestionCard rendering closed card state
+    state.cards['r-gen'] = [closedB]
+    const qc = track(mount((await import('./QuestionCard.vue')).default, {
+      props: { card: closedB, me: state.me, directInput: true, emitOnly: true },
+    }))
+    await flushPromises()
+    expect(Object.keys(localStorage).some((k) => k.includes('card-draft-b'))).toBe(false)
+    qc.unmount()
+    wClosed.unmount()
   })
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ApiError, CardView, User } from '../api'
+import { clearCardDraft, loadCardDraft, saveCardDraft } from '../lib/drafts'
 import { renderMarkdown } from '../lib/markdown'
 import { actions } from '../store'
 
@@ -37,9 +38,44 @@ const conflict = ref<{
 const nowMs = ref(Date.now())
 const rootEl = ref<HTMLElement | null>(null)
 let tickTimer: ReturnType<typeof setInterval> | undefined
+let hydratingDraft = false
 
 const busy = computed(() => Boolean(props.externalBusy || internalBusy.value))
 const err = computed(() => props.externalError || internalErr.value)
+
+const isWaitingOnMe = computed(() => Boolean(props.me?.id && (props.card.waitingOnIds ?? []).includes(props.me.id)))
+const myAnswer = computed(() => {
+  if (!props.me?.id) return undefined
+  return (props.card.answers ?? []).find((a) => a.byId === props.me!.id)
+})
+
+function hydrateCardDraft() {
+  hydratingDraft = true
+  try {
+    const uid = props.me?.id ?? ''
+    const cid = props.card.id
+    if (!uid || !cid) {
+      noteText.value = ''
+      return
+    }
+    if (props.card.state !== 'open' || myAnswer.value) {
+      clearCardDraft(uid, cid)
+      noteText.value = ''
+      return
+    }
+    const saved = loadCardDraft(uid, cid)
+    noteText.value = saved
+    if (saved && !props.directInput) noteOpen.value = true
+  } finally {
+    hydratingDraft = false
+  }
+}
+
+function clearCurrentCardDraft() {
+  if (props.me?.id && props.card.id) {
+    clearCardDraft(props.me.id, props.card.id)
+  }
+}
 
 function syncTimer() {
   const needsTick = Boolean(props.card.pendingUntil && Date.parse(props.card.pendingUntil) > Date.now())
@@ -57,20 +93,31 @@ function syncTimer() {
   }
 }
 
-onMounted(syncTimer)
+onMounted(() => {
+  syncTimer()
+  hydrateCardDraft()
+})
 watch(() => props.card.pendingUntil, () => { nowMs.value = Date.now(); syncTimer() })
-watch(() => props.card.id, () => {
-  noteText.value = ''
+watch([() => props.card.id, () => props.me?.id], () => {
   internalErr.value = ''
   conflict.value = null
+  hydrateCardDraft()
 })
+watch(() => props.card.state, (st) => {
+  if (st !== 'open') {
+    clearCurrentCardDraft()
+    hydratingDraft = true
+    try { noteText.value = '' } finally { hydratingDraft = false }
+  }
+})
+watch(noteText, (val) => {
+  if (hydratingDraft) return
+  if (!props.me?.id || !props.card.id) return
+  if (props.card.state !== 'open') return
+  if (myAnswer.value && !conflict.value) return
+  saveCardDraft(props.me.id, props.card.id, val)
+}, { flush: 'sync' })
 onBeforeUnmount(() => { if (tickTimer) clearInterval(tickTimer) })
-
-const isWaitingOnMe = computed(() => Boolean(props.me?.id && (props.card.waitingOnIds ?? []).includes(props.me.id)))
-const myAnswer = computed(() => {
-  if (!props.me?.id) return undefined
-  return (props.card.answers ?? []).find((a) => a.byId === props.me!.id)
-})
 const undoSecondsLeft = computed(() => {
   if (!props.card.pendingUntil) return 0
   const ms = Date.parse(props.card.pendingUntil) - nowMs.value
@@ -112,12 +159,16 @@ async function submitAnswer(choice: string | null) {
   }
   if (props.emitOnly) {
     // Keep typed words intact until the parent confirms the server accepted the answer.
+    const uid = props.me?.id ?? ''
+    const cid = props.card.id
     emit('answer', {
       card: props.card,
       choice: choice ?? '',
       note: trimmedNote,
       done: () => {
-        noteText.value = ''
+        if (uid && cid) clearCardDraft(uid, cid)
+        hydratingDraft = true
+        try { noteText.value = '' } finally { hydratingDraft = false }
         noteOpen.value = false
       },
     })
@@ -129,7 +180,9 @@ async function submitAnswer(choice: string | null) {
   try {
     const seenAt = myAnswer.value?.at ?? ''
     const updated = await actions.answerCard(props.card.id, props.card.rev, choice, trimmedNote, seenAt)
-    noteText.value = ''
+    clearCurrentCardDraft()
+    hydratingDraft = true
+    try { noteText.value = '' } finally { hydratingDraft = false }
     noteOpen.value = false
     emit('updated', updated)
   } catch (e) {
@@ -167,7 +220,9 @@ async function confirmChangeAnswer() {
       freshAns?.at ?? '',
     )
     conflict.value = null
-    noteText.value = ''
+    clearCurrentCardDraft()
+    hydratingDraft = true
+    try { noteText.value = '' } finally { hydratingDraft = false }
     noteOpen.value = false
     emit('updated', updated)
   } catch (e) {

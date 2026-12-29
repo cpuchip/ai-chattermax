@@ -56,6 +56,7 @@ import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
 import {
   clearAllDeviceDrafts,
+  clearCardDraft,
   EXPIRED_PICTURE_MESSAGE,
   loadAllUserDrafts,
   loadAllUserPendingSends,
@@ -1374,6 +1375,9 @@ function ensureGateway() {
       if (meId) {
         const myAns = (card.answers ?? []).some((a) => a.byId === meId)
         const waitingOnMe = (card.waitingOnIds ?? []).includes(meId)
+        if (myAns || card.state !== 'open') {
+          clearCardDraft(meId, card.id)
+        }
         if (myAns || card.state === 'withdrawn') {
           const nowIso = new Date().toISOString()
           let clearedRinging = 0

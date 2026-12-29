@@ -20,6 +20,7 @@ import {
   type BridgeLevel,
   type BridgeList,
 } from '../lib/bridge'
+import { pruneCardDraftsByPrefix } from '../lib/drafts'
 import { actions, state } from '../store'
 import BridgeAnswerPanel from './BridgeAnswerPanel.vue'
 import roomImg from '../assets/bridge/room.webp'
@@ -104,6 +105,15 @@ const list = computed<BridgeList | null>(() =>
 
 watch(list, (next) => {
   syncBridgeDoor(state.currentServerId, next, rawList.value)
+  const tickets = rawList.value
+  if (tickets && tickets.status === 'ok' && !tickets.hasMore && state.me?.id) {
+    const activeListKeys = new Set(
+      tickets.items
+        .filter((i) => !i.card && !i.taskId)
+        .map((i) => `list:${i.id}`),
+    )
+    pruneCardDraftsByPrefix(state.me.id, 'list:', activeListKeys)
+  }
   if (crewName.value || waiterName.value) camera()
 })
 
