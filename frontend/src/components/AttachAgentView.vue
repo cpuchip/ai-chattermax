@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { api, type AttachLookupResponse, type AttachStatusResponse } from '../api'
+import { api, type AttachLookupResponse, type AttachRoomGrantInput, type AttachStatusResponse } from '../api'
 import { actions, state } from '../store'
+import RoomGrantOptions, { type RoomGrantChoice } from './RoomGrantOptions.vue'
 import {
   buildAttachOneLiner,
   captureAttachHashFromLocation,
@@ -44,11 +45,13 @@ const lookup = ref<AttachLookupResponse | null>(null)
 const selectedServerId = ref('')
 const personaName = ref('')
 const selectedRoomIds = ref<string[]>([])
+const roomGrantChoices = ref<Record<string, RoomGrantChoice>>({})
 
 const phase = ref<'enter' | 'verify' | 'waiting' | 'connected' | 'rejected' | 'ended'>('enter')
 const activeRequestId = ref('')
 const activePersonaName = ref('')
 const activeFirstChannel = ref('general')
+const activeFirstChannelAnswers = ref(true)
 const connectedSince = ref('')
 const endedMessage = ref('')
 const slowHintVisible = ref(false)
@@ -98,18 +101,72 @@ function isPersonalServer(sv: { ownerUserId?: string; name: string } | null): bo
   return n.endsWith("'s server") || n.endsWith('\u2019s server')
 }
 
-const selectedRoomNames = computed(() =>
-  availableRooms.value
-    .filter((r) => selectedRoomIds.value.includes(r.id))
-    .map((r) => `#${r.name}`),
+const DEFAULT_ROOM_GRANT: RoomGrantChoice = { writeMode: 'write', respondPolicy: '' }
+
+function getRoomGrantChoice(roomId: string): RoomGrantChoice {
+  return roomGrantChoices.value[roomId] ?? DEFAULT_ROOM_GRANT
+}
+
+function setRoomGrantChoice(roomId: string, next: RoomGrantChoice) {
+  roomGrantChoices.value = {
+    ...roomGrantChoices.value,
+    [roomId]: { writeMode: next.writeMode, respondPolicy: next.respondPolicy },
+  }
+}
+
+function describeRoomGrantChoice(choice: RoomGrantChoice, peopleOnly?: boolean): string {
+  const parts: string[] = []
+  if (choice.writeMode === 'read') parts.push('read only')
+  else if (choice.writeMode === 'react') parts.push('read and react')
+  else if (peopleOnly) parts.push('people only')
+  if (choice.respondPolicy === 'passive') parts.push('passive')
+  else if (choice.respondPolicy === 'mentioned') parts.push('only when named')
+  else if (choice.respondPolicy === 'all') parts.push('every message')
+  else if (choice.respondPolicy === 'judgment') parts.push('its own judgment')
+  return parts.join(', ')
+}
+
+function buildRoomGrantsPayload(): Record<string, AttachRoomGrantInput> | undefined {
+  const grants: Record<string, AttachRoomGrantInput> = {}
+  for (const rid of selectedRoomIds.value) {
+    const choice = roomGrantChoices.value[rid]
+    if (!choice) continue
+    const entry: AttachRoomGrantInput = {}
+    if (choice.writeMode && choice.writeMode !== 'write') {
+      entry.writeMode = choice.writeMode
+    }
+    if (choice.respondPolicy) {
+      entry.respondPolicy = choice.respondPolicy
+    }
+    if (entry.writeMode || entry.respondPolicy) {
+      grants[rid] = entry
+    }
+  }
+  return Object.keys(grants).length > 0 ? grants : undefined
+}
+
+const selectedRooms = computed(() =>
+  availableRooms.value.filter((r) => selectedRoomIds.value.includes(r.id)),
 )
 
 const roomSummaryText = computed(() => {
-  if (!selectedRoomNames.value.length) {
+  if (!selectedRooms.value.length) {
     return 'Pick at least one channel above before tapping a number.'
   }
   const who = personaName.value.trim() || 'This agent'
-  return `${who} will read and answer only in: ${selectedRoomNames.value.join(', ')}`
+  let hasCustom = false
+  const labels = selectedRooms.value.map((r) => {
+    const note = describeRoomGrantChoice(getRoomGrantChoice(r.id), r.peopleOnly)
+    if (note) {
+      hasCustom = true
+      return `#${r.name} (${note})`
+    }
+    return `#${r.name}`
+  })
+  if (!hasCustom) {
+    return `${who} will read and answer only in: ${labels.join(', ')}`
+  }
+  return `${who} will only be in: ${labels.join(', ')}`
 })
 
 const connectedTimeText = computed(() => {
@@ -150,6 +207,7 @@ function initServerAndRooms(res: AttachLookupResponse) {
 function applyDefaultRooms(_serverId: string, _res: AttachLookupResponse | null) {
   // Always start with zero rooms selected so every granted channel is an explicit tap.
   selectedRoomIds.value = []
+  roomGrantChoices.value = {}
 }
 
 watch(selectedServerId, (nextId) => {
@@ -161,6 +219,11 @@ watch(selectedServerId, (nextId) => {
 function toggleRoom(roomId: string) {
   if (selectedRoomIds.value.includes(roomId)) {
     selectedRoomIds.value = selectedRoomIds.value.filter((id) => id !== roomId)
+    if (roomId in roomGrantChoices.value) {
+      const next = { ...roomGrantChoices.value }
+      delete next[roomId]
+      roomGrantChoices.value = next
+    }
   } else {
     selectedRoomIds.value = [...selectedRoomIds.value, roomId]
   }
@@ -254,18 +317,29 @@ async function tapChoice(num?: number, noneOfThese = false) {
   }
   busy.value = true
   try {
-    const res = await api.attachApprove({
+    const roomGrants = noneOfThese ? undefined : buildRoomGrantsPayload()
+    const payload: Parameters<typeof api.attachApprove>[0] = {
       requestId: lookup.value.requestId,
       serverId: selectedServerId.value,
       personaName: personaName.value.trim(),
       roomIds: selectedRoomIds.value,
       tappedNumber: num,
       noneOfThese,
-    })
+    }
+    if (roomGrants) {
+      payload.roomGrants = roomGrants
+    }
+    const res = await api.attachApprove(payload)
     clearPendingAttachCode()
     activePersonaName.value = res.personaName
-    const firstRoom = availableRooms.value.find((r) => selectedRoomIds.value.includes(r.id))
+    const answerRoom = availableRooms.value.find((r) => {
+      if (!selectedRoomIds.value.includes(r.id)) return false
+      const c = getRoomGrantChoice(r.id)
+      return !r.peopleOnly && c.writeMode === 'write' && c.respondPolicy !== 'passive'
+    })
+    const firstRoom = answerRoom || availableRooms.value.find((r) => selectedRoomIds.value.includes(r.id))
     activeFirstChannel.value = firstRoom?.name || firstRoom?.slug || 'general'
+    activeFirstChannelAnswers.value = Boolean(answerRoom)
     phase.value = 'waiting'
     startStatusPolling(res.requestId)
   } catch (e) {
@@ -296,8 +370,11 @@ function resetFlow() {
   lookup.value = null
   codeInput.value = ''
   personaName.value = ''
+  selectedRoomIds.value = []
+  roomGrantChoices.value = {}
   error.value = ''
   activeRequestId.value = ''
+  activeFirstChannelAnswers.value = true
   connectedSince.value = ''
   slowHintVisible.value = false
   phase.value = 'enter'
@@ -532,8 +609,15 @@ onBeforeUnmount(() => {
                 />
                 <span>#{{ r.name }}</span>
                 <span v-if="r.visibility === 'private'" class="pmeta">private</span>
+                <span v-if="r.peopleOnly" class="pmeta">people only</span>
               </label>
-              <!-- Per-room options fold into this slot when present -->
+              <div v-if="selectedRoomIds.includes(r.id)" class="cm-attach-room-grants">
+                <RoomGrantOptions
+                  :model-value="getRoomGrantChoice(r.id)"
+                  :disabled="busy"
+                  @update:model-value="setRoomGrantChoice(r.id, $event)"
+                />
+              </div>
             </div>
           </div>
 
@@ -604,9 +688,12 @@ onBeforeUnmount(() => {
             <span class="ship-berry teal" aria-hidden="true" />
             <strong>Connected: {{ activePersonaName }}, here since {{ connectedTimeText }}</strong>
           </div>
-          <p class="cm-hint" style="margin-top:10px">
+          <p v-if="activeFirstChannelAnswers" class="cm-hint" style="margin-top:10px">
             <strong>{{ activePersonaName }} is here.</strong>
             Write <strong>@{{ activePersonaName }} hello</strong> in #{{ activeFirstChannel }}. It answers when you name it with the @.
+          </p>
+          <p v-else class="cm-hint" style="margin-top:10px">
+            <strong>{{ activePersonaName }} is here</strong> in #{{ activeFirstChannel }}. You can change what it may do in each channel anytime in Settings.
           </p>
           <p class="cm-hint">It stays as long as the window on your computer is open.</p>
           <div class="cm-formrow" style="margin-top:14px">

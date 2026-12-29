@@ -608,6 +608,11 @@ export interface AttachLookupResponse {
   roomsByServer: Record<string, Room[]>
 }
 
+export interface AttachRoomGrantInput {
+  writeMode?: WriteMode
+  respondPolicy?: string
+}
+
 export interface AttachApproveResponse {
   requestId: string
   status: string
@@ -899,6 +904,7 @@ export const api = {
     serverId: string
     personaName: string
     roomIds: string[]
+    roomGrants?: Record<string, AttachRoomGrantInput>
     tappedNumber?: number
     noneOfThese?: boolean
   }) => req<AttachApproveResponse>('POST', '/api/attach/approve', body),

@@ -356,4 +356,245 @@ describe('AttachAgentView', () => {
     expect(w.find('.cm-attach-server-tag').exists()).toBe(false)
     w.unmount()
   })
+
+  it('folds per-room grant options by default on checked rooms, sends only non-default roomGrants, and resets on uncheck/server switch', async () => {
+    vi.spyOn(api, 'attachLookup').mockResolvedValue({
+      requestId: 'req-grants',
+      agentKind: 'claude',
+      deviceName: 'Deck-Laptop',
+      ageSeconds: 6,
+      choices: [12, 34, 56],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      servers: [
+        { id: 'sv-1', slug: 'ship', name: 'Ship', ownerUserId: 'u-1' },
+        { id: 'sv-2', slug: 'dock', name: 'Dock', ownerUserId: 'u-1' },
+      ],
+      roomsByServer: {
+        'sv-1': [
+          { id: 'r-1', serverId: 'sv-1', slug: 'general', name: 'general', visibility: 'public', topic: '' },
+          { id: 'r-2', serverId: 'sv-1', slug: 'people', name: 'people', visibility: 'public', topic: '', peopleOnly: true },
+          { id: 'r-3', serverId: 'sv-1', slug: 'quiet', name: 'quiet', visibility: 'private', topic: '' },
+        ],
+        'sv-2': [
+          { id: 'r-4', serverId: 'sv-2', slug: 'bay', name: 'bay', visibility: 'public', topic: '' },
+        ],
+      },
+    })
+    const approveSpy = vi.spyOn(api, 'attachApprove').mockResolvedValue({
+      requestId: 'req-grants',
+      status: 'approved',
+      personaName: 'Pip',
+      personaSlug: 'pip',
+      roomIds: ['r-1', 'r-2'],
+      approvedAt: new Date().toISOString(),
+    })
+    vi.spyOn(api, 'attachStatus').mockResolvedValue({
+      requestId: 'req-grants',
+      state: 'connected',
+      personaName: 'Pip',
+      personaSlug: 'pip',
+      roomIds: ['r-1', 'r-2'],
+      connectedSince: '2026-12-29T16:30:00Z',
+      channels: ['r-1', 'r-2'],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    })
+
+    const w = mount(AttachAgentView, {
+      props: { initialCode: 'GRNT-2345', pollIntervalMs: 1000 },
+    })
+    await flushPromises()
+
+    // Unchecked rooms show no RoomGrantOptions; people-only room carries a quiet badge.
+    expect(w.findAll('.cm-grant-opts').length).toBe(0)
+    expect(w.text()).toContain('people only')
+
+    await w.find('#cm-attach-name').setValue('Pip')
+    const cbs = w.findAll('input[type="checkbox"]')
+    await cbs[0].setValue(true) // #general
+    await cbs[1].setValue(true) // #people
+    await cbs[2].setValue(true) // #quiet
+
+    // Folded by default with defaults summary.
+    const folds = w.findAll('details.cm-grant-opts')
+    expect(folds.length).toBe(3)
+    expect(folds.every((d) => d.attributes('open') === undefined)).toBe(true)
+    expect(folds[0].find('summary').text()).toBe('Read and write · Same as agent')
+
+    // Narrow #people (react + passive) and #quiet (read only, same as agent).
+    const rows = w.findAll('.cm-attach-room-row')
+    const peopleSels = rows[1].findAll('select.cm-grant-sel')
+    await peopleSels[0].setValue('react')
+    await peopleSels[1].setValue('passive')
+    expect(rows[1].find('summary').text()).toBe('Read and react · Passive')
+
+    const quietSels = rows[2].findAll('select.cm-grant-sel')
+    await quietSels[0].setValue('read')
+    expect(w.text()).toContain('Pip will only be in: #general, #people (read and react, passive), #quiet (read only)')
+
+    // Unchecking #quiet removes its options and resets them if re-checked.
+    await cbs[2].setValue(false)
+    expect(w.findAll('details.cm-grant-opts').length).toBe(2)
+    await cbs[2].setValue(true)
+    expect(w.findAll('.cm-attach-room-row')[2].find('summary').text()).toBe('Read and write · Same as agent')
+    await cbs[2].setValue(false)
+
+    // Switch server and back: selections and options clear cleanly.
+    await w.find('#cm-attach-server').setValue('sv-2')
+    await flushPromises()
+    expect(w.findAll('details.cm-grant-opts').length).toBe(0)
+    await w.find('#cm-attach-server').setValue('sv-1')
+    await flushPromises()
+
+    // Re-select #general (defaults) and #people (react + passive) and approve.
+    const cbsAfter = w.findAll('input[type="checkbox"]')
+    await cbsAfter[0].setValue(true)
+    await cbsAfter[1].setValue(true)
+    const peopleSelsAfter = w.findAll('.cm-attach-room-row')[1].findAll('select.cm-grant-sel')
+    await peopleSelsAfter[0].setValue('react')
+    await peopleSelsAfter[1].setValue('passive')
+
+    await w.findAll('.cm-attach-numbtn')[1].trigger('click')
+    await flushPromises()
+
+    expect(approveSpy).toHaveBeenCalledWith({
+      requestId: 'req-grants',
+      serverId: 'sv-1',
+      personaName: 'Pip',
+      roomIds: ['r-1', 'r-2'],
+      roomGrants: {
+        'r-2': { writeMode: 'react', respondPolicy: 'passive' },
+      },
+      tappedNumber: 34,
+      noneOfThese: false,
+    })
+
+    // Connected picks the writable non-passive room (#general) for the @Pip hint.
+    expect(w.text()).toContain('Write @Pip hello in #general.')
+    w.unmount()
+  })
+
+  it('omits empty respondPolicy when only writeMode is narrowed and adjusts connected hint when no room can answer', async () => {
+    vi.spyOn(api, 'attachLookup').mockResolvedValue({
+      requestId: 'req-ro',
+      agentKind: 'claude',
+      deviceName: 'Deck-Laptop',
+      ageSeconds: 4,
+      choices: [21, 43, 65],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      servers: [{ id: 'sv-1', slug: 'ship', name: 'Ship', ownerUserId: 'u-1' }],
+      roomsByServer: {
+        'sv-1': [
+          { id: 'r-ro', serverId: 'sv-1', slug: 'news', name: 'news', visibility: 'public', topic: '' },
+        ],
+      },
+    })
+    const approveSpy = vi.spyOn(api, 'attachApprove').mockResolvedValue({
+      requestId: 'req-ro',
+      status: 'approved',
+      personaName: 'Reader',
+      personaSlug: 'reader',
+      roomIds: ['r-ro'],
+      approvedAt: new Date().toISOString(),
+    })
+    vi.spyOn(api, 'attachStatus').mockResolvedValue({
+      requestId: 'req-ro',
+      state: 'connected',
+      personaName: 'Reader',
+      personaSlug: 'reader',
+      roomIds: ['r-ro'],
+      connectedSince: '2026-12-29T16:31:00Z',
+      channels: ['r-ro'],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    })
+
+    const w = mount(AttachAgentView, { props: { initialCode: 'READ-2345' } })
+    await flushPromises()
+    await w.find('#cm-attach-name').setValue('Reader')
+    await w.find('input[type="checkbox"]').setValue(true)
+    await w.findAll('select.cm-grant-sel')[0].setValue('read')
+    await w.findAll('.cm-attach-numbtn')[0].trigger('click')
+    await flushPromises()
+
+    expect(approveSpy).toHaveBeenCalledWith({
+      requestId: 'req-ro',
+      serverId: 'sv-1',
+      personaName: 'Reader',
+      roomIds: ['r-ro'],
+      roomGrants: {
+        'r-ro': { writeMode: 'read' },
+      },
+      tappedNumber: 21,
+      noneOfThese: false,
+    })
+    expect(w.text()).toContain('Reader is here in #news.')
+    expect(w.text()).not.toContain('Write @Reader hello')
+    w.unmount()
+  })
+
+  it('marks people-only rooms honestly in roomSummaryText even at default grant options', async () => {
+    vi.spyOn(api, 'attachLookup').mockResolvedValue({
+      requestId: 'req-po',
+      agentKind: 'claude',
+      deviceName: 'Deck-Laptop',
+      ageSeconds: 4,
+      choices: [11, 22, 33],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      servers: [{ id: 'sv-1', slug: 'ship', name: 'Ship', ownerUserId: 'u-1' }],
+      roomsByServer: {
+        'sv-1': [
+          { id: 'r-gen', serverId: 'sv-1', slug: 'general', name: 'general', visibility: 'public', topic: '' },
+          { id: 'r-po', serverId: 'sv-1', slug: 'people', name: 'people', visibility: 'public', topic: '', peopleOnly: true },
+        ],
+      },
+    })
+    const approveSpy = vi.spyOn(api, 'attachApprove').mockResolvedValue({
+      requestId: 'req-po',
+      status: 'approved',
+      personaName: 'Pip',
+      personaSlug: 'pip',
+      roomIds: ['r-po'],
+      approvedAt: new Date().toISOString(),
+    })
+    vi.spyOn(api, 'attachStatus').mockResolvedValue({
+      requestId: 'req-po',
+      state: 'connected',
+      personaName: 'Pip',
+      personaSlug: 'pip',
+      roomIds: ['r-po'],
+      connectedSince: '2026-12-29T16:40:00Z',
+      channels: ['r-po'],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    })
+
+    const w = mount(AttachAgentView, { props: { initialCode: 'PEOP-2345' } })
+    await flushPromises()
+    await w.find('#cm-attach-name').setValue('Pip')
+    const cbs = w.findAll('input[type="checkbox"]')
+
+    // Only people-only room checked at defaults: never says "read and answer"
+    await cbs[1].setValue(true)
+    expect(w.text()).toContain('Pip will only be in: #people (people only)')
+    expect(w.text()).not.toContain('will read and answer only in')
+
+    // Alongside a normal room at defaults: still honest about #people
+    await cbs[0].setValue(true)
+    expect(w.text()).toContain('Pip will only be in: #general, #people (people only)')
+
+    // Uncheck #general and approve #people at defaults: roomGrants omitted, connected hint honest
+    await cbs[0].setValue(false)
+    await w.findAll('.cm-attach-numbtn')[0].trigger('click')
+    await flushPromises()
+
+    expect(approveSpy).toHaveBeenCalledWith({
+      requestId: 'req-po',
+      serverId: 'sv-1',
+      personaName: 'Pip',
+      roomIds: ['r-po'],
+      tappedNumber: 11,
+      noneOfThese: false,
+    })
+    expect(w.text()).toContain('Pip is here in #people.')
+    expect(w.text()).not.toContain('Write @Pip hello')
+    w.unmount()
+  })
 })
