@@ -73,7 +73,7 @@ describe('Bridge door in sidebar', () => {
     expect(door.classes()).toContain('waiting')
     expect(door.find('.cm-door-lamp.lit').exists()).toBe(true)
     expect(door.find('.cm-door-count').text()).toBe('2')
-    expect(door.text()).toContain('2 waiting for you')
+    expect(door.text()).toContain('2 on the board')
 
     const openSpy = vi.spyOn(actions, 'openBridge')
     await door.trigger('click')
@@ -198,7 +198,7 @@ describe('Bridge door in sidebar', () => {
     expect(door.classes()).toContain('waiting')
     expect(door.find('.cm-door-lamp.lit').exists()).toBe(true)
     expect(door.find('.cm-door-count').text()).toBe('1')
-    expect(door.text()).toContain('1 waiting for you')
+    expect(door.text()).toContain('1 in chat')
     expect(door.text()).not.toContain('All calm')
 
     // Next door poll (~60s later) must keep counting open cards and never flip back to "All calm"
@@ -207,7 +207,7 @@ describe('Bridge door in sidebar', () => {
     expect(door.classes()).toContain('waiting')
     expect(door.find('.cm-door-lamp.lit').exists()).toBe(true)
     expect(door.find('.cm-door-count').text()).toBe('1')
-    expect(door.text()).toContain('1 waiting for you')
+    expect(door.text()).toContain('1 in chat')
     expect(door.text()).not.toContain('All calm')
   })
 
@@ -345,7 +345,7 @@ describe('Bridge door in sidebar', () => {
     await flushPromises()
     expect(door.classes()).toContain('waiting')
     expect(door.find('.cm-door-count').text()).toBe('1')
-    expect(door.text()).toContain('1 waiting for you')
+    expect(door.text()).toContain('1 in chat')
     expect(door.text()).not.toContain('All calm')
 
     // Question is answered (here or on another device): loadMeOpen updates state.openBoard.

@@ -4,7 +4,8 @@
 // the cards, the chairs show who is being waited for, the characters show who
 // owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { api, type CardView, type OpenBoard, type Room, type TaskView } from '../api'
+import { api, type CardView, type Message, type OpenBoard, type Room, type TaskView } from '../api'
+import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import {
   BRIDGE_FETCH_TIMEOUT_MS,
   crewOf,
@@ -298,6 +299,10 @@ const generalRecent = computed(() => {
     .filter((m) => !m.deletedAt && !m.threadRootId)
     .slice(-3)
 })
+function renderTalkBody(m: Message): string {
+  const callsMe = messageCallsMe(m, state.me?.id ?? '')
+  return renderMarkdown(m.body, { callsMe, meName: state.me?.displayName })
+}
 function sendGeneral() {
   talkErr.value = ''
   const r = generalRoom.value
@@ -1531,7 +1536,7 @@ onBeforeUnmount(() => {
           <div class="cm-bridge-talk-msgs">
             <div v-for="m in generalRecent" :key="m.id" class="cm-bridge-talk-row">
               <span class="cm-bridge-talk-who" :class="m.senderKind">{{ m.sender }}</span>
-              <span class="cm-bridge-talk-txt">{{ m.body }}</span>
+              <span class="cm-bridge-talk-txt" v-html="renderTalkBody(m)" />
               <span class="cm-bridge-talk-time">{{ shortTime(m.ts) }}</span>
             </div>
             <p v-if="!generalRecent.length" class="cm-hint cm-bridge-talk-empty">No messages in #{{ generalRoom.name }} yet.</p>

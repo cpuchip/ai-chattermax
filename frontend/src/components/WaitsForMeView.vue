@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { OpenItem, TaskView } from '../api'
 import { api } from '../api'
+import { bridgeDoorState } from '../lib/bridge'
 import { actions, state } from '../store'
 import QuestionCard from './QuestionCard.vue'
 import TaskCard from './TaskCard.vue'
@@ -202,6 +203,11 @@ const otherServersEmptyText = computed(() => {
   if (n === 1) return 'Nothing on this server. 1 waits for you on another server.'
   return `Nothing on this server. ${n} wait for you on other servers.`
 })
+const bridgeBoardWaitingCount = computed(() =>
+  state.bridgeEnabled && bridgeDoorState.serverId === state.currentServerId
+    ? bridgeDoorState.boardWaitingCount
+    : 0,
+)
 </script>
 
 <template>
@@ -235,6 +241,12 @@ const otherServersEmptyText = computed(() => {
           <span>{{ otherServersEmptyText }}</span>
           <button type="button" class="cm-btn sm cm-waits-show-all" @click="actions.setOpenScope('all')">Show all</button>
         </template>
+        <template v-else-if="bridgeBoardWaitingCount > 0">
+          <span>Nothing in chat is waiting for you right now.</span>
+          <button type="button" class="cm-btn sm cm-waits-show-all cm-waits-bridge-link" @click="actions.openBridge()">
+            {{ bridgeBoardWaitingCount }} on the Bridge board
+          </button>
+        </template>
         <template v-else>Nothing is waiting for you right now.</template>
       </div>
 
@@ -254,6 +266,12 @@ const otherServersEmptyText = computed(() => {
             <template v-if="sec.key === 'waits_for_you' && otherServersWaitingCount > 0">
               <span>{{ otherServersEmptyText }}</span>
               <button type="button" class="cm-btn sm cm-waits-show-all" @click="actions.setOpenScope('all')">Show all</button>
+            </template>
+            <template v-else-if="sec.key === 'waits_for_you' && bridgeBoardWaitingCount > 0">
+              <span>Nothing in chat is waiting for you right now.</span>
+              <button type="button" class="cm-btn sm cm-waits-show-all cm-waits-bridge-link" @click="actions.openBridge()">
+                {{ bridgeBoardWaitingCount }} on the Bridge board
+              </button>
             </template>
             <template v-else>{{ sec.empty }}</template>
           </div>

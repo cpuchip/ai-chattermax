@@ -3218,6 +3218,50 @@ input, textarea, select { font-family: inherit; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.cm-bridge-talk-txt p,
+.cm-bridge-talk-txt ul,
+.cm-bridge-talk-txt ol,
+.cm-bridge-talk-txt li,
+.cm-bridge-talk-txt pre,
+.cm-bridge-talk-txt blockquote,
+.cm-bridge-talk-txt h1,
+.cm-bridge-talk-txt h2,
+.cm-bridge-talk-txt h3,
+.cm-bridge-talk-txt h4,
+.cm-bridge-talk-txt h5,
+.cm-bridge-talk-txt h6,
+.cm-bridge-talk-txt .cm-codeblock {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  font-size: inherit;
+}
+.cm-bridge-talk-txt .cm-codeblock-bar {
+  display: none;
+}
+.cm-bridge-talk-txt strong {
+  color: var(--ship-text-primary);
+}
+.cm-bridge-talk-txt code {
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.cm-bridge-talk-txt a {
+  color: var(--ship-teal-light);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cm-bridge-talk-txt a:hover {
+  color: var(--ship-gold-bright);
+}
+.cm-bridge-talk-txt a.cjc-link {
+  color: var(--ship-gold-bright);
+  text-decoration: none;
+  border-bottom: 1.5px dotted var(--ship-gold-bright);
+  cursor: pointer;
+}
 .cm-bridge-talk-time {
   margin-inline-start: auto;
   font-size: 11.5px;

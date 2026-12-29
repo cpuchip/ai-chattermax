@@ -272,16 +272,30 @@ export function crewOf(items: BridgeItem[]): CrewMember[] {
   return [...crew.values()]
 }
 
+/** Splits cards waiting for the signed-in person into chat items (/api/me/open) vs Bridge work-board items. */
+export function waitingForMeBreakdown(list: BridgeList | null): { total: number; chat: number; board: number } {
+  if (!list || list.status === 'unknown' || !list.me.trim()) return { total: 0, chat: 0, board: 0 }
+  let chat = 0
+  let board = 0
+  for (const i of list.items) {
+    if (!includesName(i.waitingOn, list.me)) continue
+    if (i.openItem) chat++
+    else board++
+  }
+  return { total: chat + board, chat, board }
+}
+
 /** Counts cards waiting specifically for the signed-in person on a readable list. */
 export function waitingForMeCount(list: BridgeList | null): number {
-  if (!list || list.status === 'unknown' || !list.me.trim()) return 0
-  return list.items.filter((i) => includesName(i.waitingOn, list.me)).length
+  return waitingForMeBreakdown(list).total
 }
 
 /** Shared summary for the Bridge door light in the menu. */
 export const bridgeDoorState = reactive({
   serverId: '',
   waitingCount: 0,
+  chatWaitingCount: 0,
+  boardWaitingCount: 0,
   calm: false,
   readable: false,
 })
@@ -294,6 +308,8 @@ export function resetBridgeDoor() {
   lastDoorTickets = null
   bridgeDoorState.serverId = ''
   bridgeDoorState.waitingCount = 0
+  bridgeDoorState.chatWaitingCount = 0
+  bridgeDoorState.boardWaitingCount = 0
   bridgeDoorState.calm = false
   bridgeDoorState.readable = false
 }
@@ -306,12 +322,17 @@ export function syncBridgeDoor(serverId: string, list: BridgeList | null, ticket
   if (!serverId || state.currentServerId !== serverId || !list || list.status === 'unknown') {
     bridgeDoorState.serverId = serverId
     bridgeDoorState.waitingCount = 0
+    bridgeDoorState.chatWaitingCount = 0
+    bridgeDoorState.boardWaitingCount = 0
     bridgeDoorState.calm = false
     bridgeDoorState.readable = false
     return
   }
+  const counts = waitingForMeBreakdown(list)
   bridgeDoorState.serverId = serverId
-  bridgeDoorState.waitingCount = waitingForMeCount(list)
+  bridgeDoorState.waitingCount = counts.total
+  bridgeDoorState.chatWaitingCount = counts.chat
+  bridgeDoorState.boardWaitingCount = counts.board
   bridgeDoorState.calm = isCalm(list)
   bridgeDoorState.readable = true
 }

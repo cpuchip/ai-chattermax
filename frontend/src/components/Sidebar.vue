@@ -102,14 +102,25 @@ async function dmUser(id: string) {
 const doorWaiting = computed(() =>
   state.bridgeEnabled && bridgeDoorState.serverId === state.currentServerId ? bridgeDoorState.waitingCount : 0,
 )
+const doorChatWaiting = computed(() =>
+  state.bridgeEnabled && bridgeDoorState.serverId === state.currentServerId ? bridgeDoorState.chatWaitingCount : 0,
+)
+const doorBoardWaiting = computed(() =>
+  state.bridgeEnabled && bridgeDoorState.serverId === state.currentServerId ? bridgeDoorState.boardWaitingCount : 0,
+)
 const doorSub = computed(() => {
-  if (doorWaiting.value > 0) return `${doorWaiting.value} waiting for you`
+  if (doorWaiting.value > 0) {
+    const c = doorChatWaiting.value
+    const b = doorBoardWaiting.value
+    if (c > 0 && b > 0) return `${c} in chat · ${b} on the board`
+    if (b > 0) return `${b} on the board`
+    if (c > 0) return `${c} in chat`
+    return `${doorWaiting.value} waiting for you`
+  }
   if (bridgeDoorState.serverId === state.currentServerId && bridgeDoorState.readable && bridgeDoorState.calm) return 'All calm'
   return 'Enter room'
 })
-const doorAriaLabel = computed(() =>
-  doorWaiting.value > 0 ? `Bridge, ${doorWaiting.value} waiting for you` : `Bridge, ${doorSub.value}`,
-)
+const doorAriaLabel = computed(() => `Bridge, ${doorSub.value}`)
 
 const DOOR_POLL_MS = 60_000
 let doorClock: ReturnType<typeof setInterval> | undefined
