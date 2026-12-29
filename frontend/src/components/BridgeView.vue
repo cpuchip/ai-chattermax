@@ -4,7 +4,7 @@
 // the cards, the chairs show who is being waited for, the characters show who
 // owns what, and the big screen says how things stand.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { api, type CardView, type OpenBoard, type TaskView } from '../api'
+import { api, type CardView, type OpenBoard, type Room, type TaskView } from '../api'
 import {
   BRIDGE_FETCH_TIMEOUT_MS,
   crewOf,
@@ -299,8 +299,36 @@ const workingRooms = computed(() =>
 const stoppedWorkingRooms = computed(() =>
   workingRooms.value.filter((r) => Boolean(r.workingPaused)),
 )
+const isServerAdmin = computed(() => {
+  if (!state.me) return false
+  const sv = state.servers.find((s) => s.id === state.currentServerId)
+  if (sv && sv.ownerUserId === state.me.id) return true
+  const m = state.registry.find((x) => x.userId === state.me!.id)
+  return m?.role === 'owner' || m?.role === 'admin'
+})
+function hasMyStop(r: Room): boolean {
+  return Boolean(state.me && (r.stops ?? []).some((s) => s.userId === state.me!.id))
+}
+function canLiftStop(r: Room): boolean {
+  if (!r.workingPaused || !state.me) return false
+  if (hasMyStop(r)) return true
+  return (r.stops ?? []).length === 0 && isServerAdmin.value
+}
+function stoppersText(r: Room): string {
+  const list = r.stops ?? []
+  if (!list.length) return `#${r.name} stopped`
+  const names = list.map((s) => s.name || 'someone')
+  if (names.length === 1) return `#${r.name} stopped by ${names[0]}`
+  return `#${r.name} stopped by ${names.join(', ')}`
+}
+const roomsMissingMyStop = computed(() =>
+  workingRooms.value.filter((r) => !hasMyStop(r)),
+)
 const anyUnpausedWorkingRoom = computed(() =>
   workingRooms.value.some((r) => !r.workingPaused),
+)
+const bridgeStopLabel = computed(() =>
+  anyUnpausedWorkingRoom.value ? 'Stop' : 'Stop too',
 )
 const bridgeStoppedSummary = computed(() => {
   const n = stoppedWorkingRooms.value.length
@@ -310,7 +338,7 @@ const bridgeStoppedSummary = computed(() => {
 })
 
 async function stopAllWorkingRooms() {
-  const targets = workingRooms.value.filter((r) => !r.workingPaused)
+  const targets = roomsMissingMyStop.value
   if (!targets.length || stopBusy.value) return
   stopBusy.value = true
   stopErr.value = ''
@@ -332,24 +360,15 @@ async function stopAllWorkingRooms() {
   }
 }
 
-async function resumeWorkingRooms() {
-  const targets = stoppedWorkingRooms.value
-  if (!targets.length || stopBusy.value) return
+async function resumeOneWorkingRoom(r: Room) {
+  if (!canLiftStop(r) || stopBusy.value) return
   stopBusy.value = true
   stopErr.value = ''
-  const failed: string[] = []
   try {
-    for (const r of targets) {
-      try {
-        await actions.updateRoomWork(r.id, { workingPaused: false })
-      } catch (e) {
-        const msg = (e as Error).message || 'failed'
-        failed.push(`#${r.name} (${msg})`)
-      }
-    }
-    if (failed.length) {
-      stopErr.value = `Could not resume ${failed.join(', ')}.`
-    }
+    await actions.updateRoomWork(r.id, { workingPaused: false })
+  } catch (e) {
+    const msg = (e as Error).message || 'failed'
+    stopErr.value = `Could not resume #${r.name} (${msg}).`
   } finally {
     stopBusy.value = false
   }
@@ -769,12 +788,12 @@ onBeforeUnmount(() => {
       <span v-if="list?.sample" class="topic">Made-up cards and people</span>
       <div class="cm-bridge-head-ctl">
         <button
-          v-if="workingRooms.length && (anyUnpausedWorkingRoom || stopErr)"
+          v-if="workingRooms.length && (roomsMissingMyStop.length || stopErr)"
           type="button"
           class="cm-btn xs danger cm-bridge-stop-btn"
-          :disabled="stopBusy || !anyUnpausedWorkingRoom"
+          :disabled="stopBusy || !roomsMissingMyStop.length"
           @click="stopAllWorkingRooms"
-        >Stop</button>
+        >{{ bridgeStopLabel }}</button>
         <button
           type="button"
           class="cm-btn xs alt cm-bridge-mobile-toggle"
@@ -786,13 +805,17 @@ onBeforeUnmount(() => {
     <div v-if="stoppedWorkingRooms.length || stopErr" class="cm-bridge-stopped-strip" role="status">
       <span v-if="bridgeStoppedSummary" class="cm-bridge-stopped-msg">{{ bridgeStoppedSummary }}</span>
       <span v-if="stopErr" class="cm-err-inline" role="alert">{{ stopErr }}</span>
-      <button
-        v-if="stoppedWorkingRooms.length"
-        type="button"
-        class="cm-btn xs alt cm-bridge-resume-btn"
-        :disabled="stopBusy"
-        @click="resumeWorkingRooms"
-      >Resume agents</button>
+      <template v-for="r in stoppedWorkingRooms" :key="'stop-' + r.id">
+        <button
+          v-if="canLiftStop(r)"
+          type="button"
+          class="cm-btn xs alt cm-bridge-resume-btn"
+          :data-room-id="r.id"
+          :disabled="stopBusy"
+          @click="resumeOneWorkingRoom(r)"
+        >Resume #{{ r.name }}</button>
+        <span v-else class="cm-bridge-stopped-by">{{ stoppersText(r) }}</span>
+      </template>
     </div>
 
     <div class="cm-bridge-grid" :class="{ 'mobile-room': mobileShowRoom }">

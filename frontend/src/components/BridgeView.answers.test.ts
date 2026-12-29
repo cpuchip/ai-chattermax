@@ -789,11 +789,11 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     w.unmount()
   })
 
-  it('Bridge Stop stops all working rooms, reports count, names failures, and stays stopped on rapid double-taps (120-1500ms)', async () => {
+  it('Bridge Stop stops all working rooms, reports count, names failures, stays stopped on rapid double-taps, resumes per room, and supports Stop too for another person', async () => {
     vi.useFakeTimers()
     state.rooms = [
-      { id: 'r-gen', serverId: 's1', slug: 'general', name: 'General', visibility: 'public', roomKind: 'working', workingPaused: false },
-      { id: 'r-work', serverId: 's1', slug: 'workshop', name: 'Workshop', visibility: 'public', roomKind: 'working', workingPaused: false },
+      { id: 'r-gen', serverId: 's1', slug: 'general', name: 'General', visibility: 'public', roomKind: 'working', workingPaused: false, stops: [] },
+      { id: 'r-work', serverId: 's1', slug: 'workshop', name: 'Workshop', visibility: 'public', roomKind: 'working', workingPaused: false, stops: [] },
     ]
     vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
       enabled: true,
@@ -810,9 +810,19 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
       if (roomId === 'r-work' && patch.workingPaused && workSpy.mock.calls.length <= 2) {
         throw new Error('503 busy')
       }
-      const r = state.rooms.find((x) => x.id === roomId)
-      if (r && patch.workingPaused !== undefined) r.workingPaused = patch.workingPaused
-      return r!
+      const r = state.rooms.find((x) => x.id === roomId)!
+      const me = state.me!
+      if (patch.workingPaused === true) {
+        r.workingPaused = true
+        const list = r.stops ?? []
+        if (!list.some((s) => s.userId === me.id)) {
+          r.stops = [...list, { userId: me.id, name: me.displayName, stoppedAt: '2026-12-29T02:00:00Z' }]
+        }
+      } else if (patch.workingPaused === false) {
+        r.stops = (r.stops ?? []).filter((s) => s.userId !== me.id)
+        r.workingPaused = r.stops.length > 0
+      }
+      return r
     })
 
     const w = track(mount(BridgeView))
@@ -839,12 +849,28 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
       expect(state.rooms.every((r) => r.workingPaused)).toBe(true)
     }
 
-    // Resume lives in the separate strip below header
-    const resumeBtn = w.find('.cm-bridge-stopped-strip .cm-bridge-resume-btn')
-    expect(resumeBtn.exists()).toBe(true)
-    await resumeBtn.trigger('click')
+    // Per-room Resume buttons live in the separate strip below header: resuming #General leaves #Workshop stopped
+    const resumeGen = w.find('.cm-bridge-stopped-strip .cm-bridge-resume-btn[data-room-id="r-gen"]')
+    const resumeWork = w.find('.cm-bridge-stopped-strip .cm-bridge-resume-btn[data-room-id="r-work"]')
+    expect(resumeGen.text()).toBe('Resume #General')
+    expect(resumeWork.text()).toBe('Resume #Workshop')
+    await resumeGen.trigger('click')
     await flushPromises()
-    expect(state.rooms.every((r) => !r.workingPaused)).toBe(true)
+    expect(state.rooms.find((r) => r.id === 'r-gen')!.workingPaused).toBe(false)
+    expect(state.rooms.find((r) => r.id === 'r-work')!.workingPaused).toBe(true)
+
+    // Another person (Bob) stopped #General: Alice sees "#General stopped by Bob" with NO Resume button for #General,
+    // and Bridge Stop stays visible as "Stop too" so Alice can add her own stop
+    state.rooms[0].workingPaused = true
+    state.rooms[0].stops = [{ userId: 'u2', name: 'Bob', stoppedAt: '2026-12-29T02:01:00Z' }]
+    await flushPromises()
+    expect(w.find('.cm-bridge-stopped-strip .cm-bridge-resume-btn[data-room-id="r-gen"]').exists()).toBe(false)
+    expect(w.find('.cm-bridge-stopped-strip').text()).toContain('#General stopped by Bob')
+    expect(w.find('.cm-bridge-stop-btn').exists()).toBe(true)
+    expect(w.find('.cm-bridge-stop-btn').text()).toBe('Stop too')
+    await w.find('.cm-bridge-stop-btn').trigger('click')
+    await flushPromises()
+    expect(state.rooms[0].stops?.some((s) => s.userId === 'u1')).toBe(true)
     w.unmount()
   })
 
