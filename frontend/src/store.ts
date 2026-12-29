@@ -116,6 +116,7 @@ interface State {
   roomNotifOpen: boolean
   openBoard: OpenBoard | null
   openAllWaitingCount: number
+  openWaitingByServer: Record<string, number>
   openScope: 'server' | 'all'
   openLoading: boolean
   openFocusCardId: string
@@ -201,6 +202,7 @@ export const state = reactive<State>({
   roomNotifOpen: false,
   openBoard: null,
   openAllWaitingCount: 0,
+  openWaitingByServer: {},
   openScope: 'server',
   openLoading: false,
   openFocusCardId: '',
@@ -1220,6 +1222,7 @@ function ensureGateway() {
         state.notificationsServerUnread += 1
         if (state.notificationsServerUnread > 50) state.notificationsCapped = true
       }
+      scheduleRefreshMeOpen()
     },
     onInitiative: (ch, round) => {
       if (round.active) state.initiative[ch] = round
@@ -1562,7 +1565,7 @@ export const actions = {
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
-    state.openBoard = null; state.openAllWaitingCount = 0; state.openLoading = false; state.openScope = 'server'
+    state.openBoard = null; state.openAllWaitingCount = 0; state.openWaitingByServer = {}; state.openLoading = false; state.openScope = 'server'
     state.openFocusCardId = ''; state.openFocusNotice = ''
     sharedFetchSeq++
     state.sharedPage = null; state.sharedPageEnabled = false; state.sharedLoading = false; state.sharedError = ''
@@ -2184,6 +2187,10 @@ export const actions = {
     state.openFocusNotice = ''
     void this.loadMeOpen()
   },
+  serverWaitingCount(serverId: string): number {
+    if (!serverId) return 0
+    return state.openWaitingByServer[serverId] ?? 0
+  },
   async loadMeOpen(scope?: 'server' | 'all') {
     if (!state.me) return
     const targetScope = scope ?? state.openScope
@@ -2201,6 +2208,13 @@ export const actions = {
       if (state.openScope !== targetScope) return
       if (targetScope === 'server' && (serverParam ?? '') !== (state.currentServerId || '')) return
       state.openBoard = board
+      const countsByServer: Record<string, number> = {}
+      const sourceBoard = needAllBoard ? (allBoard ?? board) : board
+      for (const item of sourceBoard.waitsForYou ?? []) {
+        if (item.countsOnBadge === false || !item.serverId) continue
+        countsByServer[item.serverId] = (countsByServer[item.serverId] ?? 0) + 1
+      }
+      state.openWaitingByServer = countsByServer
       if (needAllBoard) {
         state.openAllWaitingCount = allBoard ? allBoard.waitingCount : Math.max(state.openAllWaitingCount, board.waitingCount)
       } else {

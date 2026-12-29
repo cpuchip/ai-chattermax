@@ -381,6 +381,7 @@ input, textarea, select { font-family: inherit; }
   margin-bottom: 2px;
 }
 .cm-server {
+  position: relative;
   min-width: var(--ship-touch-min);
   min-height: var(--ship-touch-min);
   width: var(--ship-touch-min);
@@ -396,6 +397,17 @@ input, textarea, select { font-family: inherit; }
   align-items: center;
   justify-content: center;
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.cm-server-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ship-amber, #f59e0b);
+  box-shadow: 0 0 0 2px var(--ship-navy-card, #111827);
+  pointer-events: none;
 }
 .cm-server:hover {
   background: var(--ship-navy-hover);

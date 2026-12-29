@@ -39,6 +39,15 @@ function initials(s: string) {
   return s.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('')
 }
 
+function serverHasOtherWaiting(serverId: string): boolean {
+  return serverId !== state.currentServerId && actions.serverWaitingCount(serverId) > 0
+}
+
+function serverButtonTitle(s: { id: string; name: string }): string {
+  const n = s.id !== state.currentServerId ? actions.serverWaitingCount(s.id) : 0
+  return n > 0 ? `${s.name} (${n} waiting for you)` : s.name
+}
+
 const currentServerName = computed(() => actions.currentServer()?.name ?? '')
 
 const showAdd = ref(false)
@@ -135,9 +144,12 @@ onBeforeUnmount(() => {
     <div class="cm-servers">
       <button
         v-for="s in state.servers" :key="s.id"
-        type="button" class="cm-server" :class="{ active: s.id === state.currentServerId }"
-        :title="s.name" @click="actions.selectServer(s.id)"
-      >{{ initials(s.name) }}</button>
+        type="button" class="cm-server"
+        :class="{ active: s.id === state.currentServerId, 'has-waiting': serverHasOtherWaiting(s.id) }"
+        :title="serverButtonTitle(s)"
+        :aria-label="serverButtonTitle(s)"
+        @click="actions.selectServer(s.id)"
+      >{{ initials(s.name) }}<span v-if="serverHasOtherWaiting(s.id)" class="cm-server-dot" aria-hidden="true" /></button>
       <button type="button" class="cm-server add" title="Add a server" aria-label="Add a server" @click="showAdd = true">+</button>
     </div>
     <div v-if="currentServerName" class="cm-drawer-server-name">{{ currentServerName }}</div>

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import Shell from './Shell.vue'
+import Sidebar from './Sidebar.vue'
 import { actions, state } from '../store'
-import { api, type Notification } from '../api'
+import { api, type Notification, type OpenBoard } from '../api'
 
 function resetBaseState() {
   state.loading = false
@@ -121,5 +122,146 @@ describe('Bell count after reload', () => {
     await actions.afterAuth()
     await flushPromises()
     expect(actions.unreadCountLabel()).toBe('50+')
+  })
+
+  it('shows a dot on another server icon when something waits there and refreshes Waits for me live on cross-server notification', async () => {
+    vi.useFakeTimers()
+    try {
+      // Reset any prior gateway instance from earlier tests so CapturingWS is constructed fresh.
+      await actions.logout().catch(() => {})
+      state.me = { id: 'u-alice', displayName: 'Alice' }
+      state.connected = true
+      state.servers = [
+        { id: 's1', slug: 'srv-1', name: 'Alpha Server', ownerUserId: 'u-alice' },
+        { id: 's2', slug: 'srv-2', name: 'Beta Server', ownerUserId: 'u-alice' },
+      ]
+      state.currentServerId = 's1'
+      state.openScope = 'server'
+
+      // Capture the live WebSocket instance created by Gateway so we can deliver a real server notification frame.
+      let liveWS: { onopen?: () => void; onmessage?: (ev: { data: string }) => void; send: () => void; close: () => void; readyState: number } | null = null
+      ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class CapturingWS {
+        readyState = 1
+        onopen?: () => void
+        onmessage?: (ev: { data: string }) => void
+        constructor() {
+          liveWS = this
+        }
+        send() {}
+        close() {}
+      }
+
+      let server2Waiting = false
+      const makeBoard = (serverParam: string | null): OpenBoard => {
+        if (server2Waiting && (!serverParam || serverParam === 's2')) {
+          return {
+            serverId: serverParam ?? undefined,
+            waitingCount: 1,
+            waitsForYou: [{
+              id: 'c-other',
+              kind: 'card',
+              group: 'waits_for_you',
+              serverId: 's2',
+              serverName: 'Beta Server',
+              roomId: 'r2',
+              roomName: 'ops',
+              roomVisibility: 'public',
+              roomKind: 'working',
+              roomStopped: false,
+              title: 'Ship release?',
+              needed: 'needs answer',
+              state: 'open',
+              waiterCount: 1,
+              countsOnBadge: true,
+              createdAt: '2026-12-29T06:00:00Z',
+              updatedAt: '2026-12-29T06:00:00Z',
+            }],
+            stuck: [],
+            working: [],
+            finishedWeek: [],
+            generatedAt: '2026-12-29T06:00:00Z',
+          }
+        }
+        return {
+          serverId: serverParam ?? undefined,
+          waitingCount: 0,
+          waitsForYou: [],
+          stuck: [],
+          working: [],
+          finishedWeek: [],
+          generatedAt: '2026-12-29T06:00:00Z',
+        }
+      }
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input)
+        if (url === '/api/servers') {
+          return new Response(JSON.stringify(state.servers), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (url === '/api/notifications') {
+          return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'X-Unread-Count': '0' } })
+        }
+        if (url === '/api/commands') {
+          return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (url.startsWith('/api/me/open')) {
+          const parsed = new URL(url, 'http://localhost')
+          const srv = parsed.searchParams.get('server')
+          return new Response(JSON.stringify(makeBoard(srv)), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (url === '/api/config') {
+          return new Response(JSON.stringify({ authMode: 'dev', filesEnabled: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      })
+
+      await actions.afterAuth()
+      await flushPromises()
+      const sb = mount(Sidebar)
+      await flushPromises()
+
+      // Initially nothing waits on either server
+      expect(sb.find('.cm-waits-nav .cm-room-calls-badge').exists()).toBe(false)
+      expect(sb.findAll('.cm-server-dot').length).toBe(0)
+
+      // A question card arrives on Beta Server (s2) while Alice stays on Alpha Server (s1)
+      server2Waiting = true
+      expect(liveWS).not.toBeNull()
+      liveWS!.onmessage?.({
+        data: JSON.stringify({
+          type: 'notification',
+          notification: {
+            id: 'n-card-s2',
+            kind: 'decision_card',
+            serverId: 's2',
+            roomId: 'r2',
+            roomName: 'ops',
+            cardId: 'c-other',
+            cardTitle: 'Ship release?',
+            messageId: '',
+            from: 'Helper',
+            snippet: 'A decision is waiting for you',
+            createdAt: '2026-12-29T06:01:00Z',
+          },
+        }),
+      })
+
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+
+      // Waits for me badge must update live to 1 without reload
+      expect(sb.find('.cm-waits-nav .cm-room-calls-badge').exists()).toBe(true)
+      expect(sb.find('.cm-waits-nav .cm-room-calls-badge').text()).toBe('1')
+
+      // Beta Server icon (not active) must display a waiting dot; active Alpha Server must not
+      const serverBtns = sb.findAll('.cm-servers .cm-server:not(.add)')
+      expect(serverBtns.length).toBe(2)
+      expect(serverBtns[0].find('.cm-server-dot').exists()).toBe(false)
+      expect(serverBtns[1].find('.cm-server-dot').exists()).toBe(true)
+
+      sb.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
