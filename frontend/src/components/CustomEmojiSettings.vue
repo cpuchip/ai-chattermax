@@ -150,7 +150,7 @@ async function removeEmoji(e: CustomEmoji) {
           v-model="name"
           type="text"
           class="cm-field cm-ce-name"
-          placeholder="name (e.g. yay-fox)"
+          placeholder="e.g. yay-fox"
           autocomplete="off"
           :disabled="busy"
         />

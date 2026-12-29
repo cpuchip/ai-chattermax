@@ -156,4 +156,46 @@ describe('RoomView composer emoji picker', () => {
     expect(w.find('.cm-chip').exists()).toBe(false)
     resetCustomEmojiCache()
   })
+
+  it('closes the reaction picker before the phone sheet on Escape and closes it on channel switch', async () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { value: 360, configurable: true, writable: true })
+    try {
+      state.currentDMId = ''
+      state.messages.r1 = [
+        { id: 'm1', num: 1, senderId: 'u2', sender: 'Bob', senderKind: 'human', body: 'Hello', ts: '2026-12-28T03:00:00Z' },
+      ]
+      const w = mount(RoomView, { attachTo: document.body })
+      await flushPromises()
+
+      // Open phone sheet, then open full reaction picker overlay
+      await w.find('.cm-bubble').trigger('click')
+      await flushPromises()
+      expect(w.find('.cm-msg-sheet').exists()).toBe(true)
+
+      await w.find('button.cm-sheet-emoji-more').trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('[role="dialog"][aria-label="Pick a reaction"]')).not.toBeNull()
+
+      // First Escape closes reaction picker ONLY, keeping phone sheet open
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+      await flushPromises()
+      expect(document.body.querySelector('[role="dialog"][aria-label="Pick a reaction"]')).toBeNull()
+      expect(w.find('.cm-msg-sheet').exists()).toBe(true)
+
+      // Open reaction picker again, then switch channels -> both close
+      await w.find('button.cm-sheet-emoji-more').trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('[role="dialog"][aria-label="Pick a reaction"]')).not.toBeNull()
+
+      state.currentDMId = 'dm1'
+      await flushPromises()
+      expect(document.body.querySelector('[role="dialog"][aria-label="Pick a reaction"]')).toBeNull()
+      expect(w.find('.cm-msg-sheet').exists()).toBe(false)
+      w.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true, writable: true })
+      document.body.innerHTML = ''
+    }
+  })
 })

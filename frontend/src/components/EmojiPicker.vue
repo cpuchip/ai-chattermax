@@ -77,6 +77,29 @@ const recent = computed<EmojiEntry[]>(() => getRecentEmoji())
 const isSearching = computed(() => query.value.trim().length > 0)
 const searchResults = computed<EmojiEntry[]>(() => searchEmoji(query.value))
 const animatedSearchResults = computed(() => searchAnimatedEmoji(query.value))
+const customSearchResults = computed(() => {
+  const q = query.value.trim().toLowerCase().replace(/^:|:$/g, '')
+  if (!q) return []
+  const tokens = q.split(/[\s_-]+/).filter(Boolean)
+  if (!tokens.length) return []
+  return customItems.value.filter((ce) => {
+    const norm = ce.name.toLowerCase()
+    const words = norm.replace(/[-_]+/g, ' ')
+    return tokens.every((tok) => norm.includes(tok) || words.includes(tok))
+  })
+})
+const unicodeSearchResults = computed<EmojiEntry[]>(() => {
+  if (!emojiReady.value) return []
+  const seen = new Set<string>()
+  for (const a of animatedSearchResults.value) {
+    seen.add(a.emoji)
+    seen.add(a.emoji.replace(/\uFE0F/g, ''))
+  }
+  return searchResults.value.filter((e) => !seen.has(e.emoji) && !seen.has(e.emoji.replace(/\uFE0F/g, '')))
+})
+const totalSearchHits = computed(
+  () => customSearchResults.value.length + animatedSearchResults.value.length + unicodeSearchResults.value.length,
+)
 
 const activeCategoryMeta = computed(() =>
   EMOJI_CATEGORIES.find((c) => c.id === activeCat.value) ?? EMOJI_CATEGORIES[0],
@@ -146,6 +169,8 @@ function close(restoreFocus = true) {
         emit('closed')
       }
     })
+  } else if (!props.showTrigger) {
+    emit('closed')
   }
 }
 
@@ -172,12 +197,17 @@ function toggleMotion() {
 
 function onSearchEnter() {
   if (!isSearching.value) return
-  if (animatedSearchResults.value.length && !emojiReady.value) {
+  if (customSearchResults.value.length) {
+    const ce = customSearchResults.value[0]
+    chooseEmoji(props.mode === 'react' ? `custom:${ce.id}` : `:${ce.name}: `, false)
+    return
+  }
+  if (animatedSearchResults.value.length) {
     chooseEmoji(animatedSearchResults.value[0].emoji)
     return
   }
-  if (!emojiReady.value || !searchResults.value.length) return
-  chooseEmoji(searchResults.value[0].emoji)
+  if (!emojiReady.value || !unicodeSearchResults.value.length) return
+  chooseEmoji(unicodeSearchResults.value[0].emoji)
 }
 
 function reloadPage() {
@@ -201,7 +231,7 @@ watch(() => props.placement, (next) => {
 onMounted(() => ensureMotionListener())
 onUnmounted(() => detachDocListener())
 
-defineExpose({ openPicker, close })
+defineExpose({ openPicker, close, isOpen: () => open.value })
 </script>
 
 <template>
@@ -363,19 +393,55 @@ defineExpose({ openPicker, close })
               </div>
             </template>
 
-            <p v-else-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
-            <div v-else-if="emojiLoadError" class="cm-emoji-empty">
-              <p>Could not load emoji list.</p>
-              <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
-            </div>
-
             <template v-else-if="isSearching">
-              <p v-if="!searchResults.length" class="cm-emoji-empty">No matching emoji.</p>
-              <template v-else>
-                <div class="cm-emoji-section-label">Results ({{ searchResults.length }})</div>
+              <template v-if="customSearchResults.length">
+                <div class="cm-emoji-section-label">Server ({{ customSearchResults.length }})</div>
                 <div class="cm-emoji-grid">
                   <button
-                    v-for="entry in searchResults"
+                    v-for="ce in customSearchResults"
+                    :key="'sc-' + ce.id"
+                    type="button"
+                    class="cm-emoji-cell"
+                    :aria-label="`:${ce.name}:`"
+                    :title="`:${ce.name}:`"
+                    @click="chooseEmoji(mode === 'react' ? `custom:${ce.id}` : `:${ce.name}: `, false)"
+                  >
+                    <img
+                      :src="customEmojiUrl(ce, useStillEmoji)"
+                      :alt="`:${ce.name}:`"
+                      width="32"
+                      height="32"
+                      loading="lazy"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                    />
+                  </button>
+                </div>
+              </template>
+
+              <template v-if="animatedSearchResults.length">
+                <div class="cm-emoji-section-label">Animated ({{ animatedSearchResults.length }})</div>
+                <div class="cm-emoji-grid cm-emoji-animated-grid">
+                  <button
+                    v-for="entry in animatedSearchResults"
+                    :key="'sa-' + entry.slug"
+                    type="button"
+                    class="cm-emoji-cell"
+                    :class="{ on: activeEmoji === entry.emoji }"
+                    :aria-label="entry.name"
+                    :title="entry.name"
+                    @click="chooseEmoji(entry.emoji)"
+                  >
+                    <AnimatedEmoji :emoji="entry.emoji" :size="32" :alt="entry.name" :lazy-animate="true" />
+                  </button>
+                </div>
+              </template>
+
+              <template v-if="unicodeSearchResults.length">
+                <div class="cm-emoji-section-label">Results ({{ unicodeSearchResults.length }})</div>
+                <div class="cm-emoji-grid">
+                  <button
+                    v-for="entry in unicodeSearchResults"
                     :key="entry.emoji"
                     type="button"
                     class="cm-emoji-cell"
@@ -388,7 +454,20 @@ defineExpose({ openPicker, close })
                   </button>
                 </div>
               </template>
+
+              <p v-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
+              <div v-else-if="emojiLoadError && !totalSearchHits" class="cm-emoji-empty">
+                <p>Could not load emoji list.</p>
+                <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
+              </div>
+              <p v-else-if="!totalSearchHits" class="cm-emoji-empty">No matching emoji.</p>
             </template>
+
+            <p v-else-if="!emojiReady && !emojiLoadError" class="cm-emoji-empty">Loading emoji…</p>
+            <div v-else-if="emojiLoadError" class="cm-emoji-empty">
+              <p>Could not load emoji list.</p>
+              <button type="button" class="cm-emoji-reload" @click="reloadPage">Reload the page</button>
+            </div>
 
             <template v-else-if="showOnlyRecent">
               <div class="cm-emoji-section-label">Recently used</div>

@@ -29,7 +29,7 @@ describe('EmojiPicker', () => {
 
     const results = w.findAll('button.cm-emoji-cell')
     expect(results.length).toBeGreaterThanOrEqual(1)
-    expect(results[0].text()).toBe('🦊')
+    expect(results[0].attributes('aria-label')).toBe('cheering fox')
 
     await results[0].trigger('click')
     await flushPromises()
@@ -240,6 +240,73 @@ describe('EmojiPicker', () => {
     await wInsert.find('button[aria-label=":yay-fox:"]').trigger('click')
     await flushPromises()
     expect(wInsert.emitted('select')).toEqual([[':yay-fox: ']])
+    resetCustomEmojiCache()
+  })
+
+  it('finds custom server emoji and new original animated emoji in search and Enter', async () => {
+    resetCustomEmojiCache()
+    const id = '11111111-1111-1111-1111-111111111111'
+    setCustomEmojiCache('s-search', [{
+      id,
+      serverId: 's-search',
+      name: 'ship-bell',
+      mime: 'image/png',
+      sizeBytes: 300,
+      width: 64,
+      height: 64,
+      animated: false,
+      createdAt: '2026-12-28T03:00:00Z',
+      url: `/api/servers/22222222-2222-2222-2222-222222222222/emoji/${id}/file`,
+    }])
+
+    // Searching "yay fox" finds original cheering fox and Enter selects it
+    const w = mount(EmojiPicker, { props: { mode: 'insert', serverId: 's-search' } })
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    const input = w.find('input.cm-emoji-search')
+    await input.setValue('yay fox')
+    await flushPromises()
+    expect(w.find('button[aria-label="cheering fox"]').exists()).toBe(true)
+    const enterFox = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })
+    input.element.dispatchEvent(enterFox)
+    await flushPromises()
+    expect(w.emitted('select')?.[0]).toEqual(['🦊'])
+
+    // Searching "ship lantern" finds original ship lantern
+    await w.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    const input2 = w.find('input.cm-emoji-search')
+    await input2.setValue('ship lantern')
+    await flushPromises()
+    expect(w.find('button[aria-label="ship lantern"]').exists()).toBe(true)
+
+    // Searching "ship bell" finds server custom emoji and Enter emits :ship-bell: (insert mode)
+    await input2.setValue('ship bell')
+    await flushPromises()
+    expect(w.find('button[aria-label=":ship-bell:"]').exists()).toBe(true)
+    const enterCustom = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true })
+    input2.element.dispatchEvent(enterCustom)
+    await flushPromises()
+    expect(w.emitted('select')?.[1]).toEqual([':ship-bell: '])
+
+    // In react mode, Enter on matching custom emoji emits custom:<id>
+    const wReact = mount(EmojiPicker, { props: { mode: 'react', serverId: 's-search' } })
+    await wReact.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    const rInput = wReact.find('input.cm-emoji-search')
+    await rInput.setValue('ship-bell')
+    await flushPromises()
+    rInput.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    await flushPromises()
+    expect(wReact.emitted('select')).toEqual([[`custom:${id}`]])
+
+    // Emits closed when showTrigger=false and close(false) is called
+    const wHidden = mount(EmojiPicker, { props: { mode: 'react', showTrigger: false, serverId: 's-search' } })
+    ;(wHidden.vm as unknown as { openPicker: () => void; close: (r?: boolean) => void }).openPicker()
+    await flushPromises()
+    ;(wHidden.vm as unknown as { close: (r?: boolean) => void }).close(false)
+    await flushPromises()
+    expect(wHidden.emitted('closed')).toHaveLength(1)
     resetCustomEmojiCache()
   })
 })

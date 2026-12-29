@@ -32,7 +32,7 @@ describe('RosterPanel emoji mood picker', () => {
     await flushPromises()
 
     const first = document.body.querySelector('button.cm-emoji-cell') as HTMLButtonElement
-    expect(first.textContent?.trim()).toBe('🦊')
+    expect(first.getAttribute('aria-label')).toBe('cheering fox')
     first.click()
     await flushPromises()
 

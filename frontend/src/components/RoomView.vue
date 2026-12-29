@@ -789,7 +789,7 @@ const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
 // Optimistic own messages (id 'local-…') have no server id yet, so no reactions.
 const PALETTE = ['👍', '❤️', '😂', '🎉', '👀', '🤔']
 const pickerFor = ref('')
-const reactPickerRef = ref<{ openPicker: () => void; close: (restoreFocus?: boolean) => void } | null>(null)
+const reactPickerRef = ref<{ openPicker: () => void; close: (restoreFocus?: boolean) => void; isOpen: () => boolean } | null>(null)
 const reactPickerMsgId = ref('')
 function togglePicker(messageId: string) {
   menuFor.value = ''
@@ -801,6 +801,12 @@ function openFullReactionPicker(messageId: string) {
   pickerFor.value = ''
   menuFor.value = ''
   nextTick(() => reactPickerRef.value?.openPicker())
+}
+function closeFullReactionPicker() {
+  reactPickerMsgId.value = ''
+  if (typeof reactPickerRef.value?.close === 'function') {
+    reactPickerRef.value.close(false)
+  }
 }
 function onFullReactionSelect(emoji: string) {
   const msgId = reactPickerMsgId.value
@@ -956,6 +962,12 @@ function onDocMousedown(e: MouseEvent) {
   closePlusMenu(false)
 }
 function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && (reactPickerMsgId.value || reactPickerRef.value?.isOpen?.())) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeFullReactionPicker()
+    return
+  }
   if (e.key === 'Escape' && sheetMsg.value) {
     e.preventDefault()
     closeMsgSheet()
@@ -1983,6 +1995,8 @@ watch(activeCh, async (ch, prevCh) => {
   roomUsage.value = null
   workErr.value = ''
   menuFor.value = ''
+  pickerFor.value = ''
+  closeFullReactionPicker()
   sheetMsg.value = null
   makeTaskSource.value = null
   cancelEdit()
@@ -2675,6 +2689,7 @@ watch(
       :server-id="dm ? '' : state.currentServerId"
       dialog-label="Pick a reaction"
       @select="onFullReactionSelect"
+      @closed="reactPickerMsgId = ''"
     />
 
     <MakeTaskModal
