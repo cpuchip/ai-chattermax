@@ -67,19 +67,17 @@ describe('RoomView media scroll-to-bottom', () => {
     await img.trigger('load')
     await flushPromises()
     expect(m.getTop()).toBe(760)
+    w.unmount()
   })
 
   it('scrolls to bottom after own GIF send when GIF resolves and image loads, even if previously scrolled up', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-      data: [{
-        id: 'wave1',
-        title: 'Wave Hello',
-        rating: 'g',
-        images: {
-          fixed_height: { url: 'https://media.giphy.com/media/wave1/200.gif', width: '220', height: '200' },
-        },
-      }],
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    let onFetchStarted!: () => void
+    const fetchStarted = new Promise<void>((r) => { onFetchStarted = r })
+    let resolveFetch!: (res: Response) => void
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      onFetchStarted()
+      return new Promise<Response>((r) => { resolveFetch = r })
+    })
     const sendSpy = vi.spyOn(actions, 'send').mockImplementation(() => {})
 
     state.messages.r1 = [
@@ -88,7 +86,20 @@ describe('RoomView media scroll-to-bottom', () => {
     const w = mount(RoomView)
     await flushPromises()
     const scroller = w.find('.cm-msgs').element as HTMLElement
-    const m = stubScrollMetrics(scroller, { scrollHeight: 1200, clientHeight: 400, scrollTop: 0 })
+    let baseHeight = 1200
+    let imgExtraHeight = 0
+    let top = 0
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 400 })
+    // Reflect the real DOM: GIF embed adds +140px once .cm-gif-figure img is rendered.
+    Object.defineProperty(scroller, 'scrollHeight', {
+      configurable: true,
+      get: () => baseHeight + (scroller.querySelector('.cm-gif-figure img') ? 140 : 0) + imgExtraHeight,
+    })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => { top = v },
+    })
     // User scrolled way up to read history first.
     await w.find('.cm-msgs').trigger('scroll')
 
@@ -98,21 +109,31 @@ describe('RoomView media scroll-to-bottom', () => {
     await flushPromises()
     expect(sendSpy).toHaveBeenCalled()
 
-    // Authoritative server echo arrives with the GIF attachment.
-    m.setHeight(1260)
+    // Authoritative server echo arrives with the GIF attachment (lookup still in flight).
+    baseHeight = 1260
     state.messages.r1.push({
       id: 'm-gif', roomId: 'r1', senderId: 'u1', sender: 'Alice', senderKind: 'human',
       body: '', ts: '2026-12-28T02:01:00Z',
       attachments: [{ id: 'g1', kind: 'gif', provider: 'giphy', externalId: 'wave1', title: 'Wave Hello' }],
     })
     await flushPromises()
-    expect(m.getTop()).toBe(1260)
+    expect(top).toBe(1260)
+    expect(w.find('.cm-gif-figure img').exists()).toBe(false)
 
-    // Wait past GIPHY's 50 ms batch coalesce window so the embed resolves.
-    m.setHeight(1400)
-    await new Promise((r) => setTimeout(r, 80))
+    // Wait for GIPHY's batch coalesce timer to issue the lookup, then resolve it.
+    await fetchStarted
+    resolveFetch(new Response(JSON.stringify({
+      data: [{
+        id: 'wave1',
+        title: 'Wave Hello',
+        rating: 'g',
+        images: {
+          fixed_height: { url: 'https://media.giphy.com/media/wave1/200.gif', width: '220', height: '200' },
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     await flushPromises()
-    expect(m.getTop()).toBe(1400)
+    expect(top).toBe(1400)
 
     // GIF image resolves with reserved dimensions and finishes loading (+80px).
     const gifImg = w.find('.cm-gif-figure img')
@@ -120,11 +141,12 @@ describe('RoomView media scroll-to-bottom', () => {
     expect(gifImg.attributes('width')).toBe('220')
     expect(gifImg.attributes('height')).toBe('200')
     expect(gifImg.attributes('style')).toContain('220 / 200')
-    m.setHeight(1480)
+    imgExtraHeight = 80
     await gifImg.trigger('load')
     await flushPromises()
-    expect(m.getTop()).toBe(1480)
+    expect(top).toBe(1480)
 
+    w.unmount()
     sendSpy.mockRestore()
     fetchSpy.mockRestore()
   })
@@ -142,6 +164,7 @@ describe('RoomView media scroll-to-bottom', () => {
     state.currentRoomId = 'r2'
     await flushPromises()
     expect(m.getTop()).toBe(900)
+    w.unmount()
   })
 
   it('does not yank scroll when user is reading history and another user image loads', async () => {
@@ -164,5 +187,6 @@ describe('RoomView media scroll-to-bottom', () => {
     await w.find('img.cm-att-img').trigger('load')
     await flushPromises()
     expect(m.getTop()).toBe(50)
+    w.unmount()
   })
 })
