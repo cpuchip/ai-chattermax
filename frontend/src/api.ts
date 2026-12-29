@@ -584,9 +584,17 @@ export interface TaskCheckInput {
 
 export type ApiError = Error & { status?: number; data?: unknown; isTimeout?: boolean }
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
+export const UPLOAD_STALL_TIMEOUT_MS = 20_000
+export const READ_TIMEOUT_MSG = 'Request timed out. Check your connection and try again.'
+export const UNCERTAIN_SAVE_TIMEOUT_MSG = "This took too long. We don't know yet whether it was saved. Check and try again if needed."
+export const UPLOAD_STALL_TIMEOUT_MSG = "Upload stalled. We don't know yet whether it was saved. Try again when the line is back."
+
 export interface ReqOptions {
   signal?: AbortSignal
   idempotencyKey?: string
+  timeoutMs?: number
+  noTimeout?: boolean
 }
 
 export function makeIdempotencyKey(): string {
@@ -614,27 +622,189 @@ function normalizeReqOpts(signalOrOpts?: AbortSignal | ReqOptions): ReqOptions {
   return signalOrOpts as ReqOptions
 }
 
+function makeTimeoutError(message: string): ApiError {
+  const err = new Error(message) as ApiError
+  err.isTimeout = true
+  return err
+}
+
+function createBoundSignal(opts: { signal?: AbortSignal; timeoutMs?: number; noTimeout?: boolean }) {
+  if (opts.noTimeout || typeof AbortController === 'undefined') {
+    return {
+      signal: opts.signal,
+      didTimeout: () => false,
+      cleanup: () => {},
+    }
+  }
+  const ctrl = new AbortController()
+  let timedOut = false
+  const outer = opts.signal
+  const onOuterAbort = () => ctrl.abort(outer?.reason)
+  if (outer) {
+    if (outer.aborted) {
+      ctrl.abort(outer.reason)
+    } else {
+      outer.addEventListener('abort', onOuterAbort, { once: true })
+    }
+  }
+  const ms = opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctrl.abort()
+  }, ms)
+  return {
+    signal: ctrl.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer)
+      if (outer) outer.removeEventListener('abort', onOuterAbort)
+    },
+  }
+}
+
 async function req<T>(method: string, path: string, body?: unknown, signalOrOpts?: AbortSignal | ReqOptions): Promise<T> {
   const opts = normalizeReqOpts(signalOrOpts)
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey
-  const res = await fetch(path, {
-    method,
-    credentials: 'include',
-    headers: Object.keys(headers).length ? headers : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: opts.signal,
-  })
-  if (!res.ok) {
-    const msg = await res.json().catch(() => ({ error: res.statusText }))
-    const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
-    err.status = res.status
-    err.data = msg
-    throw err
+  const isRead = method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD'
+  const bound = createBoundSignal(opts)
+  try {
+    const res = await fetch(path, {
+      method,
+      credentials: 'include',
+      headers: Object.keys(headers).length ? headers : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: bound.signal,
+    })
+    if (!res.ok) {
+      const msg = await res.json().catch(() => ({ error: res.statusText }))
+      const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
+      err.status = res.status
+      err.data = msg
+      throw err
+    }
+    if (res.status === 204) return undefined as T
+    return (await res.json()) as T
+  } catch (e) {
+    if (bound.didTimeout()) {
+      throw makeTimeoutError(isRead ? READ_TIMEOUT_MSG : UNCERTAIN_SAVE_TIMEOUT_MSG)
+    }
+    throw e
+  } finally {
+    bound.cleanup()
   }
-  if (res.status === 204) return undefined as T
-  return res.json() as Promise<T>
+}
+
+function uploadFormDataWithProgress<T>(
+  path: string,
+  formData: FormData,
+  opts: { idempotencyKey?: string; noTimeout?: boolean; stallTimeoutMs?: number } = {},
+): Promise<T> {
+  if (typeof XMLHttpRequest === 'undefined') {
+    const bound = createBoundSignal({ noTimeout: opts.noTimeout, timeoutMs: opts.stallTimeoutMs ?? UPLOAD_STALL_TIMEOUT_MS })
+    return fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+      headers: opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
+      body: formData,
+      signal: bound.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const msg = await res.json().catch(() => ({ error: res.statusText }))
+          const err = new Error(msg.error || `upload failed (${res.status})`) as ApiError
+          err.status = res.status
+          err.data = msg
+          throw err
+        }
+        return (await res.json()) as T
+      })
+      .catch((e) => {
+        if (bound.didTimeout()) throw makeTimeoutError(UPLOAD_STALL_TIMEOUT_MSG)
+        throw e
+      })
+      .finally(() => bound.cleanup())
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', path, true)
+    xhr.withCredentials = true
+    if (opts.idempotencyKey) {
+      xhr.setRequestHeader('Idempotency-Key', opts.idempotencyKey)
+    }
+
+    const stallMs = opts.stallTimeoutMs ?? UPLOAD_STALL_TIMEOUT_MS
+    let stalled = false
+    let lastLoaded = -1
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const armTimer = () => {
+      if (opts.noTimeout || stalled) return
+      clearTimer()
+      timer = setTimeout(() => {
+        stalled = true
+        xhr.abort()
+      }, stallMs)
+    }
+
+    if (xhr.upload && typeof xhr.upload.addEventListener === 'function') {
+      xhr.upload.addEventListener('progress', (ev: ProgressEvent) => {
+        if (ev.loaded > lastLoaded || lastLoaded < 0) {
+          lastLoaded = ev.loaded
+          armTimer()
+        }
+      })
+      xhr.upload.addEventListener('load', () => {
+        armTimer()
+      })
+    }
+    xhr.addEventListener('progress', () => {
+      armTimer()
+    })
+    xhr.addEventListener('load', () => {
+      clearTimer()
+      let parsed: unknown = null
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null
+      } catch {
+        parsed = null
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const errMsg =
+          parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : xhr.statusText || `upload failed (${xhr.status})`
+        const err = new Error(errMsg) as ApiError
+        err.status = xhr.status
+        err.data = parsed
+        reject(err)
+        return
+      }
+      resolve(parsed as T)
+    })
+    xhr.addEventListener('error', () => {
+      clearTimer()
+      reject(new TypeError('Failed to fetch'))
+    })
+    xhr.addEventListener('abort', () => {
+      clearTimer()
+      if (stalled) {
+        reject(makeTimeoutError(UPLOAD_STALL_TIMEOUT_MSG))
+      } else {
+        reject(new DOMException('The operation was aborted.', 'AbortError'))
+      }
+    })
+
+    armTimer()
+    xhr.send(formData)
+  })
 }
 
 export interface AttachLookupResponse {
@@ -695,16 +865,16 @@ export const api = {
       apiKey === undefined ? { rating } : { apiKey, rating },
     ),
   listInvites: (serverId: string) => req<ServerInvite[]>('GET', `/api/servers/${serverId}/invites`),
-  createInvite: (serverId: string) => req<CreatedInvite>('POST', `/api/servers/${serverId}/invites`, {}),
+  createInvite: (serverId: string) => req<CreatedInvite>('POST', `/api/servers/${serverId}/invites`, {}, { noTimeout: true }),
   revokeInvite: (serverId: string, inviteId: string) =>
     req<void>('DELETE', `/api/servers/${serverId}/invites/${inviteId}`),
   createServer: (name: string, idempotencyKey?: string) =>
-    req<Server>('POST', '/api/servers', { name }, idempotencyKey ? { idempotencyKey } : undefined),
+    req<Server>('POST', '/api/servers', { name }, { idempotencyKey, noTimeout: !idempotencyKey }),
   joinServer: (token: string) => req<Server>('POST', '/api/servers/join', { token }),
 
   rooms: (serverId: string) => req<Room[]>('GET', `/api/servers/${serverId}/rooms`),
   createRoom: (serverId: string, name: string, visibility: string, idempotencyKey?: string) =>
-    req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }, idempotencyKey ? { idempotencyKey } : undefined),
+    req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }, { idempotencyKey, noTimeout: !idempotencyKey }),
   searchServer: (
     serverId: string,
     opts: { q: string; roomId?: string; sender?: string; after?: string; before?: string; limit?: number },
@@ -722,18 +892,7 @@ export const api = {
   async uploadMyAvatar(file: File): Promise<User> {
     const fd = new FormData()
     fd.append('file', file)
-    const res = await fetch('/api/me/avatar', {
-      method: 'POST',
-      credentials: 'include',
-      body: fd,
-    })
-    if (!res.ok) {
-      const msg = await res.json().catch(() => ({ error: res.statusText }))
-      const err = new Error(msg.error || `upload failed (${res.status})`) as ApiError
-      err.status = res.status
-      throw err
-    }
-    return res.json()
+    return uploadFormDataWithProgress<User>('/api/me/avatar', fd)
   },
   deleteMyAvatar: () => req<User>('DELETE', '/api/me/avatar'),
   updateServerMemberRole: (serverId: string, userId: string, role: 'admin' | 'moderator' | 'member') =>
@@ -756,9 +915,9 @@ export const api = {
   registry: (serverId: string) => req<RegistryMember[]>('GET', `/api/servers/${serverId}/registry`),
   personas: (serverId: string) => req<Persona[]>('GET', `/api/servers/${serverId}/personas`),
   createPersona: (serverId: string, displayName: string, hostRef: string, idempotencyKey?: string) =>
-    req<Persona>('POST', `/api/servers/${serverId}/personas`, { displayName, hostRef }, idempotencyKey ? { idempotencyKey } : undefined),
+    req<Persona>('POST', `/api/servers/${serverId}/personas`, { displayName, hostRef }, { idempotencyKey, noTimeout: !idempotencyKey }),
   mintKey: (personaId: string, label?: string) =>
-    req<{ key: string; personaId: string }>('POST', `/api/personas/${personaId}/keys`, { label }),
+    req<{ key: string; personaId: string }>('POST', `/api/personas/${personaId}/keys`, { label }, { noTimeout: true }),
   grantPersona: (personaId: string, roomId: string, opts?: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
     req<{ personaId: string; roomId: string } & Partial<PersonaRoomGrant>>('POST', `/api/personas/${personaId}/grants`, { roomId, ...opts }),
   updatePersonaGrant: (personaId: string, roomId: string, patch: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
@@ -787,21 +946,29 @@ export const api = {
 
   // REM-3 — mention notifications.
   async notifications(): Promise<Notification[]> {
-    const res = await fetch('/api/notifications', { method: 'GET', credentials: 'include' })
-    if (!res.ok) {
-      const msg = await res.json().catch(() => ({ error: res.statusText }))
-      const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
-      err.status = res.status
-      err.data = msg
-      throw err
+    const bound = createBoundSignal({})
+    try {
+      const res = await fetch('/api/notifications', { method: 'GET', credentials: 'include', signal: bound.signal })
+      if (!res.ok) {
+        const msg = await res.json().catch(() => ({ error: res.statusText }))
+        const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
+        err.status = res.status
+        err.data = msg
+        throw err
+      }
+      const hdr = res.headers.get('X-Unread-Count')
+      const count = hdr !== null && /^\d+$/.test(hdr.trim()) ? Number(hdr.trim()) : null
+      const list = (await res.json()) as Notification[]
+      if (Array.isArray(list)) {
+        notificationsUnreadByList.set(list, count)
+      }
+      return list
+    } catch (e) {
+      if (bound.didTimeout()) throw makeTimeoutError(READ_TIMEOUT_MSG)
+      throw e
+    } finally {
+      bound.cleanup()
     }
-    const hdr = res.headers.get('X-Unread-Count')
-    const count = hdr !== null && /^\d+$/.test(hdr.trim()) ? Number(hdr.trim()) : null
-    const list = (await res.json()) as Notification[]
-    if (Array.isArray(list)) {
-      notificationsUnreadByList.set(list, count)
-    }
-    return list
   },
   readNotifications: (ids?: string[]) =>
     req<void>('POST', '/api/notifications/read', ids?.length ? { ids } : {}),
@@ -840,19 +1007,11 @@ export const api = {
   async uploadFiles(roomId: string, files: File[], idempotencyKey?: string): Promise<{ attachments: Attachment[]; warnings?: string[] }> {
     const fd = new FormData()
     for (const f of files) fd.append('files', f)
-    const res = await fetch(`/api/rooms/${roomId}/files`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
-      body: fd,
-    })
-    if (!res.ok) {
-      const msg = await res.json().catch(() => ({ error: res.statusText }))
-      const err = new Error(msg.error || `upload failed (${res.status})`) as Error & { status?: number }
-      err.status = res.status
-      throw err
-    }
-    return res.json()
+    return uploadFormDataWithProgress<{ attachments: Attachment[]; warnings?: string[] }>(
+      `/api/rooms/${roomId}/files`,
+      fd,
+      { idempotencyKey, noTimeout: !idempotencyKey },
+    )
   },
   removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
   listPictureNotes: (roomId: string, attachmentId: string) =>
@@ -862,23 +1021,24 @@ export const api = {
       'POST',
       `/api/rooms/${roomId}/attachments/${attachmentId}/notes`,
       { xPct, yPct, body },
-      idempotencyKey ? { idempotencyKey } : undefined,
+      { idempotencyKey, noTimeout: !idempotencyKey },
     ),
   // Verify a restored waiting attachment still exists on the server. Uses GET
   // (aborting immediately after headers for non-thumbnails) because the file
   // route streams the body on any 200 response.
   async checkFileExists(url: string): Promise<'ok' | 'gone' | 'unknown'> {
     const isThumb = url.endsWith('/thumb')
-    const ac = !isThumb && typeof AbortController !== 'undefined' ? new AbortController() : null
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const bound = createBoundSignal({ signal: ac?.signal })
     try {
       const res = await fetch(url, {
         method: 'GET',
         credentials: 'include',
-        signal: ac?.signal,
+        signal: bound.signal,
       })
       if (res.status === 404 || res.status === 410 || res.status === 403) return 'gone'
       if (res.ok) {
-        if (ac) {
+        if (!isThumb && ac) {
           try { await res.body?.cancel?.() } catch { /* ignore */ }
           ac.abort()
         }
@@ -887,6 +1047,8 @@ export const api = {
       return 'unknown'
     } catch {
       return 'unknown'
+    } finally {
+      bound.cleanup()
     }
   },
 
@@ -898,19 +1060,11 @@ export const api = {
     const fd = new FormData()
     fd.append('name', name)
     fd.append('file', file)
-    const res = await fetch(`/api/servers/${serverId}/emoji`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
-      body: fd,
-    })
-    if (!res.ok) {
-      const msg = await res.json().catch(() => ({ error: res.statusText }))
-      const err = new Error(msg.error || `upload failed (${res.status})`) as Error & { status?: number }
-      err.status = res.status
-      throw err
-    }
-    return res.json()
+    return uploadFormDataWithProgress<CustomEmoji>(
+      `/api/servers/${serverId}/emoji`,
+      fd,
+      { idempotencyKey, noTimeout: !idempotencyKey },
+    )
   },
   deleteCustomEmoji: (serverId: string, emojiId: string) =>
     req<{ id: string; name: string }>('DELETE', `/api/servers/${serverId}/emoji/${emojiId}`),
@@ -967,7 +1121,7 @@ export const api = {
     req<{ tasks: TaskView[] }>('GET', `/api/rooms/${roomId}/tasks?limit=${limit}`),
   getTask: (taskId: string) => req<TaskView>('GET', `/api/tasks/${taskId}`),
   createRoomTask: (roomId: string, input: CreateTaskInput, idempotencyKey?: string) =>
-    req<TaskView>('POST', `/api/rooms/${roomId}/tasks`, input, idempotencyKey ? { idempotencyKey } : undefined),
+    req<TaskView>('POST', `/api/rooms/${roomId}/tasks`, input, { idempotencyKey, noTimeout: !idempotencyKey }),
   setTaskGoal: (taskId: string, input: TaskGoalInput) =>
     req<TaskView>('PUT', `/api/tasks/${taskId}/goal`, input),
   redactTaskGoal: (taskId: string, goalVersion: number, reason = '') =>
@@ -981,9 +1135,9 @@ export const api = {
   setTaskStuck: (taskId: string, stuck: boolean, reason?: string) =>
     req<TaskView>('POST', `/api/tasks/${taskId}/stuck`, { stuck, reason: reason ?? '' }),
   submitTaskHandin: (taskId: string, input: TaskHandinInput, idempotencyKey?: string) =>
-    req<TaskView>('POST', `/api/tasks/${taskId}/handin`, input, idempotencyKey ? { idempotencyKey } : undefined),
+    req<TaskView>('POST', `/api/tasks/${taskId}/handin`, input, { idempotencyKey, noTimeout: !idempotencyKey }),
   checkTask: (taskId: string, input: TaskCheckInput, idempotencyKey?: string) =>
-    req<TaskView>('POST', `/api/tasks/${taskId}/check`, input, idempotencyKey ? { idempotencyKey } : undefined),
+    req<TaskView>('POST', `/api/tasks/${taskId}/check`, input, { idempotencyKey, noTimeout: !idempotencyKey }),
 
   // Shared page ("What we're building") — linked boards step 1.
   sharedPage: (serverId: string) =>
@@ -995,7 +1149,7 @@ export const api = {
   listSharedLineKeys: (serverId: string) =>
     req<{ keys: SharedLineKey[] }>('GET', `/api/servers/${serverId}/shared-lines/keys`),
   createSharedLineKey: (serverId: string, teamName: string) =>
-    req<{ key: SharedLineKey; secret: string }>('POST', `/api/servers/${serverId}/shared-lines/keys`, { teamName }),
+    req<{ key: SharedLineKey; secret: string }>('POST', `/api/servers/${serverId}/shared-lines/keys`, { teamName }, { noTimeout: true }),
   revokeSharedLineKey: (serverId: string, keyId: string) =>
     req<void>('DELETE', `/api/servers/${serverId}/shared-lines/keys/${keyId}`),
 
@@ -1021,20 +1175,29 @@ export const api = {
     body: { messageId?: string; messageNum?: number },
     opts?: { keepalive?: boolean },
   ): Promise<RoomUnread> {
-    const res = await fetch(`/api/rooms/${roomId}/read`, {
-      method: 'PUT',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      keepalive: opts?.keepalive,
-    })
-    if (!res.ok) {
-      const msg = await res.json().catch(() => ({ error: res.statusText }))
-      const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
-      err.status = res.status
-      err.data = msg
-      throw err
+    const bound = createBoundSignal({ noTimeout: Boolean(opts?.keepalive) })
+    try {
+      const res = await fetch(`/api/rooms/${roomId}/read`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        keepalive: opts?.keepalive,
+        signal: bound.signal,
+      })
+      if (!res.ok) {
+        const msg = await res.json().catch(() => ({ error: res.statusText }))
+        const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
+        err.status = res.status
+        err.data = msg
+        throw err
+      }
+      return (await res.json()) as RoomUnread
+    } catch (e) {
+      if (bound.didTimeout()) throw makeTimeoutError(UNCERTAIN_SAVE_TIMEOUT_MSG)
+      throw e
+    } finally {
+      bound.cleanup()
     }
-    return res.json()
   },
 }

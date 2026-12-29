@@ -81,6 +81,10 @@ export function fitLongSide(width: number, height: number, maxLongSide = PHOTO_M
 
 export function uploadErrorMessage(err: unknown): string {
   if (err && typeof err === 'object') {
+    const msg = (err as { message?: string }).message ?? ''
+    if ((err as { isTimeout?: boolean }).isTimeout && msg.trim()) {
+      return msg
+    }
     const status = (err as { status?: number }).status
     if (status === 408 || status === 499 || status === 504) {
       return SLOW_UPLOAD_MESSAGE
@@ -92,7 +96,6 @@ export function uploadErrorMessage(err: unknown): string {
     if (name === 'AbortError') {
       return BROKEN_UPLOAD_MESSAGE
     }
-    const msg = (err as { message?: string }).message ?? ''
     if (/timed out|timeout/i.test(msg)) {
       return SLOW_UPLOAD_MESSAGE
     }

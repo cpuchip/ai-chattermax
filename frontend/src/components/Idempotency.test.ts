@@ -10,6 +10,7 @@ import * as customEmojiLib from '../lib/customEmoji'
 
 describe('F1 frontend Idempotency-Key per opened form', () => {
   const origFetch = globalThis.fetch
+  const origXHR = globalThis.XMLHttpRequest
 
   beforeEach(() => {
     localStorage.clear()
@@ -35,6 +36,7 @@ describe('F1 frontend Idempotency-Key per opened form', () => {
 
   afterEach(() => {
     globalThis.fetch = origFetch
+    globalThis.XMLHttpRequest = origXHR
     vi.restoreAllMocks()
     localStorage.clear()
   })
@@ -208,33 +210,42 @@ describe('F1 frontend Idempotency-Key per opened form', () => {
     const file = new File([new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])], 'fox.gif', { type: 'image/gif' })
     vi.spyOn(customEmojiLib, 'prepareCustomEmojiFile').mockResolvedValue({ file })
     let failFirst = true
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString()
-      if (url === '/api/servers/s1/emoji' && init?.method === 'POST') {
-        const hdrs = new Headers(init?.headers)
-        keys.push(hdrs.get('Idempotency-Key') ?? '')
+    class MockUploadXHR {
+      headers: Record<string, string> = {}
+      status = 0
+      statusText = ''
+      responseText = ''
+      withCredentials = false
+      listeners: Record<string, (() => void)[]> = {}
+      upload = { addEventListener: () => {} }
+      open() {}
+      setRequestHeader(k: string, v: string) { this.headers[k] = v }
+      addEventListener(type: string, fn: () => void) { (this.listeners[type] ||= []).push(fn) }
+      abort() {}
+      send() {
+        keys.push(this.headers['Idempotency-Key'] ?? '')
         if (failFirst) {
           failFirst = false
-          throw new TypeError('Failed to fetch')
+          for (const fn of this.listeners.error ?? []) fn()
+          return
         }
-        return new Response(
-          JSON.stringify({
-            id: `e-${keys.length}`,
-            serverId: 's1',
-            name: 'fox',
-            mime: 'image/gif',
-            sizeBytes: 6,
-            width: 32,
-            height: 32,
-            animated: false,
-            createdAt: '2026-12-29T00:00:00Z',
-            url: '/api/servers/s1/emoji/e-1/file',
-          }),
-          { status: 201, headers: { 'Content-Type': 'application/json' } },
-        )
+        this.status = 201
+        this.responseText = JSON.stringify({
+          id: `e-${keys.length}`,
+          serverId: 's1',
+          name: 'fox',
+          mime: 'image/gif',
+          sizeBytes: 6,
+          width: 32,
+          height: 32,
+          animated: false,
+          createdAt: '2026-12-29T00:00:00Z',
+          url: '/api/servers/s1/emoji/e-1/file',
+        })
+        for (const fn of this.listeners.load ?? []) fn()
       }
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
-    }) as typeof fetch
+    }
+    ;(globalThis as unknown as { XMLHttpRequest: typeof MockUploadXHR }).XMLHttpRequest = MockUploadXHR
 
     const w = mount(CustomEmojiSettings, { props: { serverId: 's1' } })
     await flushPromises()
@@ -267,24 +278,34 @@ describe('F1 frontend Idempotency-Key per opened form', () => {
   it('RoomView failed upload retry reuses the same Idempotency-Key', async () => {
     const keys: string[] = []
     let failFirst = true
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString()
-      if (url === '/api/rooms/r1/files' && init?.method === 'POST') {
-        const hdrs = new Headers(init?.headers)
-        keys.push(hdrs.get('Idempotency-Key') ?? '')
+    class MockRoomUploadXHR {
+      headers: Record<string, string> = {}
+      status = 0
+      statusText = ''
+      responseText = ''
+      withCredentials = false
+      listeners: Record<string, (() => void)[]> = {}
+      upload = { addEventListener: () => {} }
+      open() {}
+      setRequestHeader(k: string, v: string) { this.headers[k] = v }
+      addEventListener(type: string, fn: () => void) { (this.listeners[type] ||= []).push(fn) }
+      abort() {}
+      send() {
+        keys.push(this.headers['Idempotency-Key'] ?? '')
         if (failFirst) {
           failFirst = false
-          throw new TypeError('Failed to fetch')
+          for (const fn of this.listeners.error ?? []) fn()
+          return
         }
-        return new Response(
-          JSON.stringify({
-            attachments: [{ id: 'att-99', kind: 'file', name: 'notes.txt', size: 12, url: '/api/files/att-99' }],
-          }),
-          { status: 201, headers: { 'Content-Type': 'application/json' } },
-        )
+        this.status = 201
+        this.responseText = JSON.stringify({
+          attachments: [{ id: 'att-99', kind: 'file', name: 'notes.txt', size: 12, url: '/api/files/att-99' }],
+        })
+        for (const fn of this.listeners.load ?? []) fn()
       }
-      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
-    }) as typeof fetch
+    }
+    ;(globalThis as unknown as { XMLHttpRequest: typeof MockRoomUploadXHR }).XMLHttpRequest = MockRoomUploadXHR
+    globalThis.fetch = vi.fn(async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch
 
     const w = mount(RoomView, { attachTo: document.body })
     await flushPromises()
