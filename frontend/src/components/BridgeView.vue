@@ -380,6 +380,7 @@ function pinnedCardLostMyTurn(pin: NonNullable<typeof pinnedEdit.value>, live: B
 function onEditFocusIn(surface: BridgeEditSurface, current: BridgeItem | null, e: FocusEvent) {
   const el = e.target as HTMLElement | null
   if (!current || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
+  if (el.closest?.('.cm-bridge-card-talk')) return
   const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
   const cur = pinnedEdit.value
   if (cur && cur.surface === surface && cur.item.id === current.id) {
@@ -393,6 +394,7 @@ function onEditFocusIn(surface: BridgeEditSurface, current: BridgeItem | null, e
 function onEditInput(surface: BridgeEditSurface, current: BridgeItem | null, e: Event) {
   const el = e.target as HTMLElement | null
   if (!current || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
+  if (el.closest?.('.cm-bridge-card-talk')) return
   const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
   if (pendingAttempt.value && current.card?.id === pendingAttempt.value.cardId && val.trim() !== pendingAttempt.value.note) {
     pendingAttempt.value = null
@@ -411,6 +413,7 @@ function onEditFocusOut(surface: BridgeEditSurface, e: FocusEvent) {
   if (!cur || cur.surface !== surface) return
   const el = e.target as HTMLElement | null
   if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
+  if (el.closest?.('.cm-bridge-card-talk')) return
   const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
   cur.hasFocus = false
   cur.hasWords = val.length > 0
@@ -1283,7 +1286,75 @@ onMounted(() => {
   document.addEventListener('visibilitychange', readIfSeen)
   window.addEventListener('focus', readOnFocus)
 })
+const activeVoiceCardKey = computed(() => {
+  if (cardOpen.value) return activePopCard.value?.id || ''
+  if (activePanelItem.value) return activePanelItem.value.id
+  return activeLeadItem.value?.id || ''
+})
+watch(
+  activeVoiceCardKey,
+  (k) => {
+    state.activeVoiceCardKey = k
+  },
+  { immediate: true },
+)
+
+const keptClosedCardTalks = computed(() => {
+  const byId = new Map(items.value.map((i) => [i.id, i]))
+  const out: Array<{ key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string }> = []
+  for (const [key, raw] of Object.entries(state.cardTalkDrafts)) {
+    const text = (raw ?? '').trim()
+    if (!text) continue
+    const live = byId.get(key)
+    const stillOpen = Boolean(live && (!live.card || live.card.state === 'open'))
+    if (stillOpen) continue
+    if (activeVoiceCardKey.value === key && live) continue
+    const meta = state.cardTalkMeta[key]
+    out.push({
+      key,
+      text,
+      title: meta?.title || 'Card',
+      roomId: meta?.roomId || generalRoom.value?.id || '',
+      roomName: meta?.roomName || generalRoom.value?.name || 'general',
+      cardId: meta?.cardId,
+      agentHandle: meta?.agentHandle,
+    })
+  }
+  return out
+})
+
+const keptSendErr = ref('')
+function sendKeptCardTalk(entry: { key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string }) {
+  keptSendErr.value = ''
+  if (!entry.roomId || !entry.text) return
+  let body = entry.text
+  if (!entry.cardId) {
+    const prefix = entry.agentHandle ? `@${entry.agentHandle} ` : ''
+    body = `${prefix}About: ${entry.title} - ${entry.text}`
+  }
+  const ok = actions.sendToRoom(entry.roomId, body, {
+    spoken: Boolean(state.cardTalkSpoken[entry.key]),
+    aboutCardId: entry.cardId,
+    aboutCardTitle: entry.title,
+  })
+  if (ok) {
+    actions.clearCardTalkDraft(entry.key)
+  } else {
+    keptSendErr.value = state.sendError || 'Could not send right now.'
+  }
+}
+
+function openAboutCardFromTalk(card: { id: string; title: string }) {
+  const match = items.value.find((i) => i.card?.id === card.id)
+  if (match) {
+    void open(match, false)
+    return
+  }
+  actions.openCardById(card.id)
+}
+
 onBeforeUnmount(() => {
+  state.activeVoiceCardKey = ''
   reads++
   openReads++
   activeController?.abort()
@@ -1536,7 +1607,15 @@ onBeforeUnmount(() => {
           <div class="cm-bridge-talk-msgs">
             <div v-for="m in generalRecent" :key="m.id" class="cm-bridge-talk-row">
               <span class="cm-bridge-talk-who" :class="m.senderKind">{{ m.sender }}</span>
-              <span class="cm-bridge-talk-txt" v-html="renderTalkBody(m)" />
+              <span class="cm-bridge-talk-body">
+                <button
+                  v-if="m.aboutCard && !m.deletedAt"
+                  type="button"
+                  class="cm-about-card-tag cm-bridge-talk-card-tag"
+                  @click="openAboutCardFromTalk(m.aboutCard)"
+                >About: {{ m.aboutCard.title }}</button>
+                <span class="cm-bridge-talk-txt" v-html="renderTalkBody(m)" />
+              </span>
               <span class="cm-bridge-talk-time">{{ shortTime(m.ts) }}</span>
             </div>
             <p v-if="!generalRecent.length" class="cm-hint cm-bridge-talk-empty">No messages in #{{ generalRoom.name }} yet.</p>
@@ -1561,6 +1640,32 @@ onBeforeUnmount(() => {
         class="cm-bridge-panel"
         @keydown="(e) => panelAnswerRef?.onPanelKeydown(e)"
       >
+        <div
+          v-for="kept in keptClosedCardTalks"
+          :key="'kept-' + kept.key"
+          class="cm-bridge-talk-kept"
+          role="status"
+        >
+          <div class="cm-bridge-talk-kept-copy">
+            <strong>Your words about {{ kept.title }} are still here:</strong>
+            <span class="cm-bridge-talk-kept-txt">{{ kept.text }}</span>
+          </div>
+          <div class="cm-bridge-talk-kept-acts">
+            <button
+              v-if="kept.roomId"
+              type="button"
+              class="cm-btn xs cm-bridge-talk-kept-send"
+              @click="sendKeptCardTalk(kept)"
+            >Send to #{{ kept.roomName }}</button>
+            <button
+              type="button"
+              class="cm-btn xs alt"
+              @click="actions.clearCardTalkDraft(kept.key)"
+            >Discard</button>
+          </div>
+          <p v-if="keptSendErr" class="cm-err" role="alert">{{ keptSendErr }}</p>
+        </div>
+
         <div v-if="!cardOpen && lastNoted && (canUndoNoted || undoErrForNoted) && !notingPause" class="cm-bridge-noted cm-bridge-panel-noted" role="status">
           <div class="cm-bridge-noted-copy">
             <strong>Noted:</strong>

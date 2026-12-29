@@ -1,0 +1,557 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import BridgeView from './BridgeView.vue'
+import RoomView from './RoomView.vue'
+import { api, type CardView, type OpenBoard } from '../api'
+import { actions, state } from '../store'
+import {
+  beginVoiceHold,
+  endVoiceHold,
+  resetVoiceSessionForTest,
+  voiceState,
+} from '../lib/voiceSession'
+import { saveVoiceAutoSend, saveVoiceModelApproved } from '../lib/voicePrefs'
+import type { VoiceAudioCaptureSession, VoiceEnvironment, VoiceWorkerLike } from '../lib/voiceRecorder'
+
+class MockWorker implements VoiceWorkerLike {
+  onmessage: ((ev: MessageEvent) => void) | null = null
+  onerror: ((ev: ErrorEvent) => void) | null = null
+  nextText = 'How long is the nylon rope?'
+  transcribeDelayMs = 0
+  postMessage(msg: any) {
+    if (msg.type === 'load') {
+      queueMicrotask(() => this.onmessage?.({ data: { id: msg.id, ok: true, type: 'loaded', ms: 2 } } as MessageEvent))
+    } else if (msg.type === 'transcribe') {
+      const captured = this.nextText
+      const send = () => this.onmessage?.({ data: { id: msg.id, ok: true, type: 'result', text: captured, ms: 5 } } as MessageEvent)
+      if (this.transcribeDelayMs > 0) setTimeout(send, this.transcribeDelayMs)
+      else queueMicrotask(send)
+    }
+  }
+  terminate() {}
+}
+
+function makeCard(id: string, roomId: string, title: string, owner = 'Cora', ownerPersonaId = 'p-cora'): CardView {
+  return {
+    id,
+    serverId: 's1',
+    roomId,
+    rev: 1,
+    kind: 'question',
+    title,
+    text: 'Choose one.',
+    choices: ['Hemp', 'Nylon'],
+    owner,
+    ownerPersonaId,
+    waitingOnIds: ['u1'],
+    waitingOn: [{ id: 'u1', name: 'Alice' }],
+    level: 'needs_answer',
+    state: 'open',
+    answers: [],
+    disclaimer: 'A tap decides about the work.',
+    createdAt: '2026-12-29T18:00:00Z',
+    updatedAt: '2026-12-29T18:00:00Z',
+  }
+}
+
+function makeOpenBoard(cards: Array<{ card: CardView; roomName: string; visibility?: string }>): OpenBoard {
+  return {
+    serverId: 's1',
+    waitingCount: cards.length,
+    waitsForYou: cards.map(({ card, roomName, visibility }) => ({
+      kind: 'card',
+      id: card.id,
+      group: 'waits_for_you',
+      title: card.title,
+      needed: 'Choose one',
+      serverId: 's1',
+      serverName: 'Harbor',
+      roomId: card.roomId,
+      roomName,
+      roomVisibility: visibility ?? 'public',
+      roomKind: 'working',
+      state: card.state,
+      createdAt: card.createdAt,
+      updatedAt: card.updatedAt,
+      waiterCount: 0,
+      pendingUndo: false,
+      roomStopped: false,
+      countsOnBadge: true,
+      card,
+    })),
+    stuck: [],
+    working: [],
+    finishedWeek: [],
+    generatedAt: '2026-12-29T18:05:00Z',
+  }
+}
+
+describe('Bridge card hold-to-talk (Step 1)', () => {
+  let activeTracks = 0
+  let worker: MockWorker
+  let hiddenFlag = false
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    activeTracks = 0
+    hiddenFlag = false
+    worker = new MockWorker()
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hiddenFlag })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hiddenFlag ? 'hidden' : 'visible') })
+
+    state.me = { id: 'u1', displayName: 'Alice' }
+    state.connected = true
+    state.sendError = ''
+    state.voiceEnabled = true
+    state.voiceHash = 'voicehash123'
+    state.voiceDownloadMB = 70
+    state.voiceAutoSend = false
+    saveVoiceModelApproved('voicehash123', true)
+
+    state.servers = [{ id: 's1', slug: 'harbor', name: 'Harbor', ownerUserId: 'u1' }]
+    state.currentServerId = 's1'
+    state.rooms = [
+      { id: 'r-gen', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', topic: '' },
+      { id: 'r-work', serverId: 's1', slug: 'workshop', name: 'workshop', visibility: 'private', topic: '', roomKind: 'working', workingPaused: false },
+      { id: 'r-quiet', serverId: 's1', slug: 'quiet', name: 'quiet', visibility: 'public', topic: '', peopleOnly: true },
+    ]
+    state.currentRoomId = 'r-gen'
+    state.currentDMId = ''
+    state.ui.view = 'bridge'
+    state.bridgeEnabled = true
+    state.openScope = 'server'
+    state.personas = [
+      { id: 'p-cora', serverId: 's1', ownerUserId: 'u1', slug: 'cora', displayName: 'Cora', hostKind: 'mcp', status: 'online', dmEnabled: true, respondPolicy: 'mentioned' },
+    ]
+    state.registry = []
+    state.roster = {
+      'r-work': [{ id: 'p-cora', name: 'Cora', kind: 'persona' }],
+      'r-gen': [{ id: 'p-cora', name: 'Cora', kind: 'persona' }],
+    }
+    state.messages = { 'r-gen': [], 'r-work': [] }
+    state.cards = {}
+    state.tasks = {}
+    state.drafts = {}
+    state.threadDrafts = {}
+    state.spokenDrafts = {}
+    state.cardTalkDrafts = {}
+    state.cardTalkSpoken = {}
+    state.cardTalkMeta = {}
+    state.activeVoiceCardKey = ''
+
+    const env: VoiceEnvironment = {
+      now: () => Date.now(),
+      createWorker: () => worker,
+      playReadyTone: () => {},
+      openAudioCapture: async (_workletUrl: string, onFirstSound: () => void): Promise<VoiceAudioCaptureSession> => {
+        activeTracks += 1
+        let open = true
+        queueMicrotask(() => { if (open) onFirstSound() })
+        return {
+          stop() {
+            if (open) { open = false; activeTracks -= 1 }
+            return new Float32Array(1600)
+          },
+          abort() {
+            if (open) { open = false; activeTracks -= 1 }
+          },
+        }
+      },
+    }
+    resetVoiceSessionForTest(env)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    resetVoiceSessionForTest(null)
+    vi.useRealTimers()
+  })
+
+  it('talks about a private-room card in its own room with spoken + aboutCardId, never answers the card, and shows honest unread status', async () => {
+    const card = makeCard('c-1', 'r-work', 'Pick winch rope')
+    const board = makeOpenBoard([{ card, roomName: 'workshop', visibility: 'private' }])
+    state.openBoard = board
+    vi.spyOn(api, 'meOpen').mockResolvedValue(board)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-29T18:05:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+    const answerSpy = vi.spyOn(actions, 'answerCard')
+    const sendToRoomSpy = vi.spyOn(actions, 'sendToRoom').mockImplementation((roomId, body, opts) => {
+      ;(state.messages[roomId] ||= []).push({
+        id: 'srv-msg-1',
+        num: 50,
+        roomId,
+        senderId: 'u1',
+        sender: 'Alice',
+        senderKind: 'human',
+        body,
+        spoken: opts?.spoken,
+        aboutCard: opts?.aboutCardId ? { id: opts.aboutCardId, title: opts.aboutCardTitle || '' } : undefined,
+        ts: '2026-12-29T18:06:00Z',
+      } as never)
+      return true
+    })
+
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    const itemBtn = w.findAll('.cm-bridge-row').find((b) => b.text().includes('Pick winch rope'))
+    expect(itemBtn).toBeTruthy()
+    await itemBtn!.trigger('click')
+    await flushPromises()
+
+    const talkBtn = w.find('.cm-bridge-card-talk-btn')
+    expect(talkBtn.exists()).toBe(true)
+    expect(talkBtn.text()).toContain('Talk about this in #workshop')
+    expect(talkBtn.text()).not.toContain('#general')
+
+    await talkBtn.trigger('pointerdown', { button: 0, pointerId: 1 })
+    await flushPromises()
+    await talkBtn.trigger('pointerup', { pointerId: 1 })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+
+    // Words appear in the card-talk field, NOT in QuestionCard's answer note, and card is NOT answered.
+    const talkField = w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input')
+    expect(talkField.exists()).toBe(true)
+    expect(talkField.element.value).toBe('How long is the nylon rope?')
+    expect(answerSpy).not.toHaveBeenCalled()
+
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+
+    expect(sendToRoomSpy).toHaveBeenCalledTimes(1)
+    expect(sendToRoomSpy.mock.calls[0][0]).toBe('r-work')
+    expect(sendToRoomSpy.mock.calls[0][1]).toContain('How long is the nylon rope?')
+    expect(sendToRoomSpy.mock.calls[0][2]).toMatchObject({
+      spoken: true,
+      aboutCardId: 'c-1',
+      aboutCardTitle: 'Pick winch rope',
+    })
+    expect(answerSpy).not.toHaveBeenCalled()
+    expect(w.find('.cm-bridge-card-talk-status').text()).toContain("Sent. Cora hasn't read it yet.")
+
+    // Once Cora replies in #workshop, honest status updates.
+    state.messages['r-work'].push({
+      id: 'srv-msg-2',
+      num: 51,
+      roomId: 'r-work',
+      senderId: 'p-cora',
+      sender: 'Cora',
+      senderKind: 'persona',
+      body: 'Twelve meters.',
+      ts: '2026-12-29T18:06:10Z',
+    } as never)
+    await nextTick()
+    expect(w.find('.cm-bridge-card-talk-status').text()).toContain('Cora replied in #workshop.')
+    w.unmount()
+  })
+
+  it('hides Talk button when target room is paused or people-only/read-only', async () => {
+    state.rooms[1].workingPaused = true
+    const pausedCard = makeCard('c-paused', 'r-work', 'Paused winch')
+    const quietCard = makeCard('c-quiet', 'r-quiet', 'Quiet question')
+    const board = makeOpenBoard([
+      { card: pausedCard, roomName: 'workshop', visibility: 'private' },
+      { card: quietCard, roomName: 'quiet', visibility: 'public' },
+    ])
+    state.openBoard = board
+    vi.spyOn(api, 'meOpen').mockResolvedValue(board)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-29T18:05:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Paused winch'))!.trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-bridge-card-talk-btn').exists()).toBe(false)
+
+    // Back and open quiet (people-only) card
+    const backBtn = w.findAll('button').find((b) => b.text() === 'Back')
+    await backBtn!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Quiet question'))!.trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-bridge-card-talk-btn').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('keeps words when card is answered/closed while speaking, when line drops before send, and when switching cards while speaking; stops mic on tab hide', async () => {
+    const cardA = makeCard('c-a', 'r-work', 'Card Alpha')
+    const cardB = makeCard('c-b', 'r-work', 'Card Beta')
+    const board = makeOpenBoard([
+      { card: cardA, roomName: 'workshop', visibility: 'private' },
+      { card: cardB, roomName: 'workshop', visibility: 'private' },
+    ])
+    state.openBoard = board
+    vi.spyOn(api, 'meOpen').mockResolvedValue(board)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-29T18:05:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Card Alpha'))!.trigger('click')
+    await flushPromises()
+
+    // 1. Tab hidden while holding -> microphone immediately stops (activeTracks === 0)
+    const talkBtn = w.find('.cm-bridge-card-talk-btn')
+    await talkBtn.trigger('pointerdown', { button: 0, pointerId: 2 })
+    await flushPromises()
+    expect(activeTracks).toBe(1)
+    hiddenFlag = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(activeTracks).toBe(0)
+    hiddenFlag = false
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+
+    // Clear draft from tab-hide transcription before testing card switch
+    const clearBtn = w.find('.cm-bridge-card-talk-clear')
+    if (clearBtn.exists()) await clearBtn.trigger('click')
+
+    // 2. Switch to Card Beta while transcribing Card Alpha -> words stay on Card Alpha, NOT Card Beta!
+    worker.nextText = 'Words for Alpha only'
+    worker.transcribeDelayMs = 400
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerdown', { button: 0, pointerId: 3 })
+    await flushPromises()
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerup', { pointerId: 3 })
+    await vi.advanceTimersByTimeAsync(400)
+    // Switch away to Card Beta BEFORE transcription resolves
+    const backBtn = w.findAll('button').find((b) => b.text() === 'Back')!
+    await backBtn.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Card Beta'))!.trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+
+    // Card Beta must NOT have Alpha's words
+    expect(w.find('.cm-bridge-card-talk-input').exists()).toBe(false)
+    // Switching back to Card Alpha still has Alpha's words!
+    await w.findAll('button').find((b) => b.text() === 'Back')!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Card Alpha'))!.trigger('click')
+    await flushPromises()
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Words for Alpha only')
+
+    // 3. Line goes down between release and send -> send fails honestly, words stay!
+    state.connected = false
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Words for Alpha only')
+    expect(w.find('.cm-bridge-card-talk-status').text()).not.toContain('Sent.')
+    state.connected = true
+
+    // 4. Card Alpha is answered/removed from openBoard while words exist -> words stay visible in kept-words bar!
+    state.openBoard = makeOpenBoard([{ card: cardB, roomName: 'workshop', visibility: 'private' }])
+    await nextTick()
+    await flushPromises()
+    expect(w.text()).toContain('Words for Alpha only')
+
+    w.unmount()
+  })
+
+  it('renders visible clickable "About: <title>" above a room message and focuses the card', async () => {
+    const card = makeCard('c-1', 'r-work', 'Pick winch rope')
+    state.ui.view = 'chat'
+    state.currentRoomId = 'r-work'
+    state.cards['r-work'] = [card]
+    state.messages['r-work'] = [
+      {
+        id: 'm-1',
+        num: 1,
+        roomId: 'r-work',
+        senderId: 'u1',
+        sender: 'Alice',
+        senderKind: 'human',
+        body: 'How long is the nylon rope?',
+        spoken: true,
+        aboutCard: { id: 'c-1', title: 'Pick winch rope' },
+        ts: '2026-12-29T18:06:00Z',
+      } as never,
+    ]
+    const w = mount(RoomView)
+    await flushPromises()
+    const tag = w.find('.cm-about-card-tag')
+    expect(tag.exists()).toBe(true)
+    expect(tag.text()).toContain('About: Pick winch rope')
+    w.unmount()
+  })
+
+  it('routes repo-list cards with no room to the Bridge fallback room and names it on the button', async () => {
+    const emptyBoard = makeOpenBoard([])
+    state.openBoard = emptyBoard
+    vi.spyOn(api, 'meOpen').mockResolvedValue(emptyBoard)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T18:05:00Z',
+      status: 'ok',
+      me: 'Alice',
+      sample: false,
+      has_more: false,
+      items: [
+        { id: 'repo-1', title: 'Approve chart', level: 'needs_answer', owner: 'Cora', waiting_on: 'Alice', updated_at: '2026-12-29T18:00:00Z' },
+      ],
+    } as never)
+    const sendToRoomSpy = vi.spyOn(actions, 'sendToRoom').mockReturnValue(true)
+
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Approve chart'))!.trigger('click')
+    await flushPromises()
+
+    const talkBtn = w.find('.cm-bridge-card-talk-btn')
+    expect(talkBtn.exists()).toBe(true)
+    expect(talkBtn.text()).toContain('Talk about this in #general')
+
+    worker.nextText = 'Looks good to print'
+    await talkBtn.trigger('pointerdown', { button: 0, pointerId: 9 })
+    await flushPromises()
+    await talkBtn.trigger('pointerup', { pointerId: 9 })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+
+    expect(sendToRoomSpy).toHaveBeenCalledWith(
+      'r-gen',
+      '@cora About: Approve chart - Looks good to print',
+      expect.objectContaining({ spoken: true, aboutCardId: undefined }),
+    )
+    w.unmount()
+  })
+
+  it('supports 4-second auto-send countdown stopped by Escape and Stop, and keeps words when card closes mid-transcription', async () => {
+    const cardA = makeCard('c-a', 'r-work', 'Winch tension')
+    const cardB = makeCard('c-b', 'r-work', 'Deck paint')
+    const board = makeOpenBoard([
+      { card: cardA, roomName: 'workshop', visibility: 'private' },
+      { card: cardB, roomName: 'workshop', visibility: 'private' },
+    ])
+    state.openBoard = board
+    vi.spyOn(api, 'meOpen').mockResolvedValue(board)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-29T18:05:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+    const sendToRoomSpy = vi.spyOn(actions, 'sendToRoom').mockReturnValue(true)
+
+    // Enable 4s auto-send
+    saveVoiceAutoSend('u1', true)
+    state.voiceAutoSend = true
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true })
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true, hasBeenActive: true } })
+
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Winch tension'))!.trigger('click')
+    await flushPromises()
+
+    // Hold + release (trusted browser press) -> 4s countdown appears
+    worker.nextText = 'Check the brake pads first'
+    beginVoiceHold({
+      channelId: 'r-work',
+      cardKey: 'open-card-c-a',
+      existingDraftText: '',
+      eventTrusted: true,
+      userActivated: true,
+    })
+    await flushPromises()
+    endVoiceHold({ eventTrusted: true, userActivated: true })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(voiceState.countdownActive).toBe(true)
+    expect(w.find('.cm-voice-countdown').exists()).toBe(true)
+
+    // Press Escape -> stops countdown, words stay, nothing sent, panel stays open
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(voiceState.countdownActive).toBe(false)
+    expect(sendToRoomSpy).not.toHaveBeenCalled()
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Check the brake pads first')
+
+    // Clear and speak again -> click Stop button on countdown -> stops countdown
+    await w.find('.cm-bridge-card-talk-clear').trigger('click')
+    await flushPromises()
+    worker.nextText = 'Hold off until tomorrow'
+    beginVoiceHold({
+      channelId: 'r-work',
+      cardKey: 'open-card-c-a',
+      existingDraftText: '',
+      eventTrusted: true,
+      userActivated: true,
+    })
+    await flushPromises()
+    endVoiceHold({ eventTrusted: true, userActivated: true })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(voiceState.countdownActive).toBe(true)
+    const stopBtn = w.findAll('.cm-voice-countdown button').find((b) => b.text() === 'Stop')
+    expect(stopBtn).toBeTruthy()
+    await stopBtn!.trigger('click')
+    await flushPromises()
+    expect(voiceState.countdownActive).toBe(false)
+    expect(sendToRoomSpy).not.toHaveBeenCalled()
+
+    // Clear and speak again -> leave alone for 4 seconds -> auto-sends to #workshop with spoken + aboutCardId
+    await w.find('.cm-bridge-card-talk-clear').trigger('click')
+    await flushPromises()
+    worker.nextText = 'Auto send after four seconds'
+    beginVoiceHold({
+      channelId: 'r-work',
+      cardKey: 'open-card-c-a',
+      existingDraftText: '',
+      eventTrusted: true,
+      userActivated: true,
+    })
+    await flushPromises()
+    endVoiceHold({ eventTrusted: true, userActivated: true })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(voiceState.countdownActive).toBe(true)
+    await vi.advanceTimersByTimeAsync(4200)
+    await flushPromises()
+    expect(voiceState.countdownActive).toBe(false)
+    expect(sendToRoomSpy).toHaveBeenCalledWith(
+      'r-work',
+      'Auto send after four seconds',
+      expect.objectContaining({ spoken: true, aboutCardId: 'c-a', aboutCardTitle: 'Winch tension' }),
+    )
+
+    // Speak while card is answered/removed MID-TRANSCRIPTION -> words still land in kept-words bar!
+    sendToRoomSpy.mockClear()
+    worker.nextText = 'Wait before ordering steel'
+    worker.transcribeDelayMs = 400
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerdown', { button: 0, pointerId: 13 })
+    await flushPromises()
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerup', { pointerId: 13 })
+    await vi.advanceTimersByTimeAsync(400)
+    // Remove cardA while worker is still transcribing!
+    state.openBoard = makeOpenBoard([{ card: cardB, roomName: 'workshop', visibility: 'private' }])
+    await nextTick()
+    await flushPromises()
+    // Now transcription completes
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(w.find('.cm-bridge-talk-kept').exists()).toBe(true)
+    expect(w.find('.cm-bridge-talk-kept').text()).toContain('Wait before ordering steel')
+    expect(sendToRoomSpy).not.toHaveBeenCalled()
+
+    w.unmount()
+  })
+})

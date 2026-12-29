@@ -375,7 +375,8 @@ export interface PictureSpotRef {
 export interface ThreadSummary { count: number; lastAt: string; lastSender: string; lastSenderKind: string }
 export interface ThreadResponse { root: Message; messages: Message[]; total: number }
 export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string; deleted?: boolean }
-export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; humanBody?: string; ts: string; editedAt?: string; deletedAt?: string; changeSeq?: number; systemNotice?: boolean; replyTo?: ReplyQuote; threadRootId?: string; thread?: ThreadSummary; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef; callsMe?: boolean; spoken?: boolean }
+export interface AboutCardRef { id: string; title: string }
+export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; humanBody?: string; ts: string; editedAt?: string; deletedAt?: string; changeSeq?: number; systemNotice?: boolean; replyTo?: ReplyQuote; threadRootId?: string; thread?: ThreadSummary; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef; callsMe?: boolean; spoken?: boolean; aboutCard?: AboutCardRef }
 export interface SearchHit extends Message { roomName: string; roomVisibility: string }
 export interface RoomPin {
   roomId: string

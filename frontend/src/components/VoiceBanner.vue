@@ -16,11 +16,17 @@ import {
 const props = defineProps<{
   channelId: string
   threadRootId?: string
+  cardKey?: string
 }>()
 
 const matchesScope = computed(() => {
   const tr = props.threadRootId || ''
-  return voiceState.targetChannelId === props.channelId && voiceState.targetThreadRootId === tr
+  const ck = props.cardKey || ''
+  return (
+    voiceState.targetChannelId === props.channelId &&
+    voiceState.targetThreadRootId === tr &&
+    voiceState.targetCardKey === ck
+  )
 })
 
 const showConsent = computed(() => voiceState.needsConsent && matchesScope.value)
@@ -41,12 +47,14 @@ const showNotice = computed(() =>
 const showSuggestions = computed(() =>
   voiceState.suggestions.length > 0 &&
   voiceState.suggestionsChannelId === props.channelId &&
-  voiceState.suggestionsThreadRootId === (props.threadRootId || ''),
+  voiceState.suggestionsThreadRootId === (props.threadRootId || '') &&
+  voiceState.suggestionsCardKey === (props.cardKey || ''),
 )
 const showCountdown = computed(() =>
   voiceState.countdownActive &&
   voiceState.countdownChannelId === props.channelId &&
-  voiceState.countdownThreadRootId === (props.threadRootId || ''),
+  voiceState.countdownThreadRootId === (props.threadRootId || '') &&
+  voiceState.countdownCardKey === (props.cardKey || ''),
 )
 const countdownSec = computed(() => Math.max(1, Math.ceil(voiceState.countdownRemainingMs / 1000)))
 const downloadLabel = computed(() => {

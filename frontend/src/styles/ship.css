@@ -3286,6 +3286,140 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-muted);
   flex-shrink: 0;
 }
+.cm-bridge-talk-body {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.cm-about-card-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 168, 83, 0.48);
+  background: rgba(212, 168, 83, 0.13);
+  color: var(--ship-gold-bright);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-about-card-tag:hover,
+.cm-about-card-tag:focus-visible {
+  background: rgba(212, 168, 83, 0.24);
+  border-color: var(--ship-gold-bright);
+}
+.cm-bridge-talk-card-tag {
+  margin: 0;
+  padding: 1px 7px;
+  font-size: 11px;
+  flex-shrink: 0;
+  max-width: 180px;
+}
+.cm-bridge-card-talk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.cm-bridge-card-talk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  text-align: center;
+}
+.cm-bridge-card-talk-btn.listening {
+  border-color: var(--ship-gold-bright);
+  background: rgba(212, 168, 83, 0.24);
+  color: var(--ship-gold-bright);
+  box-shadow: 0 0 0 2px rgba(240, 201, 107, 0.28);
+}
+.cm-bridge-card-talk-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cm-bridge-card-talk-input {
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(212, 168, 83, 0.4);
+  background: #0d1d34;
+  color: var(--ship-text-primary);
+  font-size: 14px;
+  line-height: 1.35;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.cm-bridge-card-talk-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cm-bridge-card-talk-send {
+  min-height: 40px;
+}
+.cm-bridge-card-talk-status {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ship-text-muted);
+}
+.cm-bridge-card-talk-status.error {
+  color: #feb2b2;
+}
+.cm-bridge-card-talk-disabled {
+  margin: 0;
+  font-size: 12.5px;
+}
+.cm-bridge-talk-kept {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(212, 168, 83, 0.48);
+  background: rgba(212, 168, 83, 0.12);
+  font-size: 13px;
+}
+.cm-bridge-talk-kept-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cm-bridge-talk-kept-txt {
+  color: var(--ship-text-primary);
+  word-break: break-word;
+}
+.cm-bridge-talk-kept-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cm-card-slot.cm-card-flash {
+  outline: 2px solid var(--ship-gold-bright);
+  border-radius: 12px;
+}
 .cm-bridge-talk-empty { margin: 0; font-size: 12.5px; }
 .cm-bridge-talk-form {
   display: flex;

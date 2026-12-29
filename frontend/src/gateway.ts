@@ -194,7 +194,7 @@ export class Gateway {
     this.rawSubscribe(channel)
   }
 
-  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { replyTo?: string; threadRootId?: string; echo?: boolean; spoken?: boolean }) {
+  send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { replyTo?: string; threadRootId?: string; echo?: boolean; spoken?: boolean; aboutCardId?: string }) {
     const frame: Record<string, unknown> = { type: 'message', channel, body }
     if (attachmentIds && attachmentIds.length) frame.attachmentIds = attachmentIds
     if (gifs && gifs.length) frame.gifs = gifs
@@ -202,6 +202,7 @@ export class Gateway {
     if (opts?.threadRootId) frame.threadRootId = opts.threadRootId
     if (opts?.echo) frame.echo = true
     if (opts?.spoken) frame.spoken = true
+    if (opts?.aboutCardId) frame.aboutCardId = opts.aboutCardId
     this.rawSend(frame)
   }
 

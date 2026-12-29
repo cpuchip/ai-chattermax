@@ -8,6 +8,7 @@ import { clearCardDraft, loadCardDraft, saveCardDraft } from '../lib/drafts'
 import { renderMarkdown } from '../lib/markdown'
 import QuestionCard from './QuestionCard.vue'
 import TaskCard from './TaskCard.vue'
+import BridgeCardTalk from './BridgeCardTalk.vue'
 
 const props = withDefaults(defineProps<{
   item: BridgeItem
@@ -251,6 +252,11 @@ defineExpose({ focusFirst, onPanelKeydown })
         </p>
       </form>
     </template>
+
+    <BridgeCardTalk
+      :item="item"
+      :general-room="generalRoom"
+    />
 
     <div v-if="canSeeInChat || siteHost" class="cm-bridge-answer-foot">
       <button

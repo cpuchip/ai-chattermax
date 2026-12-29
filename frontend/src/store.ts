@@ -143,6 +143,10 @@ interface State {
   voiceDownloadMB: number
   voiceAutoSend: boolean
   spokenDrafts: Record<string, { rawText: string; spoken: boolean }>
+  cardTalkDrafts: Record<string, string>
+  cardTalkSpoken: Record<string, boolean>
+  cardTalkMeta: Record<string, { title: string; roomId: string; roomName: string; cardId?: string; agentName?: string; agentHandle?: string }>
+  activeVoiceCardKey: string
   bridgeEnabled: boolean
   drafts: Record<string, string>
   threadDrafts: Record<string, string>
@@ -232,6 +236,10 @@ export const state = reactive<State>({
   voiceDownloadMB: 0,
   voiceAutoSend: false,
   spokenDrafts: {},
+  cardTalkDrafts: {},
+  cardTalkSpoken: {},
+  cardTalkMeta: {},
+  activeVoiceCardKey: '',
   bridgeEnabled: false,
   drafts: {},
   threadDrafts: {},
@@ -1631,6 +1639,10 @@ export const actions = {
       state.drafts = {}
       state.threadDrafts = {}
       state.spokenDrafts = {}
+      state.cardTalkDrafts = {}
+      state.cardTalkSpoken = {}
+      state.cardTalkMeta = {}
+      state.activeVoiceCardKey = ''
       state.voiceAutoSend = false
       state.pendingAttachments = {}
       return
@@ -2399,6 +2411,16 @@ export const actions = {
     state.openFocusNotice = ''
     void this.loadMeOpen()
   },
+  openCardById(cardId: string) {
+    if (!cardId) return
+    state.ui.view = 'waits'
+    state.ui.drawer = false
+    state.activePicture = null
+    state.activeThread = null
+    state.openFocusCardId = cardId
+    state.openFocusNotice = ''
+    void this.loadMeOpen()
+  },
   serverWaitingCount(serverId: string): number {
     if (!serverId) return 0
     return state.openWaitingByServer[serverId] ?? 0
@@ -2988,6 +3010,22 @@ export const actions = {
     if (state.me) saveVoiceAutoSend(state.me.id, state.voiceAutoSend)
   },
 
+  appendCardTalkDraft(cardKey: string, spokenText: string) {
+    const clean = spokenText.trim()
+    if (!cardKey || !clean) return
+    const prev = state.cardTalkDrafts[cardKey] ?? ''
+    state.cardTalkDrafts[cardKey] = prev.trim() ? `${prev.trimEnd()} ${clean}` : clean
+    state.cardTalkSpoken[cardKey] = true
+    state.composerSyncSeq += 1
+  },
+
+  clearCardTalkDraft(cardKey: string) {
+    if (!cardKey) return
+    delete state.cardTalkDrafts[cardKey]
+    delete state.cardTalkSpoken[cardKey]
+    delete state.cardTalkMeta[cardKey]
+  },
+
   appendSpokenDraft(channelId: string, spokenText: string, threadRootId?: string) {
     const clean = spokenText.trim()
     if (!channelId || !clean) return
@@ -3255,10 +3293,25 @@ export const actions = {
     gateway?.subscribe(roomId)
   },
 
-  sendToRoom(roomId: string, body: string): boolean {
+  sendToRoom(
+    roomId: string,
+    body: string,
+    opts?: { spoken?: boolean; aboutCardId?: string; aboutCardTitle?: string },
+  ): boolean {
     const text = body.trimEnd()
     if (!roomId || !text.trim() || !state.me) return false
-    if (!state.rooms.some((r) => r.id === roomId)) return false
+    const room = state.rooms.find((r) => r.id === roomId)
+    if (!room) return false
+    if (opts?.aboutCardId) {
+      if (room.workingPaused) {
+        state.sendError = 'This room is paused right now.'
+        return false
+      }
+      if (room.peopleOnly || room.canWrite === false || room.writeMode === 'read' || room.writeMode === 'react') {
+        state.sendError = 'Agents cannot answer in this room.'
+        return false
+      }
+    }
     if (!state.connected) {
       state.sendError = OFFLINE_SEND_NOTICE
       return false
@@ -3269,8 +3322,14 @@ export const actions = {
       const knownIds = new Set(existingList.filter((m) => !m.id.startsWith('local-')).map((m) => m.id))
       const wm = getChannelWatermark(roomId)
       ;(state.messages[roomId] ||= []).push({
-        id: localId, senderId: state.me.id,
-        sender: state.me.displayName, senderKind: 'human', body: text, ts: new Date().toISOString(),
+        id: localId,
+        senderId: state.me.id,
+        sender: state.me.displayName,
+        senderKind: 'human',
+        body: text,
+        ts: new Date().toISOString(),
+        spoken: opts?.spoken ? true : undefined,
+        aboutCard: opts?.aboutCardId ? { id: opts.aboutCardId, title: opts.aboutCardTitle || '' } : undefined,
       })
       registerPendingSend({
         localId,
@@ -3285,7 +3344,11 @@ export const actions = {
         notSent: false,
       })
     }
-    gateway?.send(roomId, text, undefined, undefined, { echo: true })
+    gateway?.send(roomId, text, undefined, undefined, {
+      echo: true,
+      spoken: opts?.spoken,
+      aboutCardId: opts?.aboutCardId,
+    })
     return true
   },
 

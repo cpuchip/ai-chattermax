@@ -758,6 +758,12 @@ onUnmounted(() => {
           </div>
         </div>
         <template v-else>
+          <button
+            v-if="m.aboutCard"
+            type="button"
+            class="cm-about-card-tag"
+            @click.stop="actions.openCardById(m.aboutCard.id)"
+          >About: {{ m.aboutCard.title }}</button>
           <div v-if="m.body" class="cm-thread-text" v-html="renderThreadBody(m)" />
           <AttachmentList
             v-if="m.attachments?.length"

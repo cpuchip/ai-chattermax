@@ -52,6 +52,7 @@ type RecordingPhase = 'idle' | 'opening' | 'listening' | 'trailing'
 export interface VoicePressTarget {
   channelId: string
   threadRootId?: string
+  cardKey?: string
   hadExistingDraft: boolean
   userActivated: boolean
   pressTrusted?: boolean

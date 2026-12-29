@@ -387,6 +387,19 @@ const activeCh = computed(() => state.currentDMId || state.currentRoomId)
 const messages = computed(() => state.messages[activeCh.value] ?? [])
 const roomTasks = computed<TaskView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.tasks[state.currentRoomId] ?? [])))
 const roomCards = computed<CardView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.cards[state.currentRoomId] ?? [])))
+function openAboutCard(card: { id: string; title: string }) {
+  if (!card?.id) return
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(card.id) : card.id
+  const el = scroller.value?.querySelector<HTMLElement>(`.cm-card-slot[data-card-id="${escaped}"]`)
+  if (el) {
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.classList.add('cm-card-flash')
+    setTimeout(() => el.classList.remove('cm-card-flash'), 1600)
+    return
+  }
+  actions.openCardById(card.id)
+}
+
 function onRoomCardUpdated(card?: CardView) {
   if (!card) return
   const rid = card.roomId || state.currentRoomId
@@ -3251,6 +3264,14 @@ watch(
               </div>
               <div v-if="item.message.deletedAt" class="cm-deleted-line">Message deleted</div>
               <template v-else>
+                <button
+                  v-if="item.message.aboutCard && !dm"
+                  type="button"
+                  class="cm-about-card-tag"
+                  @click.stop="openAboutCard(item.message.aboutCard)"
+                >
+                  About: {{ item.message.aboutCard.title }}
+                </button>
                 <button v-if="item.message.replyTo" type="button" class="cm-quote" @click="scrollToMsg(item.message.replyTo.id)">
                   <span class="cm-quote-who">↩ {{ item.message.replyTo.sender }}<template v-if="item.message.replyTo.num"> #{{ item.message.replyTo.num }}</template></span>
                   <span class="cm-quote-txt" :class="{ deleted: item.message.replyTo.deleted }">{{ item.message.replyTo.deleted ? 'Message deleted' : item.message.replyTo.quote }}</span>

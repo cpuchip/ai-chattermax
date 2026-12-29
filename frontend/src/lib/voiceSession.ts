@@ -43,11 +43,14 @@ export interface VoiceComposerAdapter {
   getVisibleState: () => { value: string; composing: boolean } | null
   /** Clears the visible composer field after auto-send. */
   clearAfterSend: () => void
+  /** Optional custom send hook (used by card-scoped talk panels on the Bridge). */
+  sendSpoken?: () => boolean
 }
 
 const composerAdapters = new Map<string, VoiceComposerAdapter>()
 
-function composerKey(channelId: string, threadRootId?: string): string {
+function composerKey(channelId: string, threadRootId?: string, cardKey?: string): string {
+  if (cardKey) return `${channelId}|card:${cardKey}`
   return threadRootId ? `${channelId}|${threadRootId}` : channelId
 }
 
@@ -55,8 +58,9 @@ export function registerVoiceComposer(
   channelId: string,
   adapter: VoiceComposerAdapter,
   threadRootId?: string,
+  cardKey?: string,
 ): () => void {
-  const key = composerKey(channelId, threadRootId)
+  const key = composerKey(channelId, threadRootId, cardKey)
   composerAdapters.set(key, adapter)
   return () => {
     if (composerAdapters.get(key) === adapter) {
@@ -80,13 +84,16 @@ export interface VoiceSessionState {
   nothingHeardNotice: boolean
   targetChannelId: string
   targetThreadRootId: string
+  targetCardKey: string
   suggestions: VoiceNameSuggestion[]
   suggestionsChannelId: string
   suggestionsThreadRootId: string
+  suggestionsCardKey: string
   countdownActive: boolean
   countdownRemainingMs: number
   countdownChannelId: string
   countdownThreadRootId: string
+  countdownCardKey: string
 }
 
 export const voiceState = reactive<VoiceSessionState>({
@@ -104,13 +111,16 @@ export const voiceState = reactive<VoiceSessionState>({
   nothingHeardNotice: false,
   targetChannelId: '',
   targetThreadRootId: '',
+  targetCardKey: '',
   suggestions: [],
   suggestionsChannelId: '',
   suggestionsThreadRootId: '',
+  suggestionsCardKey: '',
   countdownActive: false,
   countdownRemainingMs: 0,
   countdownChannelId: '',
   countdownThreadRootId: '',
+  countdownCardKey: '',
 })
 
 let controller: VoiceController | null = null
@@ -302,6 +312,18 @@ function ensureGlobalListeners() {
         }
       },
     )
+    watch(
+      () => state.activeVoiceCardKey,
+      (nextKey, prevKey) => {
+        if (nextKey === prevKey) return
+        if (voiceState.targetCardKey && controller && (controller.isHolding || voiceState.phase === 'opening' || voiceState.phase === 'trailing')) {
+          controller.interruptHold(false)
+        }
+        if (voiceState.countdownActive && voiceState.countdownCardKey && voiceState.countdownCardKey !== nextKey) {
+          stopCountdown('card_changed')
+        }
+      },
+    )
     watch(() => state.voiceAutoSend, (on) => {
       if (!on && voiceState.countdownActive) {
         stopCountdown('switch_off')
@@ -386,23 +408,27 @@ function ensureController(): VoiceController {
           voiceState.canRetry = false
         }
 
-        const key = composerKey(ev.target.channelId, ev.target.threadRootId)
+        const key = composerKey(ev.target.channelId, ev.target.threadRootId, ev.target.cardKey)
         const adapter = composerAdapters.get(key)
         const visBefore = adapter?.getVisibleState() ?? null
         const existingDraftNow = (
           visBefore
             ? visBefore.value
-            : ev.target.threadRootId
-              ? (state.threadDrafts[ev.target.threadRootId] ?? '')
-              : (state.drafts[ev.target.channelId] ?? '')
+            : ev.target.cardKey
+              ? (state.cardTalkDrafts[ev.target.cardKey] ?? '')
+              : ev.target.threadRootId
+                ? (state.threadDrafts[ev.target.threadRootId] ?? '')
+                : (state.drafts[ev.target.channelId] ?? '')
         ).trim()
         const wasComposingBefore = Boolean(visBefore?.composing)
-        const hadPendingAttsNow = !ev.target.threadRootId && (state.pendingAttachments[ev.target.channelId]?.length ?? 0) > 0
-        const hadReplyTargetNow = !ev.target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === ev.target.channelId)
+        const hadPendingAttsNow = !ev.target.cardKey && !ev.target.threadRootId && (state.pendingAttachments[ev.target.channelId]?.length ?? 0) > 0
+        const hadReplyTargetNow = !ev.target.cardKey && !ev.target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === ev.target.channelId)
 
         let appliedToVisibleField = false
         if (adapter) {
           appliedToVisibleField = adapter.insertSpoken(text)
+        } else if (ev.target.cardKey) {
+          actions.appendCardTalkDraft(ev.target.cardKey, text)
         } else {
           actions.appendSpokenDraft(ev.target.channelId, text, ev.target.threadRootId)
         }
@@ -413,6 +439,7 @@ function ensureController(): VoiceController {
           voiceState.suggestions = suggestions
           voiceState.suggestionsChannelId = ev.target.channelId
           voiceState.suggestionsThreadRootId = ev.target.threadRootId || ''
+          voiceState.suggestionsCardKey = ev.target.cardKey || ''
         } else {
           clearSuggestions()
         }
@@ -453,11 +480,13 @@ function ensureController(): VoiceController {
 function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSuggestions: boolean) {
   stopCountdown('replaced')
   const expectedSpoken = spokenText.trim()
-  const targetKey = target.threadRootId ? `${target.channelId}|${target.threadRootId}` : target.channelId
+  const targetKey = composerKey(target.channelId, target.threadRootId, target.cardKey)
   const getCurrentDraft = () =>
-    target.threadRootId
-      ? (state.threadDrafts[target.threadRootId] ?? '')
-      : (state.drafts[target.channelId] ?? '')
+    target.cardKey
+      ? (state.cardTalkDrafts[target.cardKey] ?? '')
+      : target.threadRootId
+        ? (state.threadDrafts[target.threadRootId] ?? '')
+        : (state.drafts[target.channelId] ?? '')
 
   const checkVisibleFieldMatches = (): boolean => {
     const adapter = composerAdapters.get(targetKey)
@@ -468,13 +497,15 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
   }
 
   const getCtx = (): AutoSendCheckContext => {
-    const activeKey = currentActiveThreadRoot()
-      ? `${currentActiveChannel()}|${currentActiveThreadRoot()}`
-      : currentActiveChannel()
+    const activeKey = target.cardKey
+      ? (state.activeVoiceCardKey ? composerKey(target.channelId, undefined, state.activeVoiceCardKey) : '')
+      : currentActiveThreadRoot()
+        ? `${currentActiveChannel()}|${currentActiveThreadRoot()}`
+        : currentActiveChannel()
     const autoSendEnabled = syncAutoSendFromStorage()
     const currentDraft = getCurrentDraft()
-    const hasPendingAttachments = !target.threadRootId && (state.pendingAttachments[target.channelId]?.length ?? 0) > 0
-    const hasReplyTarget = !target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === target.channelId)
+    const hasPendingAttachments = !target.cardKey && !target.threadRootId && (state.pendingAttachments[target.channelId]?.length ?? 0) > 0
+    const hasReplyTarget = !target.cardKey && !target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === target.channelId)
     return {
       autoSendEnabled,
       spokenText,
@@ -502,7 +533,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       // auto-send off, or typed text / attachment / reply may have appeared,
       // or the visible field no longer shows the exact spoken words).
       if (!syncAutoSendFromStorage()) return
-      if (!target.threadRootId) {
+      if (!target.cardKey && !target.threadRootId) {
         if ((state.pendingAttachments[target.channelId]?.length ?? 0) > 0) return
         if (state.replyTarget && state.replyTarget.channel === target.channelId) return
       }
@@ -510,6 +541,12 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       if (!checkVisibleFieldMatches()) return
     }
     const adapter = composerAdapters.get(targetKey)
+    if (target.cardKey) {
+      if (adapter?.sendSpoken) {
+        adapter.sendSpoken()
+      }
+      return
+    }
     if (target.threadRootId) {
       const body = state.threadDrafts[target.threadRootId] ?? ''
       if (!body.trim()) return
@@ -541,6 +578,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       voiceState.countdownRemainingMs = remainingMs
       voiceState.countdownChannelId = target.channelId
       voiceState.countdownThreadRootId = target.threadRootId || ''
+      voiceState.countdownCardKey = target.cardKey || ''
     },
     onSend() {
       countdown = null
@@ -588,6 +626,7 @@ export function clearSuggestions() {
   voiceState.suggestions = []
   voiceState.suggestionsChannelId = ''
   voiceState.suggestionsThreadRootId = ''
+  voiceState.suggestionsCardKey = ''
 }
 
 export function applySuggestion(id: string) {
@@ -596,7 +635,11 @@ export function applySuggestion(id: string) {
   stopCountdown('suggestion_tap')
   const ch = voiceState.suggestionsChannelId
   const threadRootId = voiceState.suggestionsThreadRootId
-  if (threadRootId) {
+  const cardKey = voiceState.suggestionsCardKey
+  if (cardKey) {
+    const prev = state.cardTalkDrafts[cardKey] ?? ''
+    state.cardTalkDrafts[cardKey] = applyVoiceNameSuggestion(prev, s)
+  } else if (threadRootId) {
     const prev = state.threadDrafts[threadRootId] ?? ''
     state.threadDrafts[threadRootId] = applyVoiceNameSuggestion(prev, s)
     actions.persistThreadDraft(threadRootId)
@@ -612,6 +655,7 @@ export function applySuggestion(id: string) {
 export function beginVoiceHold(opts: {
   channelId: string
   threadRootId?: string
+  cardKey?: string
   existingDraftText: string
   eventTrusted?: boolean
   userActivated?: boolean
@@ -626,12 +670,14 @@ export function beginVoiceHold(opts: {
     voiceState.needsConsent = true
     voiceState.targetChannelId = opts.channelId
     voiceState.targetThreadRootId = opts.threadRootId || ''
+    voiceState.targetCardKey = opts.cardKey || ''
     return
   }
 
   voiceState.needsConsent = false
   voiceState.targetChannelId = opts.channelId
   voiceState.targetThreadRootId = opts.threadRootId || ''
+  voiceState.targetCardKey = opts.cardKey || ''
   // Record both press trust and press userActivation now: mouse/key holds longer
   // than ~5 s expire transient userActivation before release, while touch gestures
   // activate on pointerup. Both press and release must be trusted, and userActivation
@@ -647,14 +693,15 @@ export function beginVoiceHold(opts: {
       ? Boolean(opts.userActivated)
       : readBrowserUserActivation()
 
-  const hasPendingAtts = !opts.threadRootId && (state.pendingAttachments[opts.channelId]?.length ?? 0) > 0
-  const hasReplyTarget = !opts.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === opts.channelId)
-  const key = composerKey(opts.channelId, opts.threadRootId)
+  const hasPendingAtts = !opts.cardKey && !opts.threadRootId && (state.pendingAttachments[opts.channelId]?.length ?? 0) > 0
+  const hasReplyTarget = !opts.cardKey && !opts.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === opts.channelId)
+  const key = composerKey(opts.channelId, opts.threadRootId, opts.cardKey)
   const liveVis = composerAdapters.get(key)?.getVisibleState()
   const existingText = liveVis ? liveVis.value : opts.existingDraftText
   ensureController().startHold({
     channelId: opts.channelId,
     threadRootId: opts.threadRootId,
+    cardKey: opts.cardKey,
     hadExistingDraft: Boolean(existingText.trim()) || Boolean(liveVis?.composing) || hasPendingAtts || hasReplyTarget,
     userActivated: pressTrusted && pressActivated,
     pressTrusted,
@@ -727,6 +774,8 @@ export function clearVoiceSessionOnLogout() {
   voiceState.canRetry = false
   voiceState.targetChannelId = ''
   voiceState.targetThreadRootId = ''
+  voiceState.targetCardKey = ''
+  voiceState.countdownCardKey = ''
   clearSuggestions()
   syncBeforeUnload()
 }
@@ -760,6 +809,8 @@ export function resetVoiceSessionForTest(env?: VoiceEnvironment | null) {
   voiceState.nothingHeardNotice = false
   voiceState.targetChannelId = ''
   voiceState.targetThreadRootId = ''
+  voiceState.targetCardKey = ''
+  voiceState.countdownCardKey = ''
   clearSuggestions()
   syncBeforeUnload()
 }
