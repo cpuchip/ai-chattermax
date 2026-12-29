@@ -83,11 +83,12 @@ func isRoomNotifQuietTx(ctx context.Context, q cardQueryer, userID, roomID, kind
 		return true, nil
 	}
 	var roomKind, mode string
+	var workingPaused bool
 	err := q.QueryRow(ctx, `
-		SELECT r.room_kind, COALESCE(p.mode, '')
+		SELECT r.room_kind, r.working_paused, COALESCE(p.mode, '')
 		FROM rooms r
 		LEFT JOIN room_notification_prefs p ON p.room_id = r.id AND p.user_id = $2
-		WHERE r.id = $1`, roomID, userID).Scan(&roomKind, &mode)
+		WHERE r.id = $1`, roomID, userID).Scan(&roomKind, &workingPaused, &mode)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -98,6 +99,10 @@ func isRoomNotifQuietTx(ctx context.Context, q cardQueryer, userID, roomID, kind
 		return true, nil
 	}
 	if roomKind == "working" {
+		if workingPaused && kind == "decision_card" {
+			// While a stop stands, new questions stay silent (Alerts line only, no bell/count).
+			return true, nil
+		}
 		switch kind {
 		case "decision_card":
 			return false, nil

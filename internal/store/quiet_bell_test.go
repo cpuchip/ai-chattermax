@@ -372,3 +372,98 @@ func TestQuietBellRemovedFromPrivateRoom(t *testing.T) {
 		t.Fatalf("expected ErrRoomNotifNotFound on SET pref after removal, got %v", err)
 	}
 }
+
+func TestQuietBellCardLifecycleAndStoppedWorkingRoom(t *testing.T) {
+	st, ctx := testStore(t)
+	unreadLoud := func(uid string) int {
+		t.Helper()
+		list, err := st.ListNotifications(ctx, uid, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, item := range list {
+			if item.ReadAt == nil && !item.Quiet {
+				n++
+			}
+		}
+		return n
+	}
+
+	alice, _ := st.UpsertUserBySubject(ctx, uniq("qbc-a"), "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, uniq("qbc-b"), "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, uniq("qbc-sv"), "Card Bell Ship", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	room, _ := st.CreateRoom(ctx, sv.ID, uniq("qbc-rm"), "ops", "public", "", alice.ID)
+	cora, _ := st.CreatePersona(ctx, sv.ID, alice.ID, uniq("qbc-c"), "Cora", "", "host")
+	_ = st.GrantPersonaRoom(ctx, cora.ID, room.ID, alice.ID)
+
+	// Two open cards: answering card1 clears card1's alert for Bob while card2 keeps ringing.
+	c1, _, notifs1, err := st.CreateCardWithNotifications(ctx, cora, CreateCardInput{
+		RoomID: room.ID, Title: "First?", Text: "Pick one", Choices: []string{"A", "B"}, WaitingOnIDs: []string{alice.ID, bob.ID},
+	})
+	if err != nil || len(notifs1) != 2 {
+		t.Fatalf("create c1: notifs=%d err=%v", len(notifs1), err)
+	}
+	c2, _, notifs2, err := st.CreateCardWithNotifications(ctx, cora, CreateCardInput{
+		RoomID: room.ID, Title: "Second?", Text: "Keep ringing", Choices: []string{"X", "Y"}, WaitingOnIDs: []string{alice.ID, bob.ID},
+	})
+	if err != nil || len(notifs2) != 2 {
+		t.Fatalf("create c2: notifs=%d err=%v", len(notifs2), err)
+	}
+
+	if unread := unreadLoud(bob.ID); unread != 2 {
+		t.Fatalf("bob unread before answer: %d, want 2", unread)
+	}
+	// Bob answers c1 -> Bob has 1 unread (c2 stays ringing), Alice still has 2 unread.
+	if _, err := st.AnswerCard(ctx, bob.ID, c1.ID, c1.Rev, "A", ""); err != nil {
+		t.Fatal(err)
+	}
+	if unread := unreadLoud(bob.ID); unread != 1 {
+		t.Fatalf("bob unread after answering c1: %d, want 1", unread)
+	}
+	if unread := unreadLoud(alice.ID); unread != 2 {
+		t.Fatalf("alice unread after bob answered c1: %d, want 2", unread)
+	}
+	// Bob takes back his answer on c1 -> Bob has 2 unread again.
+	if _, err := st.UndoCardAnswer(ctx, bob.ID, c1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if unread := unreadLoud(bob.ID); unread != 2 {
+		t.Fatalf("bob unread after undo c1: %d, want 2", unread)
+	}
+	// Cora withdraws c2 -> read for everyone (both Alice and Bob drop to 1 unread).
+	if _, _, err := st.UpdateCard(ctx, cora.ID, c2.ID, UpdateCardInput{Withdraw: true}); err != nil {
+		t.Fatal(err)
+	}
+	if unread := unreadLoud(bob.ID); unread != 1 {
+		t.Fatalf("bob unread after withdraw c2: %d, want 1", unread)
+	}
+	if unread := unreadLoud(alice.ID); unread != 1 {
+		t.Fatalf("alice unread after withdraw c2: %d, want 1", unread)
+	}
+
+	// Stopped working room: new question (even roadblock) stays silent (Alerts line only, no unread count).
+	workRoom, _ := st.CreateRoom(ctx, sv.ID, uniq("qbc-wrk"), "bench", "public", "", alice.ID)
+	_ = st.GrantPersonaRoom(ctx, cora.ID, workRoom.ID, alice.ID)
+	if _, err := st.pool.Exec(ctx, `UPDATE rooms SET room_kind = 'working', working_paused = true WHERE id = $1`, workRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, stoppedNotifs, err := st.CreateCardWithNotifications(ctx, cora, CreateCardInput{
+		RoomID: workRoom.ID, Title: "Roadblock?", Text: "Stopped room", Choices: []string{"Go", "Wait"}, WaitingOnIDs: []string{bob.ID}, Level: "roadblock",
+	})
+	if err != nil || len(stoppedNotifs) != 1 || !stoppedNotifs[0].Notification.Quiet {
+		t.Fatalf("expected 1 quiet roadblock notif in stopped room, got %+v err=%v", stoppedNotifs, err)
+	}
+	// Unread count remains 1 (still only c1 from ops, NOT the stopped working room card).
+	if unread := unreadLoud(bob.ID); unread != 1 {
+		t.Fatalf("bob unread with stopped-room roadblock: %d, want 1", unread)
+	}
+	// Lifting the stop does NOT retroactively ring the stopped-room card.
+	if _, err := st.pool.Exec(ctx, `UPDATE rooms SET working_paused = false WHERE id = $1`, workRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if unread := unreadLoud(bob.ID); unread != 1 {
+		t.Fatalf("bob unread after lifting stop: %d, want 1 (no belated ring)", unread)
+	}
+}

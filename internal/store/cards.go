@@ -682,10 +682,10 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 		var nid string
 		var createdAt time.Time
 		if nerr := tx.QueryRow(ctx, `
-			INSERT INTO notifications (user_id, kind, room_id, body, quiet)
-			VALUES ($1, 'decision_card', $2, $3, $4)
+			INSERT INTO notifications (user_id, kind, room_id, card_id, body, quiet)
+			VALUES ($1, 'decision_card', $2, $3, $4, $5)
 			RETURNING id, created_at`,
-			uid, roomID, DecisionCardNotifBody, quiet).Scan(&nid, &createdAt); nerr != nil {
+			uid, roomID, c.id, DecisionCardNotifBody, quiet).Scan(&nid, &createdAt); nerr != nil {
 			return CardView{}, CardView{}, nerr
 		}
 		if outNotifs != nil {
@@ -820,6 +820,15 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 	pid := personaID
 	if err := s.recordCardEventTx(ctx, tx, c.id, "persona", &pid, event, map[string]any{"rev": c.rev}); err != nil {
 		return CardView{}, CardView{}, err
+	}
+	if in.Withdraw {
+		// Withdrawn question stops ringing for everyone.
+		if _, merr := tx.Exec(ctx, `
+			UPDATE notifications
+			SET read_at = now()
+			WHERE card_id = $1 AND read_at IS NULL`, c.id); merr != nil {
+			return CardView{}, CardView{}, merr
+		}
 	}
 	humanAnswers := []CardAnswer{}
 	if in.Withdraw && ansCount > 0 {
@@ -1022,6 +1031,13 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 	if err := s.recordCardEventTx(ctx, tx, c.id, "user", &uid, "answered", map[string]any{"choice": choice, "rev": c.rev}); err != nil {
 		return CardView{}, err
 	}
+	// Answered question stops ringing for this person (other open questions keep ringing).
+	if _, merr := tx.Exec(ctx, `
+		UPDATE notifications
+		SET read_at = now()
+		WHERE card_id = $1 AND user_id = $2 AND read_at IS NULL`, c.id, userID); merr != nil {
+		return CardView{}, merr
+	}
 	hv, err := buildCardView(ctx, tx, c, answers, false, now)
 	if err != nil {
 		return CardView{}, err
@@ -1135,6 +1151,13 @@ func (s *Store) UndoCardAnswerWithRev(ctx context.Context, userID, cardID string
 	))
 	if err != nil {
 		return CardView{}, err
+	}
+	// Taking back an answer makes this person's alert unread again.
+	if _, merr := tx.Exec(ctx, `
+		UPDATE notifications
+		SET read_at = NULL
+		WHERE card_id = $1 AND user_id = $2`, c.id, userID); merr != nil {
+		return CardView{}, merr
 	}
 	uid := userID
 	if err := s.recordCardEventTx(ctx, tx, c.id, "user", &uid, "undone", map[string]any{"rev": c.rev}); err != nil {
@@ -1499,6 +1522,12 @@ func (s *Store) withdrawOneOrphanCard(ctx context.Context, cardID string, now ti
 	}
 	if err := s.recordCardEventTx(ctx, tx, c.id, "system", nil, "withdrawn", map[string]any{"reason": "nobody_left", "rev": c.rev}); err != nil {
 		return CardWakeResult{}, false, err
+	}
+	if _, merr := tx.Exec(ctx, `
+		UPDATE notifications
+		SET read_at = now()
+		WHERE card_id = $1 AND read_at IS NULL`, c.id); merr != nil {
+		return CardWakeResult{}, false, merr
 	}
 	ev := "wake_sent"
 	if wakeStatus != "sent" {
