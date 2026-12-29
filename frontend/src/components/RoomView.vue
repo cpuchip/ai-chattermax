@@ -6,6 +6,7 @@ import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import { formatSystemNoticeForPerson } from '../lib/cardWire'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import { useScripturePanel } from '../composables/useScripturePanel'
+import { useCharacterPanel } from '../composables/useCharacterPanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
 import AnimatedEmoji from './AnimatedEmoji.vue'
 import AttachmentList from './AttachmentList.vue'
@@ -41,7 +42,8 @@ import {
 import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
 import { safeAvatarUrl } from '../lib/avatar'
 
-const { openDirect } = useScripturePanel()
+const { openDirect, state: scripturePanelState } = useScripturePanel()
+const { state: characterPanelState } = useCharacterPanel()
 const copyTimers = new WeakMap<HTMLButtonElement, number>()
 const brokenAvatars = reactive<Record<string, boolean>>({})
 
@@ -2244,6 +2246,29 @@ function cancelCallReadTimer() {
   }
 }
 
+function isRoomCoveredByWindow(): boolean {
+  if (
+    state.ui.searchOpen
+    || state.ui.switcherOpen
+    || state.ui.workPanelOpen
+    || state.ui.membersPanelOpen
+    || state.ui.channelMenuOpen
+    || state.roomNotifOpen
+    || state.pinsOpen
+    || Boolean(state.activePicture)
+    || Boolean(sheetMsg.value)
+    || Boolean(makeTaskSource.value)
+    || peopleOnlyOpen.value
+    || stopsOpen.value
+  ) {
+    return true
+  }
+  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) {
+    return true
+  }
+  return false
+}
+
 function refreshCallIndicators(allowMarkRead = false) {
   if (dm.value || !state.currentRoomId || state.ui.view !== 'chat') {
     offscreenCalls.value = null
@@ -2262,7 +2287,7 @@ function refreshCallIndicators(allowMarkRead = false) {
   const hasLayout = Boolean(cRect && cRect.height > 0)
   const seenIds: string[] = []
   const offscreen: { n: Notification; direction: 'up' | 'down' }[] = []
-  const attending = allowMarkRead && isUserAttending() && !hasPendingHighlightFor(roomId)
+  const attending = allowMarkRead && !isRoomCoveredByWindow() && isUserAttending() && !hasPendingHighlightFor(roomId)
 
   for (const n of unread) {
     if (n.threadRootId) {
@@ -2359,11 +2384,25 @@ watch(
     state.ui.view,
     state.ui.drawer,
     state.ui.rosterOpen,
+    state.ui.searchOpen,
+    state.ui.switcherOpen,
+    state.ui.workPanelOpen,
+    state.ui.membersPanelOpen,
+    state.ui.channelMenuOpen,
+    state.roomNotifOpen,
     state.activeThread?.rootId ?? '',
     state.activePicture?.attachment?.id ?? '',
     state.pinsOpen,
+    scripturePanelState.visible,
+    scripturePanelState.minimized,
+    characterPanelState.visible,
     sheetMsg.value?.id ?? '',
     makeTaskSource.value?.id ?? '',
+    peopleOnlyOpen.value,
+    stopsOpen.value,
+    pickerFor.value,
+    reactPickerMsgId.value,
+    menuFor.value,
     plusOpen.value,
     state.notifications.map((n) => `${n.id}:${n.readAt ? 1 : 0}`).join(','),
   ] as const,

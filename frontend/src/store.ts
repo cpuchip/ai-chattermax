@@ -162,7 +162,7 @@ interface State {
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' | 'shared' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; channelMenuOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' | 'shared' }
 }
 
 export const state = reactive<State>({
@@ -248,7 +248,7 @@ export const state = reactive<State>({
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   attachInitialCode: '',
   error: '',
-  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, membersPanelOpen: false, searchOpen: false, switcherOpen: false, view: 'chat' },
+  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, membersPanelOpen: false, searchOpen: false, switcherOpen: false, channelMenuOpen: false, view: 'chat' },
 })
 
 let gateway: Gateway | null = null

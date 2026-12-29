@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import Shell from './Shell.vue'
 import Sidebar from './Sidebar.vue'
+import RoomView from './RoomView.vue'
 import { actions, state } from '../store'
-import { api, type Notification, type OpenBoard } from '../api'
+import { api, type Message, type Notification, type OpenBoard } from '../api'
+import { resetAttentionForTest } from '../lib/attention'
+import { useScripturePanel } from '../composables/useScripturePanel'
 
 function resetBaseState() {
   state.loading = false
@@ -261,6 +264,99 @@ describe('Bell count after reload', () => {
 
       sb.unmount()
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not mark an unread call read while covering windows (Search, Switcher, Room alerts, Work/Members panels, Scripture panel) are open, and marks read once closed', async () => {
+    vi.useFakeTimers()
+    const origEfp = document.elementFromPoint
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const scripture = useScripturePanel()
+    try {
+      const readSpy = vi.spyOn(api, 'readNotifications').mockResolvedValue(undefined)
+      const msg: Message = {
+        id: 'm-call-1',
+        senderId: 'u-bob',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'Hey @Alice look here',
+        ts: '2026-12-29T06:00:00Z',
+        num: 1,
+        callsMe: true,
+      }
+      state.messages.r1 = [msg]
+      state.notifications = [{
+        id: 'n-call-1',
+        kind: 'mention',
+        serverId: 's1',
+        roomId: 'r1',
+        roomName: 'general',
+        messageId: 'm-call-1',
+        from: 'Bob',
+        snippet: 'Hey @Alice look here',
+        createdAt: '2026-12-29T06:00:00Z',
+      }]
+
+      const rw = mount(RoomView)
+      await flushPromises()
+      resetAttentionForTest(Date.now())
+
+      const scroller = rw.find('.cm-msgs').element as HTMLElement
+      const msgEl = rw.find('[data-msg-id="m-call-1"]').element as HTMLElement
+      scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      msgEl.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 20, right: 760, width: 740, height: 60, x: 20, y: 100, toJSON: () => ({}) }) as DOMRect
+
+      // Even if a message peeks through elementFromPoint, modal/covering windows must prevent auto-read.
+      document.elementFromPoint = () => msgEl
+
+      // Test each covering window missing from the watch list
+      const windows: Array<{ name: string; open: () => void; close: () => void }> = [
+        { name: 'SearchModal', open: () => { state.ui.searchOpen = true }, close: () => { state.ui.searchOpen = false } },
+        { name: 'QuickSwitcher', open: () => { state.ui.switcherOpen = true }, close: () => { state.ui.switcherOpen = false } },
+        { name: 'RoomNotifSheet', open: () => { state.roomNotifOpen = true }, close: () => { state.roomNotifOpen = false } },
+        { name: 'WorkPanel', open: () => { state.ui.workPanelOpen = true }, close: () => { state.ui.workPanelOpen = false } },
+        { name: 'MembersPanel', open: () => { state.ui.membersPanelOpen = true }, close: () => { state.ui.membersPanelOpen = false } },
+      ]
+
+      for (const win of windows) {
+        readSpy.mockClear()
+        state.notifications[0].readAt = undefined
+        win.open()
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(500)
+        await flushPromises()
+        expect(readSpy, `${win.name} open must not mark message read`).not.toHaveBeenCalled()
+        win.close()
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(500)
+        await flushPromises()
+        expect(readSpy, `closing ${win.name} must mark uncovered message read`).toHaveBeenCalledWith(['n-call-1'])
+      }
+
+      // Floating ScripturePanel: when covering elementFromPoint, stays unread; closing it triggers watch & marks read.
+      readSpy.mockClear()
+      state.notifications[0].readAt = undefined
+      const coverEl = document.createElement('div')
+      document.elementFromPoint = () => coverEl
+      scripture.openDirect({ url: 'https://www.churchofjesuschrist.org/study/scriptures/bofm/1-ne/1?lang=eng', reference: '1 Nephi 1' })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(readSpy, 'covered by ScripturePanel must stay unread').not.toHaveBeenCalled()
+
+      document.elementFromPoint = () => msgEl
+      scripture.close()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(readSpy, 'closing ScripturePanel must re-check and mark message read').toHaveBeenCalledWith(['n-call-1'])
+
+      rw.unmount()
+    } finally {
+      scripture.close()
+      document.elementFromPoint = origEfp
+      hasFocusSpy.mockRestore()
       vi.useRealTimers()
     }
   })

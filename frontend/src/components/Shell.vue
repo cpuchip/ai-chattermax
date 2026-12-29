@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
 import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
@@ -40,7 +40,10 @@ const isRoomAdmin = computed(() => {
   return m?.role === 'owner' || m?.role === 'admin'
 })
 const roomSettingsLabel = computed(() => (isRoomAdmin.value ? 'Room settings' : 'Room usage'))
-const channelMenuOpen = ref(false)
+const channelMenuOpen = computed({
+  get: () => Boolean(state.ui.channelMenuOpen),
+  set: (v: boolean) => { state.ui.channelMenuOpen = v },
+})
 const canOpenChannelMenu = computed(() => state.ui.view === 'chat' && (!!state.currentRoomId || !!state.currentDMId))
 const toggleChannelMenu = () => { if (canOpenChannelMenu.value) channelMenuOpen.value = !channelMenuOpen.value }
 const openMembersFromMenu = () => { channelMenuOpen.value = false; actions.toggleMembersPanel() }
