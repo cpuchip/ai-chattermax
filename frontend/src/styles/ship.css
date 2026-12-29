@@ -1289,6 +1289,8 @@ input, textarea, select { font-family: inherit; }
 .cm-msg-sheet {
   width: 100%;
   max-width: 480px;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   background: var(--ship-navy-card, #111f38);
   border-top: 1px solid var(--ship-gold-border-hi, rgba(212, 168, 83, 0.55));
   border-radius: 16px 16px 0 0;
