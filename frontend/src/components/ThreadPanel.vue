@@ -88,7 +88,12 @@ watch(
     }
     const attempted = lastAttemptedEdit.value
     if (attempted && attempted.id === live.id && live.body.trim() === attempted.body) {
-      cancelEditReply()
+      if (editDraft.value.trim() === attempted.body) {
+        cancelEditReply()
+      } else {
+        editError.value = ''
+        lastAttemptedEdit.value = null
+      }
     }
   },
 )
@@ -139,8 +144,17 @@ async function saveEditReply(m: Message) {
     cancelEditReply()
   } catch (e: unknown) {
     const live = replies.value.find((x) => x.id === m.id)
-    if (live && (live.deletedAt || live.body.trim() === next)) {
+    if (live && live.deletedAt) {
       cancelEditReply()
+      return
+    }
+    if (live && live.body.trim() === next) {
+      if (editDraft.value.trim() === next) {
+        cancelEditReply()
+      } else {
+        editError.value = ''
+        lastAttemptedEdit.value = null
+      }
       return
     }
     editError.value = e instanceof Error ? e.message : 'Could not save edit.'

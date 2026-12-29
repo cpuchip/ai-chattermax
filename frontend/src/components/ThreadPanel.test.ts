@@ -169,4 +169,34 @@ describe('ThreadPanel', () => {
     confirmSpy.mockRestore()
     w.unmount()
   })
+
+  it('keeps the thread edit box open and preserves newer typed words when a late live update matches only the earlier failed save', async () => {
+    const editSpy = vi.spyOn(actions, 'editMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const w = mount(ThreadPanel)
+
+    await w.find('button[aria-label="Edit reply"]').trigger('click')
+    await nextTick()
+    await w.find('textarea.cm-thread-edit-input').setValue('First thread text')
+    await w.find('button.cm-thread-edit-save').trigger('click')
+    await Promise.resolve()
+    await nextTick()
+    expect(w.text()).toContain('Failed to fetch')
+
+    // User keeps typing newer words before the late live update for the first save arrives
+    await w.find('textarea.cm-thread-edit-input').setValue('First thread text and more')
+    state.threadMessages['m-root'][0] = {
+      ...state.threadMessages['m-root'][0],
+      body: 'First thread text',
+      editedAt: '2026-12-28T07:06:00Z',
+    }
+    await nextTick()
+
+    const editor = w.find('textarea.cm-thread-edit-input')
+    expect(editor.exists()).toBe(true)
+    expect((editor.element as HTMLTextAreaElement).value).toBe('First thread text and more')
+    expect(w.text()).not.toContain('Failed to fetch')
+
+    editSpy.mockRestore()
+    w.unmount()
+  })
 })

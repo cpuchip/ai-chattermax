@@ -334,4 +334,35 @@ describe('Message actions: edit, delete, pins, and message links', () => {
 
     w.unmount()
   })
+
+  it('keeps the room edit box open and preserves newer typed words when a late live update matches only the earlier failed save', async () => {
+    vi.spyOn(api, 'editRoomMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('First saved text')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+    expect(m1Row.text()).toContain('Failed to fetch')
+
+    // User keeps typing newer words while the late live update for the first save arrives
+    await m1Row.find('textarea.cm-edit-input').setValue('First saved text plus more')
+    state.messages.r1[0] = {
+      ...state.messages.r1[0],
+      body: 'First saved text',
+      editedAt: '2026-12-28T01:09:00Z',
+    }
+    await flushPromises()
+
+    const editor = m1Row.find('textarea.cm-edit-input')
+    expect(editor.exists()).toBe(true)
+    expect((editor.element as HTMLTextAreaElement).value).toBe('First saved text plus more')
+    expect(m1Row.text()).not.toContain('Failed to fetch')
+
+    w.unmount()
+  })
 })
