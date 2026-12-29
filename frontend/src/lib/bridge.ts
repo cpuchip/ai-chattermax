@@ -316,9 +316,13 @@ export async function refreshBridgeDoor(): Promise<void> {
   doorController?.abort()
   const controller = new AbortController()
   doorController = controller
-  const next = await loadBridge(controller.signal).catch(() => UNREADABLE)
+  const [next, openBoard] = await Promise.all([
+    loadBridge(controller.signal).catch(() => UNREADABLE),
+    state.me ? api.meOpen(serverId).catch(() => null) : Promise.resolve(null),
+  ])
   if (mine !== doorReads || state.currentServerId !== serverId || !state.bridgeEnabled) return
-  syncBridgeDoor(serverId, next)
+  const merged = mergeBridgeWithOpen(next, openBoard, serverId, state.me?.displayName ?? '')
+  syncBridgeDoor(serverId, merged)
 }
 
 /** Reads the signed, plain-text Bridge list from Chattermax for the active server. */

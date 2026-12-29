@@ -3,7 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import Sidebar from './Sidebar.vue'
 import { state, actions } from '../store'
 import { api } from '../api'
-import { resetBridgeDoor, waitingForMeCount, type BridgeList } from '../lib/bridge'
+import { refreshBridgeDoor, resetBridgeDoor, waitingForMeCount, type BridgeList } from '../lib/bridge'
 
 describe('Bridge door in sidebar', () => {
   beforeEach(() => {
@@ -22,6 +22,15 @@ describe('Bridge door in sidebar', () => {
     state.connected = true
     state.ui = { drawer: false, rosterOpen: false, view: 'chat' }
     state.bridgeEnabled = true
+    vi.spyOn(api, 'meOpen').mockResolvedValue({
+      serverId: 's1',
+      waitingCount: 0,
+      waitsForYou: [],
+      stuck: [],
+      working: [],
+      finishedWeek: [],
+      generatedAt: '2026-12-28T09:00:00Z',
+    })
   })
 
   it('counts only items waiting for the signed-in person on readable lists', () => {
@@ -117,5 +126,88 @@ describe('Bridge door in sidebar', () => {
     await flushPromises()
     expect(w.find('.cm-door-lamp.lit').exists()).toBe(false)
     expect(w.find('.cm-door-count').exists()).toBe(false)
+  })
+
+  it('counts open cards from /api/me/open on the Bridge door even when the ticket list is empty on a room page', async () => {
+    state.ui.view = 'chat'
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      me: 'Alice',
+      has_more: false,
+      items: [],
+    } as never)
+    vi.spyOn(api, 'meOpen').mockResolvedValue({
+      serverId: 's1',
+      waitingCount: 1,
+      waitsForYou: [
+        {
+          id: 'card-door-1',
+          kind: 'card',
+          group: 'waits_for_you',
+          serverId: 's1',
+          serverName: 'Workshop',
+          roomId: 'r1',
+          roomName: 'general',
+          roomVisibility: 'public',
+          roomKind: 'people',
+          roomStopped: false,
+          title: 'Move the watch bell?',
+          needed: 'Waiting for your answer',
+          who: 'Cora',
+          state: 'open',
+          waiterCount: 1,
+          countsOnBadge: true,
+          pendingUndo: false,
+          sourceMessageId: 'm-1',
+          createdAt: '2026-12-29T06:00:00Z',
+          updatedAt: '2026-12-29T06:00:00Z',
+          card: {
+            id: 'card-door-1',
+            serverId: 's1',
+            roomId: 'r1',
+            rev: 1,
+            kind: 'question',
+            title: 'Move the watch bell?',
+            text: 'Echo check.',
+            choices: ['Move it', 'Keep it'],
+            owner: 'Cora',
+            waitingOnIds: ['u1'],
+            waitingOn: [{ id: 'u1', name: 'Alice' }],
+            level: 'needs_answer',
+            state: 'open',
+            answers: [],
+            disclaimer: 'A tap decides about the work.',
+            createdAt: '2026-12-29T06:00:00Z',
+            updatedAt: '2026-12-29T06:00:00Z',
+          },
+        },
+      ],
+      stuck: [],
+      working: [],
+      finishedWeek: [],
+      generatedAt: '2026-12-29T06:00:00Z',
+    })
+
+    const w = mount(Sidebar)
+    await flushPromises()
+
+    const door = w.find('button.cm-bridge-door')
+    expect(door.exists()).toBe(true)
+    expect(door.classes()).toContain('waiting')
+    expect(door.find('.cm-door-lamp.lit').exists()).toBe(true)
+    expect(door.find('.cm-door-count').text()).toBe('1')
+    expect(door.text()).toContain('1 waiting for you')
+    expect(door.text()).not.toContain('All calm')
+
+    // Next door poll (~60s later) must keep counting open cards and never flip back to "All calm"
+    await refreshBridgeDoor()
+    await flushPromises()
+    expect(door.classes()).toContain('waiting')
+    expect(door.find('.cm-door-lamp.lit').exists()).toBe(true)
+    expect(door.find('.cm-door-count').text()).toBe('1')
+    expect(door.text()).toContain('1 waiting for you')
+    expect(door.text()).not.toContain('All calm')
   })
 })
