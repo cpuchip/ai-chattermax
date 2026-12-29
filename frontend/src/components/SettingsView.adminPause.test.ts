@@ -258,6 +258,24 @@ describe('SettingsView admin pause & agent rooms', () => {
     w.unmount()
   })
 
+  it('shows error without falsely claiming "Not in any room." when loading Rooms fails', async () => {
+    state.me = { id: 'u-admin', displayName: 'Casey', avatarUrl: '', mood: '' }
+    state.personas = [makePersona({ roomIds: ['r-gen'] })]
+    vi.spyOn(api, 'personaGrants').mockRejectedValue(new Error('network down'))
+
+    const w = mount(SettingsView)
+    await flushPromises()
+
+    const card = w.find('[data-persona-id="p-1"]')
+    await card.findAll('button').find((b) => b.text() === 'Rooms')!.trigger('click')
+    await flushPromises()
+
+    const panel = card.find('[data-testid="admin-persona-rooms"]')
+    expect(panel.text()).toContain('network down')
+    expect(panel.text()).not.toContain('Not in any room.')
+    w.unmount()
+  })
+
   it('actions.setPersonaPaused syncs pauser fields onto state.personas and state.registry', async () => {
     const p = makePersona()
     state.personas = [p]

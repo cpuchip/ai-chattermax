@@ -480,7 +480,7 @@ func (a *API) PersonaGetTaskHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) PersonaCreateTaskHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -488,7 +488,7 @@ func (a *API) PersonaCreateTaskHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) PersonaUpdateTaskFaceHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -496,7 +496,7 @@ func (a *API) PersonaUpdateTaskFaceHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *API) PersonaSetTaskGoalHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -504,7 +504,7 @@ func (a *API) PersonaSetTaskGoalHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *API) PersonaRedactTaskGoalHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -512,7 +512,7 @@ func (a *API) PersonaRedactTaskGoalHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *API) PersonaPromiseTaskHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -520,7 +520,7 @@ func (a *API) PersonaPromiseTaskHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *API) PersonaReleaseTaskPromiseHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -528,7 +528,7 @@ func (a *API) PersonaReleaseTaskPromiseHandler(w http.ResponseWriter, r *http.Re
 }
 
 func (a *API) PersonaSetTaskStuckHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -536,7 +536,7 @@ func (a *API) PersonaSetTaskStuckHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *API) PersonaSubmitTaskHandinHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -544,7 +544,7 @@ func (a *API) PersonaSubmitTaskHandinHandler(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *API) PersonaCheckTaskHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -552,7 +552,7 @@ func (a *API) PersonaCheckTaskHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) PersonaAddTaskLinkHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -560,7 +560,7 @@ func (a *API) PersonaAddTaskLinkHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *API) PersonaRemoveTaskLinkHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}

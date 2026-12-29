@@ -570,7 +570,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <div v-if="isAdmin && !mine(p.ownerUserId) && roomsOpen[p.id]" class="cm-manage" data-testid="admin-persona-rooms">
           <div class="cm-label">Rooms</div>
           <p v-if="roomsLoading[p.id]" class="cm-hint">Loading…</p>
-          <div v-else-if="!grants[p.id]?.length" class="cm-hint">Not in any room.</div>
+          <div v-else-if="!roomsErr[p.id] && !grants[p.id]?.length" class="cm-hint">Not in any room.</div>
           <div v-for="r in grants[p.id]" :key="r.id" class="cm-mrow cm-mrow-wrap">
             <span class="cm-room-label">{{ roomLabel(r) }}</span>
             <div v-if="pendingTakeOut[p.id] === r.id" class="cm-confirm-inline">
@@ -608,7 +608,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <label class="cm-label" style="margin-top:12px">Granted channels</label>
           <div v-if="!grants[p.id]?.length" class="cm-hint">Not in any channel yet.</div>
           <div v-for="r in grants[p.id]" :key="r.id" class="cm-mrow">
-            <span style="flex:1">{{ r.slug ? '#' + r.name : r.name }}</span>
+            <span style="flex:1">{{ roomLabel(r) }}</span>
             <button class="cm-btn xs danger" @click="revokeGrant(p.id, r)">Revoke</button>
           </div>
 

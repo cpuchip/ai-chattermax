@@ -53,6 +53,20 @@ func (a *API) personaFromCardReq(w http.ResponseWriter, r *http.Request) (store.
 	return p, true
 }
 
+// personaForWrite authenticates a persona key for an HTTP write route and
+// refuses paused personas so no HTTP endpoint can bypass an active pause.
+func (a *API) personaForWrite(w http.ResponseWriter, r *http.Request) (store.Persona, bool) {
+	p, ok := a.personaFromCardReq(w, r)
+	if !ok {
+		return store.Persona{}, false
+	}
+	if p.Paused {
+		writeErr(w, http.StatusForbidden, "this agent is paused")
+		return store.Persona{}, false
+	}
+	return p, true
+}
+
 func (a *API) humanCookieForCardAction(w http.ResponseWriter, r *http.Request) (store.User, bool) {
 	if !allowedMutationOrigin(a.authMode, r) {
 		writeErr(w, http.StatusForbidden, "origin not allowed")
@@ -250,7 +264,7 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 
 // PersonaCreateCardHandler handles POST /api/persona/cards.
 func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -309,7 +323,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 
 // PersonaUpdateCardHandler handles PATCH /api/persona/cards/{id}.
 func (a *API) PersonaUpdateCardHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}

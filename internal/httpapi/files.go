@@ -260,6 +260,10 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
 	}
+	if caller.persona != nil && caller.persona.Paused {
+		writeErr(w, http.StatusForbidden, "this agent is paused")
+		return
+	}
 	roomID := r.PathValue("id")
 	allowed, err := fh.canAccessRoom(r.Context(), caller, roomID)
 	if err != nil || !allowed {

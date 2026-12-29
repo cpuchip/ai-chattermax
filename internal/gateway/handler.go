@@ -295,8 +295,13 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	// Server-enforced pause: a paused persona cannot post messages even if its
 	// host reconnects, mints a new key, or ignores the paused flag.
 	if persona != nil {
-		if latest, perr := h.store.GetPersona(context.Background(), persona.ID); perr == nil && latest.Paused {
-			c.who.Paused = true
+		latest, perr := h.store.GetPersona(context.Background(), persona.ID)
+		if perr != nil {
+			log.Printf("gateway pause check (%s): %v", persona.ID, perr)
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
+			return
+		}
+		if latest.Paused {
 			c.enqueue(marshal(errorFrame{Type: "error", Message: "this agent is paused"}))
 			return
 		}
@@ -988,8 +993,13 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 	// Server-enforced pause: a paused persona cannot react even if its host
 	// reconnects, mints a new key, or ignores the paused flag.
 	if persona != nil {
-		if latest, perr := h.store.GetPersona(context.Background(), persona.ID); perr == nil && latest.Paused {
-			c.who.Paused = true
+		latest, perr := h.store.GetPersona(context.Background(), persona.ID)
+		if perr != nil {
+			log.Printf("gateway pause check (%s): %v", persona.ID, perr)
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
+			return
+		}
+		if latest.Paused {
 			c.enqueue(marshal(errorFrame{Type: "error", Message: "this agent is paused"}))
 			return
 		}

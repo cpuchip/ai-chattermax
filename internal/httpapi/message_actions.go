@@ -493,7 +493,7 @@ func (a *API) resolvePersonaMessageRef(ctx context.Context, personaID, rawRef st
 
 // PersonaEditMessageHandler handles PATCH /api/persona/messages/{messageId}.
 func (a *API) PersonaEditMessageHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}
@@ -531,7 +531,7 @@ func (a *API) PersonaEditMessageHandler(w http.ResponseWriter, r *http.Request) 
 
 // PersonaDeleteMessageHandler handles DELETE /api/persona/messages/{messageId}.
 func (a *API) PersonaDeleteMessageHandler(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.personaFromCardReq(w, r)
+	p, ok := a.personaForWrite(w, r)
 	if !ok {
 		return
 	}

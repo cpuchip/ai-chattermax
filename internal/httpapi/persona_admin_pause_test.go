@@ -139,13 +139,40 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 
 	protected := http.NewServeMux()
 	api.Register(protected)
+	fh := NewFileHandlers(st, nil, authSvc.UserFromRequest, FileLimits{})
 	root := http.NewServeMux()
 	root.HandleFunc("GET /api/persona/rooms", api.PersonaRoomsHandler)
+	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)
+	root.HandleFunc("POST /api/persona/tasks", api.PersonaCreateTaskHandler)
+	root.HandleFunc("PATCH /api/persona/messages/{messageId}", api.PersonaEditMessageHandler)
+	root.HandleFunc("DELETE /api/persona/messages/{messageId}", api.PersonaDeleteMessageHandler)
+	root.HandleFunc("POST /api/rooms/{id}/files", fh.upload)
 	root.Handle("GET /gateway", gw)
 	root.Handle("/api/", authSvc.Required(protected))
 	ts := httptest.NewServer(root)
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+
+	doPersonaReq := func(method, path, key string, body any) *http.Response {
+		t.Helper()
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s (persona): %v", method, path, err)
+		}
+		return resp
+	}
 
 	doReq := func(method, path, tok string, body any) *http.Response {
 		t.Helper()
@@ -337,6 +364,30 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 		t.Fatalf("paused Scout must not be addressed in newly granted room2, got %v", r2Msg["addressed"])
 	}
 
+	// MUST NOT (HTTP write detours with brand-new key while paused): cards, tasks, message edit/delete, file upload.
+	seededMsg, err := st.InsertRoomPersonaMessage(ctx, room2.ID, scout.ID, nil, "before pause")
+	if err != nil {
+		t.Fatalf("seed scout message: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"create card", "POST", "/api/persona/cards", map[string]any{"roomId": room2.ID, "kind": "info", "title": "hi", "text": "body"}},
+		{"create task", "POST", "/api/persona/tasks", map[string]any{"roomId": room2.ID, "title": "do thing", "goal": "goal"}},
+		{"edit message", "PATCH", "/api/persona/messages/" + seededMsg.ID, map[string]any{"body": "edited while paused"}},
+		{"delete message", "DELETE", "/api/persona/messages/" + seededMsg.ID, nil},
+		{"upload file", "POST", "/api/rooms/" + room2.ID + "/files", nil},
+	} {
+		r := doPersonaReq(tc.method, tc.path, keyResp.Key, tc.body)
+		r.Body.Close()
+		if r.StatusCode != 403 {
+			t.Fatalf("paused persona HTTP %s = %d, want 403", tc.name, r.StatusCode)
+		}
+	}
+
 	// 4. Departed admin: remove AdminOne from server_members; Member STILL cannot lift,
 	// AdminTwo (another admin) CAN lift (and server Owner can too).
 	if _, err := pool.Exec(ctx, `DELETE FROM server_members WHERE server_id = $1 AND user_id = $2`, sv.ID, adminOne.ID); err != nil {
@@ -388,6 +439,23 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 	})
 	if backMsg["message"] == nil {
 		t.Fatalf("expected resumed Scout message to broadcast")
+	}
+
+	// TWIN for HTTP writes after admin resume: cards, tasks, and message edit succeed with the same key.
+	rCard := doPersonaReq("POST", "/api/persona/cards", keyResp.Key, map[string]any{"roomId": room2.ID, "kind": "info", "title": "back", "text": "online"})
+	rCard.Body.Close()
+	if rCard.StatusCode != 201 {
+		t.Fatalf("resumed persona create card = %d, want 201", rCard.StatusCode)
+	}
+	rTask := doPersonaReq("POST", "/api/persona/tasks", keyResp.Key, map[string]any{"roomId": room2.ID, "title": "after resume", "goal": "verify"})
+	rTask.Body.Close()
+	if rTask.StatusCode != 201 {
+		t.Fatalf("resumed persona create task = %d, want 201", rTask.StatusCode)
+	}
+	rEdit := doPersonaReq("PATCH", "/api/persona/messages/"+seededMsg.ID, keyResp.Key, map[string]any{"body": "edited after resume"})
+	rEdit.Body.Close()
+	if rEdit.StatusCode != 200 {
+		t.Fatalf("resumed persona edit message = %d, want 200", rEdit.StatusCode)
 	}
 
 	// 5. Admin pausing their OWN agent is one's own pause (pausedByAdmin=false):
