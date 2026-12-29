@@ -836,6 +836,7 @@ func (s *Store) ListRoomPins(ctx context.Context, roomID string) ([]RoomPin, err
 		var repID, repSenderID, repSenderName, repSenderKind, repBody string
 		var repNum int64
 		var repDeleted bool
+		var aboutCardID, aboutCardTitle, aboutCardOwnerID, aboutCardOwnerName string
 		err := rows.Scan(
 			&pin.RoomID, &pin.MessageID, &pin.PinnedBy, &pin.PinnedByName, &pin.PinnedAt,
 			&m.ID, &m.Num, &m.RoomID, &m.DMID,
@@ -846,9 +847,18 @@ func (s *Store) ListRoomPins(ctx context.Context, roomID string) ([]RoomPin, err
 			&m.SystemTargetPersonaID,
 			&m.ThreadRootID,
 			&m.Spoken,
+			&aboutCardID, &aboutCardTitle, &aboutCardOwnerID, &aboutCardOwnerName,
 		)
 		if err != nil {
 			return nil, err
+		}
+		if aboutCardID != "" {
+			m.AboutCard = &AboutCardRef{
+				ID:             aboutCardID,
+				Title:          aboutCardTitle,
+				OwnerPersonaID: aboutCardOwnerID,
+				OwnerName:      aboutCardOwnerName,
+			}
 		}
 		m.SenderAvatar = SanitizeAvatarURL(m.SenderAvatar)
 		if repID != "" {

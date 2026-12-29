@@ -150,9 +150,14 @@ function formatWakingFullLine(m) {
   const num = Number.isInteger(m.num) && m.num > 0 ? `#${m.num} ` : "";
   const safeSender = sanitizeField(m.sender, 64, "unknown");
   const safeKind = senderKindLabel(m.senderKind);
+  const tags = [];
+  if (m.spoken) tags.push("spoken");
+  const ac = normalizeAboutCard(m.aboutCard);
+  if (ac) tags.push(ac.title ? `about card ${ac.id}: ${ac.title}` : `about card ${ac.id}`);
+  const tagStr = tags.length ? ` [${tags.join("; ")}]` : "";
   const body = formatBodyWithReply(m, false);
   const indented = body.replace(LINE_BREAK_RE, "\n    | ");
-  return `  - ${num}${safeSender} (${safeKind}):\n    | ${indented}${formatAttSuffix(m)}`;
+  return `  - ${num}${safeSender} (${safeKind})${tagStr}:\n    | ${indented}${formatAttSuffix(m)}`;
 }
 
 function collectAttachments(msgs) {
@@ -415,6 +420,8 @@ export function createAgentInbox({
         ? `[message ${numTag}that woke you was deleted while you are working on it]`
         : `[message ${numTag}that woke you was edited while you are working on it]\n${formatBodyWithReply(m, true)}`;
 
+    const isSpoken = changeKind !== "deleted" && Boolean(m.spoken);
+    const aboutCard = changeKind !== "deleted" ? normalizeAboutCard(m.aboutCard) : null;
     const formatted = formatRoomMessage({
       room: roomLabel || channel,
       sender: m.sender,
@@ -423,6 +430,8 @@ export function createAgentInbox({
       body: inner,
       personaName,
       allowSilent: false,
+      spoken: isSpoken,
+      aboutCard,
     });
     const meta = {
       from: formatted.safeSender,
@@ -433,6 +442,7 @@ export function createAgentInbox({
       working_update: "true",
     };
     if (Number.isInteger(m.num) && m.num > 0) meta.msg_num = String(m.num);
+    attachSpokenAndCardMeta(meta, isSpoken, aboutCard);
     return {
       content: formatted.text,
       meta,
@@ -444,6 +454,8 @@ export function createAgentInbox({
         msgId: m.id,
         msgNum: Number(m.num) || 0,
         changeKind,
+        spoken: isSpoken,
+        aboutCard,
         body: inner,
       },
     };
@@ -830,7 +842,7 @@ export function createAgentInbox({
       innerBody = prefix + innerBody;
     }
 
-    const isSpoken = Boolean(m.spoken);
+    const isSpoken = Boolean(m.spoken) || (!isThread && buffered.some((b) => Boolean(b?.spoken)));
     const aboutCard = normalizeAboutCard(m.aboutCard);
     const formatted = formatRoomMessage({
       room: roomLabel || channel,
@@ -935,7 +947,7 @@ export function createAgentInbox({
       sections.join("\n") +
       `\n]`;
 
-    const anySpoken = waking.some((wm) => Boolean(wm?.spoken));
+    const anySpoken = waking.some((wm) => Boolean(wm?.spoken)) || shownQuiet.some((qm) => Boolean(qm?.spoken));
     let latestCard = null;
     for (let i = waking.length - 1; i >= 0; i--) {
       const c = normalizeAboutCard(waking[i]?.aboutCard);

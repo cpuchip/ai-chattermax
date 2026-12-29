@@ -1460,6 +1460,7 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 			continue
 		}
 		ids := mergeReplyPersona(store.MentionedPersonaIDs(msgs[i].Body, msgs[i].SenderID, personas, cast), msgs[i], personas)
+		ids = mergeAboutCardPersona(ids, msgs[i], personas)
 		if len(ids) == 0 {
 			continue
 		}

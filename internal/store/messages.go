@@ -115,23 +115,23 @@ func scanMessage(row interface {
 
 // InsertRoomUserMessage stores a human's room message and returns it resolved.
 func (s *Store) InsertRoomUserMessage(ctx context.Context, roomID, userID, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body, false, nil)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body, false)
 }
 
 // InsertRoomUserMessageReply stores a human's room reply and returns it resolved.
 func (s *Store) InsertRoomUserMessageReply(ctx context.Context, roomID, userID, body string, replyToID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body, false, nil)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body, false)
 }
 
 // InsertRoomPersonaMessage stores a persona's room message (optionally under a
 // sub-persona) and returns it resolved.
 func (s *Store) InsertRoomPersonaMessage(ctx context.Context, roomID, personaID string, subPersonaID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body, false, nil)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body, false)
 }
 
 // InsertRoomPersonaMessageReply stores a persona's room reply and returns it resolved.
 func (s *Store) InsertRoomPersonaMessageReply(ctx context.Context, roomID, personaID string, subPersonaID, replyToID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body, false, nil)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body, false)
 }
 
 // InsertRoomSystemNotice stores a server-authored room state line.
@@ -188,7 +188,11 @@ func (s *Store) AddMessageSuppressedPersonas(ctx context.Context, messageID stri
 	return err
 }
 
-func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string, spoken bool, aboutCardID *string) (Message, error) {
+func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string, spoken bool) (Message, error) {
+	return s.insertRoomMessageAboutCard(ctx, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken, nil)
+}
+
+func (s *Store) insertRoomMessageAboutCard(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string, spoken bool, aboutCardID *string) (Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Message{}, fmt.Errorf("begin room message: %w", err)

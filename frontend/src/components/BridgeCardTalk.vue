@@ -27,6 +27,9 @@ const taRef = ref<HTMLTextAreaElement | null>(null)
 const isComposing = ref(false)
 const sendErr = ref('')
 const lastSent = ref<{
+  cardKey: string
+  raw: string
+  spoken: boolean
   roomId: string
   roomName: string
   body: string
@@ -87,7 +90,6 @@ const targetAgent = computed<{ id: string; name: string; handle: string }>(() =>
       (x) => x.displayName.toLowerCase() === ownerName.toLowerCase() || x.slug?.toLowerCase() === ownerName.toLowerCase(),
     )
     if (p) return { id: p.id, name: p.displayName, handle: p.slug || p.displayName }
-    return { id: '', name: ownerName, handle: ownerSlug || ownerName }
   }
   return { id: '', name: '', handle: '' }
 })
@@ -190,6 +192,7 @@ function sendCardTalk(): boolean {
     spoken: isSpoken,
     aboutCardId,
     aboutCardTitle,
+    cardTalk: true,
   })
   if (!ok) {
     sendErr.value = state.sendError || 'Could not send right now. Your words are kept above.'
@@ -197,6 +200,9 @@ function sendCardTalk(): boolean {
   }
 
   lastSent.value = {
+    cardKey: key,
+    raw,
+    spoken: isSpoken,
     roomId: r.id,
     roomName: r.name,
     body,
@@ -210,6 +216,41 @@ function sendCardTalk(): boolean {
   actions.clearCardTalkDraft(key)
   return true
 }
+
+// If the server refuses our unconfirmed send (e.g. room paused or permissions
+// changed right before send), restore the spoken words into the field and show
+// the honest error instead of stalling on "Sending…".
+watch(
+  () => {
+    const s = lastSent.value
+    if (!s) return ''
+    const msgs = state.messages[s.roomId] ?? []
+    const confirmed = msgs.some(
+      (m) =>
+        !m.id.startsWith('local-') &&
+        m.senderId === state.me?.id &&
+        m.body === s.body &&
+        ((m.num ?? 0) > s.minNum || Date.parse(m.ts) >= s.sentAtMs - 5000),
+    )
+    if (confirmed) return ''
+    const failedLocal = msgs.find(
+      (m) => m.id.startsWith('local-') && m.notSent && m.body === s.body,
+    )
+    if (failedLocal) return state.sendError || 'Could not send right now. Your words are kept above.'
+    return ''
+  },
+  (errMsg) => {
+    const s = lastSent.value
+    if (!errMsg || !s) return
+    if (!state.cardTalkDrafts[s.cardKey]) {
+      state.cardTalkDrafts[s.cardKey] = s.raw
+      if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
+      recordCardTalkMeta()
+    }
+    sendErr.value = errMsg
+    lastSent.value = null
+  },
+)
 
 // Honest delivery & read status derived strictly from server state (echoed messages + live presence roster).
 const honestStatus = computed(() => {
@@ -379,7 +420,7 @@ onBeforeUnmount(() => {
         :aria-label="`Message about ${item.title}`"
         @compositionstart="isComposing = true"
         @compositionend="isComposing = false"
-        @keydown.enter.exact.prevent="sendCardTalk"
+        @keydown.enter.exact="(e) => { if (!isComposing) { e.preventDefault(); sendCardTalk() } }"
       />
       <div class="cm-bridge-card-talk-acts">
         <button

@@ -243,17 +243,27 @@ func TestMessageAboutCardServerRules(t *testing.T) {
 		t.Fatalf("expected card owner persona %s to be addressed automatically, got %v", cora.ID, pmf.Addressed)
 	}
 
-	// Reload history and verify aboutCard + spoken survived round-trip.
+	// Reload history and verify aboutCard + spoken survived round-trip, and annotateAddressed wakes Cora on catch-up.
 	hist, err := st.ListRoomMessages(ctx, privRoom.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.annotateAddressed(ctx, privRoom.ID, "room", hist)
 	foundInHist := false
 	for _, m := range hist {
 		if m.ID == hmf.Message.ID {
 			foundInHist = true
 			if !m.Spoken || m.AboutCard == nil || m.AboutCard.ID != privCard.ID || m.AboutCard.Title != privCard.Title {
 				t.Fatalf("history lost spoken/aboutCard: %+v", m)
+			}
+			catchupAddressed := false
+			for _, id := range m.Addressed {
+				if id == cora.ID {
+					catchupAddressed = true
+				}
+			}
+			if !catchupAddressed {
+				t.Fatalf("history catch-up annotateAddressed must address card owner %s, got %v", cora.ID, m.Addressed)
 			}
 		}
 	}
@@ -401,8 +411,12 @@ func TestMessageAboutCardServerRules(t *testing.T) {
 	}
 
 	// 8. Persona with read-only grant in privRoom is refused when sending aboutCardId.
-	if _, err := st.UpdatePersonaRoomGrant(ctx, cora.ID, privRoom.ID, alice.ID, store.PersonaGrantPatch{
-		WriteMode: strPtr("read"),
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID:   cora.ID,
+		RoomID:      privRoom.ID,
+		ActorUserID: alice.ID,
+		ActorName:   alice.DisplayName,
+		WriteMode:   strPtr("read"),
 	}); err != nil {
 		t.Fatal(err)
 	}

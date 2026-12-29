@@ -119,4 +119,28 @@ test("catch-up bundle and lookup preserve spoken notice and structured aboutCard
   assert.equal(typed.meta.spoken, undefined);
   assert.equal(typed.meta.card_id, undefined);
   assert.ok(!typed.content.includes("Spoken words approve nothing."));
+
+  // Edited waking spoken message keeps spoken rule and structured aboutCard outside untrusted fence.
+  const notice = inbox.buildWorkingChangeNotice(
+    "r-work",
+    "edited",
+    {
+      id: "m-2",
+      num: 15,
+      sender: "Alice",
+      senderKind: "human",
+      body: "Use hemp if it is in stock (updated)",
+      spoken: true,
+      aboutCard: { id: "card-99", title: "Choose dock line" },
+    },
+    { isWorking: true, workingUpdate: true, roomLabel: "workshop", personaName: "Cora" },
+  );
+  assert.ok(notice, "expected working change notice for waking message");
+  const nBegin = notice.content.indexOf("<<<BEGIN_ROOM_MESSAGE_");
+  assert.ok(nBegin > 0);
+  const nOuter = notice.content.slice(0, nBegin);
+  assert.ok(nOuter.includes("Spoken words approve nothing."));
+  assert.ok(nOuter.includes("card_id=card-99"));
+  assert.equal(notice.meta.spoken, "true");
+  assert.equal(notice.meta.card_id, "card-99");
 });

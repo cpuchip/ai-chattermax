@@ -81,30 +81,30 @@ func (s *Store) ThreadRootForMessageInChannel(ctx context.Context, roomID, messa
 
 // InsertRoomUserMessageInThread stores a human's room message inside a thread.
 func (s *Store) InsertRoomUserMessageInThread(ctx context.Context, roomID, userID, body string, replyToID, threadRootID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, false, nil)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, false)
 }
 
 // InsertRoomUserMessageInThreadSpoken stores a human's room message (optionally
 // inside a thread) with the spoken hint.
 func (s *Store) InsertRoomUserMessageInThreadSpoken(ctx context.Context, roomID, userID, body string, replyToID, threadRootID *string, spoken bool) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, spoken, nil)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, spoken)
 }
 
 // InsertRoomUserMessageInThreadSpokenAboutCard stores a human's room message
 // with optional spoken hint and linked decision card id.
 func (s *Store) InsertRoomUserMessageInThreadSpokenAboutCard(ctx context.Context, roomID, userID, body string, replyToID, threadRootID *string, spoken bool, aboutCardID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, spoken, aboutCardID)
+	return s.insertRoomMessageAboutCard(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, spoken, aboutCardID)
 }
 
 // InsertRoomPersonaMessageInThread stores a persona's room message inside a thread.
 func (s *Store) InsertRoomPersonaMessageInThread(ctx context.Context, roomID, personaID string, subPersonaID, replyToID, threadRootID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, threadRootID, body, false, nil)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, threadRootID, body, false)
 }
 
 // InsertRoomPersonaMessageInThreadAboutCard stores a persona's room message
 // with an optional linked decision card id.
 func (s *Store) InsertRoomPersonaMessageInThreadAboutCard(ctx context.Context, roomID, personaID string, subPersonaID, replyToID, threadRootID *string, body string, aboutCardID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, threadRootID, body, false, aboutCardID)
+	return s.insertRoomMessageAboutCard(ctx, roomID, nil, &personaID, subPersonaID, replyToID, threadRootID, body, false, aboutCardID)
 }
 
 // ListRoomMessagesTopLevel returns the most recent top-level messages

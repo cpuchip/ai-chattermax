@@ -1301,32 +1301,46 @@ watch(
 
 const keptClosedCardTalks = computed(() => {
   const byId = new Map(items.value.map((i) => [i.id, i]))
-  const out: Array<{ key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string }> = []
+  const out: Array<{ key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string; disabledReason?: string }> = []
+  const panelShowingCard = !notingPause.value && !answerConflict.value
   for (const [key, raw] of Object.entries(state.cardTalkDrafts)) {
     const text = (raw ?? '').trim()
     if (!text) continue
     const live = byId.get(key)
     const stillOpen = Boolean(live && (!live.card || live.card.state === 'open'))
-    if (stillOpen) continue
-    if (activeVoiceCardKey.value === key && live) continue
+    if (stillOpen && panelShowingCard) continue
+    if (activeVoiceCardKey.value === key && live && panelShowingCard) continue
     const meta = state.cardTalkMeta[key]
+    const roomId = meta?.roomId || generalRoom.value?.id || ''
+    const r = state.rooms.find((x) => x.id === roomId)
+    let disabledReason = ''
+    if (r?.workingPaused) disabledReason = `Agents are stopped in #${r.name}.`
+    else if (r?.peopleOnly) disabledReason = `#${r.name} is people only.`
+    else if (r && (r.canWrite === false || r.writeMode === 'read' || r.writeMode === 'react')) {
+      disabledReason = `#${r.name} is read only.`
+    }
     out.push({
       key,
       text,
       title: meta?.title || 'Card',
-      roomId: meta?.roomId || generalRoom.value?.id || '',
-      roomName: meta?.roomName || generalRoom.value?.name || 'general',
+      roomId,
+      roomName: meta?.roomName || r?.name || generalRoom.value?.name || 'general',
       cardId: meta?.cardId,
       agentHandle: meta?.agentHandle,
+      disabledReason,
     })
   }
   return out
 })
 
 const keptSendErr = ref('')
-function sendKeptCardTalk(entry: { key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string }) {
+function sendKeptCardTalk(entry: { key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string; disabledReason?: string }) {
   keptSendErr.value = ''
   if (!entry.roomId || !entry.text) return
+  if (entry.disabledReason) {
+    keptSendErr.value = entry.disabledReason
+    return
+  }
   let body = entry.text
   if (!entry.cardId) {
     const prefix = entry.agentHandle ? `@${entry.agentHandle} ` : ''
@@ -1336,6 +1350,7 @@ function sendKeptCardTalk(entry: { key: string; text: string; title: string; roo
     spoken: Boolean(state.cardTalkSpoken[entry.key]),
     aboutCardId: entry.cardId,
     aboutCardTitle: entry.title,
+    cardTalk: true,
   })
   if (ok) {
     actions.clearCardTalkDraft(entry.key)
@@ -1416,6 +1431,34 @@ onBeforeUnmount(() => {
           :aria-label="'The bridge. ' + headline"
           @click="onRoomBackdropClick"
         >
+          <!-- Reachable kept-words bar when viewing the room on phone (panel is hidden while mobileShowRoom is active) -->
+          <div
+            v-if="mobileShowRoom && keptClosedCardTalks.length"
+            class="cm-bridge-undo-bar cm-bridge-talk-kept"
+            role="status"
+            @click.stop
+          >
+            <div class="cm-bridge-talk-kept-copy">
+              <strong>Your words about {{ keptClosedCardTalks[0].title }} are still here:</strong>
+              <span class="cm-bridge-talk-kept-txt">{{ keptClosedCardTalks[0].text }}</span>
+            </div>
+            <div class="cm-bridge-talk-kept-acts">
+              <button
+                v-if="keptClosedCardTalks[0].roomId && !keptClosedCardTalks[0].disabledReason"
+                type="button"
+                class="cm-btn xs cm-bridge-talk-kept-send"
+                @click="sendKeptCardTalk(keptClosedCardTalks[0])"
+              >Send to #{{ keptClosedCardTalks[0].roomName }}</button>
+              <button
+                type="button"
+                class="cm-btn xs alt"
+                @click="actions.clearCardTalkDraft(keptClosedCardTalks[0].key)"
+              >Discard</button>
+            </div>
+            <p v-if="keptClosedCardTalks[0].disabledReason" class="cm-hint">{{ keptClosedCardTalks[0].disabledReason }}</p>
+            <p v-if="keptSendErr" class="cm-err" role="alert">{{ keptSendErr }}</p>
+          </div>
+
           <!-- Reachable Undo bar when viewing the room on phone (desktop shows it in the right column) -->
           <div v-if="mobileShowRoom && !cardOpen && lastNoted && (canUndoNoted || undoErrForNoted)" class="cm-bridge-undo-bar cm-bridge-noted" role="status" @click.stop>
             <span>
@@ -1652,7 +1695,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="cm-bridge-talk-kept-acts">
             <button
-              v-if="kept.roomId"
+              v-if="kept.roomId && !kept.disabledReason"
               type="button"
               class="cm-btn xs cm-bridge-talk-kept-send"
               @click="sendKeptCardTalk(kept)"
@@ -1663,6 +1706,7 @@ onBeforeUnmount(() => {
               @click="actions.clearCardTalkDraft(kept.key)"
             >Discard</button>
           </div>
+          <p v-if="kept.disabledReason" class="cm-hint">{{ kept.disabledReason }}</p>
           <p v-if="keptSendErr" class="cm-err" role="alert">{{ keptSendErr }}</p>
         </div>
 

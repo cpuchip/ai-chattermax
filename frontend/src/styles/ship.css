@@ -3294,10 +3294,11 @@ input, textarea, select { font-family: inherit; }
   overflow: hidden;
 }
 .cm-about-card-tag {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   align-items: center;
   gap: 5px;
-  margin: 0 0 4px;
+  margin: 0 0 5px;
   padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid rgba(212, 168, 83, 0.48);
@@ -3312,12 +3313,16 @@ input, textarea, select { font-family: inherit; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cm-msg.mine .cm-about-card-tag {
+  margin-left: auto;
+}
 .cm-about-card-tag:hover,
 .cm-about-card-tag:focus-visible {
   background: rgba(212, 168, 83, 0.24);
   border-color: var(--ship-gold-bright);
 }
 .cm-bridge-talk-card-tag {
+  display: inline-flex;
   margin: 0;
   padding: 1px 7px;
   font-size: 11px;

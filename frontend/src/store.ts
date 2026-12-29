@@ -697,15 +697,18 @@ function setChannelMessages(ch: string, serverMsgs: Message[], opts?: { isLiveTa
 function handleGatewayError(msg: string) {
   // Never delete an optimistic/unsent message on a gateway error: error frames
   // do not identify which send failed. Mark any recently sent unmarked pending
-  // send in the active channel/thread as "Not sent" immediately; if it actually
-  // succeeded, its confirmation clears the mark automatically.
+  // send in the active channel/thread (or any channel while on Bridge, where
+  // card-talk sends target the card's own room) as "Not sent" immediately; if
+  // it actually succeeded, its confirmation clears the mark automatically.
   const ch = state.currentDMId || state.currentRoomId
+  const onBridge = state.ui.view === 'bridge'
   const openRoot = state.activeThread?.roomId === ch ? state.activeThread.rootId : undefined
   const now = Date.now()
   for (const rec of pendingSends.values()) {
-    if (rec.channel !== ch || rec.notSent) continue
+    if (rec.notSent) continue
+    if (!onBridge && rec.channel !== ch) continue
     if (now - rec.sentAt > 15_000) continue
-    if (rec.threadRootId && rec.threadRootId !== openRoot) continue
+    if (!onBridge && rec.threadRootId && rec.threadRootId !== openRoot) continue
     markPendingNotSent(rec)
   }
   state.sendError = msg
@@ -3296,13 +3299,13 @@ export const actions = {
   sendToRoom(
     roomId: string,
     body: string,
-    opts?: { spoken?: boolean; aboutCardId?: string; aboutCardTitle?: string },
+    opts?: { spoken?: boolean; aboutCardId?: string; aboutCardTitle?: string; cardTalk?: boolean },
   ): boolean {
     const text = body.trimEnd()
     if (!roomId || !text.trim() || !state.me) return false
     const room = state.rooms.find((r) => r.id === roomId)
     if (!room) return false
-    if (opts?.aboutCardId) {
+    if (opts?.aboutCardId || opts?.cardTalk) {
       if (room.workingPaused) {
         state.sendError = 'This room is paused right now.'
         return false
