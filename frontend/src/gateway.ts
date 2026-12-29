@@ -35,6 +35,8 @@ export interface GatewayHandlers {
   onUserAvatar?: (userId: string, avatarUrl: string) => void
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number, peopleOnly?: boolean) => void
   onRoomAdded?: (room: Room) => void
+  onRoomUnread?: (serverId: string, channel: string, op: 'add' | 'remove', messageNum: number) => void
+  onRoomRead?: (serverId: string, channel: string, lastReadNum: number, lastReadId: string, unreadCount: number) => void
   onUnsubscribed?: (channel: string) => void
   onRoomMembersChanged?: (channel: string) => void
   onServerRolesChanged?: (serverId: string) => void
@@ -384,6 +386,22 @@ export class Gateway {
       case 'room.added':
         if (f.room && typeof f.room.id === 'string') {
           this.handlers.onRoomAdded?.(f.room as Room)
+        }
+        break
+      case 'room.unread':
+        if (typeof f.channel === 'string' && f.channel && (f.op === 'add' || f.op === 'remove') && typeof f.messageNum === 'number') {
+          this.handlers.onRoomUnread?.(typeof f.serverId === 'string' ? f.serverId : '', f.channel, f.op, f.messageNum)
+        }
+        break
+      case 'room.read':
+        if (typeof f.channel === 'string' && f.channel && typeof f.lastReadNum === 'number') {
+          this.handlers.onRoomRead?.(
+            typeof f.serverId === 'string' ? f.serverId : '',
+            f.channel,
+            f.lastReadNum,
+            typeof f.lastReadId === 'string' ? f.lastReadId : '',
+            typeof f.unreadCount === 'number' ? f.unreadCount : 0,
+          )
         }
         break
       case 'unsubscribed':

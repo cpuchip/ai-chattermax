@@ -17,6 +17,7 @@ import {
   type RoomPin,
   type RoomMembersResponse,
   type RoomSceneResponse,
+  type RoomUnread,
   type SceneDefinition,
   type SearchHit,
   type SubPersona,
@@ -82,6 +83,157 @@ export function registerLogoutCleanup(fn: () => void) {
   logoutCleanups.push(fn)
 }
 
+const ROOM_READ_THROTTLE_MS = 2000
+const LEGACY_READ_PREFIX = 'cm.lastRead.'
+const countedUnreadNums = new Map<string, Set<number>>()
+const lastReadSentAt = new Map<string, number>()
+const pendingReadMarks = new Map<string, { messageId: string; messageNum: number }>()
+const readMarkTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let readFlushListenersBound = false
+
+function pruneCountedUnreadNums(ch: string, upToNum: number) {
+  if (upToNum <= 0) return
+  const set = countedUnreadNums.get(ch)
+  if (!set) return
+  for (const n of set) {
+    if (n <= upToNum) set.delete(n)
+  }
+  if (set.size === 0) countedUnreadNums.delete(ch)
+}
+
+function clearAllRoomReadMarkState() {
+  state.roomUnread = {}
+  state.roomReadMarks = {}
+  countedUnreadNums.clear()
+  pendingReadMarks.clear()
+  lastReadSentAt.clear()
+  for (const t of readMarkTimers.values()) clearTimeout(t)
+  readMarkTimers.clear()
+}
+
+function applyRoomUnreadRows(rows: RoomUnread[]) {
+  for (const u of rows) {
+    if (!u.roomId) continue
+    state.roomUnread[u.roomId] = Math.min(100, Math.max(0, u.unreadCount ?? 0))
+    state.roomReadMarks[u.roomId] = {
+      hasMark: Boolean(u.hasReadMark),
+      lastReadNum: u.lastReadNum ?? 0,
+      lastReadId: u.lastReadId ?? '',
+    }
+    countedUnreadNums.delete(u.roomId)
+  }
+}
+
+function syncRoomsUnreadsAndInit(serverId: string, fetchedRooms: Room[]) {
+  const missingMarkIds: string[] = []
+  for (const r of fetchedRooms) {
+    countedUnreadNums.delete(r.id)
+    if (r.hasReadMark !== undefined || r.unreadCount !== undefined) {
+      state.roomUnread[r.id] = Math.min(100, Math.max(0, r.unreadCount ?? 0))
+      state.roomReadMarks[r.id] = {
+        hasMark: Boolean(r.hasReadMark),
+        lastReadNum: r.lastReadNum ?? 0,
+        lastReadId: r.lastReadId ?? '',
+      }
+      if (r.hasReadMark === false) {
+        missingMarkIds.push(r.id)
+      } else if (r.hasReadMark === true) {
+        try { localStorage.removeItem(LEGACY_READ_PREFIX + r.id) } catch { /* ignore */ }
+      }
+    }
+  }
+  if (missingMarkIds.length === 0) return
+  const legacyMarks: Record<string, string> = {}
+  for (const rid of missingMarkIds) {
+    try {
+      const saved = localStorage.getItem(LEGACY_READ_PREFIX + rid)
+      if (saved) legacyMarks[rid] = saved
+    } catch { /* ignore */ }
+  }
+  void api.initServerReadMarks(serverId, legacyMarks).then((res) => {
+    for (const rid of missingMarkIds) {
+      try { localStorage.removeItem(LEGACY_READ_PREFIX + rid) } catch { /* ignore */ }
+    }
+    if (!state.me || state.currentServerId !== serverId) return
+    applyRoomUnreadRows(res.rooms ?? [])
+  }).catch(() => { /* non-fatal; retried on next server sync */ })
+}
+
+function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove', messageNum: number) {
+  if (!ch || messageNum <= 0) return
+  const mark = state.roomReadMarks[ch]
+  if (mark && mark.hasMark && messageNum <= mark.lastReadNum) return
+  if (op === 'add') {
+    let set = countedUnreadNums.get(ch)
+    if (!set) {
+      set = new Set<number>()
+      countedUnreadNums.set(ch, set)
+    }
+    if (set.has(messageNum)) return
+    set.add(messageNum)
+    const cur = state.roomUnread[ch] ?? 0
+    state.roomUnread[ch] = Math.min(100, cur + 1)
+    return
+  }
+  if (op === 'remove') {
+    countedUnreadNums.get(ch)?.delete(messageNum)
+    const cur = state.roomUnread[ch] ?? 0
+    if (cur >= 100) {
+      void actions.refreshServerUnreads(serverId || state.currentServerId)
+    } else if (cur > 0) {
+      state.roomUnread[ch] = cur - 1
+    }
+  }
+}
+
+function applyRoomReadMark(ch: string, lastReadNum: number, lastReadId: string, unreadCount: number) {
+  if (!ch) return
+  const cur = state.roomReadMarks[ch]
+  if (cur?.hasMark && lastReadNum < cur.lastReadNum) return
+  state.roomReadMarks[ch] = {
+    hasMark: true,
+    lastReadNum,
+    lastReadId: lastReadId || cur?.lastReadId || '',
+  }
+  state.roomUnread[ch] = Math.min(100, Math.max(0, unreadCount))
+  pruneCountedUnreadNums(ch, lastReadNum)
+}
+
+function sendPendingRoomReadMark(roomId: string, keepalive: boolean) {
+  const pending = pendingReadMarks.get(roomId)
+  if (!pending || !state.me) return
+  pendingReadMarks.delete(roomId)
+  lastReadSentAt.set(roomId, Date.now())
+  const body: { messageId?: string; messageNum?: number } = {}
+  if (pending.messageId) body.messageId = pending.messageId
+  if (pending.messageNum > 0) body.messageNum = pending.messageNum
+  void api.markRoomRead(roomId, body, { keepalive }).then((res) => {
+    if (!state.me || !res?.roomId) return
+    applyRoomReadMark(res.roomId, res.lastReadNum, res.lastReadId ?? '', res.unreadCount)
+  }).catch(() => { /* non-fatal; server stays authoritative on reconnect */ })
+}
+
+function flushPendingRoomReadMarks(keepalive: boolean) {
+  for (const [roomId, timer] of readMarkTimers.entries()) {
+    clearTimeout(timer)
+    readMarkTimers.delete(roomId)
+  }
+  for (const roomId of [...pendingReadMarks.keys()]) {
+    sendPendingRoomReadMark(roomId, keepalive)
+  }
+}
+
+function ensureReadFlushListeners() {
+  if (readFlushListenersBound || typeof window === 'undefined') return
+  readFlushListenersBound = true
+  window.addEventListener('pagehide', () => flushPendingRoomReadMarks(true))
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flushPendingRoomReadMarks(true)
+    })
+  }
+}
+
 export const LIVE_MESSAGE_LIMIT = 300
 
 interface State {
@@ -122,6 +274,8 @@ interface State {
   notificationsServerUnread: number | null
   roomNotifPrefs: Record<string, RoomNotificationPref>
   roomNotifOpen: boolean
+  roomUnread: Record<string, number>
+  roomReadMarks: Record<string, { hasMark: boolean; lastReadNum: number; lastReadId: string }>
   openBoard: OpenBoard | null
   openAllWaitingCount: number
   openWaitingByServer: Record<string, number>
@@ -216,6 +370,8 @@ export const state = reactive<State>({
   notificationsServerUnread: null,
   roomNotifPrefs: {},
   roomNotifOpen: false,
+  roomUnread: {},
+  roomReadMarks: {},
   openBoard: null,
   openAllWaitingCount: 0,
   openWaitingByServer: {},
@@ -1132,6 +1288,16 @@ function handleUnsubscribed(ch: string) {
   delete state.roster[ch]
   delete state.roomMembers[ch]
   delete state.roomNotifPrefs[ch]
+  delete state.roomUnread[ch]
+  delete state.roomReadMarks[ch]
+  countedUnreadNums.delete(ch)
+  pendingReadMarks.delete(ch)
+  lastReadSentAt.delete(ch)
+  const rTimer = readMarkTimers.get(ch)
+  if (rTimer !== undefined) {
+    clearTimeout(rTimer)
+    readMarkTimers.delete(ch)
+  }
   delete state.typing[ch]
   delete state.typingPersonas[ch]
   delete state.channelNotice[ch]
@@ -1430,6 +1596,12 @@ function ensureGateway() {
       }
       void actions.refreshServerState(state.currentServerId)
       scheduleRefreshMeOpen(0)
+    },
+    onRoomUnread: (serverId, ch, op, messageNum) => {
+      applyRoomUnreadEvent(serverId, ch, op, messageNum)
+    },
+    onRoomRead: (_serverId, ch, lastReadNum, lastReadId, unreadCount) => {
+      applyRoomReadMark(ch, lastReadNum, lastReadId, unreadCount)
     },
     onUnsubscribed: (ch) => {
       desiredChairByRoom.delete(ch)
@@ -1806,6 +1978,7 @@ export const actions = {
     state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
+    clearAllRoomReadMarkState()
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
     state.openBoard = null; state.openAllWaitingCount = 0; state.openWaitingByServer = {}; state.openLoading = false; state.openScope = 'server'
     state.openFocusCardId = ''; state.openFocusNotice = ''
@@ -1886,6 +2059,7 @@ export const actions = {
     if (!state.me || state.currentServerId !== id) return
     const prevById = new Map(state.rooms.map((r) => [r.id, r]))
     state.rooms = fetchedRooms.map((r) => mergeRoomWithWorkRev(prevById.get(r.id), r))
+    syncRoomsUnreadsAndInit(id, fetchedRooms)
     try { state.personas = await api.personas(id) } catch { state.personas = [] }
     try { state.registry = await api.registry(id) } catch { state.registry = [] }
     try { state.dms = await api.listDMs() } catch { state.dms = [] }
@@ -1979,6 +2153,7 @@ export const actions = {
       if (!state.me || state.currentServerId !== serverId) return
       const prevById = new Map(state.rooms.map((r) => [r.id, r]))
       state.rooms = fetched.map((r) => mergeRoomWithWorkRev(prevById.get(r.id), r))
+      syncRoomsUnreadsAndInit(serverId, fetched)
     } catch {
       // Non-fatal: keep existing room list until next refresh.
     }
@@ -3363,6 +3538,59 @@ export const actions = {
     if (!roomId || !state.me) return
     if (!state.rooms.some((r) => r.id === roomId)) return
     gateway?.subscribe(roomId)
+  },
+
+  markRoomRead(roomId: string, messageId: string, messageNum = 0) {
+    if (!roomId || !state.me) return
+    if (messageId && messageId.startsWith('local-')) return
+    ensureReadFlushListeners()
+    const cur = state.roomReadMarks[roomId]
+    if (cur?.hasMark) {
+      if (messageNum > 0 && messageNum < cur.lastReadNum) return
+      if (messageNum > 0 && messageNum === cur.lastReadNum && (state.roomUnread[roomId] ?? 0) === 0) return
+      if (messageNum === 0 && messageId && messageId === cur.lastReadId && (state.roomUnread[roomId] ?? 0) === 0) return
+    }
+    const nextNum = Math.max(cur?.lastReadNum ?? 0, messageNum)
+    const nextId = (messageNum > (cur?.lastReadNum ?? 0) || !cur?.hasMark) ? (messageId || cur?.lastReadId || '') : (cur?.lastReadId || messageId || '')
+    state.roomReadMarks[roomId] = { hasMark: true, lastReadNum: nextNum, lastReadId: nextId }
+    state.roomUnread[roomId] = 0
+    pruneCountedUnreadNums(roomId, nextNum)
+    pendingReadMarks.set(roomId, { messageId: nextId, messageNum: nextNum })
+    const now = Date.now()
+    const last = lastReadSentAt.get(roomId)
+    if (last === undefined || now - last >= ROOM_READ_THROTTLE_MS) {
+      const existingTimer = readMarkTimers.get(roomId)
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer)
+        readMarkTimers.delete(roomId)
+      }
+      sendPendingRoomReadMark(roomId, false)
+    } else if (!readMarkTimers.has(roomId)) {
+      const delay = Math.max(0, ROOM_READ_THROTTLE_MS - (now - last))
+      const timer = setTimeout(() => {
+        readMarkTimers.delete(roomId)
+        sendPendingRoomReadMark(roomId, false)
+      }, delay)
+      readMarkTimers.set(roomId, timer)
+    }
+  },
+
+  async refreshServerUnreads(serverId?: string) {
+    const sid = serverId || state.currentServerId
+    if (!sid || !state.me) return
+    try {
+      const res = await api.serverUnreads(sid)
+      if (!state.me || state.currentServerId !== sid) return
+      applyRoomUnreadRows(res.rooms ?? [])
+    } catch { /* non-fatal */ }
+  },
+
+  applyRoomUnreadEventForTest(serverId: string, ch: string, op: 'add' | 'remove', messageNum: number) {
+    applyRoomUnreadEvent(serverId, ch, op, messageNum)
+  },
+
+  resetRoomUnreadsForTest() {
+    clearAllRoomReadMarkState()
   },
 
   sendToRoom(

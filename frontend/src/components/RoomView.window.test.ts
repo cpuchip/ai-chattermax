@@ -54,6 +54,8 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     state.cards = {}
     state.notifications = []
     state.viewingAround = {}
+    state.hasOlder = {}
+    actions.resetRoomUnreadsForTest()
     state.highlightMessageId = ''
     state.highlightChannelId = ''
     state.drafts = {}

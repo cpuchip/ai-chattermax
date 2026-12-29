@@ -1474,7 +1474,10 @@ function onDocPaste(e: ClipboardEvent) {
 
 function onVisibilityChange() {
   if (document.hidden) stopTypingNow()
-  else scheduleCallIndicatorCheck()
+  else {
+    scheduleCallIndicatorCheck()
+    if (activeCh.value && nearBottom.value) saveLastRead(activeCh.value)
+  }
 }
 onMounted(() => {
   document.addEventListener('click', onDocClick)
@@ -2582,17 +2585,64 @@ watch(
 )
 
 function readKey(ch: string) { return `cm.lastRead.${ch}` }
+function isCountableForDivider(m: Message, myUserId: string): boolean {
+  if (!m || m.id.startsWith('local-') || m.deletedAt) return false
+  if (m.systemNotice || m.senderKind === 'system') return false
+  if (myUserId && m.senderKind === 'human' && m.senderId === myUserId) return false
+  return true
+}
+function findFirstUnreadAfterRoomMark(
+  list: Message[],
+  mark: { hasMark: boolean; lastReadNum: number; lastReadId: string } | undefined,
+  myUserId: string,
+): string {
+  if (!mark || !mark.hasMark) return ''
+  if (mark.lastReadNum > 0) {
+    const first = list.find((m) => isCountableForDivider(m, myUserId) && typeof m.num === 'number' && m.num > mark.lastReadNum)
+    if (first) return first.id
+  }
+  if (mark.lastReadId) {
+    const idx = list.findIndex((m) => m.id === mark.lastReadId)
+    if (idx >= 0) {
+      const next = list.slice(idx + 1).find((m) => isCountableForDivider(m, myUserId))
+      if (next) return next.id
+    }
+  }
+  return ''
+}
+function canMarkRoomReadNow(ch: string): boolean {
+  if (!ch || dm.value) return false
+  if (state.ui.view !== 'chat' || state.currentRoomId !== ch || state.currentDMId) return false
+  if (showSceneRoom.value) return false
+  if (state.viewingAround[ch] || hasPendingHighlightFor(ch) || jumpedInRoom.value) return false
+  if (!nearBottom.value) return false
+  if (typeof document !== 'undefined' && document.hidden) return false
+  if (state.ui.drawer) return false
+  return true
+}
 function saveLastRead(ch: string) {
   const list = state.messages[ch]
   if (!ch || !list?.length) return
+  if (dm.value) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i]
+      if (m && !m.id.startsWith('local-')) {
+        try { localStorage.setItem(readKey(ch), m.id) } catch { /* private mode */ }
+        return
+      }
+    }
+    return
+  }
+  if (!canMarkRoomReadNow(ch)) return
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i]
     if (m && !m.id.startsWith('local-')) {
-      try { localStorage.setItem(readKey(ch), m.id) } catch { /* private mode */ }
+      actions.markRoomRead(ch, m.id, m.num ?? 0)
       return
     }
   }
 }
+let pendingUnreadMark: { hasMark: boolean; lastReadNum: number; lastReadId: string } | null = null
 const loadingOlder = ref(false)
 const hasOlderInActiveCh = computed(() => Boolean(activeCh.value && state.hasOlder[activeCh.value]))
 let topLoadFailedCh = ''
@@ -2818,20 +2868,45 @@ watch(activeCh, async (ch, prevCh) => {
   cancelEdit()
   if (ch && !jumpingHere) {
     try {
-      const saved = localStorage.getItem(readKey(ch))
       const list = state.messages[ch] ?? []
       const hasServerMsgs = list.some((m) => !m.id.startsWith('local-'))
-      if (saved && hasServerMsgs) {
-        const idx = list.findIndex((m) => m.id === saved)
-        if (idx >= 0) {
-          const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
-          if (nextServer) firstUnreadId.value = nextServer.id
+      if (!dm.value) {
+        const mark = state.roomReadMarks[ch]
+        if (mark?.hasMark) {
+          if (hasServerMsgs) {
+            firstUnreadId.value = findFirstUnreadAfterRoomMark(list, mark, state.me?.id ?? '')
+          } else {
+            pendingUnreadCh = ch
+            pendingUnreadMark = { ...mark }
+          }
+        } else {
+          // Pre-init legacy browser mark fallback (until server init migrates it once).
+          const saved = localStorage.getItem(readKey(ch))
+          if (saved && hasServerMsgs) {
+            const idx = list.findIndex((m) => m.id === saved)
+            if (idx >= 0) {
+              const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
+              if (nextServer) firstUnreadId.value = nextServer.id
+            }
+          } else if (saved && !hasServerMsgs) {
+            pendingUnreadCh = ch
+            pendingUnreadSavedId = saved
+          }
         }
-      } else if (saved && !hasServerMsgs) {
-        // Reload case: history has not arrived yet; hold the saved marker until
-        // server messages arrive so "New messages" stands above the first unread.
-        pendingUnreadCh = ch
-        pendingUnreadSavedId = saved
+      } else {
+        const saved = localStorage.getItem(readKey(ch))
+        if (saved && hasServerMsgs) {
+          const idx = list.findIndex((m) => m.id === saved)
+          if (idx >= 0) {
+            const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
+            if (nextServer) firstUnreadId.value = nextServer.id
+          }
+        } else if (saved && !hasServerMsgs) {
+          // Reload case: history has not arrived yet; hold the saved marker until
+          // server messages arrive so "New messages" stands above the first unread.
+          pendingUnreadCh = ch
+          pendingUnreadSavedId = saved
+        }
       }
     } catch { /* ignore */ }
   }
@@ -2844,6 +2919,13 @@ watch(activeCh, async (ch, prevCh) => {
   if (scroller.value && nearBottom.value) scroller.value.scrollTop = scroller.value.scrollHeight
   if (ch && nearBottom.value) saveLastRead(ch)
 }, { immediate: true })
+
+watch(
+  () => [state.ui.view, state.ui.drawer, showSceneRoom.value] as const,
+  () => {
+    if (activeCh.value && nearBottom.value) saveLastRead(activeCh.value)
+  },
+)
 
 watch(
   () => state.connected,
@@ -2917,14 +2999,19 @@ watch(
       return
     }
     const list = messages.value
-    if (pendingUnreadCh && pendingUnreadCh === activeCh.value && pendingUnreadSavedId && lastServerMsgId.value) {
-      const idx = list.findIndex((m) => m.id === pendingUnreadSavedId)
-      if (idx >= 0) {
-        const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
-        if (nextServer) firstUnreadId.value = nextServer.id
+    if (pendingUnreadCh && pendingUnreadCh === activeCh.value && lastServerMsgId.value) {
+      if (!dm.value && pendingUnreadMark) {
+        firstUnreadId.value = findFirstUnreadAfterRoomMark(list, pendingUnreadMark, state.me?.id ?? '')
+      } else if (pendingUnreadSavedId) {
+        const idx = list.findIndex((m) => m.id === pendingUnreadSavedId)
+        if (idx >= 0) {
+          const nextServer = list.slice(idx + 1).find((m) => !m.id.startsWith('local-'))
+          if (nextServer) firstUnreadId.value = nextServer.id
+        }
       }
       pendingUnreadCh = ''
       pendingUnreadSavedId = ''
+      pendingUnreadMark = null
     }
     const newest = newLen > 0 ? list[newLen - 1] : null
     const isOwnNew = Boolean(

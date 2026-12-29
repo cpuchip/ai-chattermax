@@ -3,31 +3,42 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { state, actions } from '../store'
 import { safeAvatarUrl } from '../lib/avatar'
 import { bridgeDoorState, refreshBridgeDoor, resetBridgeDoor, syncBridgeDoorWithOpen } from '../lib/bridge'
+import { computeRoomLoudCounts, formatChannelUnreadSR, formatLoudBadge, formatQuietUnread } from '../lib/roomUnread'
 import BridgeModal from './BridgeModal.vue'
 
 const avatarErr = ref(false)
 const myAvatarUrl = computed(() => safeAvatarUrl(state.me?.avatarUrl))
 watch(myAvatarUrl, () => { avatarErr.value = false })
 
-const unreadCallsByRoom = computed(() => {
-  const counts = new Map<string, number>()
-  for (const n of state.notifications) {
-    if (!n.readAt && !n.quiet && n.kind === 'mention' && n.roomId) {
-      counts.set(n.roomId, (counts.get(n.roomId) ?? 0) + 1)
-    }
-  }
-  return counts
-})
+const loudByRoom = computed(() =>
+  computeRoomLoudCounts(state.notifications, state.openBoard, (rid) => actions.isRoomCallsCapped(rid)),
+)
 
 const totalWaitingCount = computed(() =>
   Math.max(state.openAllWaitingCount, state.openBoard?.waitingCount ?? 0),
 )
 
-function roomCallsLabel(roomId: string): string {
-  const c = unreadCallsByRoom.value.get(roomId) ?? 0
-  if (!c) return ''
-  if (actions.isRoomCallsCapped(roomId)) return c > 50 ? `${c}+` : '50+'
-  return String(c)
+function roomLoudEntry(roomId: string) {
+  return loudByRoom.value.get(roomId) ?? null
+}
+
+function roomQuietCount(roomId: string): number {
+  return state.roomUnread[roomId] ?? 0
+}
+
+function showRoomDraft(roomId: string, isCurrent: boolean): boolean {
+  if (!hasChannelDraft(roomId, isCurrent)) return false
+  const signs = (roomQuietCount(roomId) > 0 ? 1 : 0) + (roomLoudEntry(roomId) ? 1 : 0)
+  return signs < 2
+}
+
+function hasRoomSigns(roomId: string, isCurrent: boolean): boolean {
+  return roomQuietCount(roomId) > 0 || Boolean(roomLoudEntry(roomId)) || showRoomDraft(roomId, isCurrent)
+}
+
+function roomUnreadSR(roomId: string): string {
+  const loud = roomLoudEntry(roomId)
+  return formatChannelUnreadSR(roomQuietCount(roomId), loud?.count ?? 0, Boolean(loud?.capped))
 }
 
 function hasChannelDraft(channelId: string, isCurrent: boolean): boolean {
@@ -232,21 +243,32 @@ onBeforeUnmount(() => {
       </div>
       <button
         v-for="r in state.rooms" :key="r.id"
-        type="button" class="cm-pill" :class="{ active: r.id === state.currentRoomId && state.ui.view === 'chat' }"
+        type="button"
+        class="cm-pill"
+        :class="{ active: r.id === state.currentRoomId && state.ui.view === 'chat', 'has-unread': roomQuietCount(r.id) > 0 }"
         @click="actions.selectRoom(r.id)"
       >
-        <span class="ico">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
+        <span class="ico" aria-hidden="true">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
         <span class="cm-pill-label">{{ r.name }}</span>
-        <span
-          v-if="hasChannelDraft(r.id, r.id === state.currentRoomId && state.ui.view === 'chat')"
-          class="cm-draft-badge"
-          title="Unsent draft"
-        >draft</span>
-        <span
-          v-if="unreadCallsByRoom.get(r.id)"
-          class="cm-room-calls-badge"
-          :aria-label="`${roomCallsLabel(r.id)} unread ${unreadCallsByRoom.get(r.id) === 1 && !actions.isRoomCallsCapped(r.id) ? 'message calls' : 'messages call'} you`"
-        >{{ roomCallsLabel(r.id) }}</span>
+        <span v-if="hasRoomSigns(r.id, r.id === state.currentRoomId && state.ui.view === 'chat')" class="cm-pill-badges">
+          <span
+            v-if="showRoomDraft(r.id, r.id === state.currentRoomId && state.ui.view === 'chat')"
+            class="cm-draft-badge"
+            title="Unsent draft"
+          >draft</span>
+          <span
+            v-if="roomQuietCount(r.id) > 0"
+            class="cm-room-unread-count"
+            :class="{ 'beside-loud': Boolean(roomLoudEntry(r.id)) }"
+            aria-hidden="true"
+          >{{ formatQuietUnread(roomQuietCount(r.id)) }}</span>
+          <span
+            v-if="roomLoudEntry(r.id)"
+            class="cm-room-calls-badge"
+            aria-hidden="true"
+          >{{ formatLoudBadge(roomLoudEntry(r.id)!.count, roomLoudEntry(r.id)!.capped) }}</span>
+        </span>
+        <span v-if="roomUnreadSR(r.id)" class="sr-only">{{ roomUnreadSR(r.id) }}</span>
       </button>
 
       <!-- agents (click to DM a dm-enabled agent, or connect a new one) -->

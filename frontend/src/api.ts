@@ -23,6 +23,18 @@ export interface PersonaRoomGrant {
   respondPolicyAt?: string
   adminRespondPolicyLock?: string | null
   adminRespondPolicyByName?: string
+  hasReadMark?: boolean
+  lastReadNum?: number
+  lastReadId?: string
+  unreadCount?: number
+}
+
+export interface RoomUnread {
+  roomId: string
+  hasReadMark: boolean
+  lastReadNum: number
+  lastReadId?: string
+  unreadCount: number
 }
 export interface Room {
   id: string
@@ -54,6 +66,18 @@ export interface Room {
   adminWriteModeByName?: string
   adminRespondPolicyLock?: string | null
   adminRespondPolicyByName?: string
+  hasReadMark?: boolean
+  lastReadNum?: number
+  lastReadId?: string
+  unreadCount?: number
+}
+
+export interface RoomUnread {
+  roomId: string
+  hasReadMark: boolean
+  lastReadNum: number
+  lastReadId?: string
+  unreadCount: number
 }
 export interface SceneLayer {
   name: string
@@ -960,4 +984,31 @@ export const api = {
     req<{ chairs: ChairSeat[]; here: ScenePerson[] }>('POST', `/api/rooms/${roomId}/scene/sit`, { chair }),
   standRoomSceneChair: (roomId: string) =>
     req<{ chairs: ChairSeat[]; here: ScenePerson[] }>('POST', `/api/rooms/${roomId}/scene/stand`),
+
+  // Server-backed per-user channel read marks and capped unread counts.
+  serverUnreads: (serverId: string) =>
+    req<{ rooms: RoomUnread[] }>('GET', `/api/servers/${serverId}/unread`),
+  initServerReadMarks: (serverId: string, legacyMarks: Record<string, string>) =>
+    req<{ rooms: RoomUnread[] }>('POST', `/api/servers/${serverId}/read-marks/init`, { legacyMarks }),
+  async markRoomRead(
+    roomId: string,
+    body: { messageId?: string; messageNum?: number },
+    opts?: { keepalive?: boolean },
+  ): Promise<RoomUnread> {
+    const res = await fetch(`/api/rooms/${roomId}/read`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      keepalive: opts?.keepalive,
+    })
+    if (!res.ok) {
+      const msg = await res.json().catch(() => ({ error: res.statusText }))
+      const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
+      err.status = res.status
+      err.data = msg
+      throw err
+    }
+    return res.json()
+  },
 }

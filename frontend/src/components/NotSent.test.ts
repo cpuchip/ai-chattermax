@@ -53,10 +53,12 @@ describe('Unconfirmed sends: Not sent after 10s, Put it back, late confirmation,
     vi.spyOn(api, 'listRoomTasks').mockResolvedValue({ tasks: [] })
     vi.spyOn(api, 'dndRoomCharacters').mockResolvedValue({ campaign: '', characters: [] })
     ;(actions as unknown as { resetPendingSendsForTest?: () => void }).resetPendingSendsForTest?.()
+    actions.resetRoomUnreadsForTest()
   })
 
   afterEach(() => {
     ;(actions as unknown as { resetPendingSendsForTest?: () => void }).resetPendingSendsForTest?.()
+    actions.resetRoomUnreadsForTest()
     vi.useRealTimers()
     vi.restoreAllMocks()
     localStorage.clear()
@@ -478,7 +480,7 @@ describe('Unconfirmed sends: Not sent after 10s, Put it back, late confirmation,
     // Scroll to bottom -> saveLastRead must record s-2 (last SERVER msg), not skip!
     scrollTop = 1000
     await rw.find('.cm-msgs').trigger('scroll')
-    expect(localStorage.getItem('cm.lastRead.r1')).toBe('s-2')
+    expect(state.roomReadMarks.r1?.lastReadId).toBe('s-2')
 
     // Scroll up to 200 -> reconnect history arrives with 3 new messages from Bob -> scroll must stay near 200!
     scrollTop = 200

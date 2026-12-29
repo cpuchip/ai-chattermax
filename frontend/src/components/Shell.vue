@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
+import { computeRoomLoudCounts, formatChannelUnreadSR, formatLoudBadge } from '../lib/roomUnread'
 import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
 import RosterPanel from './RosterPanel.vue'
@@ -68,6 +69,39 @@ const setupSceneFromMenu = () => {
 }
 const reloadPage = () => window.location.reload()
 
+const loudByRoom = computed(() =>
+  computeRoomLoudCounts(state.notifications, state.openBoard, (rid) => actions.isRoomCallsCapped(rid)),
+)
+const activeChatRoomId = computed(() =>
+  state.ui.view === 'chat' && !state.currentDMId ? state.currentRoomId : '',
+)
+const menuOtherLoud = computed(() => {
+  let count = 0
+  let capped = false
+  for (const r of state.rooms) {
+    if (r.id === activeChatRoomId.value) continue
+    const entry = loudByRoom.value.get(r.id)
+    if (!entry) continue
+    count += entry.count
+    if (entry.capped) capped = true
+  }
+  if (count > 50) capped = true
+  return { count, capped }
+})
+const menuOtherQuiet = computed(() => {
+  let total = 0
+  for (const r of state.rooms) {
+    if (r.id === activeChatRoomId.value) continue
+    total += state.roomUnread[r.id] ?? 0
+    if (total >= 100) return 100
+  }
+  return total
+})
+const menuAriaLabel = computed(() => {
+  const sr = formatChannelUnreadSR(menuOtherQuiet.value, menuOtherLoud.value.count, menuOtherLoud.value.capped)
+  return sr ? `Menu, ${sr}` : 'Menu'
+})
+
 function onGlobalKeydown(e: KeyboardEvent) {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return
   const key = e.key.toLowerCase()
@@ -93,7 +127,9 @@ onUnmounted(() => {
 <template>
   <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activeThread, 'has-scene': sceneOpen }">
     <header class="cm-topbar">
-      <button type="button" class="cm-iconbtn" @click="actions.toggleDrawer()" aria-label="Menu">☰</button>
+      <button type="button" class="cm-iconbtn cm-menu-btn" :aria-label="menuAriaLabel" @click="actions.toggleDrawer()">
+        ☰<span v-if="menuOtherLoud.count > 0" class="cm-bell-badge cm-menu-badge" aria-hidden="true">{{ formatLoudBadge(menuOtherLoud.count, menuOtherLoud.capped) }}</span><span v-else-if="menuOtherQuiet > 0" class="cm-menu-dot" aria-hidden="true" />
+      </button>
 
       <div class="cm-brand-plate">
         <img class="cm-brand-badge" src="/ship-badge-128.png" width="36" height="36" alt="Ship badge" />

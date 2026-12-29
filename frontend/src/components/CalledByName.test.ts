@@ -59,6 +59,7 @@ describe('Called by name highlight, sidebar/room call indicators, reload New mes
     state.threadRoots = {}
     state.threadMessages = {}
     state.viewingAround = {}
+    actions.resetRoomUnreadsForTest()
     state.highlightMessageId = ''
     state.highlightChannelId = ''
     state.highlightThreadMessageId = ''
