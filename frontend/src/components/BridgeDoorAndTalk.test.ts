@@ -113,4 +113,54 @@ describe('Bridge door + Waits for me consistency and Bridge talk markdown', () =
 
     w.unmount()
   })
+
+  it('shows Not sent and Put it back on unconfirmed General strip sends and restores text into the strip input', async () => {
+    vi.useFakeTimers()
+    try {
+      state.connected = true
+      state.messages['r-gen'] = []
+      ;(actions as unknown as { resetPendingSendsForTest?: () => void }).resetPendingSendsForTest?.()
+      vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+        enabled: true,
+        as_of: '2026-12-29T17:00:00Z',
+        status: 'ok',
+        me: 'Alice',
+        sample: false,
+        has_more: false,
+        items: [],
+      } as never)
+      vi.spyOn(api, 'meOpen').mockResolvedValue(state.openBoard!)
+
+      const w = mount(BridgeView)
+      await flushPromises()
+
+      const input = w.find('input.cm-bridge-talk-input')
+      await input.setValue('bridge strip message')
+      await w.find('form.cm-bridge-talk-form').trigger('submit')
+      await flushPromises()
+      expect((input.element as HTMLInputElement).value).toBe('')
+
+      // After 10s unconfirmed, strip must show Not sent + Put it back
+      vi.advanceTimersByTime(10_100)
+      await flushPromises()
+      const row = w.find('.cm-bridge-talk-row')
+      expect(row.exists()).toBe(true)
+      expect(row.text()).toContain('Not sent')
+      const btn = row.find('button.cm-unsent-btn')
+      expect(btn.exists()).toBe(true)
+      expect(btn.text()).toBe('Put it back')
+
+      // User started typing something else before clicking Put it back -> restored behind it
+      await input.setValue('new thought')
+      await btn.trigger('click')
+      await flushPromises()
+      expect((input.element as HTMLInputElement).value).toBe('new thought bridge strip message')
+      expect(state.messages['r-gen'].some((m) => m.id.startsWith('local-'))).toBe(false)
+
+      w.unmount()
+    } finally {
+      ;(actions as unknown as { resetPendingSendsForTest?: () => void }).resetPendingSendsForTest?.()
+      vi.useRealTimers()
+    }
+  })
 })

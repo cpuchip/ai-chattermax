@@ -3278,6 +3278,16 @@ input, textarea, select { font-family: inherit; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.cm-bridge-talk-row.unsent {
+  flex-wrap: wrap;
+  align-items: center;
+  white-space: normal;
+  overflow: visible;
+}
+.cm-bridge-talk-unsent {
+  margin-top: 0;
+  flex-shrink: 0;
+}
 .cm-bridge-talk-who {
   font-weight: 700;
   color: var(--ship-teal-light);
