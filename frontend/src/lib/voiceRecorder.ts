@@ -184,6 +184,17 @@ function defaultPlayReadyTone() {
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!Ctor) return
     const ctx = new Ctor()
+    let closed = false
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+    const closeOnce = () => {
+      if (closed) return
+      closed = true
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
+      }
+      void ctx.close().catch(() => {})
+    }
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     osc.type = 'sine'
@@ -194,11 +205,15 @@ function defaultPlayReadyTone() {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09)
     osc.connect(gain)
     gain.connect(ctx.destination)
+    osc.onended = closeOnce
+    fallbackTimer = setTimeout(closeOnce, 500)
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      void ctx.resume().catch(() => {
+        closeOnce()
+      })
+    }
     osc.start(now)
     osc.stop(now + 0.095)
-    osc.onended = () => {
-      void ctx.close().catch(() => {})
-    }
   } catch {
     /* audio playback blocked or unavailable */
   }

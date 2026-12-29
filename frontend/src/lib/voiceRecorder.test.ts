@@ -3,6 +3,7 @@ import {
   VoiceController,
   VOICE_WAIT_FOR_TONE_MESSAGE,
   computeTranscribeTimeoutMs,
+  createBrowserVoiceEnv,
   defaultOpenAudioCapture,
   pruneOldVoiceCaches,
   resampleLinear,
@@ -657,6 +658,56 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
       expect(stoppedTracks).toBe(1)
     } finally {
       Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices })
+    }
+  })
+
+  it('resumes a suspended AudioContext and always closes it even if onended never fires', async () => {
+    const origAC = (window as unknown as { AudioContext?: unknown }).AudioContext
+    let resumeCalls = 0
+    let closeCalls = 0
+    class FakeSuspendedAudioContext {
+      state: AudioContextState = 'suspended'
+      currentTime = 0
+      destination = {}
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { value: 0 },
+          onended: null as (() => void) | null,
+          connect() {},
+          start() {},
+          stop() {},
+        }
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime() {},
+            exponentialRampToValueAtTime() {},
+          },
+          connect() {},
+        }
+      }
+      resume() {
+        resumeCalls += 1
+        // Simulate autoplay policy leaving resume pending so osc.onended never fires.
+        return new Promise<void>(() => {})
+      }
+      close() {
+        closeCalls += 1
+        this.state = 'closed'
+        return Promise.resolve()
+      }
+    }
+    ;(window as unknown as { AudioContext: unknown }).AudioContext = FakeSuspendedAudioContext
+    try {
+      const env = createBrowserVoiceEnv()
+      env.playReadyTone()
+      expect(resumeCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(600)
+      expect(closeCalls).toBe(1)
+    } finally {
+      ;(window as unknown as { AudioContext?: unknown }).AudioContext = origAC
     }
   })
 })
