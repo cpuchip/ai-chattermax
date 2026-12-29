@@ -5,7 +5,7 @@
 // countdown with every safety guard.
 
 import { reactive, watch } from 'vue'
-import { state, actions, registerLogoutCleanup } from '../store'
+import { state, actions, registerLogoutCleanup, OFFLINE_SEND_NOTICE } from '../store'
 import {
   isVoiceModelApproved,
   saveVoiceModelApproved,
@@ -528,6 +528,10 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
   const doSend = (isManual = false) => {
     voiceState.countdownActive = false
     voiceState.countdownRemainingMs = 0
+    if (!state.connected) {
+      state.sendError = OFFLINE_SEND_NOTICE
+      return
+    }
     if (!isManual) {
       // Re-check every invariant right at send time (another tab may have turned
       // auto-send off, or typed text / attachment / reply may have appeared,

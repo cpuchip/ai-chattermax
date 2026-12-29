@@ -13,6 +13,7 @@ import {
   endVoiceHold,
   approveAndDownloadVoiceModel,
   applySuggestion,
+  sendCountdownNow,
   clearVoiceSessionOnLogout,
   resetVoiceSessionForTest,
 } from '../lib/voiceSession'
@@ -822,6 +823,35 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
       expect(voiceState.countdownActive).toBe(false)
       await vi.advanceTimersByTimeAsync(4500)
       expect(sendSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      rv.unmount()
+    }
+  })
+
+  it('keeps spoken draft intact when Send now is triggered right as the line goes offline', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+    state.sendError = ''
+    const rv = mount(RoomView, { attachTo: document.body })
+    try {
+      worker.nextText = 'Hold on do not lose this'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(100)
+      endVoiceHold({ eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(400)
+      await nextTick()
+      expect(voiceState.countdownActive).toBe(true)
+      expect(state.drafts['room-1']).toBe('Hold on do not lose this')
+
+      // Line drops right before user clicks Send now / presses Enter (before async watcher flushes).
+      state.connected = false
+      sendCountdownNow()
+      await nextTick()
+
+      expect(sendSpy).not.toHaveBeenCalled()
+      expect(state.drafts['room-1']).toBe('Hold on do not lose this')
+      expect((rv.find('textarea').element as HTMLTextAreaElement).value).toBe('Hold on do not lose this')
     } finally {
       rv.unmount()
     }
