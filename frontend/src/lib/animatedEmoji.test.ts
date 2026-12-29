@@ -3,6 +3,7 @@ import {
   ANIMATED_EMOJI,
   MOTION_OFF_KEY,
   animatedEmojiUrl,
+  applyAnimatedEmojiToHTML,
   getAnimatedEmoji,
   getAnimatedEmojiBySlug,
   osReducedMotion,
@@ -77,5 +78,20 @@ describe('animatedEmoji manifest and motion preference', () => {
     expect(parseEmojiOnlyMessage('')).toBeNull()
     expect(parseEmojiOnlyMessage('   ')).toBeNull()
     expect(parseEmojiOnlyMessage('©')).toBeNull()
+  })
+
+  it('replaces allowlisted emoji inside sentences while keeping code, pre, links, and unknown emoji as plain text', () => {
+    const html = '<p>And this one 🦊 and 🥦 plus <code>🦊</code> <pre>🍵</pre> <a href="https://example.com">🦊</a></p>'
+    const anim = applyAnimatedEmojiToHTML(html, false)
+    expect(anim).toContain('class="cm-anim-emoji-inline"')
+    expect(anim).toContain('src="/animated-emoji/cm-yay-fox.webp"')
+    expect((anim.match(/class="cm-anim-emoji-inline"/g) ?? []).length).toBe(1)
+    expect(anim).toContain('🥦')
+    expect(anim).toContain('<code>🦊</code>')
+    expect(anim).toContain('<pre>🍵</pre>')
+    expect(anim).toContain('<a href="https://example.com">🦊</a>')
+
+    const still = applyAnimatedEmojiToHTML('<p>Tea 🍵</p>', true)
+    expect(still).toContain('src="/animated-emoji/cm-teacup-still.webp"')
   })
 })

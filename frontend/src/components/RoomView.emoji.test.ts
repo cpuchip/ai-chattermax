@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import RoomView from './RoomView.vue'
 import { state } from '../store'
 import { resetCustomEmojiCache, setCustomEmojiCache } from '../lib/customEmoji'
+import { osReducedMotion, setMotionOff } from '../lib/animatedEmoji'
 
 const FOX_EMOJI = {
   id: '11111111-1111-1111-1111-111111111111',
@@ -197,5 +198,61 @@ describe('RoomView composer emoji picker', () => {
       Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true, writable: true })
       document.body.innerHTML = ''
     }
+  })
+
+  it('draws animated emoji in reaction chips and inside sentences, respects motion off, falls back on error, and keeps unknown emoji plain', async () => {
+    window.localStorage.clear()
+    osReducedMotion.value = false
+    setMotionOff(false)
+    state.currentDMId = ''
+    state.messages.r1 = [
+      {
+        id: 'm-anim',
+        num: 1,
+        senderId: 'u2',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'And this one 🦊 and 🥦 with `🍵` and https://example.com',
+        ts: '2026-12-28T03:00:00Z',
+        reactions: [
+          { emoji: '🦊', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' },
+          { emoji: '🥦', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' },
+        ],
+      },
+    ]
+    const w = mount(RoomView)
+    await flushPromises()
+
+    // Inline sentence picture + plain unknown + code stays plain
+    const inlineAnim = w.find('img.cm-anim-emoji-inline')
+    expect(inlineAnim.exists()).toBe(true)
+    expect(inlineAnim.attributes('src')).toBe('/animated-emoji/cm-yay-fox.webp')
+    expect(w.find('code').text()).toBe('🍵')
+    expect(w.text()).toContain('🥦')
+
+    // Reaction chip picture (20px) + plain unknown chip
+    const chipAnim = w.find('.cm-chip img.cm-anim-emoji')
+    expect(chipAnim.exists()).toBe(true)
+    expect(chipAnim.attributes('width')).toBe('20')
+    expect(chipAnim.attributes('height')).toBe('20')
+    expect(chipAnim.attributes('src')).toBe('/animated-emoji/cm-yay-fox.webp')
+    const chipTexts = w.findAll('.cm-chip').map((c) => c.text())
+    expect(chipTexts.some((t) => t.includes('🥦'))).toBe(true)
+
+    // Motion off switches both inline and chip to -still.webp
+    setMotionOff(true)
+    await flushPromises()
+    expect(w.find('img.cm-anim-emoji-inline').attributes('src')).toBe('/animated-emoji/cm-yay-fox-still.webp')
+    expect(w.find('.cm-chip img.cm-anim-emoji').attributes('src')).toBe('/animated-emoji/cm-yay-fox-still.webp')
+
+    // Error fallback replaces both with the plain Unicode character
+    w.find('img.cm-anim-emoji-inline').element.dispatchEvent(new Event('error'))
+    await w.find('.cm-chip img.cm-anim-emoji').trigger('error')
+    await flushPromises()
+    expect(w.find('img.cm-anim-emoji-inline').exists()).toBe(false)
+    expect(w.find('.cm-chip img.cm-anim-emoji').exists()).toBe(false)
+    expect(w.find('.cm-bubble').text()).toContain('And this one 🦊')
+    expect(w.findAll('.cm-chip').some((c) => c.text().includes('🦊'))).toBe(true)
+    setMotionOff(false)
   })
 })

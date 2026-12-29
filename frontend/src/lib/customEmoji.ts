@@ -182,7 +182,7 @@ export function applyCustomEmojiToHTML(
   let cur: Node | null
   while ((cur = walker.nextNode())) {
     const parent = cur.parentElement
-    if (parent && parent.closest('code, pre')) continue
+    if (parent && parent.closest('code, pre, a')) continue
     if (cur.nodeValue && cur.nodeValue.includes(':')) {
       nodes.push(cur as Text)
     }

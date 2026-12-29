@@ -158,3 +158,63 @@ export function parseEmojiOnlyMessage(body: string, maxCount = 5): string[] | nu
   }
   return glyphs.length >= 1 && glyphs.length <= maxCount ? glyphs : null
 }
+
+const NON_ASCII_RE = /[^\x00-\x7F]/
+
+// Safely replaces allowlisted animated emoji glyphs inside non-code, non-link
+// text nodes of already-escaped HTML with self-hosted <img> elements.
+// Unknown emoji stay plain text; load errors fall back to alt (the glyph).
+export function applyAnimatedEmojiToHTML(sanitizedHtml: string, still: boolean): string {
+  if (!sanitizedHtml || !NON_ASCII_RE.test(sanitizedHtml)) return sanitizedHtml
+  if (typeof document === 'undefined') return sanitizedHtml
+  const tpl = document.createElement('template')
+  tpl.innerHTML = sanitizedHtml
+
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  let cur: Node | null
+  while ((cur = walker.nextNode())) {
+    const parent = cur.parentElement
+    if (parent && parent.closest('code, pre, a')) continue
+    if (cur.nodeValue && NON_ASCII_RE.test(cur.nodeValue)) {
+      nodes.push(cur as Text)
+    }
+  }
+
+  for (const node of nodes) {
+    const text = node.nodeValue ?? ''
+    const frag = document.createDocumentFragment()
+    let buf = ''
+    let changed = false
+    for (const part of graphemes(text)) {
+      const entry = getAnimatedEmoji(part)
+      if (!entry) {
+        buf += part
+        continue
+      }
+      if (buf) {
+        frag.appendChild(document.createTextNode(buf))
+        buf = ''
+      }
+      const img = document.createElement('img')
+      img.className = 'cm-anim-emoji-inline'
+      img.src = animatedEmojiUrl(entry, still)
+      img.alt = part
+      img.title = entry.name
+      img.width = 22
+      img.height = 22
+      img.loading = 'lazy'
+      img.decoding = 'async'
+      img.draggable = false
+      img.setAttribute('referrerpolicy', 'no-referrer')
+      frag.appendChild(img)
+      changed = true
+    }
+    if (changed) {
+      if (buf) frag.appendChild(document.createTextNode(buf))
+      node.parentNode?.replaceChild(frag, node)
+    }
+  }
+
+  return tpl.innerHTML
+}

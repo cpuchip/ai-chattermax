@@ -13,7 +13,7 @@ import GifPicker from './GifPicker.vue'
 import MakeTaskModal from './MakeTaskModal.vue'
 import TaskCard from './TaskCard.vue'
 import { insertAtCursor } from '../lib/emoji'
-import { parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
+import { applyAnimatedEmojiToHTML, getAnimatedEmoji, parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
 import {
   applyCustomEmojiToHTML,
   customEmojiIdMapForServer,
@@ -235,9 +235,10 @@ function renderMessageBody(m: Message): string {
   const cached = renderedHtmlCache.get(key)
   if (cached !== undefined) return cached
   const html = renderMarkdown(m.body, { callsMe, meName: state.me?.displayName })
-  const out = dm.value || customEmojiMap.value.size === 0
+  const withCustom = dm.value || customEmojiMap.value.size === 0
     ? html
     : applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
+  const out = applyAnimatedEmojiToHTML(withCustom, useStillEmoji.value)
   if (renderedHtmlCache.size >= MAX_RENDER_CACHE) renderedHtmlCache.clear()
   renderedHtmlCache.set(key, out)
   return out
@@ -259,7 +260,10 @@ function onEmojiImgError(ev: Event) {
     markFailedCustomUrl(target.getAttribute('src') || '')
     return
   }
-  if (!target.classList.contains('cm-custom-emoji-inline')) return
+  if (
+    !target.classList.contains('cm-custom-emoji-inline') &&
+    !target.classList.contains('cm-anim-emoji-inline')
+  ) return
   const label = target.alt || ''
   if (label && target.parentNode) {
     target.parentNode.replaceChild(document.createTextNode(label), target)
@@ -437,7 +441,8 @@ function onMessageTap(e: MouseEvent, m: Message) {
     closestImg &&
     !closestImg.classList.contains('cm-custom-emoji-inline') &&
     !closestImg.classList.contains('cm-custom-emoji-jumbo') &&
-    !closestImg.classList.contains('cm-anim-emoji')
+    !closestImg.classList.contains('cm-anim-emoji') &&
+    !closestImg.classList.contains('cm-anim-emoji-inline')
   ) {
     return
   }
@@ -2473,6 +2478,7 @@ watch(
                       @error="markFailedCustomUrl(c.customUrl!)"
                     />
                     <span v-else-if="c.customName" class="cm-chip-custom-txt">:{{ c.customName }}:</span>
+                    <AnimatedEmoji v-else-if="getAnimatedEmoji(c.emoji)" :emoji="c.emoji" :size="20" />
                     <template v-else>{{ c.emoji }}</template>
                     <span class="n">{{ c.count }}</span>
                   </button>
