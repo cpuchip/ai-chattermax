@@ -633,7 +633,7 @@ function clearVoiceStats() {
               {{ roomsOpen[p.id] ? 'Close' : 'Rooms' }}
             </button>
             <template v-if="mine(p.ownerUserId)">
-              <select v-model="grantSel[p.id]" class="cm-field" style="width:auto">
+              <select v-model="grantSel[p.id]" class="cm-field" style="width:auto;max-width:100%;min-width:0">
                 <option v-for="r in grantableRooms" :key="r.id" :value="r.id">{{ r.visibility === 'private' ? '🔒 ' : '#' }}{{ r.name }}</option>
               </select>
               <button type="button" class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
@@ -921,7 +921,7 @@ function clearVoiceStats() {
         <div class="cm-card">
           <label class="cm-label">Channel</label>
           <div class="cm-formrow">
-            <select v-model="workRoom" class="cm-field" style="width:auto" @change="workMsg = ''">
+            <select v-model="workRoom" class="cm-field" style="width:auto;max-width:100%;min-width:0" @change="workMsg = ''">
               <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
             </select>
             <span class="pmeta">
@@ -930,7 +930,7 @@ function clearVoiceStats() {
           </div>
           <div class="cm-formrow" style="margin-top:8px;flex-wrap:wrap">
             <template v-if="selectedWorkRoom?.roomKind !== 'working'">
-              <select v-model.number="workHours" class="cm-field" style="width:auto">
+              <select v-model.number="workHours" class="cm-field" style="width:auto;max-width:100%;min-width:0">
                 <option :value="2">2 hours</option>
                 <option :value="4">4 hours</option>
                 <option :value="8">8 hours</option>
@@ -956,13 +956,13 @@ function clearVoiceStats() {
       <div class="cm-card">
         <label class="cm-label">Room</label>
         <div class="cm-formrow">
-          <select v-model="campRoom" class="cm-field" style="width:auto" @change="campMsg = ''">
+          <select v-model="campRoom" class="cm-field" style="width:auto;max-width:100%;min-width:0" @change="campMsg = ''">
             <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
           </select>
           <span class="pmeta">{{ boundName ? `plays ${boundName}` : 'D&D off' }}</span>
         </div>
         <div class="cm-formrow" style="margin-top:8px">
-          <select v-model="campSel" class="cm-field" style="width:auto">
+          <select v-model="campSel" class="cm-field" style="width:auto;max-width:100%;min-width:0">
             <option value="">— pick a campaign —</option>
             <option v-for="c in campaigns" :key="c.id" :value="c.name">{{ c.name }}{{ c.room_id ? ' (bound elsewhere)' : '' }}</option>
           </select>
