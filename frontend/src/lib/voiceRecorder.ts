@@ -55,6 +55,7 @@ export interface VoicePressTarget {
   hadExistingDraft: boolean
   userActivated: boolean
   pressTrusted?: boolean
+  pressActivated?: boolean
 }
 
 export interface VoiceReleaseInfo {
@@ -700,6 +701,7 @@ export class VoiceController {
     this.activeTarget = {
       ...target,
       pressTrusted: target.pressTrusted ?? target.userActivated,
+      pressActivated: target.pressActivated ?? target.userActivated,
     }
     const abortCtrl = new AbortController()
     this.activeAbort = abortCtrl
@@ -835,9 +837,9 @@ export class VoiceController {
   /**
    * Normal release (pointerup / keyup): keep microphone open 330 ms to catch the
    * end of the last word, then close tracks and transcribe.
-   * User activation for auto-send requires BOTH pressTrusted (from press) AND
-   * releaseTrusted + navigator.userActivation.isActive read at release (touch
-   * gestures activate on pointerup, not pointerdown).
+   * User activation for auto-send requires BOTH pressTrusted AND releaseTrusted,
+   * PLUS user activation active at EITHER press (mouse/key held > 5 s where
+   * Chrome expires transient activation) OR release (touch activates on pointerup).
    */
   releaseHold(releaseInfo?: VoiceReleaseInfo) {
     if (!this.holding) return
@@ -846,12 +848,13 @@ export class VoiceController {
     this.clearHoldTimers()
 
     if (this.activeTarget) {
-      const pressOk = Boolean(this.activeTarget.pressTrusted)
+      const pressTrusted = Boolean(this.activeTarget.pressTrusted)
       const releaseTrusted = releaseInfo?.eventTrusted ?? true
+      const pressActive = Boolean(this.activeTarget.pressActivated)
       const releaseActive = releaseInfo?.userActivated ?? readBrowserUserActivation()
       this.activeTarget = {
         ...this.activeTarget,
-        userActivated: pressOk && Boolean(releaseTrusted) && Boolean(releaseActive),
+        userActivated: pressTrusted && Boolean(releaseTrusted) && (pressActive || Boolean(releaseActive)),
       }
     }
 

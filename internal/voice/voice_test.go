@@ -18,7 +18,7 @@ func makeTestVoiceDir(t *testing.T, withGzip bool) string {
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		payload := []byte("stub-content-for-" + spec.relPath + "\n")
+		payload := []byte(strings.Repeat("stub-content-for-"+spec.relPath+"\n", 8))
 		if err := os.WriteFile(full, payload, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -122,5 +122,42 @@ func TestVoiceHandlerHeadersAllowlistAndGzip(t *testing.T) {
 	h.ServeAsset(rec, travReq)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("traversal: got %d want 404", rec.Code)
+	}
+}
+
+func TestVoiceIgnoresGzipWhenNotSmallerThanOriginal(t *testing.T) {
+	dir := makeTestVoiceDir(t, true)
+	// Write a tiny JSON file whose .gz sidecar is strictly larger than the raw file
+	// (e.g. 128 B raw vs 137 B gzipped), which breaks progress-buffer sizing if served gzipped.
+	jsonPath := filepath.Join(dir, "m", "preprocessor_config.json")
+	raw := []byte(`{"feature_size":80,"sampling_rate":16000}`)
+	if err := os.WriteFile(jsonPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Create a .gz file larger than raw.
+	biggerGz := make([]byte, len(raw)+20)
+	if err := os.WriteFile(jsonPath+".gz", biggerGz, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := Load(dir)
+	if err != nil || h == nil {
+		t.Fatalf("Load failed: (%v, %v)", h, err)
+	}
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/voice/"+h.Hash()+"/m/preprocessor_config.json", nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d want 200", rec.Code)
+	}
+	if enc := rec.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("larger .gz must NOT be served as gzip, got Content-Encoding=%q", enc)
+	}
+	if rec.Body.String() != string(raw) {
+		t.Fatalf("body = %q want raw %q", rec.Body.String(), string(raw))
 	}
 }

@@ -54,6 +54,7 @@ RUN for f in \
       /voice/m/tokenizer_config.json \
       /voice/m/tokenizer.json; do \
       gzip -9 -k "$f"; \
+      if [ "$(wc -c < "$f.gz")" -ge "$(wc -c < "$f")" ]; then rm -f "$f.gz"; fi; \
     done && chmod -R a+rX /voice
 
 FROM voice-${VOICE} AS voice-assets

@@ -226,7 +226,7 @@ func Load(dir string) (*Handler, error) {
 			rawBytes:    st.Size(),
 		}
 		totalRaw += st.Size()
-		if gzInfo, gerr := os.Stat(full + ".gz"); gerr == nil && !gzInfo.IsDir() {
+		if gzInfo, gerr := os.Stat(full + ".gz"); gerr == nil && !gzInfo.IsDir() && gzInfo.Size() < st.Size() {
 			ra.gzipPath = full + ".gz"
 			ra.gzipBytes = gzInfo.Size()
 			totalTransfer += gzInfo.Size()

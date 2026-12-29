@@ -765,4 +765,65 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
       rv.unmount()
     }
   })
+
+  it('auto-sends after a >5 s hold when userActivation was active at press even if expired at release, and blocks when active at neither', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+    const rv = mount(RoomView, { attachTo: document.body })
+    try {
+      // Case 1: Active at press (true), expired by release (false), both trusted -> counts down and sends!
+      worker.nextText = 'long twelve word sentence spoken over six seconds'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(6500)
+      endVoiceHold({ eventTrusted: true, userActivated: false })
+      await vi.advanceTimersByTimeAsync(400)
+      await nextTick()
+      expect(voiceState.countdownActive).toBe(true)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+
+      // Case 2: Inactive at press (false) AND inactive at release (false) -> words stay in field, NO countdown!
+      state.drafts['room-1'] = ''
+      worker.nextText = 'no activation at either end'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', eventTrusted: true, userActivated: false })
+      await vi.advanceTimersByTimeAsync(100)
+      endVoiceHold({ eventTrusted: true, userActivated: false })
+      await vi.advanceTimersByTimeAsync(400)
+      await nextTick()
+      expect(state.drafts['room-1']).toBe('no activation at either end')
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+
+      // Case 3: Active at release only (touch gesture: press false, release true), both trusted -> counts down!
+      state.drafts['room-1'] = ''
+      const ta = rv.find('textarea').element as HTMLTextAreaElement
+      ta.value = ''
+      await rv.find('textarea').trigger('input')
+      worker.nextText = 'touch release activation'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', eventTrusted: true, userActivated: false })
+      await vi.advanceTimersByTimeAsync(100)
+      endVoiceHold({ eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(400)
+      await nextTick()
+      expect(voiceState.countdownActive).toBe(true)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).toHaveBeenCalledTimes(2)
+
+      // Case 4: Untrusted press or untrusted release NEVER counts down even if active.
+      state.drafts['room-1'] = ''
+      worker.nextText = 'untrusted release blocked'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(100)
+      endVoiceHold({ eventTrusted: false, userActivated: true })
+      await vi.advanceTimersByTimeAsync(400)
+      await nextTick()
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      rv.unmount()
+    }
+  })
 })

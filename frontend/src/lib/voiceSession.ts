@@ -29,6 +29,7 @@ import {
   createBrowserVoiceEnv,
   clearAllVoiceCaches,
   pruneOldVoiceCaches,
+  readBrowserUserActivation,
   type VoiceEnvironment,
   type VoicePhase,
   type VoicePressTarget,
@@ -631,14 +632,20 @@ export function beginVoiceHold(opts: {
   voiceState.needsConsent = false
   voiceState.targetChannelId = opts.channelId
   voiceState.targetThreadRootId = opts.threadRootId || ''
-  // Record press trust now; navigator.userActivation.isActive is checked at release
-  // (touch gestures activate on pointerup, not pointerdown).
+  // Record both press trust and press userActivation now: mouse/key holds longer
+  // than ~5 s expire transient userActivation before release, while touch gestures
+  // activate on pointerup. Both press and release must be trusted, and userActivation
+  // must be active at either press or release.
   const pressTrusted =
     opts.eventTrusted !== undefined
       ? Boolean(opts.eventTrusted)
       : opts.userActivated !== undefined
         ? Boolean(opts.userActivated)
         : true
+  const pressActivated =
+    opts.userActivated !== undefined
+      ? Boolean(opts.userActivated)
+      : readBrowserUserActivation()
 
   const hasPendingAtts = !opts.threadRootId && (state.pendingAttachments[opts.channelId]?.length ?? 0) > 0
   const hasReplyTarget = !opts.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === opts.channelId)
@@ -649,8 +656,9 @@ export function beginVoiceHold(opts: {
     channelId: opts.channelId,
     threadRootId: opts.threadRootId,
     hadExistingDraft: Boolean(existingText.trim()) || Boolean(liveVis?.composing) || hasPendingAtts || hasReplyTarget,
-    userActivated: pressTrusted,
+    userActivated: pressTrusted && pressActivated,
     pressTrusted,
+    pressActivated,
   })
 }
 
