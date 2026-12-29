@@ -2022,7 +2022,13 @@ export const actions = {
     state.roomNotifPrefs[roomId] = pref
     scheduleRefreshMeOpen(0)
   },
-  openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
+  openAlerts() {
+    state.ui.view = 'alerts'
+    state.ui.drawer = false
+    state.activePicture = null
+    state.activeThread = null
+    void refreshNotificationsQuiet()
+  },
   openWaits() {
     state.ui.view = 'waits'
     state.ui.drawer = false

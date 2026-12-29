@@ -403,7 +403,22 @@ func TestOpenGoalWaitingAndCardAlertAndHumanBody(t *testing.T) {
 		t.Fatalf("no-goal task should be in WaitsForYou with write-goal line: waits=%+v working=%+v", board.WaitsForYou, board.Working)
 	}
 	if len(board.Working) != 0 {
-		t.Fatalf("no-goal task should not be in Working: %+v", board.Working)
+		t.Fatalf("no-goal task should not be in Working for maker: %+v", board.Working)
+	}
+	if board.WaitingCount != 1 || !board.WaitsForYou[0].CountsOnBadge {
+		t.Fatalf("maker should get WaitingCount=1 on goal-less task: count=%d item=%+v", board.WaitingCount, board.WaitsForYou[0])
+	}
+
+	// Twin: another person in the same room sees the goal-less task in Working ("Waiting for a goal"), count +0.
+	bobBoard, err := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bobBoard.WaitingCount != 0 || len(bobBoard.WaitsForYou) != 0 {
+		t.Fatalf("non-maker should not get badge or WaitsForYou entry for goal-less task: count=%d waits=%+v", bobBoard.WaitingCount, bobBoard.WaitsForYou)
+	}
+	if len(bobBoard.Working) != 1 || bobBoard.Working[0].ID != task.ID || bobBoard.Working[0].Needed != "Waiting for a goal" || bobBoard.Working[0].CountsOnBadge {
+		t.Fatalf("non-maker should see goal-less task in Working with 'Waiting for a goal' and CountsOnBadge=false: %+v", bobBoard.Working)
 	}
 
 	// Twin: once Alice writes a goal and Bob promises it, Alice sees it in Working.

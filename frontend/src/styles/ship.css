@@ -3435,8 +3435,11 @@ input, textarea, select { font-family: inherit; }
   .cm-qcard-choice,
   .cm-qcard-quiet,
   .cm-qcard-undo,
-  .cm-wait-quiet-btn {
+  .cm-wait-quiet-btn,
+  .cm-wait-title-btn {
     min-height: 44px;
+    display: inline-flex;
+    align-items: center;
   }
 }
 

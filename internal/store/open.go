@@ -799,7 +799,8 @@ func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, 
 				needsMyCheck = true
 			}
 		}
-		needsGoal := waitFor == "goal" && actor.Kind == "user" && !isBuilder
+		isMaker := t.createdByKind == actor.Kind && t.createdByID == actor.ID
+		needsGoal := waitFor == "goal" && actor.Kind == "user" && isMaker && !isBuilder
 		humanInvolved := t.createdByKind == "user" || waitFor == "person_check" || len(needHuman) > 0
 
 		item := OpenItem{

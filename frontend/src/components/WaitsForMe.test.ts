@@ -349,4 +349,19 @@ describe('Waits for me view and QuestionCard', () => {
     expect(rows[1].text()).toContain('# ops')
     w.unmount()
   })
+
+  it('openAlerts refreshes notifications so live-pushed decision_card alerts get fresh cardTitle', async () => {
+    state.notifications = [
+      { id: 'n-live', kind: 'decision_card', serverId: 's1', roomId: 'r1', roomName: 'ops', cardId: 'c9', messageId: '', from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z' },
+    ]
+    const nSpy = vi.spyOn(api, 'notifications').mockResolvedValue([
+      { id: 'n-live', kind: 'decision_card', serverId: 's1', roomId: 'r1', roomName: 'ops', cardId: 'c9', cardTitle: 'Fresh live title?', messageId: '', from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z' },
+    ])
+
+    actions.openAlerts()
+    await flushPromises()
+    expect(nSpy).toHaveBeenCalledTimes(1)
+    expect(state.ui.view).toBe('alerts')
+    expect(state.notifications[0].cardTitle).toBe('Fresh live title?')
+  })
 })
