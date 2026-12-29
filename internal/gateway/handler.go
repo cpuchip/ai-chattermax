@@ -292,6 +292,15 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	if !ok {
 		return
 	}
+	// Server-enforced pause: a paused persona cannot post messages even if its
+	// host reconnects, mints a new key, or ignores the paused flag.
+	if persona != nil {
+		if latest, perr := h.store.GetPersona(context.Background(), persona.ID); perr == nil && latest.Paused {
+			c.who.Paused = true
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "this agent is paused"}))
+			return
+		}
+	}
 	// Attachments and GIFs are channel-scoped only (no DM attachments yet).
 	if kind == "dm" && (len(f.AttachmentIDs) > 0 || len(f.Gifs) > 0) {
 		f.AttachmentIDs = nil
@@ -975,6 +984,15 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 	kind, ok := h.channelKind(c, f.Channel, human, persona)
 	if !ok {
 		return
+	}
+	// Server-enforced pause: a paused persona cannot react even if its host
+	// reconnects, mints a new key, or ignores the paused flag.
+	if persona != nil {
+		if latest, perr := h.store.GetPersona(context.Background(), persona.ID); perr == nil && latest.Paused {
+			c.who.Paused = true
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "this agent is paused"}))
+			return
+		}
 	}
 	ctx := context.Background()
 	emoji := f.Emoji

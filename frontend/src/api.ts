@@ -6,7 +6,7 @@ export interface ServerInvite { id: string; serverId: string; createdBy: string;
 export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
 export interface RoomStop { userId: string; name: string; stoppedAt: string }
 export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string; roomKind?: 'people' | 'working'; workingUntil?: string; workingPaused?: boolean; workingPausedOrphan?: boolean; workRev?: number; stops?: RoomStop[] }
-export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[]; ownerName?: string; ownerInRoom?: boolean }
+export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; pausedByUserId?: string; pausedByName?: string; pausedByAdmin?: boolean; pausedAt?: string; respondPolicy: string; avatarUrl?: string; roomIds?: string[]; ownerName?: string; ownerInRoom?: boolean }
 export interface TurnCounts {
   serverRepliesHour: number
   serverRepliesDay: number

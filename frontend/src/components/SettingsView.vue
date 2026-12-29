@@ -183,10 +183,36 @@ async function grant(id: string) {
   catch (e) { grantMsg[id] = (e as Error).message }
 }
 
-// --- AXR2: manage panel (grants, keys, DM) ---------------------------------
+// --- AXR2: manage panel (grants, keys, DM) & admin rooms panel --------------
 const manageOpen = reactive<Record<string, boolean>>({})
+const roomsOpen = reactive<Record<string, boolean>>({})
+const roomsLoading = reactive<Record<string, boolean>>({})
+const roomsErr = reactive<Record<string, string>>({})
+const pendingTakeOut = reactive<Record<string, string>>({})
+const pauseErr = reactive<Record<string, string>>({})
 const grants = reactive<Record<string, Room[]>>({})
 const keys = reactive<Record<string, PersonaKey[]>>({})
+
+const canLiftPause = (p: Persona) => {
+  if (!p.paused) return false
+  if (p.pausedByAdmin) return isAdmin.value
+  return Boolean(mine(p.ownerUserId) || isAdmin.value)
+}
+const canTogglePause = (p: Persona) => {
+  if (!mine(p.ownerUserId) && !isAdmin.value) return false
+  return p.paused ? canLiftPause(p) : true
+}
+const pauseStatusText = (p: Persona) => {
+  if (!p.paused) return ''
+  const who = p.pausedByName?.trim()
+  if (p.pausedByAdmin) {
+    return who
+      ? `Paused by ${who}. Only somebody who runs this server can switch it on again.`
+      : 'Paused by somebody who runs this server. Only somebody who runs this server can switch it on again.'
+  }
+  return who ? `Paused by ${who}.` : 'Paused.'
+}
+const roomLabel = (r: Room) => (r.slug ? `#${r.name}` : "a room you can't see")
 
 function toggleManage(id: string) {
   manageOpen[id] = !manageOpen[id]
@@ -196,8 +222,39 @@ async function loadManage(id: string) {
   try { grants[id] = await api.personaGrants(id) } catch { grants[id] = [] }
   try { keys[id] = await api.personaKeys(id) } catch { keys[id] = [] }
 }
+async function toggleRooms(id: string) {
+  roomsOpen[id] = !roomsOpen[id]
+  pendingTakeOut[id] = ''
+  roomsErr[id] = ''
+  if (roomsOpen[id]) await loadRooms(id)
+}
+async function loadRooms(id: string) {
+  roomsLoading[id] = true
+  roomsErr[id] = ''
+  try { grants[id] = await api.personaGrants(id) }
+  catch (e) { grants[id] = []; roomsErr[id] = e instanceof Error ? e.message : String(e) }
+  finally { roomsLoading[id] = false }
+}
+function askTakeOut(personaId: string, roomId: string) {
+  roomsErr[personaId] = ''
+  pendingTakeOut[personaId] = roomId
+}
+function cancelTakeOut(personaId: string) {
+  pendingTakeOut[personaId] = ''
+}
+async function confirmTakeOut(p: Persona, room: Room) {
+  roomsErr[p.id] = ''
+  try {
+    await api.revokeGrant(p.id, room.id)
+    pendingTakeOut[p.id] = ''
+    if (p.roomIds) p.roomIds = p.roomIds.filter((rid) => rid !== room.id)
+    await loadRooms(p.id)
+  } catch (e) {
+    roomsErr[p.id] = e instanceof Error ? e.message : String(e)
+  }
+}
 async function revokeGrant(id: string, room: Room) {
-  const label = room.slug ? `#${room.name}` : room.name
+  const label = roomLabel(room)
   if (!confirm(`Revoke ${label} from this persona? Its host will lose access to that channel.`)) return
   await api.revokeGrant(id, room.id); loadManage(id)
 }
@@ -214,8 +271,9 @@ async function setPolicy(p: Persona, policy: string) {
   catch { /* ignore */ }
 }
 async function togglePause(p: Persona) {
+  pauseErr[p.id] = ''
   try { await actions.setPersonaPaused(p.id, !p.paused) }
-  catch { /* ignore */ }
+  catch (e) { pauseErr[p.id] = e instanceof Error ? e.message : String(e) }
 }
 async function deletePersona(p: Persona) {
   if (!confirm(`Delete persona "${p.displayName}"? Its keys stop working and it leaves the server. Past messages are kept.`)) return
@@ -468,29 +526,64 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         Or manage existing personas and manual keys below.
       </p>
 
-      <div v-for="p in state.personas" :key="p.id" class="cm-card">
+      <div v-for="p in state.personas" :key="p.id" class="cm-card" :data-persona-id="p.id">
         <div class="row">
-          <div>
+          <div style="min-width:0">
             <span class="pname">◆ {{ p.displayName }}</span>
             <span v-if="p.paused" class="cm-workchip stopped" style="margin-left:8px">Stopped</span>
             <div class="pmeta">host: {{ p.hostRef || '—' }} · {{ p.hostKind }}</div>
           </div>
           <div v-if="mine(p.ownerUserId) || isAdmin" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <button class="cm-btn sm" :class="p.paused ? '' : 'danger'" @click="togglePause(p)">
+            <button
+              v-if="canTogglePause(p)"
+              type="button"
+              class="cm-btn sm"
+              :class="p.paused ? '' : 'danger'"
+              @click="togglePause(p)"
+            >
               {{ p.paused ? 'Resume' : 'Pause' }}
+            </button>
+            <button
+              v-if="isAdmin && !mine(p.ownerUserId)"
+              type="button"
+              class="cm-btn sm alt"
+              @click="toggleRooms(p.id)"
+            >
+              {{ roomsOpen[p.id] ? 'Close' : 'Rooms' }}
             </button>
             <template v-if="mine(p.ownerUserId)">
               <select v-model="grantSel[p.id]" class="cm-field" style="width:auto">
                 <option v-for="r in grantableRooms" :key="r.id" :value="r.id">{{ r.visibility === 'private' ? '🔒 ' : '#' }}{{ r.name }}</option>
               </select>
-              <button class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
-              <button class="cm-btn sm" @click="mint(p.id)">Grant + mint key</button>
-              <button class="cm-btn sm alt" @click="toggleManage(p.id)">{{ manageOpen[p.id] ? 'Close' : 'Manage' }}</button>
+              <button type="button" class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
+              <button type="button" class="cm-btn sm" @click="mint(p.id)">Grant + mint key</button>
+              <button type="button" class="cm-btn sm alt" @click="toggleManage(p.id)">{{ manageOpen[p.id] ? 'Close' : 'Manage' }}</button>
             </template>
           </div>
           <span v-else class="pmeta">owned by another crew member</span>
         </div>
+        <p v-if="p.paused" class="cm-pause-note">{{ pauseStatusText(p) }}</p>
+        <p v-if="pauseErr[p.id]" class="cm-err" style="text-align:left">{{ pauseErr[p.id] }}</p>
         <p v-if="grantMsg[p.id]" class="cm-hint" style="color:var(--ship-teal-light)">{{ grantMsg[p.id] }}</p>
+
+        <!-- Admin Rooms panel on other people's agents -->
+        <div v-if="isAdmin && !mine(p.ownerUserId) && roomsOpen[p.id]" class="cm-manage" data-testid="admin-persona-rooms">
+          <div class="cm-label">Rooms</div>
+          <p v-if="roomsLoading[p.id]" class="cm-hint">Loading…</p>
+          <div v-else-if="!grants[p.id]?.length" class="cm-hint">Not in any room.</div>
+          <div v-for="r in grants[p.id]" :key="r.id" class="cm-mrow cm-mrow-wrap">
+            <span class="cm-room-label">{{ roomLabel(r) }}</span>
+            <div v-if="pendingTakeOut[p.id] === r.id" class="cm-confirm-inline">
+              <span class="cm-confirm-q">Take {{ p.displayName }} out of {{ roomLabel(r) }}?</span>
+              <div class="cm-confirm-actions">
+                <button type="button" class="cm-btn xs danger" @click="confirmTakeOut(p, r)">Take out</button>
+                <button type="button" class="cm-btn xs alt" @click="cancelTakeOut(p.id)">Cancel</button>
+              </div>
+            </div>
+            <button v-else type="button" class="cm-btn xs danger" @click="askTakeOut(p.id, r.id)">Take out</button>
+          </div>
+          <p v-if="roomsErr[p.id]" class="cm-err" style="text-align:left">{{ roomsErr[p.id] }}</p>
+        </div>
         <div v-if="revealed[p.id]" class="cm-keybox">
           <div class="warn">⚠ Copy now — shown once</div>
           <code>{{ revealed[p.id] }}</code>

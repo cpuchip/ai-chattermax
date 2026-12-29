@@ -289,9 +289,12 @@ type serverRolesChangedFrame struct {
 }
 
 type personaPausedFrame struct {
-	Type      string `json:"type"` // "persona.paused"
-	PersonaID string `json:"personaId"`
-	Paused    bool   `json:"paused"`
+	Type           string `json:"type"` // "persona.paused"
+	PersonaID      string `json:"personaId"`
+	Paused         bool   `json:"paused"`
+	PausedByUserID string `json:"pausedByUserId,omitempty"`
+	PausedByName   string `json:"pausedByName,omitempty"`
+	PausedByAdmin  bool   `json:"pausedByAdmin,omitempty"`
 }
 
 type pictureNoteFrame struct {

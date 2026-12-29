@@ -38,7 +38,13 @@ export interface GatewayHandlers {
   onUnsubscribed?: (channel: string) => void
   onRoomMembersChanged?: (channel: string) => void
   onServerRolesChanged?: (serverId: string) => void
-  onPersonaPaused?: (personaId: string, paused: boolean) => void
+  onPersonaPaused?: (
+    personaId: string,
+    paused: boolean,
+    pausedByUserId?: string,
+    pausedByName?: string,
+    pausedByAdmin?: boolean,
+  ) => void
   onTaskChanged?: (channel: string, task: TaskView) => void
   onCardChanged?: (channel: string, card: CardView) => void
   onNotice?: (n: ServerNotice) => void
@@ -382,7 +388,13 @@ export class Gateway {
         break
       case 'persona.paused':
         if (f.personaId) {
-          this.handlers.onPersonaPaused?.(f.personaId, Boolean(f.paused))
+          this.handlers.onPersonaPaused?.(
+            f.personaId,
+            Boolean(f.paused),
+            typeof f.pausedByUserId === 'string' ? f.pausedByUserId : undefined,
+            typeof f.pausedByName === 'string' ? f.pausedByName : undefined,
+            Boolean(f.pausedByAdmin),
+          )
         }
         break
       case 'task.changed':

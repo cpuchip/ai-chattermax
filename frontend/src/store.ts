@@ -1232,12 +1232,24 @@ function ensureGateway() {
       if (state.currentServerId !== serverId) return
       void actions.refreshServerRoles(serverId)
     },
-    onPersonaPaused: (personaId, paused) => {
-      const p = state.personas.find((x) => x.id === personaId)
-      if (p) p.paused = paused
+    onPersonaPaused: (personaId, paused, pausedByUserId, pausedByName, pausedByAdmin) => {
+      const applyPause = (target: Persona | undefined) => {
+        if (!target) return
+        target.paused = paused
+        if (paused) {
+          if (pausedByUserId !== undefined) target.pausedByUserId = pausedByUserId
+          if (pausedByName !== undefined) target.pausedByName = pausedByName
+          if (pausedByAdmin !== undefined) target.pausedByAdmin = pausedByAdmin
+        } else {
+          target.pausedByUserId = undefined
+          target.pausedByName = undefined
+          target.pausedByAdmin = false
+          target.pausedAt = undefined
+        }
+      }
+      applyPause(state.personas.find((x) => x.id === personaId))
       for (const m of state.registry) {
-        const rp = m.personas?.find((x) => x.id === personaId)
-        if (rp) rp.paused = paused
+        applyPause(m.personas?.find((x) => x.id === personaId))
       }
     },
     onTaskChanged: (ch, task) => {
@@ -2839,11 +2851,17 @@ export const actions = {
 
   async setPersonaPaused(personaId: string, paused: boolean) {
     const updated = await api.setPersonaPaused(personaId, paused)
-    const p = state.personas.find((x) => x.id === personaId)
-    if (p) p.paused = updated.paused
+    const sync = (target: Persona | undefined) => {
+      if (!target) return
+      target.paused = updated.paused
+      target.pausedByUserId = updated.paused ? updated.pausedByUserId : undefined
+      target.pausedByName = updated.paused ? updated.pausedByName : undefined
+      target.pausedByAdmin = updated.paused ? Boolean(updated.pausedByAdmin) : false
+      target.pausedAt = updated.paused ? updated.pausedAt : undefined
+    }
+    sync(state.personas.find((x) => x.id === personaId))
     for (const m of state.registry) {
-      const rp = m.personas?.find((x) => x.id === personaId)
-      if (rp) rp.paused = updated.paused
+      sync(m.personas?.find((x) => x.id === personaId))
     }
     return updated
   },

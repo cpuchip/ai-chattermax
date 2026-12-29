@@ -85,8 +85,12 @@ type Persona struct {
 	HostKind    string    `json:"hostKind"`
 	HostRef     string    `json:"hostRef,omitempty"`
 	Status      string    `json:"status"`
-	DMEnabled   bool      `json:"dmEnabled"`
-	Paused      bool      `json:"paused,omitempty"`
+	DMEnabled      bool       `json:"dmEnabled"`
+	Paused         bool       `json:"paused,omitempty"`
+	PausedByUserID string     `json:"pausedByUserId,omitempty"`
+	PausedByName   string     `json:"pausedByName,omitempty"`
+	PausedByAdmin  bool       `json:"pausedByAdmin,omitempty"`
+	PausedAt       *time.Time `json:"pausedAt,omitempty"`
 	// RespondPolicy: all | mentioned | judgment — how the persona's host decides
 	// to take a turn on a room message (REM-3).
 	RespondPolicy string    `json:"respondPolicy"`

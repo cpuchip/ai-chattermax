@@ -206,19 +206,22 @@ func (h *Hub) UpdatePersonaPolicy(personaID, policy string) {
 }
 
 // UpdatePersonaPaused updates the in-memory paused flag on every live
-// connection for personaID, pushes a "persona.paused" frame directly to the
+// connection for p.ID, pushes a "persona.paused" frame directly to the
 // persona's connections, and broadcasts it to every channel the persona is
-// subscribed to so open UIs reflect the pause state immediately.
-func (h *Hub) UpdatePersonaPaused(personaID string, paused bool) {
-	if personaID == "" {
+// subscribed or granted to so open UIs reflect the pause state immediately.
+func (h *Hub) UpdatePersonaPaused(p store.Persona) {
+	if p.ID == "" {
 		return
 	}
 	h.mu.Lock()
 	var targets []*Client
-	chans := make(map[string]bool)
+	chans := make(map[string]bool, len(p.RoomIDs))
+	for _, rid := range p.RoomIDs {
+		chans[rid] = true
+	}
 	for c := range h.clients {
-		if c.who.Kind == "persona" && c.who.ID == personaID {
-			c.who.Paused = paused
+		if c.who.Kind == "persona" && c.who.ID == p.ID {
+			c.who.Paused = p.Paused
 			targets = append(targets, c)
 			for ch := range c.subs {
 				chans[ch] = true
@@ -241,7 +244,14 @@ func (h *Hub) UpdatePersonaPaused(personaID string, paused bool) {
 		}
 	}
 	h.mu.Unlock()
-	payload := marshal(personaPausedFrame{Type: "persona.paused", PersonaID: personaID, Paused: paused})
+	payload := marshal(personaPausedFrame{
+		Type:           "persona.paused",
+		PersonaID:      p.ID,
+		Paused:         p.Paused,
+		PausedByUserID: p.PausedByUserID,
+		PausedByName:   p.PausedByName,
+		PausedByAdmin:  p.PausedByAdmin,
+	})
 	for _, c := range targets {
 		c.enqueue(payload)
 	}

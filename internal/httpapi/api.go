@@ -34,7 +34,7 @@ type AccessSyncer interface {
 	BroadcastRoomMembersChanged(roomID string)
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
 	UpdatePersonaPolicy(personaID, policy string)
-	UpdatePersonaPaused(personaID string, paused bool)
+	UpdatePersonaPaused(persona store.Persona)
 	BroadcastRoomUpdated(room store.Room)
 	BroadcastSystemMessage(roomID string, msg store.Message)
 	BroadcastUserAvatar(userID, avatarURL string, peerIDs []string)
@@ -1237,29 +1237,37 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
 }
 
-// canManagePersona loads a persona and confirms the user may manage it (its
-// owner, or a server owner/admin). Writes the error + returns ok=false otherwise.
-func (a *API) canManagePersona(w http.ResponseWriter, r *http.Request, personaID string) (store.Persona, bool) {
+// canManagePersonaRole loads a persona, confirms the user may manage it (its
+// owner, or a server owner/admin), and returns the caller's server role.
+func (a *API) canManagePersonaRole(w http.ResponseWriter, r *http.Request, personaID string) (store.Persona, string, bool) {
 	u, _ := auth.UserFrom(r.Context())
 	p, err := a.store.GetPersona(r.Context(), personaID)
 	if err != nil {
 		writeErr(w, 404, "persona not found")
-		return store.Persona{}, false
+		return store.Persona{}, "", false
 	}
 	role, ok := a.member(w, r, p.ServerID, u.ID)
 	if !ok {
-		return store.Persona{}, false
+		return store.Persona{}, "", false
 	}
 	if p.OwnerUserID != u.ID && role != "owner" && role != "admin" {
 		writeErr(w, 403, "not allowed to manage this persona")
-		return store.Persona{}, false
+		return store.Persona{}, "", false
 	}
-	return p, true
+	return p, role, true
+}
+
+// canManagePersona loads a persona and confirms the user may manage it (its
+// owner, or a server owner/admin). Writes the error + returns ok=false otherwise.
+func (a *API) canManagePersona(w http.ResponseWriter, r *http.Request, personaID string) (store.Persona, bool) {
+	p, _, ok := a.canManagePersonaRole(w, r, personaID)
+	return p, ok
 }
 
 // updatePersona patches mutable persona fields (dmEnabled, respondPolicy, paused).
 func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
+	u, _ := auth.UserFrom(r.Context())
+	p, role, ok := a.canManagePersonaRole(w, r, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -1271,12 +1279,7 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.DMEnabled != nil {
-		if err := a.store.SetPersonaDMEnabled(r.Context(), p.ID, *in.DMEnabled); err != nil {
-			writeErr(w, 500, "could not update persona")
-			return
-		}
-	}
+	isServerAdmin := role == "owner" || role == "admin"
 	if in.RespondPolicy != nil {
 		switch *in.RespondPolicy {
 		case "all", "mentioned", "judgment":
@@ -1284,21 +1287,36 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "respondPolicy must be all, mentioned, or judgment")
 			return
 		}
+	}
+	if in.Paused != nil && !*in.Paused && p.Paused && p.PausedByAdmin && !isServerAdmin {
+		writeErr(w, 403, store.ErrPersonaPauseAdminOnly.Error())
+		return
+	}
+	if in.Paused != nil {
+		updated, err := a.store.SetPersonaPausedByUser(r.Context(), p.ID, u.ID, u.DisplayName, isServerAdmin, *in.Paused)
+		if errors.Is(err, store.ErrPersonaPauseAdminOnly) {
+			writeErr(w, 403, store.ErrPersonaPauseAdminOnly.Error())
+			return
+		}
+		if err != nil {
+			writeErr(w, 500, "could not update persona")
+			return
+		}
+		a.syncPersonaPaused(r.Context(), updated)
+	}
+	if in.DMEnabled != nil {
+		if err := a.store.SetPersonaDMEnabled(r.Context(), p.ID, *in.DMEnabled); err != nil {
+			writeErr(w, 500, "could not update persona")
+			return
+		}
+	}
+	if in.RespondPolicy != nil {
 		if err := a.store.SetPersonaRespondPolicy(r.Context(), p.ID, *in.RespondPolicy); err != nil {
 			writeErr(w, 500, "could not update persona")
 			return
 		}
 		if a.syncer != nil {
 			a.syncer.UpdatePersonaPolicy(p.ID, *in.RespondPolicy)
-		}
-	}
-	if in.Paused != nil {
-		if err := a.store.SetPersonaPaused(r.Context(), p.ID, *in.Paused); err != nil {
-			writeErr(w, 500, "could not update persona")
-			return
-		}
-		if a.syncer != nil {
-			a.syncer.UpdatePersonaPaused(p.ID, *in.Paused)
 		}
 	}
 	np, err := a.store.GetPersona(r.Context(), p.ID)
@@ -1311,7 +1329,8 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 
 // pausePersona toggles a persona's server-enforced STOP flag (owner or server admin).
 func (a *API) pausePersona(w http.ResponseWriter, r *http.Request) {
-	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
+	u, _ := auth.UserFrom(r.Context())
+	p, role, ok := a.canManagePersonaRole(w, r, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -1321,19 +1340,28 @@ func (a *API) pausePersona(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if err := a.store.SetPersonaPaused(r.Context(), p.ID, in.Paused); err != nil {
+	isServerAdmin := role == "owner" || role == "admin"
+	np, err := a.store.SetPersonaPausedByUser(r.Context(), p.ID, u.ID, u.DisplayName, isServerAdmin, in.Paused)
+	if errors.Is(err, store.ErrPersonaPauseAdminOnly) {
+		writeErr(w, 403, store.ErrPersonaPauseAdminOnly.Error())
+		return
+	}
+	if err != nil {
 		writeErr(w, 500, "could not update persona")
 		return
 	}
-	if a.syncer != nil {
-		a.syncer.UpdatePersonaPaused(p.ID, in.Paused)
-	}
-	np, err := a.store.GetPersona(r.Context(), p.ID)
-	if err != nil {
-		writeErr(w, 500, "could not reload persona")
+	a.syncPersonaPaused(r.Context(), np)
+	writeJSON(w, 200, np)
+}
+
+func (a *API) syncPersonaPaused(ctx context.Context, p store.Persona) {
+	if a.syncer == nil {
 		return
 	}
-	writeJSON(w, 200, np)
+	if rooms, err := a.store.PersonaGrantedRooms(ctx, p.ID); err == nil {
+		p.RoomIDs = rooms
+	}
+	a.syncer.UpdatePersonaPaused(p)
 }
 
 // deletePersona soft-deletes a persona (status=disabled): it disappears from

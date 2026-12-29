@@ -10,6 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrPersonaPauseAdminOnly is returned when a non-admin attempts to resume an
+// agent that was paused by a server owner or admin.
+var ErrPersonaPauseAdminOnly = errors.New("only somebody who runs this server can switch this agent on again")
+
 // CreatePersona registers a member-owned persona in a server.
 func (s *Store) CreatePersona(ctx context.Context, serverID, ownerUserID, slug, displayName, avatarURL, hostRef string) (Persona, error) {
 	var p Persona
@@ -32,8 +36,16 @@ func (s *Store) CreatePersona(ctx context.Context, serverID, ownerUserID, slug, 
 // private channels are never disclosed to non-members.
 func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserID string) ([]Persona, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, server_id, owner_user_id, slug, display_name, COALESCE(avatar_url,''), host_kind, COALESCE(host_ref,''), status, dm_enabled, paused, respond_policy, created_at
-		FROM personas WHERE server_id = $1 AND status = 'active' ORDER BY display_name`, serverID)
+		SELECT p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''), p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused,
+		       CASE WHEN p.paused THEN COALESCE(p.paused_by_user_id::text,'') ELSE '' END,
+		       CASE WHEN p.paused THEN COALESCE(NULLIF(pu.display_name,''), NULLIF(p.paused_by_name,''), '') ELSE '' END,
+		       CASE WHEN p.paused THEN p.paused_by_admin ELSE false END,
+		       CASE WHEN p.paused THEN p.paused_at ELSE NULL END,
+		       p.respond_policy, p.created_at
+		FROM personas p
+		LEFT JOIN users pu ON pu.id = p.paused_by_user_id
+		WHERE p.server_id = $1 AND p.status = 'active'
+		ORDER BY p.display_name`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +53,7 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserI
 	var out []Persona
 	for rows.Next() {
 		var p Persona
-		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.PausedByUserID, &p.PausedByName, &p.PausedByAdmin, &p.PausedAt, &p.RespondPolicy, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
@@ -107,9 +119,16 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserI
 func (s *Store) GetPersona(ctx context.Context, id string) (Persona, error) {
 	var p Persona
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, server_id, owner_user_id, slug, display_name, COALESCE(avatar_url,''), host_kind, COALESCE(host_ref,''), status, dm_enabled, paused, respond_policy, created_at
-		FROM personas WHERE id = $1`, id,
-	).Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt)
+		SELECT p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''), p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused,
+		       CASE WHEN p.paused THEN COALESCE(p.paused_by_user_id::text,'') ELSE '' END,
+		       CASE WHEN p.paused THEN COALESCE(NULLIF(pu.display_name,''), NULLIF(p.paused_by_name,''), '') ELSE '' END,
+		       CASE WHEN p.paused THEN p.paused_by_admin ELSE false END,
+		       CASE WHEN p.paused THEN p.paused_at ELSE NULL END,
+		       p.respond_policy, p.created_at
+		FROM personas p
+		LEFT JOIN users pu ON pu.id = p.paused_by_user_id
+		WHERE p.id = $1`, id,
+	).Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.PausedByUserID, &p.PausedByName, &p.PausedByAdmin, &p.PausedAt, &p.RespondPolicy, &p.CreatedAt)
 	if err != nil {
 		return Persona{}, err
 	}
@@ -121,9 +140,16 @@ func (s *Store) GetPersona(ctx context.Context, id string) (Persona, error) {
 func (s *Store) PersonaByServerSlug(ctx context.Context, serverID, slug string) (Persona, error) {
 	var p Persona
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, server_id, owner_user_id, slug, display_name, COALESCE(avatar_url,''), host_kind, COALESCE(host_ref,''), status, dm_enabled, paused, respond_policy, created_at
-		FROM personas WHERE server_id = $1 AND slug = $2`, serverID, slug,
-	).Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt)
+		SELECT p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''), p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused,
+		       CASE WHEN p.paused THEN COALESCE(p.paused_by_user_id::text,'') ELSE '' END,
+		       CASE WHEN p.paused THEN COALESCE(NULLIF(pu.display_name,''), NULLIF(p.paused_by_name,''), '') ELSE '' END,
+		       CASE WHEN p.paused THEN p.paused_by_admin ELSE false END,
+		       CASE WHEN p.paused THEN p.paused_at ELSE NULL END,
+		       p.respond_policy, p.created_at
+		FROM personas p
+		LEFT JOIN users pu ON pu.id = p.paused_by_user_id
+		WHERE p.server_id = $1 AND p.slug = $2`, serverID, slug,
+	).Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.PausedByUserID, &p.PausedByName, &p.PausedByAdmin, &p.PausedAt, &p.RespondPolicy, &p.CreatedAt)
 	if err != nil {
 		return Persona{}, err
 	}
@@ -209,9 +235,93 @@ func (s *Store) SetPersonaDMEnabled(ctx context.Context, personaID string, enabl
 }
 
 // SetPersonaPaused toggles whether a persona is stopped by its owner or admin.
+// Prefer SetPersonaPausedByUser from HTTP handlers so the pauser is recorded.
 func (s *Store) SetPersonaPaused(ctx context.Context, personaID string, paused bool) error {
-	_, err := s.pool.Exec(ctx, `UPDATE personas SET paused = $2 WHERE id = $1`, personaID, paused)
+	if !paused {
+		_, err := s.pool.Exec(ctx, `
+			UPDATE personas
+			SET paused = false, paused_by_user_id = NULL, paused_by_name = NULL, paused_by_admin = false, paused_at = NULL
+			WHERE id = $1`, personaID)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE personas SET paused = true, paused_at = COALESCE(paused_at, now()) WHERE id = $1`, personaID)
 	return err
+}
+
+// SetPersonaPausedByUser sets or lifts a persona's pause atomically under a row
+// lock while enforcing the admin-pause rule:
+//   - A pause by a server owner/admin on somebody else's agent marks
+//     paused_by_admin = true and can only be lifted by a current server
+//     owner/admin (even if the admin who set it has since left).
+//   - One's own pause (paused_by_admin = false) can be lifted by oneself or
+//     by any server owner/admin.
+//   - A non-admin calling pause on an already admin-paused agent never
+//     overwrites the existing admin pause metadata.
+func (s *Store) SetPersonaPausedByUser(ctx context.Context, personaID, actorUserID, actorDisplayName string, isServerAdmin, paused bool) (Persona, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Persona{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		ownerUserID      string
+		curPaused        bool
+		curPausedByAdmin bool
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT owner_user_id::text, paused, paused_by_admin
+		FROM personas
+		WHERE id = $1
+		FOR UPDATE`, personaID,
+	).Scan(&ownerUserID, &curPaused, &curPausedByAdmin)
+	if err != nil {
+		return Persona{}, err
+	}
+
+	if paused {
+		// Never let a non-admin downgrade an active admin pause, and keep the
+		// original pausing admin recorded if another admin re-posts paused=true.
+		if curPaused && curPausedByAdmin {
+			if err := tx.Commit(ctx); err != nil {
+				return Persona{}, err
+			}
+			return s.GetPersona(ctx, personaID)
+		}
+		adminPause := isServerAdmin && ownerUserID != actorUserID
+		if _, err := tx.Exec(ctx, `
+			UPDATE personas
+			SET paused = true,
+			    paused_by_user_id = $2,
+			    paused_by_name = $3,
+			    paused_by_admin = $4,
+			    paused_at = now()
+			WHERE id = $1`,
+			personaID, nullIfEmpty(actorUserID), nullIfEmpty(actorDisplayName), adminPause,
+		); err != nil {
+			return Persona{}, err
+		}
+	} else {
+		if curPaused && curPausedByAdmin && !isServerAdmin {
+			return Persona{}, ErrPersonaPauseAdminOnly
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE personas
+			SET paused = false,
+			    paused_by_user_id = NULL,
+			    paused_by_name = NULL,
+			    paused_by_admin = false,
+			    paused_at = NULL
+			WHERE id = $1`, personaID,
+		); err != nil {
+			return Persona{}, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Persona{}, err
+	}
+	return s.GetPersona(ctx, personaID)
 }
 
 // SetPersonaRespondPolicy sets how the persona's host decides to take a turn.
@@ -246,12 +356,18 @@ func (s *Store) ValidatePersonaKeyWithID(ctx context.Context, raw string) (Perso
 	var keyID string
 	h := hashKey(raw)
 	err := s.pool.QueryRow(ctx, `
-		SELECT k.id, p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''), p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused, p.respond_policy, p.created_at
+		SELECT k.id, p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''), p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused,
+		       CASE WHEN p.paused THEN COALESCE(p.paused_by_user_id::text,'') ELSE '' END,
+		       CASE WHEN p.paused THEN COALESCE(NULLIF(pu.display_name,''), NULLIF(p.paused_by_name,''), '') ELSE '' END,
+		       CASE WHEN p.paused THEN p.paused_by_admin ELSE false END,
+		       CASE WHEN p.paused THEN p.paused_at ELSE NULL END,
+		       p.respond_policy, p.created_at
 		FROM persona_keys k
 		JOIN personas p ON p.id = k.persona_id
 		JOIN server_members sm ON sm.server_id = p.server_id AND sm.user_id = p.owner_user_id
+		LEFT JOIN users pu ON pu.id = p.paused_by_user_id
 		WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND p.status = 'active'`, h,
-	).Scan(&keyID, &p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt)
+	).Scan(&keyID, &p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.PausedByUserID, &p.PausedByName, &p.PausedByAdmin, &p.PausedAt, &p.RespondPolicy, &p.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Persona{}, "", false, nil
 	}
@@ -384,7 +500,12 @@ func (s *Store) PersonaCanAccessRoom(ctx context.Context, personaID, roomID stri
 func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''),
-		       p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused, p.respond_policy, p.created_at,
+		       p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused,
+		       CASE WHEN p.paused THEN COALESCE(p.paused_by_user_id::text,'') ELSE '' END,
+		       CASE WHEN p.paused THEN COALESCE(NULLIF(pu.display_name,''), NULLIF(p.paused_by_name,''), '') ELSE '' END,
+		       CASE WHEN p.paused THEN p.paused_by_admin ELSE false END,
+		       CASE WHEN p.paused THEN p.paused_at ELSE NULL END,
+		       p.respond_policy, p.created_at,
 		       COALESCE(u.display_name, ''),
 		       (r.visibility = 'public'
 		        OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = p.owner_user_id))
@@ -392,6 +513,7 @@ func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, 
 		JOIN personas p ON p.id = g.persona_id
 		JOIN rooms r ON r.id = g.room_id
 		LEFT JOIN users u ON u.id = p.owner_user_id
+		LEFT JOIN users pu ON pu.id = p.paused_by_user_id
 		WHERE g.room_id = $1 AND p.status = 'active'
 		ORDER BY p.display_name`, roomID)
 	if err != nil {
@@ -402,7 +524,7 @@ func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, 
 	for rows.Next() {
 		var p Persona
 		var ownerInRoom bool
-		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt, &p.OwnerName, &ownerInRoom); err != nil {
+		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.PausedByUserID, &p.PausedByName, &p.PausedByAdmin, &p.PausedAt, &p.RespondPolicy, &p.CreatedAt, &p.OwnerName, &ownerInRoom); err != nil {
 			return nil, err
 		}
 		p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
