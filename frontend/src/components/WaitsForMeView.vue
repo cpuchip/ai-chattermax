@@ -7,6 +7,7 @@ import QuestionCard from './QuestionCard.vue'
 import TaskCard from './TaskCard.vue'
 
 const expandedTaskId = ref('')
+const foldedCardIds = reactive<Record<string, boolean>>({})
 const loadedTasks = reactive<Record<string, TaskView>>({})
 const taskErrors = reactive<Record<string, string>>({})
 const taskLoading = reactive<Record<string, boolean>>({})
@@ -256,13 +257,22 @@ const hasAny = computed(() =>
               </div>
 
               <QuestionCard
-                v-if="item.kind === 'card' && item.card && (item.group === 'waits_for_you' || item.group === 'finished_week')"
+                v-if="item.kind === 'card' && item.card && (item.group === 'waits_for_you' || item.group === 'finished_week') && !foldedCardIds[item.id]"
                 :card="item.card"
                 :me="state.me"
                 compact
                 @click.stop
                 @updated="onCardUpdated"
+                @later="foldedCardIds[item.id] = true"
               />
+              <div v-else-if="item.kind === 'card' && foldedCardIds[item.id]" class="cm-wait-sub">
+                <span class="cm-wait-needed">Set aside for now</span>
+                <button
+                  type="button"
+                  class="cm-wait-quiet-btn"
+                  @click.stop="delete foldedCardIds[item.id]"
+                >Show</button>
+              </div>
             </template>
           </article>
         </section>

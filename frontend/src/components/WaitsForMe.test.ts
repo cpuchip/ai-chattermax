@@ -195,4 +195,29 @@ describe('Waits for me view and QuestionCard', () => {
     await flushPromises()
     expect(undoSpy).toHaveBeenCalledWith('c1', 1)
   })
+
+  it('folds card locally on Later without calling the server, and sends note-only with choice=null', async () => {
+    const ansSpy = vi.spyOn(api, 'answerCard').mockResolvedValue({
+      ...state.openBoard!.waitsForYou[0].card!,
+      state: 'answered',
+      answers: [{ by: 'Alice', byId: 'u1', choice: '', note: 'hold till Tuesday', at: new Date().toISOString() }],
+    })
+
+    const w = mount(WaitsForMeView)
+    expect(w.find('.cm-qcard').exists()).toBe(true)
+    await w.find('button.cm-qcard-quiet').trigger('click') // Later
+    await flushPromises()
+    expect(ansSpy).not.toHaveBeenCalled()
+    expect(w.find('.cm-qcard').exists()).toBe(false)
+    expect(w.text()).toContain('Set aside for now')
+    await w.find('button.cm-wait-quiet-btn').trigger('click') // Show
+    await flushPromises()
+    expect(w.find('.cm-qcard').exists()).toBe(true)
+
+    await w.find('.cm-qcard-note-toggle').trigger('click')
+    await w.find('textarea').setValue('hold till Tuesday')
+    await w.find('.cm-qcard-note-send').trigger('click')
+    await flushPromises()
+    expect(ansSpy).toHaveBeenCalledWith('c1', 1, null, 'hold till Tuesday')
+  })
 })

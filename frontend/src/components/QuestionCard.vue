@@ -11,6 +11,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   updated: [card?: CardView]
+  later: []
 }>()
 
 const noteOpen = ref(false)
@@ -54,8 +55,12 @@ const canAnswer = computed(() => isWaitingOnMe.value && !myAnswer.value && props
 const canUndo = computed(() => Boolean(myAnswer.value && !props.card.notifiedAt && props.card.state !== 'withdrawn' && (props.card.state === 'open' || undoSecondsLeft.value > 0)))
 const waitingNames = computed(() => (props.card.waitingOn ?? []).map((w) => w.name).join(', '))
 
-async function submitAnswer(choice: string) {
+async function submitAnswer(choice: string | null) {
   if (busy.value) return
+  if (choice === null && !noteText.value.trim()) {
+    err.value = 'Write a note first, or pick an option.'
+    return
+  }
   busy.value = true
   err.value = ''
   try {
@@ -69,6 +74,12 @@ async function submitAnswer(choice: string) {
   } finally {
     busy.value = false
   }
+}
+
+function deferLater() {
+  noteOpen.value = false
+  err.value = ''
+  emit('later')
 }
 
 async function undoAnswer() {
@@ -125,7 +136,7 @@ async function undoAnswer() {
           type="button"
           class="cm-qcard-quiet"
           :disabled="busy"
-          @click="submitAnswer('Later')"
+          @click="deferLater"
         >Later</button>
         <button
           type="button"
@@ -142,6 +153,14 @@ async function undoAnswer() {
           maxlength="2000"
           placeholder="Optional note in your own words"
         />
+        <div style="display:flex;justify-content:flex-end;margin-top:6px">
+          <button
+            type="button"
+            class="cm-btn xs alt cm-qcard-note-send"
+            :disabled="busy || !noteText.trim()"
+            @click="submitAnswer(null)"
+          >Send note</button>
+        </div>
       </div>
     </div>
 

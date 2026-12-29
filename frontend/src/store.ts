@@ -1922,7 +1922,7 @@ export const actions = {
     state.openScope = scope
     void this.loadMeOpen(scope)
   },
-  async answerCard(cardId: string, rev: number, choice: string, note = ''): Promise<CardView> {
+  async answerCard(cardId: string, rev: number, choice: string | null, note = ''): Promise<CardView> {
     const updated = await api.answerCard(cardId, rev, choice, note)
     scheduleRefreshMeOpen(0)
     return updated
