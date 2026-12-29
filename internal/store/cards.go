@@ -26,7 +26,8 @@ const (
 	CardMaxPerPersonaPerHour = 30
 
 	CardMaxTitleRunes  = 160
-	CardMaxBodyRunes   = 2000
+	CardMaxBodyRunes    = 2000
+	CardMaxAgainstRunes = 160
 	CardMaxChoiceRunes = 64
 	CardMaxNoteRunes   = 2000
 	CardMaxChoices     = 3
@@ -89,6 +90,8 @@ type CardView struct {
 	Text           string       `json:"text"`
 	Choices        []string                   `json:"choices"`
 	ChoicePieces   map[string]CardChoicePiece `json:"choicePieces,omitempty"`
+	Suggest        string                     `json:"suggest,omitempty"`
+	Against        string                     `json:"against,omitempty"`
 	Owner          string       `json:"owner"`
 	OwnerPersonaID string       `json:"ownerPersonaId,omitempty"`
 	WaitingOnIDs   []string     `json:"waitingOnIds"`
@@ -118,6 +121,8 @@ type CreateCardInput struct {
 	Text         string
 	Choices      []string
 	ChoicePieces map[string]CardChoicePiece
+	Suggest      string
+	Against      string
 	WaitingOn    []string // display names looked up among room readers
 	WaitingOnIDs []string
 	Level        string
@@ -130,6 +135,8 @@ type UpdateCardInput struct {
 	Title    *string
 	Text     *string
 	Choices  []string // nil leaves unchanged
+	Suggest  *string
+	Against  *string
 	Level    *string
 	Stopped  *string
 	Withdraw bool
@@ -155,6 +162,8 @@ type rawCard struct {
 	body             string
 	choices          []string
 	choicePieces     map[string]CardChoicePiece
+	suggest          string
+	against          string
 	ownerPersonaID   *string
 	ownerPersonaName string
 	waitingOnIDs     []string
@@ -251,6 +260,35 @@ func validateCardLevelAndStopped(level, stopped string) (string, string, error) 
 	return level, stopped, nil
 }
 
+func validateCardSuggestAndAgainst(suggest, against string, choices []string) (string, string, error) {
+	suggest = strings.TrimSpace(suggest)
+	against = strings.TrimSpace(against)
+	if against != "" {
+		if strings.ContainsAny(against, "\r\n") {
+			return "", "", errBadInput("against must be a single line of at most 160 characters; put longer reasons in the question text")
+		}
+		if utf8.RuneCountInString(against) > CardMaxAgainstRunes {
+			return "", "", errBadInput("against must be at most 160 characters; put longer reasons in the question text")
+		}
+	}
+	if suggest != "" {
+		found := false
+		for _, ch := range choices {
+			if ch == suggest {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", "", errBadInput("suggest must name one of the card's choices")
+		}
+		if against == "" {
+			return "", "", errBadInput("a suggestion needs a short reason against it (set against)")
+		}
+	}
+	return suggest, against, nil
+}
+
 func dedupeIDs(raw []string) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
@@ -319,7 +357,7 @@ func scanRawCard(row interface{ Scan(...any) error }) (rawCard, error) {
 	var choicePiecesRaw []byte
 	err := row.Scan(
 		&c.id, &c.serverID, &c.roomID, &c.rev, &c.kind,
-		&c.title, &c.body, &c.choices, &choicePiecesRaw,
+		&c.title, &c.body, &c.choices, &choicePiecesRaw, &c.suggest, &c.against,
 		&c.ownerPersonaID, &c.ownerPersonaName,
 		&c.waitingOnIDs, &c.level, &c.stopped, &c.state,
 		&c.pieceID, &c.pieceVersion, &c.pieceTitle,
@@ -337,7 +375,7 @@ func scanRawCard(row interface{ Scan(...any) error }) (rawCard, error) {
 
 const cardSelectCols = `
 	id, server_id, room_id, rev, kind,
-	title, body, choices, choice_pieces,
+	title, body, choices, choice_pieces, suggest, against,
 	owner_persona_id, owner_persona_name,
 	waiting_on_ids::text[], level, stopped, state,
 	piece_id, piece_version, piece_title,
@@ -427,6 +465,8 @@ func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []Card
 		Text:           c.body,
 		Choices:        append([]string{}, c.choices...),
 		ChoicePieces:   c.choicePieces,
+		Suggest:        c.suggest,
+		Against:        c.against,
 		Owner:          c.ownerPersonaName,
 		OwnerPersonaID: ownerID,
 		WaitingOnIDs:   append([]string{}, c.waitingOnIDs...),
@@ -502,6 +542,10 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 		return CardView{}, CardView{}, err
 	}
 	choices, err := validateCardChoices(in.Choices)
+	if err != nil {
+		return CardView{}, CardView{}, err
+	}
+	suggest, against, err := validateCardSuggestAndAgainst(in.Suggest, in.Against, choices)
 	if err != nil {
 		return CardView{}, CardView{}, err
 	}
@@ -664,11 +708,13 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 	c, err := scanRawCard(tx.QueryRow(ctx, `
 		INSERT INTO cards (
 			server_id, room_id, kind, title, body, choices, choice_pieces,
+			suggest, against,
 			owner_persona_id, owner_persona_name, waiting_on_ids,
 			level, stopped, state, created_by_kind, created_by_id
-		) VALUES ($1,$2,'question',$3,$4,$5,$6,$7,$8,$9::uuid[],$10,$11,'open','persona',$7)
+		) VALUES ($1,$2,'question',$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,'open','persona',$9)
 		RETURNING `+cardSelectCols,
 		serverID, roomID, title, body, choices, choicePiecesJSON,
+		suggest, against,
 		p.ID, p.DisplayName, waiters, level, stopped,
 	))
 	if err != nil {
@@ -780,6 +826,8 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 	title := c.title
 	body := c.body
 	choices := c.choices
+	suggest := c.suggest
+	against := c.against
 	level := c.level
 	stopped := c.stopped
 	state := c.state
@@ -804,6 +852,16 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 				return CardView{}, CardView{}, err
 			}
 		}
+		if in.Suggest != nil {
+			suggest = *in.Suggest
+		}
+		if in.Against != nil {
+			against = *in.Against
+		}
+		suggest, against, err = validateCardSuggestAndAgainst(suggest, against, choices)
+		if err != nil {
+			return CardView{}, CardView{}, err
+		}
 		if in.Level != nil {
 			level = *in.Level
 		}
@@ -818,11 +876,12 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 
 	c, err = scanRawCard(tx.QueryRow(ctx, `
 		UPDATE cards
-		SET title = $2, body = $3, choices = $4, level = $5, stopped = $6,
-		    state = $7, rev = rev + 1, updated_at = $8, persona_updated_at = $8
+		SET title = $2, body = $3, choices = $4, suggest = $5, against = $6,
+		    level = $7, stopped = $8,
+		    state = $9, rev = rev + 1, updated_at = $10, persona_updated_at = $10
 		WHERE id = $1
 		RETURNING `+cardSelectCols,
-		cardID, title, body, choices, level, stopped, state, now,
+		cardID, title, body, choices, suggest, against, level, stopped, state, now,
 	))
 	if err != nil {
 		return CardView{}, CardView{}, err

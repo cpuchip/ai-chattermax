@@ -112,6 +112,8 @@ export interface CardView {
   title: string
   text: string
   choices: string[]
+  suggest?: string
+  against?: string
   owner: string
   ownerPersonaId?: string
   waitingOnIds: string[]

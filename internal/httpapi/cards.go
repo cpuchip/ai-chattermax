@@ -275,6 +275,8 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Text         string              `json:"text"`
 		Choices      []string                         `json:"choices"`
 		ChoicePieces map[string]store.CardChoicePiece `json:"choicePieces"`
+		Suggest      string                           `json:"suggest"`
+		Against      string                           `json:"against"`
 		WaitingOn    []string                         `json:"waitingOn"`
 		WaitingOnIDs []string                         `json:"waitingOnIds"`
 		Level        string              `json:"level"`
@@ -291,6 +293,8 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Text:         in.Text,
 		Choices:      in.Choices,
 		ChoicePieces: in.ChoicePieces,
+		Suggest:      in.Suggest,
+		Against:      in.Against,
 		WaitingOn:    in.WaitingOn,
 		WaitingOnIDs: in.WaitingOnIDs,
 		Level:        in.Level,
@@ -334,6 +338,8 @@ func (a *API) PersonaUpdateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Title    *string             `json:"title"`
 		Text     *string             `json:"text"`
 		Choices  []string            `json:"choices"`
+		Suggest  *string             `json:"suggest"`
+		Against  *string             `json:"against"`
 		Level    *string             `json:"level"`
 		Stopped  *string             `json:"stopped"`
 		Withdraw bool                `json:"withdraw"`
@@ -346,6 +352,8 @@ func (a *API) PersonaUpdateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Title:    in.Title,
 		Text:     in.Text,
 		Choices:  in.Choices,
+		Suggest:  in.Suggest,
+		Against:  in.Against,
 		Level:    in.Level,
 		Stopped:  in.Stopped,
 		Withdraw: in.Withdraw,

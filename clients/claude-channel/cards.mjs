@@ -86,6 +86,8 @@ export function formatCardView(card) {
     title: card?.title,
     text: card?.text,
     choices: card?.choices,
+    suggest: card?.suggest || "",
+    against: card?.against || "",
     owner: card?.owner,
     waitingOn: card?.waitingOn,
     waitingGone: card?.waitingGone,

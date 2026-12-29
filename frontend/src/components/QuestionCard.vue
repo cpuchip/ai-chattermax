@@ -170,6 +170,10 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
 <template>
   <div ref="rootEl" class="cm-qcard" :class="{ roadblock: card.level === 'roadblock', compact }">
     <div v-if="card.text" class="cm-qcard-body cm-md" v-html="bodyHtml" />
+    <div v-if="card.against" class="cm-qcard-against">
+      <span class="cm-qcard-against-label">What speaks against it</span>
+      <p class="cm-qcard-against-txt">{{ card.against }}</p>
+    </div>
     <p v-if="card.stopped" class="cm-qcard-stopped">Stopped: {{ card.stopped }}</p>
     <div class="cm-qcard-meta">
       <span v-if="card.level === 'roadblock'" class="cm-qcard-lvl">Roadblock</span>
@@ -210,6 +214,7 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
         >
           <kbd v-if="showKeyHints && idx < 4" class="cm-qcard-kbd">{{ idx + 1 }}</kbd>
           <span>{{ ch }}</span>
+          <span v-if="card.suggest && ch === card.suggest" class="cm-qcard-suggest-tag">suggested</span>
         </button>
         <button
           v-if="!directInput"

@@ -3327,6 +3327,14 @@ input, textarea, select { font-family: inherit; }
     flex-direction: column;
     align-items: stretch;
   }
+  .cm-qcard-body {
+    max-height: 200px;
+    overflow-y: auto;
+    padding-bottom: 6px;
+    background:
+      linear-gradient(rgba(13, 29, 52, 0), rgba(13, 29, 52, 1)) center bottom / 100% 28px no-repeat local,
+      linear-gradient(rgba(13, 29, 52, 0), rgba(6, 14, 28, 0.88) 72%, rgba(212, 168, 83, 0.28)) center bottom / 100% 24px no-repeat scroll;
+  }
   .cm-qcard-words-input {
     width: 100%;
   }
@@ -4199,6 +4207,35 @@ input, textarea, select { font-family: inherit; }
   font-size: 12px;
   font-weight: 700;
   color: #fca5a5;
+}
+.cm-qcard-against {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border-left: 2px solid rgba(212, 168, 83, 0.55);
+  background: rgba(15, 29, 52, 0.55);
+}
+.cm-qcard-against-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ship-text-muted);
+  margin-bottom: 2px;
+}
+.cm-qcard-against-txt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--ship-text-secondary);
+}
+.cm-qcard-suggest-tag {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.8;
+  margin-left: 4px;
+  text-transform: lowercase;
 }
 .cm-qcard-meta {
   font-size: 12px;

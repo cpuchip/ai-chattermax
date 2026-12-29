@@ -1771,6 +1771,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
           title: { type: "string", description: "Short plain-text title" },
           text: { type: "string", description: "Standalone explanation (line breaks kept)" },
           choices: { type: "array", items: { type: "string" }, description: "1 to 3 button labels" },
+          suggest: { type: "string", description: "Optional choice label to mark as suggested (requires against)" },
+          against: { type: "string", description: "Best honest reason to say no (one line, at most 160 characters; not a formality)" },
           waiting_on: { type: "array", items: { type: "string" }, description: "Display names of people asked to tap" },
           waiting_on_ids: { type: "array", items: { type: "string" }, description: "Optional user IDs (use waiting_on names by default)" },
           level: { type: "string", description: "roadblock | needs_answer | none (default needs_answer)" },
@@ -1792,6 +1794,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
           title: { type: "string" },
           text: { type: "string" },
           choices: { type: "array", items: { type: "string" } },
+          suggest: { type: "string" },
+          against: { type: "string" },
           level: { type: "string" },
           stopped: { type: "string" },
         },
@@ -2372,6 +2376,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         title: args.title,
         text: args.text || "",
         choices: args.choices,
+        suggest: args.suggest || "",
+        against: args.against || "",
         waitingOn: args.waiting_on || [],
         waitingOnIds: args.waiting_on_ids || [],
         level: args.level || "needs_answer",
@@ -2384,6 +2390,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       if (args.title !== undefined) patch.title = args.title;
       if (args.text !== undefined) patch.text = args.text;
       if (args.choices !== undefined) patch.choices = args.choices;
+      if (args.suggest !== undefined) patch.suggest = args.suggest;
+      if (args.against !== undefined) patch.against = args.against;
       if (args.level !== undefined) patch.level = args.level;
       if (args.stopped !== undefined) patch.stopped = args.stopped;
       const card = await updateCard(BASE, KEY, args.id, patch);
