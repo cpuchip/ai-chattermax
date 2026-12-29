@@ -151,3 +151,156 @@ func TestPersonasAndRegistryFilterPrivateRooms(t *testing.T) {
 		t.Fatalf("guest /registry did not include persona %s", quill.ID)
 	}
 }
+
+func TestListPersonaGrantsMasksHiddenPrivateRooms(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CHATTERMAX_TEST_DSN to run persona grants access test")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer pool.Close()
+
+	files, _ := filepath.Glob("../../migrations/*.sql")
+	sort.Strings(files)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire migration conn: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7384001)`); err != nil {
+		conn.Release()
+		t.Fatalf("advisory lock: %v", err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if _, err := conn.Exec(ctx, string(b)); err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
+			t.Fatalf("apply %s: %v", f, err)
+		}
+	}
+	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+	conn.Release()
+
+	st := store.New(pool)
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
+	owner, err := st.UpsertUserBySubject(ctx, uniq("dev:owner"), "Owner", "", "")
+	if err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+	member, err := st.UpsertUserBySubject(ctx, uniq("dev:member"), "Member", "", "")
+	if err != nil {
+		t.Fatalf("member: %v", err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("srv-grants"), "Grants Access Test", owner.ID)
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	_ = st.AddServerMember(ctx, sv.ID, member.ID, "member")
+
+	pubRoom, err := st.CreateRoom(ctx, sv.ID, uniq("pub"), "Public Hall", "public", "open topic", owner.ID)
+	if err != nil {
+		t.Fatalf("public room: %v", err)
+	}
+	// Private room whose only member is `member` (the server owner is NOT in room_members).
+	privRoom, err := st.CreateRoom(ctx, sv.ID, uniq("priv-vault"), "Vault Plan", "private", "locked topic", member.ID)
+	if err != nil {
+		t.Fatalf("private room: %v", err)
+	}
+	_ = st.AddRoomMember(ctx, privRoom.ID, member.ID, "moderator")
+
+	// Persona owned by `member`, granted to both pubRoom and privRoom.
+	bot, err := st.CreatePersona(ctx, sv.ID, member.ID, uniq("bot"), "Scout", "", "claude")
+	if err != nil {
+		t.Fatalf("persona: %v", err)
+	}
+	if err := st.GrantPersonaRoom(ctx, bot.ID, pubRoom.ID, member.ID); err != nil {
+		t.Fatalf("grant pub: %v", err)
+	}
+	if err := st.GrantPersonaRoom(ctx, bot.ID, privRoom.ID, member.ID); err != nil {
+		t.Fatalf("grant priv: %v", err)
+	}
+
+	ownerTok, _ := st.CreateSession(ctx, owner.ID)
+	memberTok, _ := st.CreateSession(ctx, member.ID)
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("google", ""), "", false)
+	api := New(st, "google", dnd.New("", ""))
+	protected := http.NewServeMux()
+	api.Register(protected)
+	handler := authSvc.Required(protected)
+
+	getGrants := func(tok string) []store.Room {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/personas/"+bot.ID+"/grants", nil)
+		req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: tok})
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET grants status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		var out []store.Room
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode grants: %v", err)
+		}
+		return out
+	}
+
+	// Member (in privRoom) sees real names/slugs/topics for both rooms.
+	mGrants := getGrants(memberTok)
+	if len(mGrants) != 2 {
+		t.Fatalf("member grants len = %d, want 2", len(mGrants))
+	}
+	byID := func(list []store.Room) map[string]store.Room {
+		m := map[string]store.Room{}
+		for _, r := range list {
+			m[r.ID] = r
+		}
+		return m
+	}
+	mMap := byID(mGrants)
+	if mMap[privRoom.ID].Name != "Vault Plan" || mMap[privRoom.ID].Slug == "" || mMap[privRoom.ID].Topic != "locked topic" {
+		t.Fatalf("member should see full private room details, got %+v", mMap[privRoom.ID])
+	}
+
+	// Server owner (NOT in privRoom) still sees BOTH grants so the grant is visible and revocable,
+	// with pubRoom intact and privRoom masked as "a room you can't see" (empty slug and topic).
+	oGrants := getGrants(ownerTok)
+	if len(oGrants) != 2 {
+		t.Fatalf("owner grants len = %d, want 2", len(oGrants))
+	}
+	oMap := byID(oGrants)
+	if oMap[pubRoom.ID].Name != "Public Hall" || oMap[pubRoom.ID].Slug == "" {
+		t.Fatalf("owner should see full public room, got %+v", oMap[pubRoom.ID])
+	}
+	hidden := oMap[privRoom.ID]
+	if hidden.Name != "a room you can't see" {
+		t.Errorf("hidden grant name = %q, want %q", hidden.Name, "a room you can't see")
+	}
+	if hidden.Slug != "" {
+		t.Errorf("hidden grant slug = %q, want empty", hidden.Slug)
+	}
+	if hidden.Topic != "" {
+		t.Errorf("hidden grant topic = %q, want empty", hidden.Topic)
+	}
+
+	// Admin can still revoke the masked grant by its id.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/personas/"+bot.ID+"/grants/"+privRoom.ID, nil)
+	delReq.AddCookie(&http.Cookie{Name: "chattermax_session", Value: ownerTok})
+	delRR := httptest.NewRecorder()
+	handler.ServeHTTP(delRR, delReq)
+	if delRR.Code != http.StatusNoContent {
+		t.Fatalf("DELETE masked grant status=%d body=%s", delRR.Code, delRR.Body.String())
+	}
+	if after := getGrants(ownerTok); len(after) != 1 || after[0].ID != pubRoom.ID {
+		t.Fatalf("grants after revoke = %+v, want only pubRoom", after)
+	}
+}

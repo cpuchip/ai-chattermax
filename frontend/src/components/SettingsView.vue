@@ -158,9 +158,10 @@ async function loadManage(id: string) {
   try { grants[id] = await api.personaGrants(id) } catch { grants[id] = [] }
   try { keys[id] = await api.personaKeys(id) } catch { keys[id] = [] }
 }
-async function revokeGrant(id: string, roomId: string, name: string) {
-  if (!confirm(`Revoke #${name} from this persona? Its host will lose access to that channel.`)) return
-  await api.revokeGrant(id, roomId); loadManage(id)
+async function revokeGrant(id: string, room: Room) {
+  const label = room.slug ? `#${room.name}` : room.name
+  if (!confirm(`Revoke ${label} from this persona? Its host will lose access to that channel.`)) return
+  await api.revokeGrant(id, room.id); loadManage(id)
 }
 async function revokeKey(id: string, keyId: string) {
   if (!confirm('Revoke this key? Any host using it is disconnected immediately and cannot reconnect.')) return
@@ -369,8 +370,8 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <label class="cm-label" style="margin-top:12px">Granted channels</label>
           <div v-if="!grants[p.id]?.length" class="cm-hint">Not in any channel yet.</div>
           <div v-for="r in grants[p.id]" :key="r.id" class="cm-mrow">
-            <span style="flex:1">#{{ r.name }}</span>
-            <button class="cm-btn xs danger" @click="revokeGrant(p.id, r.id, r.name)">Revoke</button>
+            <span style="flex:1">{{ r.slug ? '#' + r.name : r.name }}</span>
+            <button class="cm-btn xs danger" @click="revokeGrant(p.id, r)">Revoke</button>
           </div>
 
           <label class="cm-label" style="margin-top:14px">Keys</label>

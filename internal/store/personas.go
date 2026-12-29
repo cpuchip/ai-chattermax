@@ -325,6 +325,41 @@ func (s *Store) PersonaRooms(ctx context.Context, personaID string) ([]Room, err
 	return out, rows.Err()
 }
 
+// PersonaRoomsForUser returns the rooms a persona is granted into, masking the
+// name, slug, and topic of any private room viewerUserID does not currently
+// belong to so an admin still notices the grant without learning hidden details.
+func (s *Store) PersonaRoomsForUser(ctx context.Context, personaID, viewerUserID string) ([]Room, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.id, r.server_id,
+		       CASE WHEN r.visibility = 'public'
+		                 OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2)
+		            THEN r.slug ELSE '' END,
+		       CASE WHEN r.visibility = 'public'
+		                 OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2)
+		            THEN r.name ELSE 'a room you can''t see' END,
+		       r.visibility,
+		       CASE WHEN r.visibility = 'public'
+		                 OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2)
+		            THEN COALESCE(r.topic,'') ELSE '' END,
+		       r.room_kind, r.working_until, r.working_paused, r.created_at
+		FROM persona_room_grants g JOIN rooms r ON r.id = g.room_id
+		WHERE g.persona_id = $1
+		ORDER BY r.created_at`, personaID, viewerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Room
+	for rows.Next() {
+		var r Room
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // RevokePersonaRoom removes a persona's grant to a room.
 func (s *Store) RevokePersonaRoom(ctx context.Context, personaID, roomID string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2`, personaID, roomID)

@@ -1303,13 +1303,15 @@ func (a *API) revokePersonaKey(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// listPersonaGrants returns the rooms a persona is granted into.
+// listPersonaGrants returns the rooms a persona is granted into, masking details
+// for private rooms the caller does not belong to.
 func (a *API) listPersonaGrants(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
 	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
 	if !ok {
 		return
 	}
-	rooms, err := a.store.PersonaRooms(r.Context(), p.ID)
+	rooms, err := a.store.PersonaRoomsForUser(r.Context(), p.ID, u.ID)
 	if err != nil {
 		writeErr(w, 500, "could not list grants")
 		return
