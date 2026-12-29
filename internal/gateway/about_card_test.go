@@ -156,11 +156,20 @@ func TestMessageAboutCardServerRules(t *testing.T) {
 		subs: make(map[string]bool),
 		hub:  hub,
 	}
+	rawKey, err := st.MintPersonaKey(ctx, cora.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, coraKeyID, okKey, err := st.ValidatePersonaKeyWithID(ctx, rawKey)
+	if err != nil || !okKey || coraKeyID == "" {
+		t.Fatalf("validate persona key: ok=%v kid=%q err=%v", okKey, coraKeyID, err)
+	}
 	personaClient := &Client{
-		send: make(chan []byte, 64),
-		who:  Participant{ID: cora.ID, Name: cora.DisplayName, Kind: "persona"},
-		subs: make(map[string]bool),
-		hub:  hub,
+		send:  make(chan []byte, 64),
+		who:   Participant{ID: cora.ID, Name: cora.DisplayName, Kind: "persona"},
+		keyID: coraKeyID,
+		subs:  make(map[string]bool),
+		hub:   hub,
 	}
 	hub.register(humanClient)
 	hub.register(personaClient)
