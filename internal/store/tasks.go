@@ -1067,6 +1067,22 @@ func buildTaskView(ctx context.Context, q cardQueryer, t rawTask, viewer *TaskAc
 
 // CreateTask creates a new task record in in.RoomID for either a human user or persona.
 func (s *Store) CreateTask(ctx context.Context, actor TaskActor, in CreateTaskInput) (TaskView, error) {
+	v, _, err := s.CreateTaskWithNotification(ctx, actor, in)
+	return v, err
+}
+
+// CreateTaskWithNotification creates a new task record and returns any non-quiet
+// task_asked notifications to push live after commit.
+func (s *Store) CreateTaskWithNotification(ctx context.Context, actor TaskActor, in CreateTaskInput) (TaskView, []CreatedNotification, error) {
+	var notifs []CreatedNotification
+	v, err := s.createTask(ctx, actor, in, &notifs)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	return v, notifs, nil
+}
+
+func (s *Store) createTask(ctx context.Context, actor TaskActor, in CreateTaskInput, outNotifs *[]CreatedNotification) (TaskView, error) {
 	title := cleanSingleLine(in.Title)
 	if title == "" {
 		return TaskView{}, errTaskBad("title is required")
@@ -1234,11 +1250,36 @@ func (s *Store) CreateTask(ctx context.Context, actor TaskActor, in CreateTaskIn
 				return TaskView{}, werr
 			}
 		} else if *askedKind == "user" && !(actor.Kind == "user" && actor.ID == *askedID) {
+			quiet, qerr := isRoomNotifQuietTx(ctx, tx, *askedID, t.roomID, "task_asked", actor.Kind)
+			if qerr != nil {
+				return TaskView{}, qerr
+			}
 			body := fmt.Sprintf("%s asked you to take a task", actor.Name)
-			if _, nerr := tx.Exec(ctx, `
-				INSERT INTO notifications (user_id, kind, room_id, body)
-				VALUES ($1, 'task_asked', $2, $3)`, *askedID, t.roomID, body); nerr != nil {
+			var nid string
+			var createdAt time.Time
+			if nerr := tx.QueryRow(ctx, `
+				INSERT INTO notifications (user_id, kind, room_id, body, quiet)
+				VALUES ($1, 'task_asked', $2, $3, $4)
+				RETURNING id, created_at`, *askedID, t.roomID, body, quiet).Scan(&nid, &createdAt); nerr != nil {
 				return TaskView{}, nerr
+			}
+			if !quiet && outNotifs != nil {
+				var roomName string
+				_ = tx.QueryRow(ctx, `SELECT name FROM rooms WHERE id = $1`, t.roomID).Scan(&roomName)
+				*outNotifs = append(*outNotifs, CreatedNotification{
+					UserID: *askedID,
+					Notification: Notification{
+						ID:        nid,
+						Kind:      "task_asked",
+						ServerID:  t.serverID,
+						RoomID:    t.roomID,
+						RoomName:  roomName,
+						From:      "Chattermax",
+						Snippet:   body,
+						Quiet:     false,
+						CreatedAt: createdAt,
+					},
+				})
 			}
 		}
 	}

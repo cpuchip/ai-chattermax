@@ -27,6 +27,7 @@ import {
   type Persona,
   type Message,
   type Notification,
+  type RoomNotificationPref,
   type Participant,
   type RegistryMember,
   type DMSummary,
@@ -35,6 +36,16 @@ import { Gateway } from './gateway'
 export const OFFLINE_SEND_NOTICE = "No connection right now. Your text is still here, send it when you're back online."
 export const UNCONFIRMED_SEND_TIMEOUT_MS = 10_000
 export const SENT_AFTER_ALL_NOTICE = 'It was sent after all.'
+
+export function formatRoomNotifSummary(roomKind: 'people' | 'working', mode: 'called' | 'silent'): string {
+  if (mode === 'silent') {
+    return 'Nothing rings in this room. Decision cards still appear in Alerts without a number.'
+  }
+  if (roomKind === 'working') {
+    return 'Rings when a person calls you or a decision card waits on you. Agents and thread replies stay silent.'
+  }
+  return 'Rings when you are called, in threads you joined, and on decision cards or tasks.'
+}
 import { useCharacterPanel } from './composables/useCharacterPanel'
 import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
 import {
@@ -85,6 +96,8 @@ interface State {
   notifications: Notification[]
   notificationsCapped: boolean
   notificationsCappedRooms: Record<string, boolean>
+  roomNotifPrefs: Record<string, RoomNotificationPref>
+  roomNotifOpen: boolean
   commands: Command[]
   initiative: Record<string, InitiativeRound | undefined> // channel → active round
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
@@ -150,6 +163,8 @@ export const state = reactive<State>({
   notifications: [],
   notificationsCapped: false,
   notificationsCappedRooms: {},
+  roomNotifPrefs: {},
+  roomNotifOpen: false,
   commands: [],
   initiative: {},
   cast: {},
@@ -1022,7 +1037,11 @@ function ensureGateway() {
       if (op === 'add' && i !== -1 && emojiName && !rs[i].emojiName) rs[i].emojiName = emojiName
       if (op === 'remove' && i !== -1) rs.splice(i, 1)
     },
-    onNotification: (n) => { state.notifications.unshift(n) },
+    onNotification: (n) => {
+      if (n.quiet && n.kind !== 'decision_card' && n.kind !== 'room_resting') return
+      if (state.notifications.some((x) => x.id === n.id)) return
+      state.notifications.unshift(n)
+    },
     onInitiative: (ch, round) => {
       if (round.active) state.initiative[ch] = round
       else delete state.initiative[ch]
@@ -1074,6 +1093,12 @@ function ensureGateway() {
       r.workingPausedOrphan = Boolean(workingPausedOrphan)
       r.workRev = nextRev
       r.stops = stops ?? (workingPaused ? r.stops : [])
+      const cachedPref = state.roomNotifPrefs[ch]
+      if (cachedPref) {
+        const rk = roomKind === 'working' ? 'working' : 'people'
+        cachedPref.roomKind = rk
+        cachedPref.summary = formatRoomNotifSummary(rk, cachedPref.mode)
+      }
     },
     onPersonaPaused: (personaId, paused) => {
       const p = state.personas.find((x) => x.id === personaId)
@@ -1285,6 +1310,7 @@ export const actions = {
     clearAllDeviceDrafts()
     state.messages = {}; state.tasks = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
+    state.roomNotifPrefs = {}; state.roomNotifOpen = false
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
@@ -1377,9 +1403,9 @@ export const actions = {
       void this.loadDndRoster(preserveRoomId)
       void this.loadPins(preserveRoomId)
       void this.loadRoomTasks(preserveRoomId)
-    } else if (state.rooms.length) {
+    } else if (state.rooms.length && !state.rooms.some((r) => r.id === state.currentRoomId)) {
       this.selectRoom(state.rooms[0].id)
-    } else {
+    } else if (!state.rooms.length) {
       state.currentRoomId = ''
     }
   },
@@ -1396,6 +1422,7 @@ export const actions = {
     state.currentDMId = ''
     state.activePicture = null
     state.pinsOpen = false
+    state.roomNotifOpen = false
     state.viewingAround[id] = false
     state.highlightMessageId = ''
     state.highlightChannelId = ''
@@ -1410,6 +1437,7 @@ export const actions = {
     this.loadDndRoster(id)
     void this.loadPins(id)
     void this.loadRoomTasks(id)
+    void this.loadRoomNotifPref(id)
   },
 
   async refreshServerState(serverId: string) {
@@ -1564,6 +1592,7 @@ export const actions = {
     state.currentDMId = id
     state.activePicture = null
     state.pinsOpen = false
+    state.roomNotifOpen = false
     state.viewingAround[id] = false
     state.highlightMessageId = ''
     state.highlightChannelId = ''
@@ -1774,9 +1803,9 @@ export const actions = {
     }
   },
 
-  // REM-3 — mention alerts + mood. Quiet room-resting notices sit on the
-  // owner's alert list without incrementing the mention-buzz unread badge.
-  unreadCount(): number { return state.notifications.filter((n) => !n.readAt && n.kind !== 'room_resting').length },
+  // REM-3 — mention alerts + mood. Quiet notices sit on the alert list
+  // without incrementing the bell unread badge.
+  unreadCount(): number { return state.notifications.filter((n) => !n.readAt && !n.quiet && n.kind !== 'room_resting').length },
   unreadCountLabel(): string {
     const c = this.unreadCount()
     if (!c) return ''
@@ -1785,8 +1814,40 @@ export const actions = {
   },
   isRoomCallsCapped(roomId: string): boolean {
     if (!roomId || !state.notificationsCapped) return false
-    const hasUnread = state.notifications.some((n) => !n.readAt && n.kind === 'mention' && n.roomId === roomId)
+    const hasUnread = state.notifications.some((n) => !n.readAt && !n.quiet && n.kind === 'mention' && n.roomId === roomId)
     return hasUnread && Boolean(state.notificationsCappedRooms[roomId])
+  },
+  roomNotifMode(roomId: string): 'called' | 'silent' {
+    return state.roomNotifPrefs[roomId]?.mode === 'silent' ? 'silent' : 'called'
+  },
+  roomNotifSummary(roomId: string): string {
+    const cached = state.roomNotifPrefs[roomId]
+    if (cached?.summary) return cached.summary
+    const room = state.rooms.find((r) => r.id === roomId)
+    const rk = room?.roomKind === 'working' ? 'working' : 'people'
+    return formatRoomNotifSummary(rk, 'called')
+  },
+  toggleRoomNotifOpen() {
+    state.roomNotifOpen = !state.roomNotifOpen
+    if (state.roomNotifOpen && state.currentRoomId && !state.currentDMId) {
+      void this.loadRoomNotifPref(state.currentRoomId)
+    }
+  },
+  closeRoomNotifOpen() { state.roomNotifOpen = false },
+  async loadRoomNotifPref(roomId: string) {
+    if (!roomId || !state.me) return
+    try {
+      const pref = await api.roomNotificationPref(roomId)
+      if (!state.me) return
+      state.roomNotifPrefs[roomId] = pref
+    } catch {
+      // Non-fatal: keep default summary.
+    }
+  },
+  async setRoomNotifPref(roomId: string, mode: 'called' | 'silent') {
+    if (!roomId || !state.me) return
+    const pref = await api.setRoomNotificationPref(roomId, mode)
+    state.roomNotifPrefs[roomId] = pref
   },
   openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
   async openNotification(n: Notification) {

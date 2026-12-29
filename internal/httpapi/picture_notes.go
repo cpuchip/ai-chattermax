@@ -186,11 +186,18 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 			if ok, aerr := a.store.UserCanAccessRoom(r.Context(), roomID, uid); aerr != nil || !ok {
 				continue
 			}
-			nid, createdAt, nerr := a.store.CreateMentionNotification(r.Context(), uid, msg.ID, roomID)
+			quiet, qerr := a.store.IsRoomNotifQuiet(r.Context(), uid, roomID, "mention", "human")
+			if qerr != nil {
+				continue
+			}
+			nid, createdAt, nerr := a.store.CreateNotificationWithQuiet(r.Context(), uid, "mention", msg.ID, roomID, quiet)
 			if nerr != nil {
 				continue
 			}
 			if ok, aerr := a.store.UserCanAccessRoom(r.Context(), roomID, uid); aerr != nil || !ok {
+				continue
+			}
+			if quiet {
 				continue
 			}
 			snippet := truncateRunes(msg.Body, 120)

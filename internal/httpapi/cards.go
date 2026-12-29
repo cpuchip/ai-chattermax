@@ -15,6 +15,7 @@ import (
 type CardBroadcaster interface {
 	BroadcastCardChanged(roomID string, humanCard store.CardView, personaCard *store.CardView)
 	BroadcastRoomMessage(roomID string, msg store.Message, addressed []string)
+	SendNotification(userID string, n store.Notification)
 }
 
 // SetCardBroadcaster attaches the live gateway hub for card events.
@@ -269,7 +270,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	hv, pv, err := a.store.CreateCard(r.Context(), p, store.CreateCardInput{
+	hv, pv, notifs, err := a.store.CreateCardWithNotifications(r.Context(), p, store.CreateCardInput{
 		RoomID:       in.RoomID,
 		Kind:         in.Kind,
 		Title:        in.Title,
@@ -298,6 +299,9 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.cardBroadcaster != nil {
 		a.cardBroadcaster.BroadcastCardChanged(hv.RoomID, hv, &pv)
+		for _, cn := range notifs {
+			a.cardBroadcaster.SendNotification(cn.UserID, cn.Notification)
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, pv)

@@ -30,7 +30,8 @@ export interface RoomUsage {
   totals: TurnCounts
   agents: PersonaTurnUsage[]
 }
-export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; createdAt: string; readAt?: string }
+export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; quiet?: boolean; createdAt: string; readAt?: string }
+export interface RoomNotificationPref { roomId: string; roomKind: 'people' | 'working'; mode: 'called' | 'silent'; summary: string }
 export interface Command { name: string; args?: string; help?: string; group?: string }
 export interface SubPersona { id: string; personaId: string; personaName?: string; roomId: string; displayName: string }
 export interface InitiativeEntry { id: string; name: string; modifier: number; roll: number; total: number }
@@ -460,6 +461,10 @@ export const api = {
   notifications: () => req<Notification[]>('GET', '/api/notifications'),
   readNotifications: (ids?: string[]) =>
     req<void>('POST', '/api/notifications/read', ids?.length ? { ids } : {}),
+  roomNotificationPref: (roomId: string) =>
+    req<RoomNotificationPref>('GET', `/api/rooms/${roomId}/notifications`),
+  setRoomNotificationPref: (roomId: string, mode: 'called' | 'silent') =>
+    req<RoomNotificationPref>('PUT', `/api/rooms/${roomId}/notifications`, { mode }),
 
   messages: (roomId: string) => req<Message[]>('GET', `/api/rooms/${roomId}/messages`),
   roomMessagesAround: (roomId: string, messageId: string) =>

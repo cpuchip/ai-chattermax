@@ -2,10 +2,24 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	// DecisionCardNotifBody is the privacy-safe alert text for waiting decision cards.
+	// Question text is intentionally never copied into notifications.
+	DecisionCardNotifBody = "A decision is waiting for you"
+)
+
+var (
+	ErrRoomNotifNotFound = errors.New("room not found")
+	ErrRoomNotifBadMode  = errors.New("mode must be called or silent")
 )
 
 // Notification is a mention alert for a human, resolved for rendering.
@@ -19,8 +33,166 @@ type Notification struct {
 	ThreadRootID string     `json:"threadRootId,omitempty"`
 	From         string     `json:"from"`
 	Snippet      string     `json:"snippet"`
+	Quiet        bool       `json:"quiet,omitempty"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	ReadAt       *time.Time `json:"readAt,omitempty"`
+}
+
+// CreatedNotification pairs a persisted notification with its recipient so HTTP
+// handlers can push a live frame after transaction commit.
+type CreatedNotification struct {
+	UserID       string
+	Notification Notification
+}
+
+// RoomNotificationPref is a user's bell setting for one room.
+type RoomNotificationPref struct {
+	RoomID   string `json:"roomId"`
+	RoomKind string `json:"roomKind"`
+	Mode     string `json:"mode"`
+	Summary  string `json:"summary"`
+}
+
+// TruncateRunes shortens s to at most max Unicode runes without splitting a character.
+func TruncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+// RoomNotifSummary describes in one plain sentence what rings in a room now.
+func RoomNotifSummary(roomKind, mode string) string {
+	if mode == "silent" {
+		return "Nothing rings in this room. Decision cards still appear in Alerts without a number."
+	}
+	if roomKind == "working" {
+		return "Rings when a person calls you or a decision card waits on you. Agents and thread replies stay silent."
+	}
+	return "Rings when you are called, in threads you joined, and on decision cards or tasks."
+}
+
+// isRoomNotifQuietTx computes whether a notification of kind from senderKind
+// should be silent on the bell for userID in roomID.
+func isRoomNotifQuietTx(ctx context.Context, q cardQueryer, userID, roomID, kind, senderKind string) (bool, error) {
+	if kind == "room_resting" {
+		return true, nil
+	}
+	var roomKind, mode string
+	err := q.QueryRow(ctx, `
+		SELECT r.room_kind, COALESCE(p.mode, '')
+		FROM rooms r
+		LEFT JOIN room_notification_prefs p ON p.room_id = r.id AND p.user_id = $2
+		WHERE r.id = $1`, roomID, userID).Scan(&roomKind, &mode)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if mode == "silent" {
+		return true, nil
+	}
+	if roomKind == "working" {
+		switch kind {
+		case "decision_card":
+			return false, nil
+		case "mention", "task_asked":
+			isHuman := senderKind == "human" || senderKind == "user"
+			return !isHuman, nil
+		case "thread":
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+	return false, nil
+}
+
+// IsRoomNotifQuiet reports whether a notification should be silent on the bell.
+func (s *Store) IsRoomNotifQuiet(ctx context.Context, userID, roomID, kind, senderKind string) (bool, error) {
+	return isRoomNotifQuietTx(ctx, s.pool, userID, roomID, kind, senderKind)
+}
+
+// GetRoomNotificationPref returns userID's notification setting for roomID,
+// returning ErrRoomNotifNotFound if the user cannot access the room.
+func (s *Store) GetRoomNotificationPref(ctx context.Context, userID, roomID string) (RoomNotificationPref, error) {
+	if !isValidUUID(userID) || !isValidUUID(roomID) {
+		return RoomNotificationPref{}, ErrRoomNotifNotFound
+	}
+	var roomKind, mode string
+	err := s.pool.QueryRow(ctx, `
+		SELECT r.room_kind, COALESCE(p.mode, 'called')
+		FROM rooms r
+		JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = $2
+		LEFT JOIN room_notification_prefs p ON p.room_id = r.id AND p.user_id = $2
+		WHERE r.id = $1
+		  AND (r.visibility = 'public'
+		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2))`,
+		roomID, userID).Scan(&roomKind, &mode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RoomNotificationPref{}, ErrRoomNotifNotFound
+	}
+	if err != nil {
+		return RoomNotificationPref{}, err
+	}
+	if mode != "silent" {
+		mode = "called"
+	}
+	return RoomNotificationPref{
+		RoomID:   roomID,
+		RoomKind: roomKind,
+		Mode:     mode,
+		Summary:  RoomNotifSummary(roomKind, mode),
+	}, nil
+}
+
+// SetRoomNotificationPref updates userID's notification mode ("called" or "silent")
+// for roomID after checking room access.
+func (s *Store) SetRoomNotificationPref(ctx context.Context, userID, roomID, mode string) (RoomNotificationPref, error) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "called"
+	}
+	if mode != "called" && mode != "silent" {
+		return RoomNotificationPref{}, ErrRoomNotifBadMode
+	}
+	if !isValidUUID(userID) || !isValidUUID(roomID) {
+		return RoomNotificationPref{}, ErrRoomNotifNotFound
+	}
+	var roomKind string
+	err := s.pool.QueryRow(ctx, `
+		SELECT r.room_kind
+		FROM rooms r
+		JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = $2
+		WHERE r.id = $1
+		  AND (r.visibility = 'public'
+		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2))`,
+		roomID, userID).Scan(&roomKind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RoomNotificationPref{}, ErrRoomNotifNotFound
+	}
+	if err != nil {
+		return RoomNotificationPref{}, err
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO room_notification_prefs (user_id, room_id, mode, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (user_id, room_id)
+		DO UPDATE SET mode = EXCLUDED.mode, updated_at = EXCLUDED.updated_at`,
+		userID, roomID, mode); err != nil {
+		return RoomNotificationPref{}, err
+	}
+	return RoomNotificationPref{
+		RoomID:   roomID,
+		RoomKind: roomKind,
+		Mode:     mode,
+		Summary:  RoomNotifSummary(roomKind, mode),
+	}, nil
 }
 
 // MembersForRoom returns the server members who currently have access to the
@@ -271,13 +443,18 @@ func (s *Store) CreateMentionNotification(ctx context.Context, userID, messageID
 
 // CreateNotification writes one notification row (e.g. "mention" or "thread").
 func (s *Store) CreateNotification(ctx context.Context, userID, kind, messageID, roomID string) (id string, createdAt time.Time, err error) {
+	return s.CreateNotificationWithQuiet(ctx, userID, kind, messageID, roomID, false)
+}
+
+// CreateNotificationWithQuiet writes one notification row with an explicit quiet flag.
+func (s *Store) CreateNotificationWithQuiet(ctx context.Context, userID, kind, messageID, roomID string, quiet bool) (id string, createdAt time.Time, err error) {
 	if kind == "" {
 		kind = "mention"
 	}
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO notifications (user_id, kind, message_id, room_id)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, created_at`, userID, kind, messageID, roomID).Scan(&id, &createdAt)
+		INSERT INTO notifications (user_id, kind, message_id, room_id, quiet)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, created_at`, userID, kind, messageID, roomID, quiet).Scan(&id, &createdAt)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("create notification: %w", err)
 	}
@@ -288,8 +465,8 @@ func (s *Store) CreateNotification(ctx context.Context, userID, kind, messageID,
 // when a working room rests due to a low-novelty thank-you loop.
 func (s *Store) CreateRoomRestingNotification(ctx context.Context, userID, roomID, body string) (id string, createdAt time.Time, err error) {
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO notifications (user_id, kind, room_id, body)
-		VALUES ($1, 'room_resting', $2, $3)
+		INSERT INTO notifications (user_id, kind, room_id, body, quiet)
+		VALUES ($1, 'room_resting', $2, $3, true)
 		RETURNING id, created_at`, userID, roomID, body).Scan(&id, &createdAt)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("create room resting notification: %w", err)
@@ -309,8 +486,9 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		       COALESCE(n.room_id::text,''), COALESCE(r.name,''),
 		       COALESCE(n.message_id::text,''),
 		       COALESCE(m.thread_root_id::text,''),
-		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind IN ('room_resting', 'task_asked') THEN 'Chattermax' ELSE '' END),
+		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind IN ('room_resting', 'task_asked', 'decision_card') THEN 'Chattermax' ELSE '' END),
 		       CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE COALESCE(NULLIF(n.body, ''), left(m.body, 120), '') END,
+		       n.quiet,
 		       n.created_at, n.read_at
 		FROM notifications n
 		LEFT JOIN rooms r     ON r.id = n.room_id
@@ -319,6 +497,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		LEFT JOIN personas p  ON p.id = m.sender_persona_id
 		LEFT JOIN sub_personas sp ON sp.id = m.sub_persona_id
 		WHERE n.user_id = $1
+		  AND (NOT n.quiet OR n.kind IN ('decision_card', 'room_resting'))
 		  AND (n.room_id IS NULL
 		       OR (r.id IS NOT NULL
 		           AND EXISTS (SELECT 1 FROM server_members sm WHERE sm.server_id = r.server_id AND sm.user_id = $1)
@@ -333,7 +512,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.CreatedAt, &n.ReadAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.Quiet, &n.CreatedAt, &n.ReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

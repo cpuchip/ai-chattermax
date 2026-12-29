@@ -685,6 +685,7 @@ func (h *Handler) handleRoomResting(c *Client, f clientFrame, persona *store.Per
 			RoomName:  room.Name,
 			From:      "Chattermax",
 			Snippet:   body,
+			Quiet:     true,
 			CreatedAt: createdAt,
 		},
 	}))
@@ -803,7 +804,11 @@ func (h *Handler) prepareMentions(ctx context.Context, roomID string, msg store.
 		if ok, aerr := h.store.UserCanAccessRoom(ctx, roomID, uid); aerr != nil || !ok {
 			return
 		}
-		id, createdAt, err := h.store.CreateNotification(ctx, uid, kind, msg.ID, roomID)
+		quiet, qerr := h.store.IsRoomNotifQuiet(ctx, uid, roomID, kind, msg.SenderKind)
+		if qerr != nil {
+			log.Printf("gateway mentions: quiet check: %v", qerr)
+		}
+		id, createdAt, err := h.store.CreateNotificationWithQuiet(ctx, uid, kind, msg.ID, roomID, quiet)
 		if err != nil {
 			log.Printf("gateway mentions: %v", err)
 			return
@@ -812,12 +817,13 @@ func (h *Handler) prepareMentions(ctx context.Context, roomID string, msg store.
 			return
 		}
 		if kind == "mention" {
+			// Keep the gold edge in the room even when the bell is silent.
 			mentioned = append(mentioned, uid)
 		}
-		snippet := msg.Body
-		if len(snippet) > 120 {
-			snippet = snippet[:120]
+		if quiet {
+			return
 		}
+		snippet := store.TruncateRunes(msg.Body, 120)
 		frames = append(frames, pendingUserFrame{
 			uid: uid,
 			frame: marshal(notificationFrame{Type: "notification", Notification: store.Notification{

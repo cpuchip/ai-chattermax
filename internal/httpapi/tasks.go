@@ -15,6 +15,7 @@ import (
 type TaskBroadcaster interface {
 	BroadcastTaskChanged(roomID string, task store.TaskView)
 	BroadcastRoomMessage(roomID string, msg store.Message, addressed []string)
+	SendNotification(userID string, n store.Notification)
 }
 
 // SetTaskBroadcaster attaches the live gateway hub for task events.
@@ -148,7 +149,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request, actor sto
 	if roomID == "" {
 		roomID = in.RoomID
 	}
-	task, err := a.store.CreateTask(r.Context(), actor, store.CreateTaskInput{
+	task, notifs, err := a.store.CreateTaskWithNotification(r.Context(), actor, store.CreateTaskInput{
 		RoomID:           roomID,
 		Title:            in.Title,
 		Reason:           in.Reason,
@@ -163,6 +164,11 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request, actor sto
 		return
 	}
 	a.broadcastTask(task)
+	if a.taskBroadcaster != nil {
+		for _, cn := range notifs {
+			a.taskBroadcaster.SendNotification(cn.UserID, cn.Notification)
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, task)
 }

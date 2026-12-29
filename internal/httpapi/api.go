@@ -108,6 +108,8 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/personas/{id}/grants/{roomId}", a.revokePersonaGrant)
 	mux.HandleFunc("PATCH /api/rooms/{id}/work", a.updateRoomWork)
 	mux.HandleFunc("GET /api/rooms/{id}/usage", a.roomUsage)
+	mux.HandleFunc("GET /api/rooms/{id}/notifications", a.getRoomNotificationPref)
+	mux.HandleFunc("PUT /api/rooms/{id}/notifications", a.setRoomNotificationPref)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", a.roomMessages)
 	mux.HandleFunc("GET /api/rooms/{id}/threads/{messageId}", a.roomThread)
 	mux.HandleFunc("GET /api/rooms/{id}/messages/around/{messageId}", a.roomMessagesAround)
@@ -309,6 +311,50 @@ func (a *API) readNotifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) getRoomNotificationPref(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	pref, err := a.store.GetRoomNotificationPref(r.Context(), u.ID, r.PathValue("id"))
+	if errors.Is(err, store.ErrRoomNotifNotFound) {
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load notification setting")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, pref)
+}
+
+func (a *API) setRoomNotificationPref(w http.ResponseWriter, r *http.Request) {
+	if !allowedMutationOrigin(a.authMode, r) {
+		writeErr(w, http.StatusForbidden, "origin not allowed")
+		return
+	}
+	u, _ := auth.UserFrom(r.Context())
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	pref, err := a.store.SetRoomNotificationPref(r.Context(), u.ID, r.PathValue("id"), in.Mode)
+	if errors.Is(err, store.ErrRoomNotifNotFound) {
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	if errors.Is(err, store.ErrRoomNotifBadMode) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not save notification setting")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, pref)
 }
 
 // PersonaDMsHandler is authed by a PERSONA KEY: a host gets the persona's DM

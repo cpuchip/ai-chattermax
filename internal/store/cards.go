@@ -469,6 +469,22 @@ func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []Card
 
 // CreateCard creates a new question card in roomID authored by persona p.
 func (s *Store) CreateCard(ctx context.Context, p Persona, in CreateCardInput) (CardView, CardView, error) {
+	hv, pv, _, err := s.CreateCardWithNotifications(ctx, p, in)
+	return hv, pv, err
+}
+
+// CreateCardWithNotifications creates a new question card and returns the
+// privacy-safe decision_card notifications persisted for asked people.
+func (s *Store) CreateCardWithNotifications(ctx context.Context, p Persona, in CreateCardInput) (CardView, CardView, []CreatedNotification, error) {
+	var notifs []CreatedNotification
+	hv, pv, err := s.createCard(ctx, p, in, &notifs)
+	if err != nil {
+		return CardView{}, CardView{}, nil, err
+	}
+	return hv, pv, notifs, nil
+}
+
+func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, outNotifs *[]CreatedNotification) (CardView, CardView, error) {
 	if err := validateCardPiece(in.Piece); err != nil {
 		return CardView{}, CardView{}, err
 	}
@@ -515,16 +531,16 @@ func (s *Store) CreateCard(ctx context.Context, p Persona, in CreateCardInput) (
 		return CardView{}, CardView{}, err
 	}
 
-	// Verify persona has room access and learn server_id.
-	var serverID string
+	// Verify persona has room access and learn server_id and room name.
+	var serverID, roomName string
 	var allowed bool
 	err = tx.QueryRow(ctx, `
-		SELECT r.server_id,
+		SELECT r.server_id, r.name,
 			EXISTS (
 				SELECT 1 FROM persona_room_grants g
 				WHERE g.persona_id = $2 AND g.room_id = r.id
 			)
-		FROM rooms r WHERE r.id = $1`, roomID, p.ID).Scan(&serverID, &allowed)
+		FROM rooms r WHERE r.id = $1`, roomID, p.ID).Scan(&serverID, &roomName, &allowed)
 	if errors.Is(err, pgx.ErrNoRows) || !allowed {
 		return CardView{}, CardView{}, ErrCardForbidden
 	}
@@ -656,6 +672,38 @@ func (s *Store) CreateCard(ctx context.Context, p Persona, in CreateCardInput) (
 	pid := p.ID
 	if err := s.recordCardEventTx(ctx, tx, c.id, "persona", &pid, "created", map[string]any{"rev": c.rev}); err != nil {
 		return CardView{}, CardView{}, err
+	}
+	// Persist one privacy-safe notification row per asked person (never copy question text).
+	for _, uid := range waiters {
+		quiet, qerr := isRoomNotifQuietTx(ctx, tx, uid, roomID, "decision_card", "persona")
+		if qerr != nil {
+			return CardView{}, CardView{}, qerr
+		}
+		var nid string
+		var createdAt time.Time
+		if nerr := tx.QueryRow(ctx, `
+			INSERT INTO notifications (user_id, kind, room_id, body, quiet)
+			VALUES ($1, 'decision_card', $2, $3, $4)
+			RETURNING id, created_at`,
+			uid, roomID, DecisionCardNotifBody, quiet).Scan(&nid, &createdAt); nerr != nil {
+			return CardView{}, CardView{}, nerr
+		}
+		if outNotifs != nil {
+			*outNotifs = append(*outNotifs, CreatedNotification{
+				UserID: uid,
+				Notification: Notification{
+					ID:        nid,
+					Kind:      "decision_card",
+					ServerID:  serverID,
+					RoomID:    roomID,
+					RoomName:  roomName,
+					From:      "Chattermax",
+					Snippet:   DecisionCardNotifBody,
+					Quiet:     quiet,
+					CreatedAt: createdAt,
+				},
+			})
+		}
 	}
 	now := time.Now()
 	hv, err := buildCardView(ctx, tx, c, []CardAnswer{}, false, now)

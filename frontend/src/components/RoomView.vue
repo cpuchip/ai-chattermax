@@ -225,6 +225,25 @@ const mentionNotifMsgIds = computed(() => {
   return set
 })
 
+const roomNotifMode = computed<'called' | 'silent'>(() => (state.currentRoomId ? actions.roomNotifMode(state.currentRoomId) : 'called'))
+const roomNotifSummary = computed(() => (state.currentRoomId ? actions.roomNotifSummary(state.currentRoomId) : ''))
+const notifBusy = ref(false)
+const notifError = ref('')
+watch(() => [state.currentRoomId, state.roomNotifOpen] as const, () => { notifError.value = '' })
+
+async function chooseRoomNotif(mode: 'called' | 'silent') {
+  if (!state.currentRoomId || notifBusy.value) return
+  notifBusy.value = true
+  notifError.value = ''
+  try {
+    await actions.setRoomNotifPref(state.currentRoomId, mode)
+  } catch (e) {
+    notifError.value = (e as Error).message || 'Could not save notification setting.'
+  } finally {
+    notifBusy.value = false
+  }
+}
+
 function isCallsMe(m: Message): boolean {
   if (dm.value) return false
   return messageCallsMe(m, state.me?.id ?? '', mentionNotifMsgIds.value)
@@ -978,6 +997,11 @@ function onDocKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && sheetMsg.value) {
     e.preventDefault()
     closeMsgSheet()
+    return
+  }
+  if (e.key === 'Escape' && state.roomNotifOpen) {
+    e.preventDefault()
+    actions.closeRoomNotifOpen()
     return
   }
   if (e.key === 'Escape' && state.pinsOpen) {
@@ -2173,6 +2197,18 @@ watch(
           </button>
           <button
             type="button"
+            class="cm-notif-btn"
+            :class="{ active: state.roomNotifOpen || roomNotifMode === 'silent' }"
+            :aria-expanded="state.roomNotifOpen"
+            aria-label="Room alerts"
+            title="Room alerts"
+            @click.stop="actions.toggleRoomNotifOpen()"
+          >
+            <span aria-hidden="true">{{ roomNotifMode === 'silent' ? '🔕' : '🔔' }}</span>
+            <span class="cm-pins-lbl">{{ roomNotifMode === 'silent' ? 'Silent' : 'Alerts' }}</span>
+          </button>
+          <button
+            type="button"
             class="cm-pins-btn"
             :class="{ active: state.pinsOpen }"
             :aria-expanded="state.pinsOpen"
@@ -2185,6 +2221,35 @@ watch(
         </span>
       </template>
     </header>
+
+    <div v-if="state.roomNotifOpen && !dm && room" class="cm-notif-backdrop" @click.self="actions.closeRoomNotifOpen()">
+      <div class="cm-notif-sheet" role="dialog" aria-label="Room alerts">
+        <div class="cm-notif-head">
+          <span class="cm-notif-title">Alerts for #{{ room.name }}</span>
+          <button type="button" class="cm-btn xs alt" @click="actions.closeRoomNotifOpen()">Done</button>
+        </div>
+        <div class="cm-notif-choices" role="group" aria-label="Notification choice">
+          <button
+            type="button"
+            class="cm-notif-choice"
+            :class="{ active: roomNotifMode === 'called' }"
+            :aria-pressed="roomNotifMode === 'called'"
+            :disabled="notifBusy"
+            @click="chooseRoomNotif('called')"
+          >When I&rsquo;m called</button>
+          <button
+            type="button"
+            class="cm-notif-choice"
+            :class="{ active: roomNotifMode === 'silent' }"
+            :aria-pressed="roomNotifMode === 'silent'"
+            :disabled="notifBusy"
+            @click="chooseRoomNotif('silent')"
+          >Silent</button>
+        </div>
+        <p class="cm-notif-summary">{{ roomNotifSummary }}</p>
+        <p v-if="notifError" class="cm-err" role="alert">{{ notifError }}</p>
+      </div>
+    </div>
 
     <div v-if="!dm && isWorkingStopped && (stopsOpen || !myStop)" class="cm-stop-bar" role="status">
       <div v-if="stopsOpen" class="cm-stops-pop">

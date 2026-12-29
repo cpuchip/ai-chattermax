@@ -19,6 +19,7 @@ const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
 const bridgeOpen = computed(() => state.ui.view === 'bridge' && state.bridgeEnabled)
 const roomPinCount = computed(() => (state.currentRoomId && !state.currentDMId ? (state.pins[state.currentRoomId]?.length ?? 0) : 0))
+const roomIsSilent = computed(() => (state.currentRoomId && !state.currentDMId ? actions.roomNotifMode(state.currentRoomId) === 'silent' : false))
 const activeLabel = computed(() => {
   if (bridgeOpen.value) return 'Bridge'
   return dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax'))
@@ -27,6 +28,7 @@ const channelMenuOpen = ref(false)
 const canOpenChannelMenu = computed(() => state.ui.view === 'chat' && (!!state.currentRoomId || !!state.currentDMId))
 const toggleChannelMenu = () => { if (canOpenChannelMenu.value) channelMenuOpen.value = !channelMenuOpen.value }
 const openPinsFromMenu = () => { channelMenuOpen.value = false; actions.togglePinsPanel() }
+const openNotifFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoomNotifOpen() }
 const openRosterFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoster() }
 const openSearchFromMenu = () => { channelMenuOpen.value = false; actions.openSearch() }
 const openSwitcherFromMenu = () => { channelMenuOpen.value = false; actions.openSwitcher() }
@@ -147,6 +149,15 @@ onUnmounted(() => {
           @click="openPinsFromMenu"
         >
           📌 Pinned messages<span v-if="roomPinCount"> ({{ roomPinCount }})</span>
+        </button>
+        <button
+          v-if="state.currentRoomId && !state.currentDMId"
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click.stop="openNotifFromMenu"
+        >
+          {{ roomIsSilent ? '🔕' : '🔔' }} Room alerts<span v-if="roomIsSilent"> (Silent)</span>
         </button>
         <button
           v-if="state.currentRoomId && !state.currentDMId"

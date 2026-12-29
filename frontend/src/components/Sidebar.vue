@@ -11,7 +11,7 @@ watch(myAvatarUrl, () => { avatarErr.value = false })
 const unreadCallsByRoom = computed(() => {
   const counts = new Map<string, number>()
   for (const n of state.notifications) {
-    if (!n.readAt && n.kind === 'mention' && n.roomId) {
+    if (!n.readAt && !n.quiet && n.kind === 'mention' && n.roomId) {
       counts.set(n.roomId, (counts.get(n.roomId) ?? 0) + 1)
     }
   }
