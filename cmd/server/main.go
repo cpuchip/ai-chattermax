@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "release-admin-pause-2026-12-29"
+const buildTag = "release-small-things-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
