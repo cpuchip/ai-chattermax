@@ -50,6 +50,9 @@ type API struct {
 	dnd              *dnd.Client
 	syncer           AccessSyncer
 	filesEnabled     bool
+	voiceEnabled     bool
+	voiceHash        string
+	voiceDownloadMB  int
 	bridge           *bridge.Service
 	cardBroadcaster        CardBroadcaster
 	taskBroadcaster        TaskBroadcaster
@@ -66,6 +69,14 @@ type API struct {
 // SetFilesEnabled records whether channel file attachments are active so
 // GET /api/config can tell browsers and agent clients.
 func (a *API) SetFilesEnabled(on bool) { a.filesEnabled = on }
+
+// SetVoiceConfig records whether self-hosted browser speech-to-text assets are
+// available on this server along with their checksum token and transfer size.
+func (a *API) SetVoiceConfig(enabled bool, hash string, downloadMB int) {
+	a.voiceEnabled = enabled
+	a.voiceHash = hash
+	a.voiceDownloadMB = downloadMB
+}
 
 // SetBridgeService attaches the in-memory Bridge projection service.
 func (a *API) SetBridgeService(b *bridge.Service) { a.bridge = b }
@@ -440,8 +451,11 @@ func (a *API) PersonaProfileHandler(w http.ResponseWriter, r *http.Request) {
 // ConfigHandler is public — tells the client which auth mode is in effect.
 func (a *API) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authMode":     a.authMode,
-		"filesEnabled": a.filesEnabled,
+		"authMode":        a.authMode,
+		"filesEnabled":    a.filesEnabled,
+		"voiceEnabled":    a.voiceEnabled,
+		"voiceHash":       a.voiceHash,
+		"voiceDownloadMB": a.voiceDownloadMB,
 	})
 }
 

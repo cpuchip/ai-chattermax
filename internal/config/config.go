@@ -40,6 +40,7 @@ type Config struct {
 	BridgePublicKey          string // base64 Ed25519 public key verifying signed list pushes
 	BridgeUserMap            string // explicit userID=name mappings for Bridge "me" (no emails)
 	TrustedProxyCIDRs        string // comma-separated proxy CIDRs allowed to supply X-Forwarded-For (empty = never trust)
+	VoiceDir                 string // optional local directory holding pinned voice runtime + model files
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -116,6 +117,7 @@ func Load() Config {
 		BridgePublicKey:          strings.TrimSpace(os.Getenv("BRIDGE_PUBLIC_KEY")),
 		BridgeUserMap:            strings.TrimSpace(os.Getenv("BRIDGE_USER_MAP")),
 		TrustedProxyCIDRs:        strings.TrimSpace(os.Getenv("TRUSTED_PROXY_CIDRS")),
+		VoiceDir:                 strings.TrimSpace(os.Getenv("VOICE_DIR")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()

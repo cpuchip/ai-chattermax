@@ -28,6 +28,7 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/httpapi"
 	"github.com/cpuchip/ai-chattermax/internal/seed"
 	"github.com/cpuchip/ai-chattermax/internal/store"
+	"github.com/cpuchip/ai-chattermax/internal/voice"
 )
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
@@ -304,6 +305,13 @@ func main() {
 	protected := http.NewServeMux()
 	api.Register(protected)
 	protected.HandleFunc("GET /api/me", authService.MeHandler)
+	if voiceHandler, verr := voice.Load(cfg.VoiceDir); verr != nil {
+		log.Printf("voice assets disabled (%v)", verr)
+	} else if voiceHandler != nil {
+		api.SetVoiceConfig(true, voiceHandler.Hash(), voiceHandler.DownloadMB())
+		voiceHandler.Register(protected)
+		log.Printf("voice assets ready (hash=%s, ~%d MB)", voiceHandler.Hash(), voiceHandler.DownloadMB())
+	}
 	protectedHandler := authService.Required(protected)
 
 	staticFS, err := static.FS()
