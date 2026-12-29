@@ -4307,6 +4307,8 @@ input, textarea, select { font-family: inherit; }
   font-size: 12px;
   font-weight: 700;
   color: #fca5a5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .cm-qcard-against {
   margin: 8px 0;
