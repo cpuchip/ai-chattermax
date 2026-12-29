@@ -303,6 +303,23 @@ onUnmounted(() => clearPending())
   overflow-y: auto;
   padding: 8px;
 }
+@media (max-height: 540px) {
+  .cm-gif-panel {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    bottom: auto;
+    margin: 0 auto;
+    max-height: calc(100dvh - 16px);
+  }
+  .cm-gif-head {
+    padding: 6px 8px;
+  }
+  .cm-gif-body {
+    min-height: 0;
+  }
+}
 .cm-gif-note {
   margin: 12px 4px;
   text-align: center;

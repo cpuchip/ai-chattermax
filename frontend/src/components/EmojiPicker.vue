@@ -601,7 +601,31 @@ defineExpose({ openPicker, close, isOpen: () => open.value })
 }
 @media (max-height: 540px) {
   .cm-emoji-up {
-    max-height: calc(100dvh - 200px);
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    bottom: auto;
+    margin: 0 auto;
+    max-height: calc(100dvh - 16px);
+  }
+  .cm-emoji-overlay {
+    max-height: calc(100dvh - 16px);
+  }
+  .cm-emoji-head {
+    padding: 6px 8px;
+  }
+  .cm-emoji-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px 6px;
+  }
+  .cm-emoji-body {
+    min-height: 0;
+  }
+  .cm-emoji-section-label,
+  .cm-emoji-foot {
+    display: none;
   }
 }
 .cm-emoji-backdrop {
