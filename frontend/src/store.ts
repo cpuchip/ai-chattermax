@@ -24,6 +24,7 @@ import {
   type TaskGoalInput,
   type TaskHandinInput,
   type TaskView,
+  type ThreadResponse,
   type ThreadSummary,
   type User,
   type Server,
@@ -735,6 +736,95 @@ function handleGatewayError(msg: string) {
   sendErrorTimer = setTimeout(() => { state.sendError = '' }, 6000)
 }
 
+function applyThreadResponse(roomId: string, requestedRootId: string, res: ThreadResponse) {
+  if (!res.root?.id) return
+  const canonicalId = res.root.id
+  const serverMsgs = res.messages ?? []
+  if (state.me) {
+    for (const sm of serverMsgs) {
+      if (sm.senderId !== state.me.id) continue
+      const pending = findMatchingRecord(pendingSends, roomId, sm)
+      if (pending) {
+        claimedServerIds.add(sm.id)
+        clearPendingSend(pending.localId)
+        continue
+      }
+      const putBack = findMatchingRecord(putBackSends, roomId, sm, 5 * 60_000)
+      if (putBack) {
+        claimedServerIds.add(sm.id)
+        putBackSends.delete(putBack.localId)
+        if (state.activeThread?.rootId === canonicalId) {
+          state.threadNotice = SENT_AFTER_ALL_NOTICE
+        } else {
+          state.channelNotice[roomId] = SENT_AFTER_ALL_NOTICE
+        }
+      }
+    }
+  }
+  noteServerWatermark(roomId, serverMsgs, canonicalId)
+  const serverIds = new Set(serverMsgs.map((m) => m.id))
+  const maxServerNum = serverMsgs.reduce((acc, m) => Math.max(acc, m.num ?? 0), 0)
+  const existingExtras = (state.threadMessages[canonicalId] ?? []).filter((m) => {
+    if (m.id.startsWith('local-')) return pendingSends.has(m.id)
+    return !serverIds.has(m.id) && (m.num ?? 0) > maxServerNum
+  })
+  const existingExtraIds = new Set(existingExtras.map((m) => m.id))
+  const restoredLocals: Message[] = []
+  for (const rec of pendingSends.values()) {
+    if (rec.channel !== roomId || rec.threadRootId !== canonicalId) continue
+    if (!existingExtraIds.has(rec.localId)) restoredLocals.push(buildLocalMessage(rec))
+  }
+  const extras = [...existingExtras, ...restoredLocals]
+  const merged = [...serverMsgs, ...extras]
+  state.threadRoots[canonicalId] = res.root
+  state.threadMessages[canonicalId] = merged
+  if (state.activeThread?.rootId === requestedRootId) {
+    state.activeThread = { roomId, rootId: canonicalId }
+  }
+  const mainMsg = state.messages[roomId]?.find((m) => m.id === canonicalId)
+  const serverCount = Math.max(res.root.thread?.count ?? 0, res.total ?? 0)
+  const lastServer = [...serverMsgs].reverse().find((m) => !m.deletedAt) ?? serverMsgs[serverMsgs.length - 1]
+  if (serverCount > 0 || res.root.thread) {
+    const summary = {
+      count: serverCount,
+      lastAt: res.root.thread?.lastAt || lastServer?.ts || '',
+      lastSender: res.root.thread?.lastSender || lastServer?.sender || '',
+      lastSenderKind: res.root.thread?.lastSenderKind || lastServer?.senderKind || 'human',
+    }
+    if (mainMsg) mainMsg.thread = summary
+    state.threadRoots[canonicalId].thread = summary
+  } else if (mainMsg && res.root.thread) {
+    mainMsg.thread = res.root.thread
+  }
+}
+
+async function reconcilePendingThreadsOnReconnect() {
+  if (!state.me) return
+  const seen = new Set<string>()
+  const targets: Array<{ roomId: string; rootId: string }> = []
+  const collect = (map: Map<string, PendingSendRecord>) => {
+    for (const rec of map.values()) {
+      if (!rec.threadRootId) continue
+      if (state.activeThread?.roomId === rec.channel && state.activeThread.rootId === rec.threadRootId) continue
+      const key = `${rec.channel}:${rec.threadRootId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      targets.push({ roomId: rec.channel, rootId: rec.threadRootId })
+    }
+  }
+  collect(pendingSends)
+  collect(putBackSends)
+  for (const target of targets) {
+    try {
+      const res = await api.getThread(target.roomId, target.rootId)
+      if (!state.me) return
+      applyThreadResponse(target.roomId, target.rootId, res)
+    } catch {
+      // Non-fatal: pending timer or next thread open handles it.
+    }
+  }
+}
+
 function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
   if (!changeOnly && !state.viewingAround[ch]) {
     setChannelMessages(ch, msgs, { isLiveTail: true })
@@ -1251,6 +1341,7 @@ function ensureGateway() {
           if (state.activeThread) {
             void actions.refreshActiveThread()
           }
+          void reconcilePendingThreadsOnReconnect()
         }
         hadConnected = true
       }
@@ -3012,62 +3103,7 @@ export const actions = {
     state.threadLoading = true
     try {
       const res = await api.getThread(t.roomId, t.rootId)
-      if (res.root?.id) {
-        const canonicalId = res.root.id
-        const serverMsgs = res.messages ?? []
-        if (state.me) {
-          for (const sm of serverMsgs) {
-            if (sm.senderId !== state.me.id) continue
-            const pending = findMatchingRecord(pendingSends, t.roomId, sm)
-            if (pending) {
-              claimedServerIds.add(sm.id)
-              clearPendingSend(pending.localId)
-              continue
-            }
-            const putBack = findMatchingRecord(putBackSends, t.roomId, sm, 5 * 60_000)
-            if (putBack) {
-              claimedServerIds.add(sm.id)
-              putBackSends.delete(putBack.localId)
-              state.threadNotice = SENT_AFTER_ALL_NOTICE
-            }
-          }
-        }
-        noteServerWatermark(t.roomId, serverMsgs, canonicalId)
-        const serverIds = new Set(serverMsgs.map((m) => m.id))
-        const maxServerNum = serverMsgs.reduce((acc, m) => Math.max(acc, m.num ?? 0), 0)
-        const existingExtras = (state.threadMessages[canonicalId] ?? []).filter((m) => {
-          if (m.id.startsWith('local-')) return pendingSends.has(m.id)
-          return !serverIds.has(m.id) && (m.num ?? 0) > maxServerNum
-        })
-        const existingExtraIds = new Set(existingExtras.map((m) => m.id))
-        const restoredLocals: Message[] = []
-        for (const rec of pendingSends.values()) {
-          if (rec.channel !== t.roomId || rec.threadRootId !== canonicalId) continue
-          if (!existingExtraIds.has(rec.localId)) restoredLocals.push(buildLocalMessage(rec))
-        }
-        const extras = [...existingExtras, ...restoredLocals]
-        const merged = [...serverMsgs, ...extras]
-        state.threadRoots[canonicalId] = res.root
-        state.threadMessages[canonicalId] = merged
-        if (state.activeThread?.rootId === t.rootId) {
-          state.activeThread = { roomId: t.roomId, rootId: canonicalId }
-        }
-        const mainMsg = state.messages[t.roomId]?.find((m) => m.id === canonicalId)
-        const serverCount = Math.max(res.root.thread?.count ?? 0, res.total ?? 0)
-        const lastServer = [...serverMsgs].reverse().find((m) => !m.deletedAt) ?? serverMsgs[serverMsgs.length - 1]
-        if (serverCount > 0 || res.root.thread) {
-          const summary = {
-            count: serverCount,
-            lastAt: res.root.thread?.lastAt || lastServer?.ts || '',
-            lastSender: res.root.thread?.lastSender || lastServer?.sender || '',
-            lastSenderKind: res.root.thread?.lastSenderKind || lastServer?.senderKind || 'human',
-          }
-          if (mainMsg) mainMsg.thread = summary
-          state.threadRoots[canonicalId].thread = summary
-        } else if (mainMsg && res.root.thread) {
-          mainMsg.thread = res.root.thread
-        }
-      }
+      applyThreadResponse(t.roomId, t.rootId, res)
     } catch {
       if (!state.threadMessages[t.rootId]) state.threadMessages[t.rootId] = []
     } finally {

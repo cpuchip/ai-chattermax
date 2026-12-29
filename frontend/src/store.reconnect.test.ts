@@ -129,4 +129,68 @@ describe('Gateway reconnect catch-up', () => {
     expect(state.openBoard?.waitingCount).toBe(0)
     expect(state.notifications.some((n) => n.id === 'n1')).toBe(true)
   })
+
+  it('reconciles closed-thread pending sends on reconnect so committed replies never trigger a false unsent banner', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(api, 'meOpen').mockResolvedValue(emptyOpenBoard)
+    vi.spyOn(api, 'notifications').mockResolvedValue([])
+
+    const rootMsg = {
+      id: 'm-root',
+      num: 1,
+      roomId: 'r1',
+      senderId: 'u2',
+      sender: 'Bob',
+      senderKind: 'human' as const,
+      body: 'Root message',
+      ts: '2026-12-29T22:00:00Z',
+    }
+    const committedReply = {
+      id: 'm-reply-srv',
+      num: 2,
+      roomId: 'r1',
+      threadRootId: 'm-root',
+      senderId: 'u1',
+      sender: 'Alice',
+      senderKind: 'human' as const,
+      body: 'Committed before drop',
+      ts: '2026-12-29T22:00:05Z',
+    }
+    const getThreadSpy = vi.spyOn(api, 'getThread').mockResolvedValue({
+      root: {
+        ...rootMsg,
+        thread: { count: 1, lastAt: committedReply.ts, lastSender: 'Alice', lastSenderKind: 'human' },
+      },
+      messages: [committedReply],
+      total: 1,
+    })
+
+    await actions.afterAuth()
+    await flushPromises()
+    const ws1 = FakeWS.instances[0]
+
+    state.messages.r1 = [rootMsg]
+    state.threadRoots['m-root'] = rootMsg
+    state.threadMessages['m-root'] = []
+    state.activeThread = { roomId: 'r1', rootId: 'm-root' }
+
+    // User sends a reply, server commits it, echo is lost, user closes thread panel.
+    actions.sendThreadReply('r1', 'm-root', 'Committed before drop')
+    expect(state.threadMessages['m-root'].some((m) => m.id.startsWith('local-'))).toBe(true)
+    state.activeThread = null
+
+    // Gateway drops and reconnects before the 10s unsent timeout.
+    ws1.close()
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(FakeWS.instances.length).toBeGreaterThanOrEqual(2)
+    expect(getThreadSpy).toHaveBeenCalledWith('r1', 'm-root')
+
+    // Advance past 10s: must NOT show a false unsent banner or unsent local row.
+    await vi.advanceTimersByTimeAsync(10_500)
+    await flushPromises()
+    expect(state.unsentThreadNotice.r1).toBeUndefined()
+    expect(Object.keys(state.unsentIds)).toEqual([])
+    expect(state.threadMessages['m-root'].map((m) => m.id)).toEqual(['m-reply-srv'])
+  })
 })
