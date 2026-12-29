@@ -288,13 +288,17 @@ const writeModeRank = (m?: string) => (m === 'write' ? 2 : m === 'react' ? 1 : m
 const policyRank = (p?: string) => (p === 'all' ? 3 : p === 'judgment' ? 2 : p === 'mentioned' ? 1 : p === 'passive' ? 0 : 1)
 const grantErr = reactive<Record<string, string>>({})
 function writeModeOptDisabled(r: Room, candidate: string): boolean {
-  if (isAdmin.value || !r.writeModeByAdmin) return false
-  return writeModeRank(candidate) > writeModeRank(r.grantWriteMode || 'write')
+  if (isAdmin.value) return false
+  const floor = r.adminWriteModeLock || (r.writeModeByAdmin && r.grantWriteMode !== 'write' ? r.grantWriteMode : undefined)
+  if (!floor) return false
+  return writeModeRank(candidate) > writeModeRank(floor)
 }
 function policyOptDisabled(p: Persona, r: Room, candidate: string): boolean {
-  if (isAdmin.value || !r.respondPolicyByAdmin || !r.roomRespondPolicy) return false
+  if (isAdmin.value) return false
+  const floor = r.adminRespondPolicyLock || (r.respondPolicyByAdmin && r.roomRespondPolicy ? r.roomRespondPolicy : undefined)
+  if (!floor) return false
   if (candidate === '') return true
-  const curEff = r.effectiveRespondPolicy || p.respondPolicy || 'mentioned'
+  const curEff = floor || p.respondPolicy || 'mentioned'
   const nextEff = candidate || p.respondPolicy || 'mentioned'
   return policyRank(nextEff) > policyRank(curEff)
 }
@@ -313,10 +317,14 @@ async function updateGrant(
     r.writeMode = r.peopleOnly && updated.writeMode === 'write' ? 'react' : updated.writeMode
     r.writeModeByAdmin = updated.writeModeByAdmin
     r.writeModeByName = updated.writeModeByName
+    r.adminWriteModeLock = updated.adminWriteModeLock
+    r.adminWriteModeByName = updated.adminWriteModeByName
     r.roomRespondPolicy = updated.respondPolicy ?? null
     r.effectiveRespondPolicy = updated.effectiveRespondPolicy
     r.respondPolicyByAdmin = updated.respondPolicyByAdmin
     r.respondPolicyByName = updated.respondPolicyByName
+    r.adminRespondPolicyLock = updated.adminRespondPolicyLock ?? null
+    r.adminRespondPolicyByName = updated.adminRespondPolicyByName
     if (!p.roomGrants) p.roomGrants = {}
     p.roomGrants[r.id] = updated
   } catch (e) {
@@ -651,7 +659,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
                   <option value="read" :disabled="writeModeOptDisabled(r, 'read')">Read only</option>
                 </select>
                 <span v-if="r.peopleOnly && (r.grantWriteMode || 'write') === 'write'" class="pmeta">This room lets only people write, so here it can react and read.</span>
-                <span v-if="r.writeModeByAdmin && r.grantWriteMode !== 'write'" class="pmeta">Set by {{ r.writeModeByName || 'an admin' }}</span>
+                <span v-if="r.grantWriteMode !== 'write' && r.writeModeByName" class="pmeta">Set by {{ r.writeModeByName }}</span>
               </label>
               <label class="cm-grant-col">
                 <span class="pmeta">Responds to</span>
@@ -667,7 +675,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
                   <option value="judgment" :disabled="policyOptDisabled(p, r, 'judgment')">Its own judgment</option>
                   <option value="passive" :disabled="policyOptDisabled(p, r, 'passive')">Passive</option>
                 </select>
-                <span v-if="r.respondPolicyByAdmin && r.roomRespondPolicy" class="pmeta">Set by {{ r.respondPolicyByName || 'an admin' }}</span>
+                <span v-if="r.roomRespondPolicy && r.respondPolicyByName" class="pmeta">Set by {{ r.respondPolicyByName }}</span>
               </label>
             </div>
           </div>
@@ -717,7 +725,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
                   <option value="read" :disabled="writeModeOptDisabled(r, 'read')">Read only</option>
                 </select>
                 <span v-if="r.peopleOnly && (r.grantWriteMode || 'write') === 'write'" class="pmeta">This room lets only people write, so here it can react and read.</span>
-                <span v-if="r.writeModeByAdmin && r.grantWriteMode !== 'write'" class="pmeta">Set by {{ r.writeModeByName || 'an admin' }}</span>
+                <span v-if="r.grantWriteMode !== 'write' && r.writeModeByName" class="pmeta">Set by {{ r.writeModeByName }}</span>
               </label>
               <label class="cm-grant-col">
                 <span class="pmeta">Responds to</span>
@@ -733,7 +741,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
                   <option value="judgment" :disabled="policyOptDisabled(p, r, 'judgment')">Its own judgment</option>
                   <option value="passive" :disabled="policyOptDisabled(p, r, 'passive')">Passive</option>
                 </select>
-                <span v-if="r.respondPolicyByAdmin && r.roomRespondPolicy" class="pmeta">Set by {{ r.respondPolicyByName || 'an admin' }}</span>
+                <span v-if="r.roomRespondPolicy && r.respondPolicyByName" class="pmeta">Set by {{ r.respondPolicyByName }}</span>
               </label>
             </div>
           </div>

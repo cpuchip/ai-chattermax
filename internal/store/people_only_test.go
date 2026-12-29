@@ -402,8 +402,8 @@ func TestPeopleOnlyMutualExclusionAndWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range wakes {
-		if w.RoomID == room.ID {
-			t.Fatalf("card wake fired inside people_only room")
+		if w.RoomID == room.ID && w.WakeMessage != nil {
+			t.Fatalf("card wake fired inside people_only room: %+v", w)
 		}
 	}
 

@@ -13,12 +13,16 @@ export interface PersonaRoomGrant {
   writeModeByName?: string
   writeModeByAdmin?: boolean
   writeModeAt?: string
+  adminWriteModeLock?: string
+  adminWriteModeByName?: string
   respondPolicy?: string | null
   effectiveRespondPolicy: string
   respondPolicyByUserId?: string
   respondPolicyByName?: string
   respondPolicyByAdmin?: boolean
   respondPolicyAt?: string
+  adminRespondPolicyLock?: string | null
+  adminRespondPolicyByName?: string
 }
 export interface Room {
   id: string
@@ -45,6 +49,10 @@ export interface Room {
   effectiveRespondPolicy?: string
   respondPolicyByName?: string
   respondPolicyByAdmin?: boolean
+  adminWriteModeLock?: string
+  adminWriteModeByName?: string
+  adminRespondPolicyLock?: string | null
+  adminRespondPolicyByName?: string
 }
 export interface Persona {
   id: string

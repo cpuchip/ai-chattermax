@@ -24,13 +24,17 @@ type PersonaRoomGrant struct {
 	WriteModeByUserID      string     `json:"writeModeByUserId,omitempty"`
 	WriteModeByName        string     `json:"writeModeByName,omitempty"`
 	WriteModeByAdmin       bool       `json:"writeModeByAdmin,omitempty"`
-	WriteModeAt            *time.Time `json:"writeModeAt,omitempty"`
-	RespondPolicy          *string    `json:"respondPolicy,omitempty"`
-	EffectiveRespondPolicy string     `json:"effectiveRespondPolicy"`
-	RespondPolicyByUserID  string     `json:"respondPolicyByUserId,omitempty"`
-	RespondPolicyByName    string     `json:"respondPolicyByName,omitempty"`
-	RespondPolicyByAdmin   bool       `json:"respondPolicyByAdmin,omitempty"`
-	RespondPolicyAt        *time.Time `json:"respondPolicyAt,omitempty"`
+	WriteModeAt              *time.Time `json:"writeModeAt,omitempty"`
+	AdminWriteModeLock       string     `json:"adminWriteModeLock,omitempty"`
+	AdminWriteModeByName     string     `json:"adminWriteModeByName,omitempty"`
+	RespondPolicy            *string    `json:"respondPolicy,omitempty"`
+	EffectiveRespondPolicy   string     `json:"effectiveRespondPolicy"`
+	RespondPolicyByUserID    string     `json:"respondPolicyByUserId,omitempty"`
+	RespondPolicyByName      string     `json:"respondPolicyByName,omitempty"`
+	RespondPolicyByAdmin     bool       `json:"respondPolicyByAdmin,omitempty"`
+	RespondPolicyAt          *time.Time `json:"respondPolicyAt,omitempty"`
+	AdminRespondPolicyLock   *string    `json:"adminRespondPolicyLock,omitempty"`
+	AdminRespondPolicyByName string     `json:"adminRespondPolicyByName,omitempty"`
 }
 
 // RoomGrantOptions is used when creating initial grants (e.g. attach flow).
@@ -179,11 +183,18 @@ func (s *Store) EffectiveGrantsForRoom(ctx context.Context, roomID string) (map[
 		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
 		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
 		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END,
+		       COALESCE(l.write_mode, ''),
+		       CASE WHEN l.write_mode IS NOT NULL THEN COALESCE(NULLIF(lwu.display_name, ''), NULLIF(l.write_mode_by_name, ''), '') ELSE '' END,
+		       l.respond_policy,
+		       CASE WHEN l.respond_policy IS NOT NULL THEN COALESCE(NULLIF(lru.display_name, ''), NULLIF(l.respond_policy_by_name, ''), '') ELSE '' END
 		FROM persona_room_grants g
 		JOIN personas p ON p.id = g.persona_id
 		LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
 		LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
+		LEFT JOIN persona_room_grant_locks l ON l.persona_id = g.persona_id AND l.room_id = g.room_id
+		LEFT JOIN users lwu ON lwu.id = l.write_mode_by_user_id
+		LEFT JOIN users lru ON lru.id = l.respond_policy_by_user_id
 		WHERE g.room_id = $1 AND p.status = 'active'`, roomID)
 	if err != nil {
 		return nil, err
@@ -198,6 +209,7 @@ func (s *Store) EffectiveGrantsForRoom(ctx context.Context, roomID string) (map[
 			&g.WriteModeByUserID, &g.WriteModeByName, &g.WriteModeByAdmin, &g.WriteModeAt,
 			&personaPolicy, &g.RespondPolicy,
 			&g.RespondPolicyByUserID, &g.RespondPolicyByName, &g.RespondPolicyByAdmin, &g.RespondPolicyAt,
+			&g.AdminWriteModeLock, &g.AdminWriteModeByName, &g.AdminRespondPolicyLock, &g.AdminRespondPolicyByName,
 		); err != nil {
 			return nil, err
 		}
@@ -323,34 +335,11 @@ func loadGrantLockTx(ctx context.Context, tx pgx.Tx, personaID, roomID string) (
 	return l, nil
 }
 
-// syncGrantLockTx persists admin-narrowed limits on the (persona, room) pair so
-// they survive grant deletion and re-addition. When both limits are cleared,
-// the lock row is deleted.
-func syncGrantLockTx(ctx context.Context, tx pgx.Tx, personaID, roomID string,
-	wm string, wmByID, wmByName *string, wmByAdmin bool, wmAt *time.Time,
-	pol *string, polByID, polByName *string, polByAdmin bool, polAt *time.Time,
-) error {
-	var lockWM *string
-	var lockWMByID, lockWMByName *string
-	var lockWMAt *time.Time
-	if wmByAdmin && wm != "write" {
-		m := wm
-		lockWM = &m
-		lockWMByID = wmByID
-		lockWMByName = wmByName
-		lockWMAt = wmAt
-	}
-	var lockPol *string
-	var lockPolByID, lockPolByName *string
-	var lockPolAt *time.Time
-	if polByAdmin && pol != nil {
-		p := *pol
-		lockPol = &p
-		lockPolByID = polByID
-		lockPolByName = polByName
-		lockPolAt = polAt
-	}
-	if lockWM == nil && lockPol == nil {
+// syncGrantLockTx / saveGrantLockTx persist admin-narrowed floors on the
+// (persona, room) pair so they survive grant deletion and re-addition without
+// being overwritten by a non-admin choosing something stricter.
+func saveGrantLockTx(ctx context.Context, tx pgx.Tx, personaID, roomID string, l grantLockRow) error {
+	if l.writeMode == nil && l.policy == nil {
 		_, err := tx.Exec(ctx, `DELETE FROM persona_room_grant_locks WHERE persona_id = $1::uuid AND room_id = $2::uuid`, personaID, roomID)
 		return err
 	}
@@ -370,8 +359,8 @@ func syncGrantLockTx(ctx context.Context, tx pgx.Tx, personaID, roomID string,
 			respond_policy_by_name = EXCLUDED.respond_policy_by_name,
 			respond_policy_at = EXCLUDED.respond_policy_at`,
 		personaID, roomID,
-		lockWM, lockWMByID, lockWMByName, lockWMAt,
-		lockPol, lockPolByID, lockPolByName, lockPolAt,
+		l.writeMode, l.writeModeByUserID, l.writeModeByName, l.writeModeAt,
+		l.policy, l.policyByUserID, l.policyByName, l.policyAt,
 	)
 	return err
 }
@@ -438,15 +427,23 @@ func grantPersonaRoomTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPatch) (P
 	var wmByID, wmByName *string
 	var wmByAdmin bool
 	var wmAt *time.Time
+	updateLockWM := false
 	if patch.WriteMode != nil {
 		initMode = *patch.WriteMode
 		if initMode == "write" {
 			// Only admins reach here when lock.writeMode != nil; lifts the lock.
 			wmByID, wmByName, wmByAdmin, wmAt = nil, nil, false, nil
+			updateLockWM = patch.ActorIsAdmin
 		} else if lock.writeMode != nil && !patch.ActorIsAdmin {
-			wmByID, wmByName, wmByAdmin, wmAt = lock.writeModeByUserID, lock.writeModeByName, true, lock.writeModeAt
+			if initMode == *lock.writeMode {
+				wmByID, wmByName, wmByAdmin, wmAt = lock.writeModeByUserID, lock.writeModeByName, true, lock.writeModeAt
+			} else {
+				// Stricter than the admin's floor: record the owner's own attribution; leave admin floor untouched.
+				wmByID, wmByName, wmByAdmin, wmAt = actorIDPtr, actorNamePtr, false, &now
+			}
 		} else {
 			wmByID, wmByName, wmByAdmin, wmAt = actorIDPtr, actorNamePtr, effectiveAdminLock, &now
+			updateLockWM = patch.ActorIsAdmin
 		}
 	} else if lock.writeMode != nil {
 		// Default re-add preserves the surviving admin lock.
@@ -458,16 +455,23 @@ func grantPersonaRoomTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPatch) (P
 	var rpByID, rpByName *string
 	var rpByAdmin bool
 	var rpAt *time.Time
+	updateLockPol := false
 	if patch.RespondPolicySet {
 		if patch.RespondPolicy == nil {
 			initPol, rpByID, rpByName, rpByAdmin, rpAt = nil, nil, nil, false, nil
+			updateLockPol = patch.ActorIsAdmin
 		} else {
 			np := *patch.RespondPolicy
 			initPol = &np
 			if lock.policy != nil && !patch.ActorIsAdmin {
-				rpByID, rpByName, rpByAdmin, rpAt = lock.policyByUserID, lock.policyByName, true, lock.policyAt
+				if np == *lock.policy {
+					rpByID, rpByName, rpByAdmin, rpAt = lock.policyByUserID, lock.policyByName, true, lock.policyAt
+				} else {
+					rpByID, rpByName, rpByAdmin, rpAt = actorIDPtr, actorNamePtr, false, &now
+				}
 			} else {
 				rpByID, rpByName, rpByAdmin, rpAt = actorIDPtr, actorNamePtr, effectiveAdminLock, &now
+				updateLockPol = patch.ActorIsAdmin
 			}
 		}
 	} else if lock.policy != nil {
@@ -490,11 +494,27 @@ func grantPersonaRoomTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPatch) (P
 		initPol, rpByID, rpByName, rpByAdmin, rpAt,
 	).Scan(&insertedRoom)
 	if err == nil {
-		if err := syncGrantLockTx(ctx, tx, patch.PersonaID, patch.RoomID,
-			initMode, wmByID, wmByName, wmByAdmin, wmAt,
-			initPol, rpByID, rpByName, rpByAdmin, rpAt,
-		); err != nil {
-			return PersonaRoomGrant{}, fmt.Errorf("sync persona room grant lock: %w", err)
+		if updateLockWM || updateLockPol {
+			nextLock := lock
+			if updateLockWM {
+				if wmByAdmin && initMode != "write" {
+					m := initMode
+					nextLock.writeMode, nextLock.writeModeByUserID, nextLock.writeModeByName, nextLock.writeModeAt = &m, wmByID, wmByName, wmAt
+				} else {
+					nextLock.writeMode, nextLock.writeModeByUserID, nextLock.writeModeByName, nextLock.writeModeAt = nil, nil, nil, nil
+				}
+			}
+			if updateLockPol {
+				if rpByAdmin && initPol != nil {
+					p := *initPol
+					nextLock.policy, nextLock.policyByUserID, nextLock.policyByName, nextLock.policyAt = &p, rpByID, rpByName, rpAt
+				} else {
+					nextLock.policy, nextLock.policyByUserID, nextLock.policyByName, nextLock.policyAt = nil, nil, nil, nil
+				}
+			}
+			if err := saveGrantLockTx(ctx, tx, patch.PersonaID, patch.RoomID, nextLock); err != nil {
+				return PersonaRoomGrant{}, fmt.Errorf("sync persona room grant lock: %w", err)
+			}
 		}
 		return loadPersonaRoomGrantTx(ctx, tx, patch.PersonaID, patch.RoomID)
 	}
@@ -523,17 +543,25 @@ func loadPersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, personaID, roomID st
 		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
 		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
 		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END,
+		       COALESCE(l.write_mode, ''),
+		       CASE WHEN l.write_mode IS NOT NULL THEN COALESCE(NULLIF(lwu.display_name, ''), NULLIF(l.write_mode_by_name, ''), '') ELSE '' END,
+		       l.respond_policy,
+		       CASE WHEN l.respond_policy IS NOT NULL THEN COALESCE(NULLIF(lru.display_name, ''), NULLIF(l.respond_policy_by_name, ''), '') ELSE '' END
 		FROM persona_room_grants g
 		JOIN personas p ON p.id = g.persona_id
 		LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
 		LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
+		LEFT JOIN persona_room_grant_locks l ON l.persona_id = g.persona_id AND l.room_id = g.room_id
+		LEFT JOIN users lwu ON lwu.id = l.write_mode_by_user_id
+		LEFT JOIN users lru ON lru.id = l.respond_policy_by_user_id
 		WHERE g.persona_id = $1 AND g.room_id = $2`, personaID, roomID,
 	).Scan(
 		&out.RoomID, &out.WriteMode,
 		&out.WriteModeByUserID, &out.WriteModeByName, &out.WriteModeByAdmin, &out.WriteModeAt,
 		&personaPolicy, &out.RespondPolicy,
 		&out.RespondPolicyByUserID, &out.RespondPolicyByName, &out.RespondPolicyByAdmin, &out.RespondPolicyAt,
+		&out.AdminWriteModeLock, &out.AdminWriteModeByName, &out.AdminRespondPolicyLock, &out.AdminRespondPolicyByName,
 	)
 	if err != nil {
 		return PersonaRoomGrant{}, err
@@ -594,15 +622,32 @@ func updatePersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPat
 		actorNamePtr = &an
 	}
 
-	// Validate locks BEFORE mutating any field.
+	lock, err := loadGrantLockTx(ctx, tx, patch.PersonaID, patch.RoomID)
+	if err != nil {
+		return PersonaRoomGrant{}, err
+	}
+
+	// Validate against the admin's floor (not a non-admin's stricter value).
 	if patch.WriteMode != nil {
 		nextMode := *patch.WriteMode
-		if writeModeByAdmin && writeMode != "write" && !patch.ActorIsAdmin && WriteModeRank(nextMode) > WriteModeRank(writeMode) {
+		if lock.writeMode != nil && !patch.ActorIsAdmin && WriteModeRank(nextMode) > WriteModeRank(*lock.writeMode) {
+			return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent may do here", ErrGrantAdminLocked)
+		}
+		if lock.writeMode == nil && writeModeByAdmin && writeMode != "write" && !patch.ActorIsAdmin && WriteModeRank(nextMode) > WriteModeRank(writeMode) {
 			return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent may do here", ErrGrantAdminLocked)
 		}
 	}
 	if patch.RespondPolicySet {
-		if policyByAdmin && curPolicy != nil && !patch.ActorIsAdmin {
+		if lock.policy != nil && !patch.ActorIsAdmin {
+			if patch.RespondPolicy == nil {
+				return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent responds to here", ErrGrantAdminLocked)
+			}
+			curEff := EffectiveRespondPolicy(personaPolicy, lock.policy)
+			nextEff := EffectiveRespondPolicy(personaPolicy, patch.RespondPolicy)
+			if RespondPolicyRank(nextEff) > RespondPolicyRank(curEff) {
+				return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent responds to here", ErrGrantAdminLocked)
+			}
+		} else if lock.policy == nil && policyByAdmin && curPolicy != nil && !patch.ActorIsAdmin {
 			if patch.RespondPolicy == nil {
 				return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent responds to here", ErrGrantAdminLocked)
 			}
@@ -615,6 +660,7 @@ func updatePersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPat
 	}
 
 	// Apply write_mode changes.
+	updateLockWM := false
 	if patch.WriteMode != nil {
 		nextMode := *patch.WriteMode
 		if nextMode == "write" {
@@ -623,25 +669,41 @@ func updatePersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPat
 			writeModeByName = nil
 			writeModeByAdmin = false
 			writeModeAt = nil
-		} else if writeModeByAdmin && writeMode != "write" && !patch.ActorIsAdmin {
-			// Non-admin narrowing further (e.g. react -> read) preserves the admin lock and attribution.
-			writeMode = nextMode
+			updateLockWM = patch.ActorIsAdmin
 		} else if effectiveAdminLock {
 			writeMode = nextMode
 			writeModeByUserID = actorIDPtr
 			writeModeByName = actorNamePtr
 			writeModeByAdmin = true
 			writeModeAt = &now
+			updateLockWM = true
+		} else if lock.writeMode != nil && !patch.ActorIsAdmin {
+			writeMode = nextMode
+			if nextMode == *lock.writeMode {
+				// Returning to the admin's own floor restores the admin's attribution.
+				writeModeByUserID = lock.writeModeByUserID
+				writeModeByName = lock.writeModeByName
+				writeModeByAdmin = true
+				writeModeAt = lock.writeModeAt
+			} else {
+				// Going stricter than the admin's floor records the owner's own attribution.
+				writeModeByUserID = actorIDPtr
+				writeModeByName = actorNamePtr
+				writeModeByAdmin = false
+				writeModeAt = &now
+			}
 		} else if nextMode != writeMode {
 			writeMode = nextMode
 			writeModeByUserID = actorIDPtr
 			writeModeByName = actorNamePtr
 			writeModeByAdmin = false
 			writeModeAt = &now
+			updateLockWM = patch.ActorIsAdmin
 		}
 	}
 
 	// Apply respond_policy changes.
+	updateLockPol := false
 	if patch.RespondPolicySet {
 		if patch.RespondPolicy == nil {
 			curPolicy = nil
@@ -649,22 +711,34 @@ func updatePersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPat
 			policyByName = nil
 			policyByAdmin = false
 			policyAt = nil
+			updateLockPol = patch.ActorIsAdmin
 		} else {
 			np := *patch.RespondPolicy
-			if policyByAdmin && curPolicy != nil && !patch.ActorIsAdmin {
-				curPolicy = &np
-			} else if effectiveAdminLock {
-				curPolicy = &np
+			curPolicy = &np
+			if effectiveAdminLock {
 				policyByUserID = actorIDPtr
 				policyByName = actorNamePtr
 				policyByAdmin = true
 				policyAt = &now
+				updateLockPol = true
+			} else if lock.policy != nil && !patch.ActorIsAdmin {
+				if np == *lock.policy {
+					policyByUserID = lock.policyByUserID
+					policyByName = lock.policyByName
+					policyByAdmin = true
+					policyAt = lock.policyAt
+				} else {
+					policyByUserID = actorIDPtr
+					policyByName = actorNamePtr
+					policyByAdmin = false
+					policyAt = &now
+				}
 			} else {
-				curPolicy = &np
 				policyByUserID = actorIDPtr
 				policyByName = actorNamePtr
 				policyByAdmin = false
 				policyAt = &now
+				updateLockPol = patch.ActorIsAdmin
 			}
 		}
 	}
@@ -689,11 +763,27 @@ func updatePersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPat
 	if err != nil {
 		return PersonaRoomGrant{}, fmt.Errorf("update persona room grant: %w", err)
 	}
-	if err := syncGrantLockTx(ctx, tx, patch.PersonaID, patch.RoomID,
-		writeMode, writeModeByUserID, writeModeByName, writeModeByAdmin, writeModeAt,
-		curPolicy, policyByUserID, policyByName, policyByAdmin, policyAt,
-	); err != nil {
-		return PersonaRoomGrant{}, fmt.Errorf("sync persona room grant lock: %w", err)
+	if updateLockWM || updateLockPol {
+		nextLock := lock
+		if updateLockWM {
+			if writeModeByAdmin && writeMode != "write" {
+				m := writeMode
+				nextLock.writeMode, nextLock.writeModeByUserID, nextLock.writeModeByName, nextLock.writeModeAt = &m, writeModeByUserID, writeModeByName, writeModeAt
+			} else {
+				nextLock.writeMode, nextLock.writeModeByUserID, nextLock.writeModeByName, nextLock.writeModeAt = nil, nil, nil, nil
+			}
+		}
+		if updateLockPol {
+			if policyByAdmin && curPolicy != nil {
+				p := *curPolicy
+				nextLock.policy, nextLock.policyByUserID, nextLock.policyByName, nextLock.policyAt = &p, policyByUserID, policyByName, policyAt
+			} else {
+				nextLock.policy, nextLock.policyByUserID, nextLock.policyByName, nextLock.policyAt = nil, nil, nil, nil
+			}
+		}
+		if err := saveGrantLockTx(ctx, tx, patch.PersonaID, patch.RoomID, nextLock); err != nil {
+			return PersonaRoomGrant{}, fmt.Errorf("sync persona room grant lock: %w", err)
+		}
 	}
 
 	return loadPersonaRoomGrantTx(ctx, tx, patch.PersonaID, patch.RoomID)

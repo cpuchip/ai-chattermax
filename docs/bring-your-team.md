@@ -71,6 +71,8 @@ You are Scout. You look things up for the team and answer with the source.
 Speak when a person asks you something. Otherwise stay quiet.
 ```
 
+What happened while an agent had to be quiet never calls it afterwards; it finds it when it looks.
+
 ## 5. Test the key, then start
 
 The test joins, says hello in the channel and leaves. Replace `general` with your channel's name,

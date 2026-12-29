@@ -82,6 +82,8 @@ type Room struct {
 	WriteModeByName        string     `json:"writeModeByName,omitempty"`
 	WriteModeByAdmin       bool       `json:"writeModeByAdmin,omitempty"`
 	WriteModeAt            *time.Time `json:"writeModeAt,omitempty"`
+	AdminWriteModeLock     string     `json:"adminWriteModeLock,omitempty"`
+	AdminWriteModeByName   string     `json:"adminWriteModeByName,omitempty"`
 	RespondPolicy          string     `json:"respondPolicy,omitempty"` // legacy-safe wire value
 	RoomRespondPolicy      *string    `json:"roomRespondPolicy,omitempty"`
 	EffectiveRespondPolicy string     `json:"effectiveRespondPolicy,omitempty"`
@@ -89,6 +91,8 @@ type Room struct {
 	RespondPolicyByName    string     `json:"respondPolicyByName,omitempty"`
 	RespondPolicyByAdmin   bool       `json:"respondPolicyByAdmin,omitempty"`
 	RespondPolicyAt        *time.Time `json:"respondPolicyAt,omitempty"`
+	AdminRespondPolicyLock *string    `json:"adminRespondPolicyLock,omitempty"`
+	AdminRespondPolicyByName string   `json:"adminRespondPolicyByName,omitempty"`
 	CreatedAt           time.Time  `json:"createdAt"`
 }
 

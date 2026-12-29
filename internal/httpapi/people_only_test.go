@@ -1016,3 +1016,159 @@ func TestAdminGrantLockOutlivesLeaveAndPassiveCardsQuiet(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminFloorAttributionAndQuietModesNoDelayedWake(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool)
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+
+	alice, _ := st.UpsertUserBySubject(ctx, "flr-ali-"+tag, "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, "flr-bob-"+tag, "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, "flr-sv-"+tag, "Floor Ship", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	rm, _ := st.CreateRoom(ctx, sv.ID, "flr-rm-"+tag, "deck", "public", "", alice.ID)
+	cora, _ := st.CreatePersona(ctx, sv.ID, bob.ID, "flr-cora-"+tag, "Cora", "", "host")
+	_, _ = st.MintPersonaKey(ctx, cora.ID, "test")
+	_ = st.GrantPersonaRoom(ctx, cora.ID, rm.ID, alice.ID)
+
+	aliceSess, _ := st.CreateSession(ctx, alice.ID)
+	bobSess, _ := st.CreateSession(ctx, bob.ID)
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	hub := gateway.NewHub()
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetAccessSyncer(hub)
+	protected := http.NewServeMux()
+	api.Register(protected)
+	root := http.NewServeMux()
+	root.Handle("/api/", authSvc.Required(protected))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	// 1. Alice (admin) sets May=react and Responds to=mentioned.
+	status, body := doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+rm.ID,
+		`{"writeMode":"react","respondPolicy":"mentioned"}`, aliceSess, "")
+	if status != http.StatusOK || !strings.Contains(body, `"writeModeByName":"Alice"`) || !strings.Contains(body, `"respondPolicyByName":"Alice"`) {
+		t.Fatalf("admin set floor: status=%d body=%s", status, body)
+	}
+
+	// Bob (owner) narrows further to read + passive -> attribution names Bob, admin floor stays Alice (react/mentioned).
+	status, body = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+rm.ID,
+		`{"writeMode":"read","respondPolicy":"passive"}`, bobSess, "")
+	if status != http.StatusOK ||
+		!strings.Contains(body, `"writeModeByName":"Bob"`) ||
+		!strings.Contains(body, `"writeModeByAdmin":false`) && strings.Contains(body, `"writeModeByAdmin":true`) ||
+		!strings.Contains(body, `"adminWriteModeLock":"react"`) ||
+		!strings.Contains(body, `"respondPolicyByName":"Bob"`) ||
+		!strings.Contains(body, `"adminRespondPolicyLock":"mentioned"`) {
+		t.Fatalf("Bob narrower choice attribution wrong: status=%d body=%s", status, body)
+	}
+
+	// Bob tries to go wider than Alice's floor (write / all) -> 403.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+rm.ID,
+		`{"writeMode":"write"}`, bobSess, "")
+	if status != http.StatusForbidden {
+		t.Fatalf("Bob above admin write floor: status=%d, want 403", status)
+	}
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+rm.ID,
+		`{"respondPolicy":"all"}`, bobSess, "")
+	if status != http.StatusForbidden {
+		t.Fatalf("Bob above admin policy floor: status=%d, want 403", status)
+	}
+
+	// Bob returns back to Alice's own floor (react / mentioned) -> 200, attribution flips back to Alice!
+	status, body = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+rm.ID,
+		`{"writeMode":"react","respondPolicy":"mentioned"}`, bobSess, "")
+	if status != http.StatusOK ||
+		!strings.Contains(body, `"writeModeByName":"Alice"`) ||
+		!strings.Contains(body, `"writeModeByAdmin":true`) ||
+		!strings.Contains(body, `"respondPolicyByName":"Alice"`) ||
+		!strings.Contains(body, `"respondPolicyByAdmin":true`) {
+		t.Fatalf("Bob return to admin floor failed: status=%d body=%s", status, body)
+	}
+
+	// 2. Cards answered while room is people_only or agent is on "read" settle quietly (0 delayed wakes after lift).
+	poRoom, _ := st.CreateRoom(ctx, sv.ID, "flr-po-"+tag, "lounge", "public", "", alice.ID)
+	roRoom, _ := st.CreateRoom(ctx, sv.ID, "flr-ro-"+tag, "quiet", "public", "", alice.ID)
+	_ = st.GrantPersonaRoom(ctx, cora.ID, poRoom.ID, alice.ID)
+	_ = st.GrantPersonaRoom(ctx, cora.ID, roRoom.ID, alice.ID)
+
+	poCard, _, err := st.CreateCard(ctx, cora, store.CreateCardInput{
+		RoomID: poRoom.ID, Title: "PO quiet card", Choices: []string{"Ok"}, WaitingOnIDs: []string{alice.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roCard, _, err := st.CreateCard(ctx, cora, store.CreateCardInput{
+		RoomID: roRoom.ID, Title: "RO quiet card", Choices: []string{"Ok"}, WaitingOnIDs: []string{alice.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Flip poRoom to people_only and roRoom grant to read.
+	if _, err := pool.Exec(ctx, `UPDATE rooms SET people_only = true WHERE id = $1`, poRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	readMode := "read"
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: cora.ID, RoomID: roRoom.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true, WriteMode: &readMode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, cid := range []string{poCard.ID, roCard.ID} {
+		cv, _ := st.GetCardForUser(ctx, alice.ID, cid)
+		if _, err := st.AnswerCard(ctx, alice.ID, cid, cv.Rev, "Ok", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE cards SET pending_until = now() - interval '1 second' WHERE id = $1`, cid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.RunCardWakePass(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lift both restrictions and run wake pass again -> 0 delayed wakes, both answers readable!
+	if _, err := pool.Exec(ctx, `UPDATE rooms SET people_only = false WHERE id = $1`, poRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	writeMode := "write"
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: cora.ID, RoomID: roRoom.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true, WriteMode: &writeMode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RunCardWakePass(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		label, rid, cid string
+	}{
+		{"people_only", poRoom.ID, poCard.ID},
+		{"read_only", roRoom.ID, roCard.ID},
+	} {
+		var wm int
+		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE room_id = $1 AND sender_system = true`, tc.rid).Scan(&wm)
+		if wm != 0 {
+			t.Fatalf("%s card fired %d delayed wake(s) after lift, want 0", tc.label, wm)
+		}
+		pv, err := st.GetCardForPersona(ctx, cora.ID, tc.cid)
+		if err != nil || pv.WakeStatus != "quiet_passive" || len(pv.Answers) != 1 || pv.Answers[0].Choice != "Ok" {
+			t.Fatalf("%s card expected quiet_passive with readable answer: pv=%+v err=%v", tc.label, pv, err)
+		}
+	}
+}

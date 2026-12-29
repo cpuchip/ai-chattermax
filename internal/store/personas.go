@@ -543,12 +543,19 @@ func (s *Store) PersonaRoomsForUser(ctx context.Context, personaID, viewerUserID
 		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
 		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
 		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END,
+		       COALESCE(l.write_mode, ''),
+		       CASE WHEN l.write_mode IS NOT NULL THEN COALESCE(NULLIF(lwu.display_name, ''), NULLIF(l.write_mode_by_name, ''), '') ELSE '' END,
+		       l.respond_policy,
+		       CASE WHEN l.respond_policy IS NOT NULL THEN COALESCE(NULLIF(lru.display_name, ''), NULLIF(l.respond_policy_by_name, ''), '') ELSE '' END
 		FROM persona_room_grants g
 		JOIN rooms r ON r.id = g.room_id
 		JOIN personas p ON p.id = g.persona_id
 		LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
 		LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
+		LEFT JOIN persona_room_grant_locks l ON l.persona_id = g.persona_id AND l.room_id = g.room_id
+		LEFT JOIN users lwu ON lwu.id = l.write_mode_by_user_id
+		LEFT JOIN users lru ON lru.id = l.respond_policy_by_user_id
 		WHERE g.persona_id = $1
 		  AND (
 		        r.visibility = 'public'
@@ -569,6 +576,7 @@ func (s *Store) PersonaRoomsForUser(ctx context.Context, personaID, viewerUserID
 			&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.PeopleOnly, &r.CreatedAt,
 			&grantMode, &r.WriteModeByUserID, &r.WriteModeByName, &r.WriteModeByAdmin, &r.WriteModeAt,
 			&personaPolicy, &grantPolicy, &r.RespondPolicyByUserID, &r.RespondPolicyByName, &r.RespondPolicyByAdmin, &r.RespondPolicyAt,
+			&r.AdminWriteModeLock, &r.AdminWriteModeByName, &r.AdminRespondPolicyLock, &r.AdminRespondPolicyByName,
 		); err != nil {
 			return nil, err
 		}
