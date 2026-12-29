@@ -648,7 +648,7 @@ input, textarea, select { font-family: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: 44px;
 }
 .cm-members-btn.active {
   border-color: var(--ship-gold-bright);
@@ -1172,6 +1172,10 @@ input, textarea, select { font-family: inherit; }
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+  .cm-chip {
+    min-height: 44px;
+    padding: 6px 12px;
   }
   .cm-fold-btn { min-height: 44px; padding: 8px 14px; font-size: 13px; }
   .cm-jump-btn { min-height: 44px; padding: 8px 18px; font-size: 13px; }
@@ -1956,8 +1960,8 @@ input, textarea, select { font-family: inherit; }
   background: none;
   border: none;
   font-size: 18px;
-  min-width: 36px;
-  min-height: 36px;
+  min-width: 44px;
+  min-height: 44px;
   cursor: pointer;
   border-radius: var(--ship-radius-sm);
 }
@@ -2166,7 +2170,7 @@ input, textarea, select { font-family: inherit; }
   box-shadow: 0 0 0 3px rgba(240, 201, 107, 0.32);
 }
 .cm-voice-btn-sm {
-  min-height: 34px;
+  min-height: 44px;
   min-width: 56px;
   padding: 0 10px;
 }
@@ -2652,6 +2656,7 @@ input, textarea, select { font-family: inherit; }
   .cm-main { border-radius: var(--ship-radius-md); }
   .cm-body { max-width: 86%; }
   .cm-settings-body { padding: 16px; }
+  .cm-field, .cm-select { font-size: 16px; }
 }
 @media (max-height: 540px) {
   .cm-sidebar {
@@ -3037,8 +3042,8 @@ input, textarea, select { font-family: inherit; }
   margin-inline-end: 2px;
 }
 .cm-bridge-pop-btn {
-  min-width: 30px;
-  min-height: 30px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
@@ -3151,14 +3156,14 @@ input, textarea, select { font-family: inherit; }
 .cm-bridge-reply-input {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 9px;
   border: 1px solid rgba(240, 201, 107, 0.45);
   background: #081322;
   color: var(--ship-text-primary);
   font: inherit;
-  font-size: 14px;
+  font-size: 16px;
 }
 .cm-bridge-reply-note {
   margin: 0;
@@ -3176,7 +3181,7 @@ input, textarea, select { font-family: inherit; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 6px 10px;
   border-radius: 8px;
   border: var(--ship-border-subtle);
@@ -3290,14 +3295,14 @@ input, textarea, select { font-family: inherit; }
 .cm-bridge-talk-input {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
+  min-height: 44px;
   padding: 0 11px;
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: #0d1d34;
   color: var(--ship-text-primary);
   font: inherit;
-  font-size: 14px;
+  font-size: 16px;
 }
 .cm-bridge-head {
   display: flex;
@@ -5469,7 +5474,7 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-search-fitem .cm-field {
   min-height: var(--ship-touch-min);
-  font-size: 15px;
+  font-size: 16px;
 }
 .cm-search-fitem input[type="date"] {
   color-scheme: dark;

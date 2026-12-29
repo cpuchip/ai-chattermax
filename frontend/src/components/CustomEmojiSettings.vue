@@ -278,7 +278,7 @@ async function removeEmoji(e: CustomEmoji) {
   white-space: nowrap;
 }
 .cm-ce-rm {
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid rgba(248, 113, 113, 0.45);

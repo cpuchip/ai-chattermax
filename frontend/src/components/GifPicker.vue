@@ -285,7 +285,7 @@ onUnmounted(() => clearPending())
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: var(--ship-navy-deep, #0b1220);
   color: var(--ship-text-primary, #f4f7fb);
-  font-size: 15px;
+  font-size: 16px;
 }
 .cm-gif-close {
   min-width: 44px;

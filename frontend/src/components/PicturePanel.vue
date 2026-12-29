@@ -1661,15 +1661,15 @@ onUnmounted(() => {
     font-size: 11px;
   }
   .cm-pic-quiet {
-    min-height: 40px;
+    min-height: 44px;
     padding: 4px 7px;
     font-size: 12px;
   }
   .cm-pic-zoom-btn,
   .cm-pic-close,
   .cm-pic-nav-btn {
-    min-width: 36px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
   }
   .cm-pic-jump,
   .cm-pic-submit {
@@ -1677,13 +1677,18 @@ onUnmounted(() => {
     padding: 6px 14px;
   }
   .cm-pic-mini-close {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
   .cm-pic-pin {
     width: 32px;
     height: 32px;
     font-size: 14px;
+  }
+  .cm-pic-pin::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
   }
 }
 </style>

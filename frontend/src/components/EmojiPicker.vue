@@ -772,7 +772,7 @@ defineExpose({ openPicker, close, isOpen: () => open.value })
   margin: 0 0 10px;
 }
 .cm-emoji-reload {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 14px;
   border-radius: 6px;
   border: 1px solid var(--ship-gold, #d4a853);
@@ -796,7 +796,7 @@ defineExpose({ openPicker, close, isOpen: () => open.value })
   gap: 6px 8px;
 }
 .cm-emoji-clear {
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid rgba(248, 113, 113, 0.45);
@@ -807,7 +807,7 @@ defineExpose({ openPicker, close, isOpen: () => open.value })
   cursor: pointer;
 }
 .cm-emoji-motion-btn {
-  min-height: 32px;
+  min-height: 44px;
   padding: 0 8px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.2);
