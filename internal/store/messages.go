@@ -73,6 +73,7 @@ func scanMessage(row interface {
 		&m.ThreadRootID,
 	)
 	if err == nil {
+		m.SenderAvatar = SanitizeAvatarURL(m.SenderAvatar)
 		if m.DeletedAt != nil {
 			m.Body = ""
 			m.EditedAt = nil

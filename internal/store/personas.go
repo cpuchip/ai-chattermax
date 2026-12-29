@@ -17,11 +17,12 @@ func (s *Store) CreatePersona(ctx context.Context, serverID, ownerUserID, slug, 
 		INSERT INTO personas (server_id, owner_user_id, slug, display_name, avatar_url, host_ref)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, server_id, owner_user_id, slug, display_name, COALESCE(avatar_url,''), host_kind, COALESCE(host_ref,''), status, dm_enabled, paused, respond_policy, created_at`,
-		serverID, ownerUserID, slug, displayName, nullIfEmpty(avatarURL), nullIfEmpty(hostRef),
+		serverID, ownerUserID, slug, displayName, nullIfEmpty(SanitizeAvatarURL(avatarURL)), nullIfEmpty(hostRef),
 	).Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt)
 	if err != nil {
 		return Persona{}, fmt.Errorf("insert persona: %w", err)
 	}
+	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 	return p, nil
 }
 
@@ -43,6 +44,7 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserI
 		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt); err != nil {
 			return nil, err
 		}
+		p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
@@ -111,6 +113,7 @@ func (s *Store) GetPersona(ctx context.Context, id string) (Persona, error) {
 	if err != nil {
 		return Persona{}, err
 	}
+	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 	return p, nil
 }
 
@@ -124,6 +127,7 @@ func (s *Store) PersonaByServerSlug(ctx context.Context, serverID, slug string) 
 	if err != nil {
 		return Persona{}, err
 	}
+	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 	return p, nil
 }
 
@@ -255,6 +259,7 @@ func (s *Store) ValidatePersonaKeyWithID(ctx context.Context, raw string) (Perso
 		return Persona{}, "", false, fmt.Errorf("validate persona key: %w", err)
 	}
 	_, _ = s.pool.Exec(ctx, `UPDATE persona_keys SET last_used_at = now() WHERE id = $1`, keyID)
+	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 	return p, keyID, true, nil
 }
 
@@ -393,6 +398,7 @@ func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, 
 		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt); err != nil {
 			return nil, err
 		}
+		p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 		out = append(out, p)
 	}
 	return out, rows.Err()

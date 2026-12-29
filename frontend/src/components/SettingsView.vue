@@ -2,6 +2,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { state, actions } from '../store'
 import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig } from '../api'
+import { safeAvatarUrl } from '../lib/avatar'
 import CustomEmojiSettings from './CustomEmojiSettings.vue'
 import GiphySettings from './GiphySettings.vue'
 
@@ -188,7 +189,8 @@ const avatarBusy = ref(false)
 const avatarErr = ref('')
 const avatarMsg = ref('')
 const avatarImgErr = ref(false)
-watch(() => state.me?.avatarUrl, () => { avatarImgErr.value = false })
+const myAvatarUrl = computed(() => safeAvatarUrl(state.me?.avatarUrl))
+watch(myAvatarUrl, () => { avatarImgErr.value = false })
 
 function meInitial(name?: string) {
   return ((name || '?').trim()[0] || '?').toUpperCase()
@@ -248,8 +250,8 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <div class="cm-account-who">
             <span class="cm-avatar-preview" aria-hidden="true">
               <img
-                v-if="state.me?.avatarUrl && !avatarImgErr"
-                :src="state.me.avatarUrl"
+                v-if="myAvatarUrl && !avatarImgErr"
+                :src="myAvatarUrl"
                 alt=""
                 class="cm-ava-img"
                 @error="avatarImgErr = true"
@@ -263,7 +265,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           </div>
           <button type="button" class="cm-btn sm alt" @click="actions.logout()">Log out</button>
         </div>
-        <div v-if="state.filesEnabled || state.me?.avatarUrl" class="cm-avatar-acts">
+        <div v-if="state.filesEnabled || myAvatarUrl" class="cm-avatar-acts">
           <input
             ref="avatarInput"
             type="file"
@@ -278,16 +280,16 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
             class="cm-btn sm cm-avatar-upload"
             :disabled="avatarBusy"
             @click="pickAvatarFile"
-          >{{ avatarBusy ? 'Uploading...' : (state.me?.avatarUrl ? 'Change picture' : 'Upload picture') }}</button>
+          >{{ avatarBusy ? 'Uploading...' : (myAvatarUrl ? 'Change picture' : 'Upload picture') }}</button>
           <button
-            v-if="state.me?.avatarUrl"
+            v-if="myAvatarUrl"
             type="button"
             class="cm-btn sm alt cm-avatar-remove"
             :disabled="avatarBusy"
             @click="removeAvatar"
           >Remove picture</button>
         </div>
-        <p v-if="state.filesEnabled" class="cm-hint">JPEG or PNG up to 5 MB. Location and photo details are removed automatically.</p>
+        <p v-if="state.filesEnabled" class="cm-hint">Upload your own picture here; otherwise your letter is shown. JPEG or PNG up to 5 MB, and location and photo details are removed automatically.</p>
         <p v-if="avatarMsg" class="cm-hint" role="status">{{ avatarMsg }}</p>
         <p v-if="avatarErr" class="cm-err" style="text-align:left" role="alert">{{ avatarErr }}</p>
       </div>

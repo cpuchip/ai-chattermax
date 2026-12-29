@@ -95,6 +95,7 @@ func scanMessageWithPrev(row interface{ Scan(...any) error }) (Message, string, 
 		&prevBody,
 	)
 	if err == nil {
+		m.SenderAvatar = SanitizeAvatarURL(m.SenderAvatar)
 		if m.DeletedAt != nil {
 			m.Body = ""
 			m.EditedAt = nil
@@ -823,6 +824,7 @@ func (s *Store) ListRoomPins(ctx context.Context, roomID string) ([]RoomPin, err
 		if err != nil {
 			return nil, err
 		}
+		m.SenderAvatar = SanitizeAvatarURL(m.SenderAvatar)
 		if repID != "" {
 			qStr := shortQuote(repBody)
 			if repDeleted {

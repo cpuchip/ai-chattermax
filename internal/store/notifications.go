@@ -44,6 +44,7 @@ func (s *Store) MembersForRoom(ctx context.Context, roomID string) ([]Member, er
 		if err := rows.Scan(&m.UserID, &m.DisplayName, &m.AvatarURL, &m.Role); err != nil {
 			return nil, err
 		}
+		m.AvatarURL = SanitizeAvatarURL(m.AvatarURL)
 		out = append(out, m)
 	}
 	return out, rows.Err()

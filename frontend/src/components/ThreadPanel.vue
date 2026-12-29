@@ -5,6 +5,7 @@ import type { Message } from '../api'
 import { messageCallsMe, renderThreadMentions } from '../lib/markdown'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import AttachmentList from './AttachmentList.vue'
+import { safeAvatarUrl } from '../lib/avatar'
 
 const brokenAvatars = reactive<Record<string, boolean>>({})
 
@@ -485,11 +486,11 @@ onUnmounted(() => {
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: root.senderKind === 'persona' }">
             <img
-              v-if="root.senderAvatar && !brokenAvatars[root.senderAvatar]"
-              :src="root.senderAvatar"
+              v-if="safeAvatarUrl(root.senderAvatar) && !brokenAvatars[safeAvatarUrl(root.senderAvatar)]"
+              :src="safeAvatarUrl(root.senderAvatar)"
               alt=""
               class="cm-ava-img"
-              @error="brokenAvatars[root.senderAvatar] = true"
+              @error="brokenAvatars[safeAvatarUrl(root.senderAvatar)] = true"
             />
             <template v-else>{{ root.senderKind === 'persona' ? '◆' : initial(root.sender) }}</template>
           </span>
@@ -528,11 +529,11 @@ onUnmounted(() => {
         <div class="cm-thread-meta">
           <span class="cm-thread-ava" :class="{ persona: m.senderKind === 'persona' }">
             <img
-              v-if="m.senderAvatar && !brokenAvatars[m.senderAvatar]"
-              :src="m.senderAvatar"
+              v-if="safeAvatarUrl(m.senderAvatar) && !brokenAvatars[safeAvatarUrl(m.senderAvatar)]"
+              :src="safeAvatarUrl(m.senderAvatar)"
               alt=""
               class="cm-ava-img"
-              @error="brokenAvatars[m.senderAvatar] = true"
+              @error="brokenAvatars[safeAvatarUrl(m.senderAvatar)] = true"
             />
             <template v-else>{{ m.senderKind === 'persona' ? '◆' : initial(m.sender) }}</template>
           </span>

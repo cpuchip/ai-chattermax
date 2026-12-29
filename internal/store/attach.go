@@ -730,6 +730,7 @@ func (s *Store) ClaimAttachRequest(ctx context.Context, pollSecret string) (Clai
 	if err != nil {
 		return ClaimAttachResult{}, fmt.Errorf("insert persona on claim: %w", err)
 	}
+	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 
 	for _, rid := range roomIDs {
 		if _, err := tx.Exec(ctx, `

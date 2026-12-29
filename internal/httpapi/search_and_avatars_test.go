@@ -32,9 +32,12 @@ import (
 
 func setupSearchAndAvatarEnv(t *testing.T, authMode string) (*store.Store, *pgxpool.Pool, *httptest.Server, filestore.Store, func()) {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
 	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
+		dsn = os.Getenv("TEST_DATABASE_URL")
+	}
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN / TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
@@ -89,6 +92,7 @@ func setupSearchAndAvatarEnv(t *testing.T, authMode string) (*store.Store, *pgxp
 	api.SetFileStore(fstore)
 
 	protected := http.NewServeMux()
+	protected.HandleFunc("GET /api/me", authSvc.MeHandler)
 	api.Register(protected)
 
 	root := http.NewServeMux()
@@ -596,5 +600,100 @@ func TestUserAvatarUploadServeReplaceDeleteAndOAuthPreservation(t *testing.T) {
 	oldKey2 := extractManagedAvatarKey(updated2.AvatarURL)
 	if _, err := fstore.Get(ctx, oldKey2); err == nil {
 		t.Fatalf("expected avatar blob %s deleted from filestore", oldKey2)
+	}
+}
+
+func TestForeignAndGoogleAvatarURLsAreNeverHandedOut(t *testing.T) {
+	st, pool, srv, _, cleanup := setupSearchAndAvatarEnv(t, "dev")
+	defer cleanup()
+
+	ctx := context.Background()
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("google:ext-alice"), "Alice", "alice@example.test", "https://lh3.googleusercontent.com/alice-photo")
+	if err != nil {
+		t.Fatalf("upsert alice: %v", err)
+	}
+	if alice.AvatarURL != "" {
+		t.Fatalf("expected Google avatar stripped on upsert, got %q", alice.AvatarURL)
+	}
+	// Simulate pre-existing foreign/Google URLs already stored in DB rows.
+	if _, err := pool.Exec(ctx, `UPDATE users SET avatar_url = $2 WHERE id = $1`, alice.ID, "https://lh3.googleusercontent.com/stored-google"); err != nil {
+		t.Fatalf("seed legacy google avatar: %v", err)
+	}
+	sv, _ := st.CreateServer(ctx, uniq("srv-extav"), "Avatar Boundary Ship", alice.ID)
+	pubRoom, _ := st.CreateRoom(ctx, sv.ID, uniq("pub-ext"), "general", "public", "", alice.ID)
+
+	// Persona created via API with foreign avatarUrl must strip it; also seed a legacy DB foreign URL.
+	aliceTok, _ := st.CreateSession(ctx, alice.ID)
+	reqCreate, _ := http.NewRequest("POST", srv.URL+"/api/servers/"+sv.ID+"/personas", strings.NewReader(`{"displayName":"Watcher","avatarUrl":"https://pictures.example.org/eye.png","hostRef":"bot"}`))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	reqCreate.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+	respCreate, err := http.DefaultClient.Do(reqCreate)
+	if err != nil {
+		t.Fatalf("create persona: %v", err)
+	}
+	var watcher store.Persona
+	_ = json.NewDecoder(respCreate.Body).Decode(&watcher)
+	respCreate.Body.Close()
+	if respCreate.StatusCode != 201 {
+		t.Fatalf("create persona status=%d, want 201", respCreate.StatusCode)
+	}
+	if watcher.AvatarURL != "" {
+		t.Fatalf("persona creation returned foreign avatarUrl %q, want empty", watcher.AvatarURL)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE personas SET avatar_url = $2 WHERE id = $1`, watcher.ID, "https://pictures.example.org/eye.png"); err != nil {
+		t.Fatalf("seed legacy foreign persona avatar: %v", err)
+	}
+
+	if _, err := st.InsertRoomUserMessage(ctx, pubRoom.ID, alice.ID, "avatarprobe human message"); err != nil {
+		t.Fatalf("insert human msg: %v", err)
+	}
+	if _, err := st.InsertRoomPersonaMessage(ctx, pubRoom.ID, watcher.ID, nil, "avatarprobe agent message"); err != nil {
+		t.Fatalf("insert persona msg: %v", err)
+	}
+
+	// MAY NOT: Neither /api/me, /registry, /personas, /messages, nor /search may ever hand out
+	// foreign or Google URLs (even when pre-existing in DB).
+	for _, path := range []string{
+		"/api/me",
+		"/api/servers/" + sv.ID + "/registry",
+		"/api/servers/" + sv.ID + "/personas",
+		"/api/rooms/" + pubRoom.ID + "/messages",
+		"/api/servers/" + sv.ID + "/search?q=avatarprobe",
+	} {
+		r := doSearchReq(t, srv, "GET", path, aliceTok, "", "")
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Fatalf("GET %s status=%d, want 200: %s", path, r.StatusCode, string(raw))
+		}
+		if strings.Contains(string(raw), "pictures.example.org") || strings.Contains(string(raw), "googleusercontent.com") {
+			t.Fatalf("GET %s leaked external avatar URL: %s", path, string(raw))
+		}
+	}
+
+	// TWIN MAY: Once Alice uploads her own PNG via POST /api/me/avatar, /api/me, /registry,
+	// /messages, and /search all hand out her managed /api/avatars/av_....jpg URL.
+	pngBytes := makeTestPNG(t, 256, 256, color.RGBA{R: 50, G: 140, B: 190, A: 255})
+	rUp := doAvatarUpload(t, srv, aliceTok, "", srv.URL, "own.png", pngBytes)
+	var upUser store.User
+	_ = json.NewDecoder(rUp.Body).Decode(&upUser)
+	rUp.Body.Close()
+	if rUp.StatusCode != 200 || !strings.HasPrefix(upUser.AvatarURL, "/api/avatars/av_") {
+		t.Fatalf("upload own avatar failed: status=%d user=%+v", rUp.StatusCode, upUser)
+	}
+	for _, path := range []string{
+		"/api/me",
+		"/api/servers/" + sv.ID + "/registry",
+		"/api/rooms/" + pubRoom.ID + "/messages",
+		"/api/servers/" + sv.ID + "/search?q=avatarprobe",
+	} {
+		r := doSearchReq(t, srv, "GET", path, aliceTok, "", "")
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if !strings.Contains(string(raw), upUser.AvatarURL) {
+			t.Fatalf("GET %s missing managed own avatar %q: %s", path, upUser.AvatarURL, string(raw))
+		}
 	}
 }

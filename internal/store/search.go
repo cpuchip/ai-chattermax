@@ -150,6 +150,7 @@ func scanSearchHits(rows interface {
 		if err != nil {
 			return nil, err
 		}
+		h.SenderAvatar = SanitizeAvatarURL(h.SenderAvatar)
 		if h.DeletedAt != nil {
 			continue
 		}

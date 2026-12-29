@@ -1,6 +1,7 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
+import { safeAvatarUrl } from './lib/avatar'
 import {
   api,
   type ApiError,
@@ -846,7 +847,7 @@ export function upsertTask(roomId: string, incoming: TaskView) {
 
 function applyUserAvatarToState(userId: string, avatarUrl: string) {
   if (!userId) return
-  const val = avatarUrl || undefined
+  const val = safeAvatarUrl(avatarUrl) || undefined
   if (state.me && state.me.id === userId) {
     state.me.avatarUrl = val
   }

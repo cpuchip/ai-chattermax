@@ -26,6 +26,7 @@ import {
   type StandaloneEmojiToken,
 } from '../lib/customEmoji'
 import { formatShortBytes, preparePhotoForUpload, uploadErrorMessage, type PreparedPhoto } from '../lib/photoPrep'
+import { safeAvatarUrl } from '../lib/avatar'
 
 const { openDirect } = useScripturePanel()
 const copyTimers = new WeakMap<HTMLButtonElement, number>()
@@ -2354,11 +2355,11 @@ watch(
           <div v-else :data-msg-id="item.message.id" class="cm-msg" :class="{ mine: isMine(item.message.senderId), grouped: !item.breakGroup && isGroupedWithPrev(item.msgIndex), 'calls-me': isCallsMe(item.message) }" @click="onMessageTap($event, item.message)">
             <div class="cm-ava" :class="{ persona: item.message.senderKind === 'persona' }">
               <img
-                v-if="item.message.senderAvatar && !brokenAvatars[item.message.senderAvatar]"
-                :src="item.message.senderAvatar"
+                v-if="safeAvatarUrl(item.message.senderAvatar) && !brokenAvatars[safeAvatarUrl(item.message.senderAvatar)]"
+                :src="safeAvatarUrl(item.message.senderAvatar)"
                 alt=""
                 class="cm-ava-img"
-                @error="brokenAvatars[item.message.senderAvatar] = true"
+                @error="brokenAvatars[safeAvatarUrl(item.message.senderAvatar)] = true"
               />
               <template v-else>{{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}</template>
             </div>
@@ -2366,11 +2367,11 @@ watch(
               <div class="cm-meta">
                 <span class="cm-ava-inline" :class="{ persona: item.message.senderKind === 'persona' }" aria-hidden="true">
                   <img
-                    v-if="item.message.senderAvatar && !brokenAvatars[item.message.senderAvatar]"
-                    :src="item.message.senderAvatar"
+                    v-if="safeAvatarUrl(item.message.senderAvatar) && !brokenAvatars[safeAvatarUrl(item.message.senderAvatar)]"
+                    :src="safeAvatarUrl(item.message.senderAvatar)"
                     alt=""
                     class="cm-ava-img"
-                    @error="brokenAvatars[item.message.senderAvatar] = true"
+                    @error="brokenAvatars[safeAvatarUrl(item.message.senderAvatar)] = true"
                   />
                   <template v-else>{{ item.message.senderKind === 'persona' ? '◆' : initial(item.message.sender) }}</template>
                 </span>

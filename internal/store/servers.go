@@ -132,6 +132,7 @@ func (s *Store) ListServerMembers(ctx context.Context, serverID string) ([]Membe
 		if err := rows.Scan(&mb.UserID, &mb.DisplayName, &mb.AvatarURL, &mb.Role); err != nil {
 			return nil, err
 		}
+		mb.AvatarURL = SanitizeAvatarURL(mb.AvatarURL)
 		out = append(out, mb)
 	}
 	return out, rows.Err()

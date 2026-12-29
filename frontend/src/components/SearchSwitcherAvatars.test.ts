@@ -5,6 +5,10 @@ import Shell from './Shell.vue'
 import SearchModal from './SearchModal.vue'
 import SettingsView from './SettingsView.vue'
 import Sidebar from './Sidebar.vue'
+import RoomView from './RoomView.vue'
+import ThreadPanel from './ThreadPanel.vue'
+import RosterPanel from './RosterPanel.vue'
+import { safeAvatarUrl } from '../lib/avatar'
 import { state, actions } from '../store'
 import { api } from '../api'
 
@@ -261,5 +265,78 @@ describe('Search, Quick Switcher, and Profile Pictures', () => {
 
     wSet.unmount()
     wSide.unmount()
+  })
+
+  it('never renders img tags for foreign or Google avatar URLs across the page, and renders own managed /api/avatars URLs', async () => {
+    const foreignUrl = 'https://pictures.example.org/eye.png'
+    const googleUrl = 'https://lh3.googleusercontent.com/photo.jpg'
+    const ownUrl = '/api/avatars/av_0123456789abcdef0123456789abcdef.jpg'
+
+    expect(safeAvatarUrl(foreignUrl)).toBe('')
+    expect(safeAvatarUrl(googleUrl)).toBe('')
+    expect(safeAvatarUrl('javascript:alert(1)')).toBe('')
+    expect(safeAvatarUrl('/api/avatars/../etc/passwd')).toBe('')
+    expect(safeAvatarUrl(ownUrl)).toBe(ownUrl)
+
+    vi.spyOn(api, 'listInvites').mockResolvedValue([])
+    vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, rating: 'g' })
+    vi.spyOn(api, 'dndCampaigns').mockResolvedValue([])
+
+    // Inject foreign/Google URLs directly into state to verify frontend defense-in-depth.
+    state.me = { id: 'u-alice', displayName: 'Alice', avatarUrl: googleUrl }
+    state.messages['r-gen'] = [
+      {
+        id: 'm1',
+        roomId: 'r-gen',
+        sender: 'Watcher',
+        senderId: 'p-1',
+        senderKind: 'persona',
+        senderAvatar: foreignUrl,
+        body: 'hello from agent',
+        ts: '2026-12-29T00:10:00Z',
+      },
+      {
+        id: 'm2',
+        roomId: 'r-gen',
+        sender: 'Alice',
+        senderId: 'u-alice',
+        senderKind: 'human',
+        senderAvatar: ownUrl,
+        body: 'hello with own picture',
+        ts: '2026-12-29T00:11:00Z',
+      },
+    ]
+    state.roster['r-gen'] = [
+      { id: 'u-alice', name: 'Alice', kind: 'human', avatar: googleUrl },
+      { id: 'u-bob', name: 'Bob', kind: 'human', avatar: ownUrl },
+    ]
+    state.activeThread = { roomId: 'r-gen', rootId: 'm1' }
+    state.threadRoots['m1'] = state.messages['r-gen'][0]
+    state.threadMessages['m1'] = [state.messages['r-gen'][1]]
+
+    const wSide = mount(Sidebar)
+    const wSet = mount(SettingsView)
+    const wRoom = mount(RoomView)
+    const wThread = mount(ThreadPanel)
+    const wRoster = mount(RosterPanel)
+    await flushPromises()
+
+    // Foreign & Google URLs NEVER appear as <img src> anywhere in the DOM!
+    for (const w of [wSide, wSet, wRoom, wThread, wRoster]) {
+      const srcs = w.findAll('img').map((el) => el.attributes('src') ?? '')
+      expect(srcs.some((s) => s.includes('pictures.example.org') || s.includes('googleusercontent.com'))).toBe(false)
+    }
+    // Settings shows plain note about uploading own picture vs letter fallback.
+    expect(wSet.text()).toContain('Upload your own picture here; otherwise your letter is shown.')
+    // TWIN MAY: Valid own managed URL IS rendered in RoomView, ThreadPanel, and RosterPanel!
+    expect(wRoom.findAll('img.cm-ava-img').some((el) => el.attributes('src') === ownUrl)).toBe(true)
+    expect(wThread.findAll('img.cm-ava-img').some((el) => el.attributes('src') === ownUrl)).toBe(true)
+    expect(wRoster.findAll('img.cm-roster-ava').some((el) => el.attributes('src') === ownUrl)).toBe(true)
+
+    wSide.unmount()
+    wSet.unmount()
+    wRoom.unmount()
+    wThread.unmount()
+    wRoster.unmount()
   })
 })

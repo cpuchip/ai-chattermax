@@ -356,6 +356,7 @@ func (h *Hub) BroadcastUserAvatar(userID, avatarURL string, peerIDs []string) {
 	if userID == "" {
 		return
 	}
+	avatarURL = store.SanitizeAvatarURL(avatarURL)
 	h.mu.Lock()
 	for c := range h.clients {
 		if c.who.Kind == "human" && c.who.ID == userID {

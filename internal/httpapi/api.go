@@ -1093,7 +1093,7 @@ func (a *API) createPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "displayName is required")
 		return
 	}
-	p, err := a.store.CreatePersona(r.Context(), serverID, u.ID, slugify(firstNonEmpty(in.Slug, in.DisplayName)), in.DisplayName, in.AvatarURL, in.HostRef)
+	p, err := a.store.CreatePersona(r.Context(), serverID, u.ID, slugify(firstNonEmpty(in.Slug, in.DisplayName)), in.DisplayName, store.SanitizeAvatarURL(in.AvatarURL), in.HostRef)
 	if err != nil {
 		writeErr(w, 400, "could not create persona (slug may be taken)")
 		return

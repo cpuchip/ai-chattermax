@@ -129,7 +129,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.User, persona *store.Persona, keyID string, ok bool, err error) {
 	if u, found := h.resolve(r); found {
-		who = Participant{ID: u.ID, Name: u.DisplayName, Kind: "human", Avatar: u.AvatarURL, Mood: u.Mood}
+		who = Participant{ID: u.ID, Name: u.DisplayName, Kind: "human", Avatar: store.SanitizeAvatarURL(u.AvatarURL), Mood: u.Mood}
 		return who, &u, nil, "", true, nil
 	}
 	var key string
@@ -145,7 +145,7 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 			return Participant{}, nil, nil, "", false, verr
 		}
 		if found {
-			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: p.AvatarURL, RespondPolicy: p.RespondPolicy, Paused: p.Paused}
+			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: store.SanitizeAvatarURL(p.AvatarURL), RespondPolicy: p.RespondPolicy, Paused: p.Paused}
 			return who, nil, &p, kid, true, nil
 		}
 	}

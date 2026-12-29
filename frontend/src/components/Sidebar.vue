@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { state, actions } from '../store'
+import { safeAvatarUrl } from '../lib/avatar'
 import BridgeModal from './BridgeModal.vue'
 
 const avatarErr = ref(false)
-watch(() => state.me?.avatarUrl, () => { avatarErr.value = false })
+const myAvatarUrl = computed(() => safeAvatarUrl(state.me?.avatarUrl))
+watch(myAvatarUrl, () => { avatarErr.value = false })
 
 const unreadCallsByRoom = computed(() => {
   const counts = new Map<string, number>()
@@ -163,8 +165,8 @@ async function dmUser(id: string) {
       <div class="cm-user">
         <span class="cm-user-ava" aria-hidden="true">
           <img
-            v-if="state.me?.avatarUrl && !avatarErr"
-            :src="state.me.avatarUrl"
+            v-if="myAvatarUrl && !avatarErr"
+            :src="myAvatarUrl"
             alt=""
             class="cm-ava-img"
             @error="avatarErr = true"

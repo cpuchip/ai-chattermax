@@ -4,6 +4,7 @@ import { state, actions } from '../store'
 import { useCharacterPanel } from '../composables/useCharacterPanel'
 import { recordRecentEmoji } from '../lib/emoji'
 import EmojiPicker from './EmojiPicker.vue'
+import { safeAvatarUrl } from '../lib/avatar'
 
 const brokenAvatars = reactive<Record<string, boolean>>({})
 
@@ -128,11 +129,11 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
       <div v-for="p in humans" :key="p.id" class="cm-rrow">
         <span class="on" />
         <img
-          v-if="p.avatar && !brokenAvatars[p.avatar]"
-          :src="p.avatar"
+          v-if="safeAvatarUrl(p.avatar) && !brokenAvatars[safeAvatarUrl(p.avatar)]"
+          :src="safeAvatarUrl(p.avatar)"
           alt=""
           class="cm-roster-ava"
-          @error="brokenAvatars[p.avatar] = true"
+          @error="brokenAvatars[safeAvatarUrl(p.avatar)] = true"
         />
         <span class="cm-rname">{{ p.name }}</span>
         <span v-if="p.mood" class="cm-rmood">{{ p.mood }}</span>

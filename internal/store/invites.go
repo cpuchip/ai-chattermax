@@ -242,11 +242,12 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 			    last_seen_at = now()
 			WHERE id = $1
 			RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
-			existing.ID, displayName, email, nullIfEmpty(in.AvatarURL),
+			existing.ID, displayName, email, nullIfEmpty(SanitizeAvatarURL(in.AvatarURL)),
 		).Scan(&res.User.ID, &res.User.ExternalSubject, &res.User.DisplayName, &res.User.Email, &res.User.AvatarURL, &res.User.Mood, &res.User.CreatedAt, &res.User.LastSeenAt)
 		if err != nil {
 			return GoogleLoginResult{}, fmt.Errorf("update google user: %w", err)
 		}
+		res.User.AvatarURL = SanitizeAvatarURL(res.User.AvatarURL)
 		if err := consumeInviteForExisting(res.User.ID); err != nil {
 			return GoogleLoginResult{}, err
 		}
@@ -301,11 +302,12 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 				  AND external_subject LIKE 'becoming:%'
 				  AND google_sub IS NULL
 				RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
-				sub, displayName, email, nullIfEmpty(in.AvatarURL), becomingIDs[0],
+				sub, displayName, email, nullIfEmpty(SanitizeAvatarURL(in.AvatarURL)), becomingIDs[0],
 			).Scan(&res.User.ID, &res.User.ExternalSubject, &res.User.DisplayName, &res.User.Email, &res.User.AvatarURL, &res.User.Mood, &res.User.CreatedAt, &res.User.LastSeenAt)
 			if err != nil {
 				return GoogleLoginResult{}, fmt.Errorf("link becoming user: %w", err)
 			}
+			res.User.AvatarURL = SanitizeAvatarURL(res.User.AvatarURL)
 			res.LinkedBecoming = true
 			if err := consumeInviteForExisting(res.User.ID); err != nil {
 				return GoogleLoginResult{}, err
@@ -351,11 +353,12 @@ func (s *Store) ResolveGoogleLogin(ctx context.Context, in GoogleLoginInput) (Go
 		INSERT INTO users (external_subject, google_sub, google_linked_at, display_name, email, avatar_url, last_seen_at)
 		VALUES ($1, $2, now(), $3, $4, $5, now())
 		RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
-		"google:"+sub, sub, displayName, email, nullIfEmpty(in.AvatarURL),
+		"google:"+sub, sub, displayName, email, nullIfEmpty(SanitizeAvatarURL(in.AvatarURL)),
 	).Scan(&res.User.ID, &res.User.ExternalSubject, &res.User.DisplayName, &res.User.Email, &res.User.AvatarURL, &res.User.Mood, &res.User.CreatedAt, &res.User.LastSeenAt)
 	if err != nil {
 		return res, fmt.Errorf("insert google user: %w", err)
 	}
+	res.User.AvatarURL = SanitizeAvatarURL(res.User.AvatarURL)
 
 	if _, err := tx.Exec(ctx, `UPDATE invites SET used_by = $2 WHERE id = $1`, inviteID, res.User.ID); err != nil {
 		return res, fmt.Errorf("record invite used_by: %w", err)

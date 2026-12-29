@@ -24,11 +24,12 @@ func (s *Store) UpsertUserBySubject(ctx context.Context, subject, displayName, e
 			avatar_url   = CASE WHEN users.avatar_url LIKE '/api/avatars/%' THEN users.avatar_url ELSE COALESCE(EXCLUDED.avatar_url, users.avatar_url) END,
 			last_seen_at = now()
 		RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
-		subject, displayName, nullIfEmpty(email), nullIfEmpty(avatar),
+		subject, displayName, nullIfEmpty(email), nullIfEmpty(SanitizeAvatarURL(avatar)),
 	).Scan(&u.ID, &u.ExternalSubject, &u.DisplayName, &u.Email, &u.AvatarURL, &u.Mood, &u.CreatedAt, &u.LastSeenAt)
 	if err != nil {
 		return User{}, fmt.Errorf("upsert user: %w", err)
 	}
+	u.AvatarURL = SanitizeAvatarURL(u.AvatarURL)
 	return u, nil
 }
 
@@ -42,6 +43,7 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
+	u.AvatarURL = SanitizeAvatarURL(u.AvatarURL)
 	return u, nil
 }
 
@@ -79,6 +81,7 @@ func (s *Store) SessionUser(ctx context.Context, token string) (User, bool, erro
 		UPDATE sessions SET last_active = now(), expires_at = now() + $2::interval WHERE token = $1`,
 		token, fmt.Sprintf("%d seconds", int(sessionDuration.Seconds())))
 	_, _ = s.pool.Exec(ctx, `UPDATE users SET last_seen_at = now() WHERE id = $1`, u.ID)
+	u.AvatarURL = SanitizeAvatarURL(u.AvatarURL)
 	return u, true, nil
 }
 
@@ -100,12 +103,13 @@ func (s *Store) SetUserAvatar(ctx context.Context, userID, avatarURL string) (pr
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(avatar_url,'') FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&prevURL); err != nil {
 		return "", User{}, err
 	}
+	cleanURL := SanitizeAvatarURL(avatarURL)
 	err = tx.QueryRow(ctx, `
 		UPDATE users
 		SET avatar_url = $2
 		WHERE id = $1
 		RETURNING id, external_subject, display_name, COALESCE(email,''), COALESCE(avatar_url,''), COALESCE(mood,''), created_at, last_seen_at`,
-		userID, nullIfEmpty(avatarURL),
+		userID, nullIfEmpty(cleanURL),
 	).Scan(&updated.ID, &updated.ExternalSubject, &updated.DisplayName, &updated.Email, &updated.AvatarURL, &updated.Mood, &updated.CreatedAt, &updated.LastSeenAt)
 	if err != nil {
 		return "", User{}, err
@@ -113,6 +117,7 @@ func (s *Store) SetUserAvatar(ctx context.Context, userID, avatarURL string) (pr
 	if err := tx.Commit(ctx); err != nil {
 		return "", User{}, err
 	}
+	updated.AvatarURL = SanitizeAvatarURL(updated.AvatarURL)
 	return prevURL, updated, nil
 }
 

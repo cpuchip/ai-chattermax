@@ -2,6 +2,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { state, actions } from '../store'
 import { api, type SearchHit } from '../api'
+import { safeAvatarUrl } from '../lib/avatar'
 
 const brokenAvatars = reactive<Record<string, boolean>>({})
 
@@ -200,11 +201,11 @@ onUnmounted(() => {
           </div>
           <div class="cm-search-hit-who">
             <img
-              v-if="hit.senderAvatar && !brokenAvatars[hit.senderAvatar]"
-              :src="hit.senderAvatar"
+              v-if="safeAvatarUrl(hit.senderAvatar) && !brokenAvatars[safeAvatarUrl(hit.senderAvatar)]"
+              :src="safeAvatarUrl(hit.senderAvatar)"
               alt=""
               class="cm-search-ava"
-              @error="brokenAvatars[hit.senderAvatar] = true"
+              @error="brokenAvatars[safeAvatarUrl(hit.senderAvatar)] = true"
             />
             <span v-else class="cm-search-ava cm-search-ava-init">{{ hit.senderKind === 'persona' ? '◆' : initial(hit.sender) }}</span>
             <span class="cm-search-sender">{{ hit.sender }}</span>
