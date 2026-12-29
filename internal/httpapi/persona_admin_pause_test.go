@@ -375,8 +375,8 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 		path   string
 		body   any
 	}{
-		{"create card", "POST", "/api/persona/cards", map[string]any{"roomId": room2.ID, "kind": "info", "title": "hi", "text": "body"}},
-		{"create task", "POST", "/api/persona/tasks", map[string]any{"roomId": room2.ID, "title": "do thing", "goal": "goal"}},
+		{"create card", "POST", "/api/persona/cards", map[string]any{"roomId": room2.ID, "kind": "question", "title": "hi", "text": "body", "choices": []string{"Yes", "No"}, "waitingOnIds": []string{member.ID}}},
+		{"create task", "POST", "/api/persona/tasks", map[string]any{"roomId": room2.ID, "title": "do thing", "reason": "check"}},
 		{"edit message", "PATCH", "/api/persona/messages/" + seededMsg.ID, map[string]any{"body": "edited while paused"}},
 		{"delete message", "DELETE", "/api/persona/messages/" + seededMsg.ID, nil},
 		{"upload file", "POST", "/api/rooms/" + room2.ID + "/files", nil},
@@ -442,12 +442,12 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 	}
 
 	// TWIN for HTTP writes after admin resume: cards, tasks, and message edit succeed with the same key.
-	rCard := doPersonaReq("POST", "/api/persona/cards", keyResp.Key, map[string]any{"roomId": room2.ID, "kind": "info", "title": "back", "text": "online"})
+	rCard := doPersonaReq("POST", "/api/persona/cards", keyResp.Key, map[string]any{"roomId": room2.ID, "kind": "question", "title": "back", "text": "online", "choices": []string{"Yes", "No"}, "waitingOnIds": []string{member.ID}})
 	rCard.Body.Close()
 	if rCard.StatusCode != 201 {
 		t.Fatalf("resumed persona create card = %d, want 201", rCard.StatusCode)
 	}
-	rTask := doPersonaReq("POST", "/api/persona/tasks", keyResp.Key, map[string]any{"roomId": room2.ID, "title": "after resume", "goal": "verify"})
+	rTask := doPersonaReq("POST", "/api/persona/tasks", keyResp.Key, map[string]any{"roomId": room2.ID, "title": "after resume", "reason": "verify"})
 	rTask.Body.Close()
 	if rTask.StatusCode != 201 {
 		t.Fatalf("resumed persona create task = %d, want 201", rTask.StatusCode)
@@ -504,7 +504,7 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 		t.Fatalf("old binary unpause leaked stale metadata: %+v", pOldUnpause)
 	}
 
-	// 8. Admin Rooms list & Take out keeps hidden private room nameless, and non-admin cannot inspect/revoke.
+	// 8. Admin Rooms list & Take out: locked room wins over outside admin.
 	// MUST NOT: unrelated member gets 403 on GET /grants and DELETE /grants/{roomId}.
 	resp = doReq("GET", "/api/personas/"+scout.ID+"/grants", otherTok, nil)
 	resp.Body.Close()
@@ -517,7 +517,8 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 		t.Fatalf("other member DELETE grant = %d, want 403", resp.StatusCode)
 	}
 
-	// TWIN: AdminTwo sees visible rooms by name and privRoom masked as "a room you can't see" (empty slug).
+	// MUST NOT: AdminTwo (NOT in privRoom, does not own Scout) does NOT learn of privRoom
+	// at all (not even masked) and gets 404 on DELETE /grants/{privRoom}.
 	resp = doReq("GET", "/api/personas/"+scout.ID+"/grants", admin2Tok, nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("admin2 GET grants = %d", resp.StatusCode)
@@ -525,20 +526,70 @@ func TestPersonaAdminPauseEnforcementAndNoDetours(t *testing.T) {
 	var adminGrants []store.Room
 	_ = json.NewDecoder(resp.Body).Decode(&adminGrants)
 	resp.Body.Close()
-	if len(adminGrants) != 3 {
-		t.Fatalf("admin2 grants count = %d, want 3", len(adminGrants))
+	if len(adminGrants) != 2 {
+		t.Fatalf("admin2 grants count = %d, want 2 (public rooms only): %+v", len(adminGrants), adminGrants)
 	}
 	for _, gr := range adminGrants {
-		if gr.ID == privRoom.ID {
-			if gr.Name != "a room you can't see" || gr.Slug != "" || gr.Topic != "" {
-				t.Fatalf("hidden private room leaked details to admin: %+v", gr)
-			}
+		if gr.ID == privRoom.ID || gr.Slug == "" {
+			t.Fatalf("outside admin must not learn of locked room at all: %+v", gr)
 		}
 	}
-	// AdminTwo revokes hidden private room grant.
+	resp = doReq("DELETE", "/api/personas/"+scout.ID+"/grants/"+privRoom.ID, admin2Tok, nil)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("outside admin revoke locked room = %d, want 404", resp.StatusCode)
+	}
+
+	// TWIN 1: AdminTwo CAN revoke a visible public room (room1).
+	resp = doReq("DELETE", "/api/personas/"+scout.ID+"/grants/"+room1.ID, admin2Tok, nil)
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("admin2 revoke public room = %d, want 204", resp.StatusCode)
+	}
+
+	// TWIN 2: AdminTwo added INTO privRoom sees privRoom and CAN remove Scout from it (204).
+	_ = st.AddRoomMember(ctx, privRoom.ID, adminTwo.ID, "member")
+	resp = doReq("GET", "/api/personas/"+scout.ID+"/grants", admin2Tok, nil)
+	var adminInsideGrants []store.Room
+	_ = json.NewDecoder(resp.Body).Decode(&adminInsideGrants)
+	resp.Body.Close()
+	sawPrivInside := false
+	for _, gr := range adminInsideGrants {
+		if gr.ID == privRoom.ID && gr.Name == "Private Plan" && gr.Slug != "" {
+			sawPrivInside = true
+		}
+	}
+	if !sawPrivInside {
+		t.Fatalf("admin inside locked room should see it in grants: %+v", adminInsideGrants)
+	}
 	resp = doReq("DELETE", "/api/personas/"+scout.ID+"/grants/"+privRoom.ID, admin2Tok, nil)
 	resp.Body.Close()
 	if resp.StatusCode != 204 {
-		t.Fatalf("admin2 revoke hidden room = %d, want 204", resp.StatusCode)
+		t.Fatalf("admin inside locked room revoke = %d, want 204", resp.StatusCode)
+	}
+
+	// TWIN 3: Agent's own owner (Morgan) outside privRoom still sees it masked as
+	// "a room you can't see" and CAN withdraw their own agent (204).
+	if err := st.GrantPersonaRoom(ctx, scout.ID, privRoom.ID, adminTwo.ID); err != nil {
+		t.Fatalf("re-grant privRoom: %v", err)
+	}
+	_, _ = pool.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, privRoom.ID, member.ID)
+	resp = doReq("GET", "/api/personas/"+scout.ID+"/grants", memberTok, nil)
+	var ownerOutsideGrants []store.Room
+	_ = json.NewDecoder(resp.Body).Decode(&ownerOutsideGrants)
+	resp.Body.Close()
+	sawMaskedOwn := false
+	for _, gr := range ownerOutsideGrants {
+		if gr.ID == privRoom.ID && gr.Name == "a room you can't see" && gr.Slug == "" && gr.Topic == "" {
+			sawMaskedOwn = true
+		}
+	}
+	if !sawMaskedOwn {
+		t.Fatalf("agent owner outside locked room must still see masked grant: %+v", ownerOutsideGrants)
+	}
+	resp = doReq("DELETE", "/api/personas/"+scout.ID+"/grants/"+privRoom.ID, memberTok, nil)
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("agent owner withdraw own agent from locked room = %d, want 204", resp.StatusCode)
 	}
 }

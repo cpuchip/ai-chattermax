@@ -213,6 +213,7 @@ const pauseStatusText = (p: Persona) => {
   return who ? `Paused by ${who}.` : 'Paused.'
 }
 const roomLabel = (r: Room) => (r.slug ? `#${r.name}` : "a room you can't see")
+const adminVisibleRooms = (id: string) => (grants[id] || []).filter((r) => Boolean(r.slug))
 
 function toggleManage(id: string) {
   manageOpen[id] = !manageOpen[id]
@@ -570,8 +571,8 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <div v-if="isAdmin && !mine(p.ownerUserId) && roomsOpen[p.id]" class="cm-manage" data-testid="admin-persona-rooms">
           <div class="cm-label">Rooms</div>
           <p v-if="roomsLoading[p.id]" class="cm-hint">Loading…</p>
-          <div v-else-if="!roomsErr[p.id] && !grants[p.id]?.length" class="cm-hint">Not in any room.</div>
-          <div v-for="r in grants[p.id]" :key="r.id" class="cm-mrow cm-mrow-wrap">
+          <div v-else-if="!roomsErr[p.id] && !adminVisibleRooms(p.id).length" class="cm-hint">Not in any room.</div>
+          <div v-for="r in adminVisibleRooms(p.id)" :key="r.id" class="cm-mrow cm-mrow-wrap">
             <span class="cm-room-label">{{ roomLabel(r) }}</span>
             <div v-if="pendingTakeOut[p.id] === r.id" class="cm-confirm-inline">
               <span class="cm-confirm-q">Take {{ p.displayName }} out of {{ roomLabel(r) }}?</span>

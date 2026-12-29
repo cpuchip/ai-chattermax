@@ -271,36 +271,36 @@ func TestListPersonaGrantsMasksHiddenPrivateRooms(t *testing.T) {
 		t.Fatalf("member should see full private room details, got %+v", mMap[privRoom.ID])
 	}
 
-	// Server owner (NOT in privRoom) still sees BOTH grants so the grant is visible and revocable,
-	// with pubRoom intact and privRoom masked as "a room you can't see" (empty slug and topic).
+	// Server owner (NOT in privRoom, does not own bot) does NOT learn of privRoom
+	// at all (not even masked); only pubRoom is returned.
 	oGrants := getGrants(ownerTok)
-	if len(oGrants) != 2 {
-		t.Fatalf("owner grants len = %d, want 2", len(oGrants))
+	if len(oGrants) != 1 || oGrants[0].ID != pubRoom.ID {
+		t.Fatalf("owner grants = %+v, want only pubRoom", oGrants)
 	}
-	oMap := byID(oGrants)
-	if oMap[pubRoom.ID].Name != "Public Hall" || oMap[pubRoom.ID].Slug == "" {
-		t.Fatalf("owner should see full public room, got %+v", oMap[pubRoom.ID])
-	}
-	hidden := oMap[privRoom.ID]
-	if hidden.Name != "a room you can't see" {
-		t.Errorf("hidden grant name = %q, want %q", hidden.Name, "a room you can't see")
-	}
-	if hidden.Slug != "" {
-		t.Errorf("hidden grant slug = %q, want empty", hidden.Slug)
-	}
-	if hidden.Topic != "" {
-		t.Errorf("hidden grant topic = %q, want empty", hidden.Topic)
+	if oGrants[0].Name != "Public Hall" || oGrants[0].Slug == "" {
+		t.Fatalf("owner should see full public room, got %+v", oGrants[0])
 	}
 
 	// Server owner who is outside privRoom and does not own bot cannot revoke
 	// another person's agent from a locked room (404), whereas bot's own owner
-	// can always withdraw their own agent from the masked grant (204).
+	// keeps seeing it masked when outside and can always withdraw their own agent (204).
 	delOwnerReq := httptest.NewRequest(http.MethodDelete, "/api/personas/"+bot.ID+"/grants/"+privRoom.ID, nil)
 	delOwnerReq.AddCookie(&http.Cookie{Name: "chattermax_session", Value: ownerTok})
 	delOwnerRR := httptest.NewRecorder()
 	handler.ServeHTTP(delOwnerRR, delOwnerReq)
 	if delOwnerRR.Code != http.StatusNotFound {
-		t.Fatalf("DELETE masked grant by non-owner outside room status=%d want 404 body=%s", delOwnerRR.Code, delOwnerRR.Body.String())
+		t.Fatalf("DELETE locked grant by non-owner outside room status=%d want 404 body=%s", delOwnerRR.Code, delOwnerRR.Body.String())
+	}
+
+	// Remove member from privRoom: as bot's own owner they STILL see privRoom masked
+	// as "a room you can't see" (empty slug/topic) and CAN withdraw their own agent (204).
+	if _, err := pool.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, privRoom.ID, member.ID); err != nil {
+		t.Fatalf("remove member from privRoom: %v", err)
+	}
+	mOutside := byID(getGrants(memberTok))
+	hidden := mOutside[privRoom.ID]
+	if hidden.Name != "a room you can't see" || hidden.Slug != "" || hidden.Topic != "" {
+		t.Fatalf("agent owner outside privRoom should see masked grant, got %+v", hidden)
 	}
 
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/personas/"+bot.ID+"/grants/"+privRoom.ID, nil)
@@ -310,7 +310,7 @@ func TestListPersonaGrantsMasksHiddenPrivateRooms(t *testing.T) {
 	if delRR.Code != http.StatusNoContent {
 		t.Fatalf("DELETE own agent masked grant status=%d body=%s", delRR.Code, delRR.Body.String())
 	}
-	if after := getGrants(ownerTok); len(after) != 1 || after[0].ID != pubRoom.ID {
+	if after := getGrants(memberTok); len(after) != 1 || after[0].ID != pubRoom.ID {
 		t.Fatalf("grants after revoke = %+v, want only pubRoom", after)
 	}
 }

@@ -162,9 +162,9 @@ describe('SettingsView admin pause & agent rooms', () => {
     w.unmount()
   })
 
-  it('lets owner/admin inspect Rooms on another person agent, masks unseen rooms, and asks by name before Take out', async () => {
+  it('lets owner/admin inspect visible Rooms on another person agent, omits unseen locked rooms, and asks by name before Take out', async () => {
     state.me = { id: 'u-admin', displayName: 'Casey', avatarUrl: '', mood: '' }
-    const p = makePersona({ roomIds: ['r-gen', 'r-priv'] })
+    const p = makePersona({ roomIds: ['r-gen'] })
     state.personas = [p]
 
     const visibleRoom = makeRoom({ id: 'r-gen', slug: 'general', name: 'General' })
@@ -193,12 +193,12 @@ describe('SettingsView admin pause & agent rooms', () => {
     const panel = card.find('[data-testid="admin-persona-rooms"]')
     expect(panel.exists()).toBe(true)
     expect(panel.text()).toContain('#General')
-    expect(panel.text()).toContain("a room you can't see")
-    expect(panel.text()).not.toContain("#a room you can't see")
+    // Locked room wins: outside admin does not see unseen rooms at all, not even masked, and gets no Take out button for them.
+    expect(panel.text()).not.toContain("a room you can't see")
+    const rows = panel.findAll('.cm-mrow')
+    expect(rows.length).toBe(1)
 
     // First tap on Take out MUST ask first by name and MUST NOT revoke yet.
-    const rows = panel.findAll('.cm-mrow')
-    expect(rows.length).toBe(2)
     await rows[0].find('button').trigger('click')
     await flushPromises()
 
@@ -222,23 +222,11 @@ describe('SettingsView admin pause & agent rooms', () => {
 
     expect(revokeSpy).toHaveBeenCalledWith('p-1', 'r-gen')
     expect(panel.text()).not.toContain('#General')
-    expect(panel.text()).toContain("a room you can't see")
-
-    // Hidden room confirmation MUST NOT invent or leak a room name.
-    const remainingRow = panel.find('.cm-mrow')
-    await remainingRow.find('button').trigger('click')
-    await flushPromises()
-    expect(remainingRow.text()).toContain("Take Scout out of a room you can't see?")
-    const confirmHidden = remainingRow.findAll('button').find((b) => b.text() === 'Take out')
-    await confirmHidden!.trigger('click')
-    await flushPromises()
-
-    expect(revokeSpy).toHaveBeenCalledWith('p-1', 'r-priv')
     expect(panel.text()).toContain('Not in any room.')
     w.unmount()
   })
 
-  it('refuses to leak a hidden room name even if server sent text without a slug', async () => {
+  it('refuses to leak or show a Take out button for an unseen locked room in admin Rooms panel, while owner Manage keeps masked Revoke', async () => {
     state.me = { id: 'u-admin', displayName: 'Casey', avatarUrl: '', mood: '' }
     state.personas = [makePersona({ roomIds: ['r-hidden'] })]
     vi.spyOn(api, 'personaGrants').mockResolvedValue([
@@ -253,9 +241,24 @@ describe('SettingsView admin pause & agent rooms', () => {
     await flushPromises()
 
     const panel = card.find('[data-testid="admin-persona-rooms"]')
-    expect(panel.text()).toContain("a room you can't see")
     expect(panel.text()).not.toContain('Should Never Appear')
+    expect(panel.text()).not.toContain("a room you can't see")
+    expect(panel.findAll('button').filter((b) => b.text() === 'Take out').length).toBe(0)
+    expect(panel.text()).toContain('Not in any room.')
     w.unmount()
+
+    // Twin: agent's OWN owner in Manage panel keeps seeing "a room you can't see" and Revoke.
+    state.me = { id: 'u-member', displayName: 'Morgan', avatarUrl: '', mood: '' }
+    vi.spyOn(api, 'personaKeys').mockResolvedValue([])
+    const wOwn = mount(SettingsView)
+    await flushPromises()
+    const ownCard = wOwn.find('[data-persona-id="p-1"]')
+    await ownCard.findAll('button').find((b) => b.text() === 'Manage')!.trigger('click')
+    await flushPromises()
+    expect(ownCard.text()).toContain("a room you can't see")
+    expect(ownCard.text()).not.toContain('Should Never Appear')
+    expect(ownCard.findAll('button').some((b) => b.text() === 'Revoke')).toBe(true)
+    wOwn.unmount()
   })
 
   it('shows error without falsely claiming "Not in any room." when loading Rooms fails', async () => {

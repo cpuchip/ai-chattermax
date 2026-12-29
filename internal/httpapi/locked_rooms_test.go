@@ -423,8 +423,8 @@ func TestLockedRoomMembershipAndRolesMatrix(t *testing.T) {
 	} else {
 		r.Body.Close()
 	}
-	// Private room grant privacy: Bob (admin NOT in vault now) calling GET /api/personas/{quill}/grants
-	// sees only a masked entry ("a room you can't see") with empty slug/topic, never vault's real name.
+	// Private room grant privacy: Bob (admin NOT in vault and not Quill's owner) calling
+	// GET /api/personas/{quill}/grants does NOT learn of vault at all (omitted completely).
 	rGrants := doLockedReq(t, srv, "GET", "/api/personas/"+quill.ID+"/grants", bobTok, "", "", "", "")
 	if rGrants.StatusCode != 200 {
 		t.Fatalf("bob GET persona grants: status=%d", rGrants.StatusCode)
@@ -433,8 +433,8 @@ func TestLockedRoomMembershipAndRolesMatrix(t *testing.T) {
 	_ = json.NewDecoder(rGrants.Body).Decode(&bobGrants)
 	rGrants.Body.Close()
 	for _, gr := range bobGrants {
-		if gr.ID == vault.ID && (gr.Name != "a room you can't see" || gr.Slug != "") {
-			t.Fatalf("admin outside vault leaked private room name/slug via /personas/{id}/grants: %+v", gr)
+		if gr.ID == vault.ID || gr.Slug == "" {
+			t.Fatalf("admin outside vault must not learn of locked room via /personas/{id}/grants: %+v", gr)
 		}
 	}
 	// TWIN MAY: Alice (owner IN vault) sees vault in GET /api/personas/{quill}/grants.
