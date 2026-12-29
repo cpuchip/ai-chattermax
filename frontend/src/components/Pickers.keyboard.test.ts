@@ -25,6 +25,7 @@ describe('Emoji and GIF pickers when the phone keyboard is open', () => {
     expect(body).toMatch(/\.cm-emoji-foot[\s\S]*display:\s*none/)
     expect(body).toMatch(/\.cm-emoji-section-label[\s\S]*display:\s*none/)
     expect(body).toMatch(/\.cm-emoji-tabs[\s\S]*flex-wrap:\s*nowrap/)
+    expect(emojiVue.indexOf('@media (max-height: 540px)')).toBeGreaterThan(emojiVue.indexOf('.cm-emoji-foot {'))
   })
 
   it('gives the GIF picker the same short-viewport fixed guard', () => {
