@@ -557,12 +557,26 @@ func TestGrantMatrixAndAdminLocks(t *testing.T) {
 		t.Fatalf("owner widen respondPolicy: got %v, want ErrGrantAdminLocked", err)
 	}
 
-	// Non-admin owner MAY narrow further (react -> read) while preserving admin lock & attribution.
+	// Non-admin owner MAY narrow further (react -> read): shows the owner's
+	// name while preserving the admin floor lock & attribution.
 	g, err = st.UpdatePersonaRoomGrant(ctx, RoomGrantPatch{
 		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: bob.ID, ActorName: "Bob", ActorIsAdmin: false, WriteMode: &readMode,
 	})
-	if err != nil || g.WriteMode != "read" || !g.WriteModeByAdmin || g.WriteModeByName != "Alice" {
+	if err != nil || g.WriteMode != "read" || g.WriteModeByAdmin || g.WriteModeByName != "Bob" || g.AdminWriteModeLock != "react" || g.AdminWriteModeByName != "Alice" {
 		t.Fatalf("owner narrow further: %+v err=%v", g, err)
+	}
+	// Owner widening past the admin floor ("write") is still refused, while
+	// returning to the admin floor ("react") is allowed and restores Alice's name.
+	if _, err := st.UpdatePersonaRoomGrant(ctx, RoomGrantPatch{
+		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: bob.ID, ActorName: "Bob", ActorIsAdmin: false, WriteMode: &writeMode,
+	}); !errors.Is(err, ErrGrantAdminLocked) {
+		t.Fatalf("owner widen past admin floor after narrow: got %v, want ErrGrantAdminLocked", err)
+	}
+	g, err = st.UpdatePersonaRoomGrant(ctx, RoomGrantPatch{
+		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: bob.ID, ActorName: "Bob", ActorIsAdmin: false, WriteMode: &reactMode,
+	})
+	if err != nil || g.WriteMode != "react" || !g.WriteModeByAdmin || g.WriteModeByName != "Alice" {
+		t.Fatalf("owner return to admin floor: %+v err=%v", g, err)
 	}
 
 	// Different admin lifts/widens and clears attribution.
