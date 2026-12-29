@@ -178,8 +178,10 @@ export function mergeBridgeWithOpen(
   openKnown = true,
 ): BridgeList | null {
   if (!openKnown) {
+    // The last read failed. Keep showing what was read before, so a card somebody is typing in stays, but never call it calm.
     if (!list || list.sample) return list
-    return { ...list, status: 'unknown' }
+    const kept = mergeBridgeWithOpen(list, board, serverId, meName) ?? list
+    return { ...kept, status: 'unknown' }
   }
   if (!board) return list
   const scoped = (items: OpenItem[]) => items.filter((o) => !serverId || !o.serverId || o.serverId === serverId)

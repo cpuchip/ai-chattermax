@@ -927,4 +927,40 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     expect(w.text()).toContain("We can't read the list")
     w.unmount()
   })
+
+  it('keeps an open card and typed words when a follow-up /api/me/open poll fails, without saying All calm', async () => {
+    vi.useFakeTimers()
+    const card = makeCard({ id: 'card-blip', title: 'Stay put during a 503 blip' })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    const openSpy = vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([card]))
+      .mockRejectedValueOnce(new Error('503 service unavailable'))
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    await w.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+    const input = w.find('.cm-bridge-panel .cm-qcard-words-input')
+    expect(input.exists()).toBe(true)
+    await input.setValue('My half-typed answer')
+
+    // Trigger the next 30s poll -> /api/me/open fails with 503
+    vi.advanceTimersByTime(30_000)
+    await flushPromises()
+    expect(openSpy).toHaveBeenCalledTimes(2)
+
+    // Card and typed words MUST stay mounted, and the Bridge must NOT say "All calm"
+    expect(w.find('.cm-bridge-panel .cm-qcard-words-input').exists()).toBe(true)
+    expect((w.find('.cm-bridge-panel .cm-qcard-words-input').element as HTMLInputElement).value).toBe('My half-typed answer')
+    expect(w.text()).not.toContain('All calm')
+    w.unmount()
+  })
 })
