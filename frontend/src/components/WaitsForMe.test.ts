@@ -5,6 +5,7 @@ import AlertsView from './AlertsView.vue'
 import QuestionCard from './QuestionCard.vue'
 import Sidebar from './Sidebar.vue'
 import { actions, state } from '../store'
+import { loadCardDraft } from '../lib/drafts'
 import { api } from '../api'
 import { formatSystemNoticeForPerson } from '../lib/cardWire'
 
@@ -452,5 +453,99 @@ describe('Waits for me view and QuestionCard', () => {
     await flushPromises()
     expect(wNone.text()).toContain('Nothing is waiting for you right now.')
     expect(wNone.find('button.cm-waits-show-all').exists()).toBe(false)
+  })
+
+  it('clears stale network error banner when live card update confirms the user already answered', async () => {
+    const baseCard = {
+      id: 'c-drop-err',
+      serverId: 's1',
+      roomId: 'r1',
+      rev: 1,
+      kind: 'question',
+      title: 'Drop response',
+      text: 'Ship it or hold?',
+      choices: ['Ship it', 'Hold'],
+      owner: 'Cora',
+      waitingOnIds: ['u1'],
+      waitingOn: [{ id: 'u1', name: 'Alice' }],
+      level: 'needs_answer',
+      state: 'open',
+      answers: [] as Array<{ byId: string; by: string; choice: string; note?: string; at: string }>,
+      disclaimer: 'A tap decides about the work.',
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+    }
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(new Error('Failed to fetch'))
+    const w = mount(QuestionCard, {
+      props: { card: baseCard, me: state.me },
+    })
+    await flushPromises()
+
+    await w.find('.cm-qcard-choice').trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-qcard-err').text()).toContain('Failed to fetch')
+
+    // Server had committed and WS delivers the updated card with Alice's answer.
+    await w.setProps({
+      card: {
+        ...baseCard,
+        answers: [{ byId: 'u1', by: 'Alice', choice: 'Ship it', at: '2026-12-29T00:05:00Z' }],
+        pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+      },
+    })
+    await flushPromises()
+
+    expect(w.find('.cm-qcard-answered').exists()).toBe(true)
+    expect(w.find('.cm-qcard-err').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('keeps local note draft intact when 409 answer_changed updates the live card prop during conflict', async () => {
+    const baseCard = {
+      id: 'c-conflict-draft',
+      serverId: 's1',
+      roomId: 'r1',
+      rev: 1,
+      kind: 'question',
+      title: 'Conflict draft',
+      text: 'Ship it or hold?',
+      choices: ['Ship it', 'Hold'],
+      owner: 'Cora',
+      waitingOnIds: ['u1'],
+      waitingOn: [{ id: 'u1', name: 'Alice' }],
+      level: 'needs_answer',
+      state: 'open',
+      answers: [] as Array<{ byId: string; by: string; choice: string; note?: string; at: string }>,
+      disclaimer: 'A tap decides about the work.',
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+    }
+    const freshCard = {
+      ...baseCard,
+      rev: 2,
+      answers: [{ byId: 'u1', by: 'Alice', choice: 'Hold', at: '2026-12-29T00:06:00Z' }],
+      pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+    }
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(
+      Object.assign(new Error('answer changed'), { status: 409, data: { code: 'answer_changed', card: freshCard } }),
+    )
+    const w = mount(QuestionCard, {
+      props: { card: baseCard, me: state.me },
+    })
+    await flushPromises()
+
+    await w.find('.cm-qcard-note-toggle').trigger('click')
+    await w.find('.cm-qcard-note-input').setValue('Keep my typed reason')
+    expect(loadCardDraft('u1', 'c-conflict-draft')).toBe('Keep my typed reason')
+    await w.find('.cm-qcard-choice').trigger('click')
+    await flushPromises()
+
+    // Parent updates card prop with freshCard from 409 conflict
+    await w.setProps({ card: freshCard })
+    await flushPromises()
+
+    expect(w.find('.cm-qcard-conflict').exists()).toBe(true)
+    expect(loadCardDraft('u1', 'c-conflict-draft')).toBe('Keep my typed reason')
+    w.unmount()
   })
 })
