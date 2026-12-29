@@ -173,6 +173,16 @@ func (s *Store) AddMessageSuppressedPersonas(ctx context.Context, messageID stri
 }
 
 func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string) (Message, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Message{}, fmt.Errorf("begin room message: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if personaID != nil && *personaID != "" {
+		if err := CheckPersonaCanWriteRoomTx(ctx, tx, roomID, *personaID); err != nil {
+			return Message{}, err
+		}
+	}
 	q := `
 		WITH ins AS (
 			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body)
@@ -181,9 +191,12 @@ func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, pe
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	m, err := scanMessage(s.pool.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body))
+	m, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Message{}, fmt.Errorf("commit room message: %w", err)
 	}
 	return m, nil
 }

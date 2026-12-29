@@ -666,6 +666,72 @@ const isRoomAdmin = computed(() => {
 })
 const isWorkingRoom = computed(() => !dm.value && room.value?.roomKind === 'working')
 const isWorkingStopped = computed(() => !dm.value && !!room.value?.workingPaused)
+const isPeopleOnlyRoom = computed(() => !dm.value && !!room.value?.peopleOnly)
+const peopleOnlyOpen = ref(false)
+const peopleOnlyAgents = computed(() => {
+  if (dm.value || !state.currentRoomId) return []
+  const rid = state.currentRoomId
+  const byId = new Map<string, { id: string; slug: string; displayName: string }>()
+  for (const p of state.personas) {
+    if (p.roomIds?.includes(rid)) {
+      byId.set(p.id, { id: p.id, slug: p.slug, displayName: p.displayName })
+    }
+  }
+  for (const p of state.roster[rid] ?? []) {
+    if (p.kind === 'persona' && p.id && !byId.has(p.id)) {
+      byId.set(p.id, { id: p.id, slug: '', displayName: p.name })
+    }
+  }
+  return [...byId.values()]
+})
+const peopleOnlyLabel = computed(() => {
+  const n = peopleOnlyAgents.value.length
+  if (n === 0) return 'Only people here.'
+  if (n === 1) return 'Only people write here. 1 agent can read along.'
+  return `Only people write here. ${n} agents can read along.`
+})
+const composerAgentHints = computed(() => {
+  if (dm.value || !text.value.includes('@')) return []
+  const rid = state.currentRoomId
+  const agents = peopleOnlyAgents.value
+  const cast = state.cast[rid] ?? []
+  if (!agents.length && !cast.length) return []
+  const tokens = [...text.value.matchAll(/@([A-Za-z0-9._-]+)/g)].map((m) => m[1].toLowerCase())
+  if (!tokens.length) return []
+  const matched = new Map<string, { id: string; displayName: string }>()
+  for (const a of agents) {
+    const slug = a.slug.toLowerCase()
+    const norm = a.displayName.toLowerCase().replace(/\s+/g, '')
+    const first = a.displayName.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+    if (tokens.some((t) => (slug && t === slug) || (norm && t === norm) || (first && t === first))) {
+      matched.set(a.id, a)
+    }
+  }
+  for (const sp of cast) {
+    const norm = sp.displayName.toLowerCase().replace(/\s+/g, '')
+    if (norm && tokens.includes(norm)) {
+      const a = agents.find((x) => x.id === sp.personaId)
+      if (a) matched.set(a.id, a)
+    }
+  }
+  const hints: string[] = []
+  for (const a of matched.values()) {
+    const p = state.personas.find((x) => x.id === a.id)
+    const grant = p?.roomGrants?.[rid]
+    const rawMode = grant?.writeMode ?? 'write'
+    const effMode = isPeopleOnlyRoom.value && rawMode === 'write' ? 'react' : rawMode
+    const effPolicy = grant?.effectiveRespondPolicy ?? p?.respondPolicy ?? 'mentioned'
+    if (effPolicy === 'passive') {
+      hints.push(`${a.displayName} only looks in here when asked elsewhere.`)
+    } else if (effMode === 'read') {
+      hints.push(`${a.displayName} can read here but not answer.`)
+    } else if (effMode === 'react') {
+      hints.push(`${a.displayName} can read here and react, but not answer.`)
+    }
+  }
+  return hints
+})
+watch(() => state.currentRoomId, () => { peopleOnlyOpen.value = false })
 const roomStops = computed(() => room.value?.stops ?? [])
 const myStop = computed(() => !!(state.me && roomStops.value.some((s) => s.userId === state.me!.id)))
 const canLiftOrphanStop = computed(() => isWorkingStopped.value && !myStop.value && roomStops.value.length === 0 && isRoomAdmin.value)
@@ -732,7 +798,7 @@ watch(workPanelOpen, (open) => {
   if (open) void loadUsage()
 })
 
-async function setRoomWork(patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean }) {
+async function setRoomWork(patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean; peopleOnly?: boolean }) {
   if (dm.value || !state.currentRoomId || workBusy.value) return
   workBusy.value = true
   workErr.value = ''
@@ -2334,7 +2400,7 @@ watch(
            @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
-    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !state.dndCampaign[state.currentRoomId] && !isWorkingRoom && !isWorkingStopped && !workPanelOpen && !isPrivateRoom && !state.ui.membersPanelOpen, 'is-working-mobile': !dm && (isWorkingRoom || isWorkingStopped), 'is-private-mobile': isPrivateRoom && !isWorkingRoom && !isWorkingStopped }">
+    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !state.dndCampaign[state.currentRoomId] && !isWorkingRoom && !isWorkingStopped && !isPeopleOnlyRoom && !workPanelOpen && !isPrivateRoom && !state.ui.membersPanelOpen, 'is-working-mobile': !dm && (isWorkingRoom || isWorkingStopped || isPeopleOnlyRoom), 'is-private-mobile': isPrivateRoom && !isWorkingRoom && !isWorkingStopped && !isPeopleOnlyRoom }">
       <template v-if="dm">
         <span class="h">{{ dm.otherKind === 'persona' ? '◆' : '@' }} {{ dm.otherName }}</span>
         <span class="topic">direct message</span>
@@ -2343,6 +2409,17 @@ watch(
       <template v-else>
         <span class="h">{{ room?.visibility === 'private' ? '🔒' : '#' }} {{ room?.name }}</span>
         <span v-if="isPrivateRoom" class="cm-lockchip">Locked room</span>
+        <button
+          v-if="isPeopleOnlyRoom && peopleOnlyAgents.length > 0"
+          type="button"
+          class="cm-workchip people-only"
+          :aria-expanded="peopleOnlyOpen"
+          @click="peopleOnlyOpen = !peopleOnlyOpen"
+        >{{ peopleOnlyLabel }}</button>
+        <span
+          v-else-if="isPeopleOnlyRoom"
+          class="cm-workchip people-only static"
+        >{{ peopleOnlyLabel }}</span>
         <button
           v-if="isWorkingStopped"
           type="button"
@@ -2507,6 +2584,13 @@ watch(
       </div>
     </div>
 
+    <div v-if="!dm && isPeopleOnlyRoom && peopleOnlyOpen && peopleOnlyAgents.length > 0" class="cm-people-only-bar" role="status">
+      <div class="cm-people-only-title">Can read along (cannot write):</div>
+      <div class="cm-people-only-list">
+        <span v-for="a in peopleOnlyAgents" :key="a.id" class="cm-people-only-agent">{{ a.displayName }}</span>
+      </div>
+    </div>
+
     <div v-if="!dm && isWorkingStopped && (stopsOpen || !myStop)" class="cm-stop-bar" role="status">
       <div v-if="stopsOpen" class="cm-stops-pop">
         <div v-if="roomStops.length === 1" class="cm-stop-detail">
@@ -2559,6 +2643,25 @@ watch(
               >{{ stopActionLabel }}</button>
             </template>
           </div>
+        </div>
+        <p v-if="isPeopleOnlyRoom && !isWorkingRoom" class="cm-work-note">Turning Working room on switches Only people write here off.</p>
+        <div class="cm-work-row cm-people-only-row">
+          <div class="cm-people-only-meta">
+            <span class="cm-work-label">Only people write here</span>
+            <span class="cm-work-note">
+              <template v-if="isWorkingRoom">Turning this on switches Working room off.</template>
+              <template v-else-if="isPeopleOnlyRoom">Agents let in can read along, but cannot write.</template>
+              <template v-else>Agents let in can read along without writing.</template>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="cm-btn xs cm-people-only-toggle"
+            :class="isPeopleOnlyRoom ? '' : 'alt'"
+            :aria-pressed="isPeopleOnlyRoom"
+            :disabled="workBusy"
+            @click="setRoomWork({ peopleOnly: !isPeopleOnlyRoom })"
+          >{{ isPeopleOnlyRoom ? 'On' : 'Off' }}</button>
         </div>
       </div>
 
@@ -2969,6 +3072,10 @@ watch(
         <span class="cm-reply-bar-quote">{{ replyTarget.quote }}</span>
       </div>
       <button type="button" class="cm-notice-dismiss" aria-label="Cancel reply" @click="actions.clearReplyTarget()">✕</button>
+    </div>
+
+    <div v-if="composerAgentHints.length" class="cm-people-only-hint" role="note">
+      <div v-for="h in composerAgentHints" :key="h">{{ h }}</div>
     </div>
 
     <form class="cm-composer" @submit.prevent="submit">

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -71,6 +72,7 @@ type ApproveAttachInput struct {
 	ServerID     string
 	PersonaName  string
 	RoomIDs      []string
+	RoomGrants   map[string]RoomGrantOptions
 	TappedNumber int
 	NoneOfThese  bool
 }
@@ -537,6 +539,24 @@ func (s *Store) ApproveAttachRequest(ctx context.Context, in ApproveAttachInput)
 		return ApprovedAttachResult{}, fmt.Errorf("resolve persona slug: %w", err)
 	}
 
+	cleanGrants := map[string]RoomGrantOptions{}
+	for rid, opt := range in.RoomGrants {
+		if !isValidUUID(rid) {
+			continue
+		}
+		if opt.WriteMode != nil && !IsValidWriteMode(*opt.WriteMode) {
+			return ApprovedAttachResult{}, fmt.Errorf("%w: invalid writeMode for room", ErrAttachInvalid)
+		}
+		if opt.RespondPolicy != nil && !IsValidRespondPolicy(*opt.RespondPolicy) {
+			return ApprovedAttachResult{}, fmt.Errorf("%w: invalid respondPolicy for room", ErrAttachInvalid)
+		}
+		cleanGrants[rid] = opt
+	}
+	grantsJSON, err := json.Marshal(cleanGrants)
+	if err != nil {
+		return ApprovedAttachResult{}, fmt.Errorf("marshal room grants: %w", err)
+	}
+
 	var approvedAt time.Time
 	err = tx.QueryRow(ctx, `
 		UPDATE attach_requests
@@ -546,10 +566,11 @@ func (s *Store) ApproveAttachRequest(ctx context.Context, in ApproveAttachInput)
 		    persona_name = $4,
 		    persona_slug = $5,
 		    room_ids = $6::uuid[],
+		    room_grants = $7::jsonb,
 		    approved_at = now()
 		WHERE id = $1 AND status = 'pending' AND expires_at > now()
 		RETURNING approved_at`,
-		in.RequestID, in.UserID, in.ServerID, personaName, slug, roomIDs,
+		in.RequestID, in.UserID, in.ServerID, personaName, slug, roomIDs, grantsJSON,
 	).Scan(&approvedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ApprovedAttachResult{}, ErrAttachNotFound
@@ -683,16 +704,17 @@ func (s *Store) ClaimAttachRequest(ctx context.Context, pollSecret string) (Clai
 		personaName    string
 		personaSlug    string
 		roomIDs        []string
+		roomGrantsRaw  []byte
 		expiresAt      time.Time
 		claimedAt      *time.Time
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT id::text, agent_kind, status, approver_user_id::text, server_id::text,
-		       persona_name, persona_slug, room_ids::text[], expires_at, claimed_at
+		       persona_name, persona_slug, room_ids::text[], COALESCE(room_grants, '{}'::jsonb), expires_at, claimed_at
 		FROM attach_requests
 		WHERE poll_secret_hash = $1
 		FOR UPDATE`, hashKey(pollSecret),
-	).Scan(&id, &agentKind, &status, &approverUserID, &serverID, &personaName, &personaSlug, &roomIDs, &expiresAt, &claimedAt)
+	).Scan(&id, &agentKind, &status, &approverUserID, &serverID, &personaName, &personaSlug, &roomIDs, &roomGrantsRaw, &expiresAt, &claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ClaimAttachResult{}, ErrAttachNotFound
 	}
@@ -734,12 +756,27 @@ func (s *Store) ClaimAttachRequest(ctx context.Context, pollSecret string) (Clai
 	}
 	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 
+	roomGrants := map[string]RoomGrantOptions{}
+	if len(roomGrantsRaw) > 0 {
+		_ = json.Unmarshal(roomGrantsRaw, &roomGrants)
+	}
 	for _, rid := range roomIDs {
+		writeMode := "write"
+		var respondPolicy *string
+		if opt, ok := roomGrants[rid]; ok {
+			if opt.WriteMode != nil && IsValidWriteMode(*opt.WriteMode) {
+				writeMode = *opt.WriteMode
+			}
+			if opt.RespondPolicy != nil && IsValidRespondPolicy(*opt.RespondPolicy) {
+				rp := *opt.RespondPolicy
+				respondPolicy = &rp
+			}
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO persona_room_grants (persona_id, room_id, granted_by)
-			VALUES ($1, $2, $3)
+			INSERT INTO persona_room_grants (persona_id, room_id, granted_by, write_mode, respond_policy)
+			VALUES ($1, $2, $3, $4, $5)
 			ON CONFLICT (persona_id, room_id) DO NOTHING`,
-			p.ID, rid, *approverUserID); err != nil {
+			p.ID, rid, *approverUserID, writeMode, respondPolicy); err != nil {
 			return ClaimAttachResult{}, fmt.Errorf("grant room on claim: %w", err)
 		}
 	}

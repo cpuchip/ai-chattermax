@@ -53,6 +53,101 @@ type RemovePrivateRoomMemberResult struct {
 	RemovedPersonaIDs []string
 }
 
+// ErrPeopleOnlyRoom is returned on every agent write road when a room is set
+// to "only people write here".
+var ErrPeopleOnlyRoom = errors.New("only people write in this room")
+
+// ErrPersonaReadOnly is returned on every agent write road when a persona's
+// grant for the room does not permit that action.
+var ErrPersonaReadOnly = errors.New("this agent can only read in this room")
+
+// ErrPersonaReactOnly is returned on write roads when a persona's grant allows
+// emoji reactions only (no words, pictures, cards, tasks, edits, or typing).
+var ErrPersonaReactOnly = errors.New("this agent can only react in this room")
+
+// IsAgentWriteRefusal reports whether err is a final people-only, react-only,
+// or read-only refusal for an agent room action.
+func IsAgentWriteRefusal(err error) bool {
+	return errors.Is(err, ErrPeopleOnlyRoom) || errors.Is(err, ErrPersonaReadOnly) || errors.Is(err, ErrPersonaReactOnly)
+}
+
+// RoomAct names which kind of room action CheckPersonaRoomActTx checks.
+type RoomAct string
+
+const (
+	RoomActWrite RoomAct = "write"
+	RoomActReact RoomAct = "react"
+)
+
+// CheckPersonaRoomActTx is the single shared check for every agent write or
+// react road into a room. It enforces BOTH rooms.people_only AND
+// persona_room_grants.write_mode (the stricter wins), taking FOR SHARE locks so
+// toggling either setting mid-flight serializes cleanly.
+func CheckPersonaRoomActTx(ctx context.Context, q cardQueryer, roomID, personaID string, act RoomAct) error {
+	if !isValidUUID(roomID) {
+		return nil
+	}
+	var peopleOnly bool
+	err := q.QueryRow(ctx, `SELECT people_only FROM rooms WHERE id = $1 FOR SHARE`, roomID).Scan(&peopleOnly)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	grantMode := "write"
+	if isValidUUID(personaID) {
+		gerr := q.QueryRow(ctx, `
+			SELECT write_mode FROM persona_room_grants
+			WHERE persona_id = $1 AND room_id = $2
+			FOR SHARE`, personaID, roomID).Scan(&grantMode)
+		if gerr != nil && !errors.Is(gerr, pgx.ErrNoRows) {
+			return gerr
+		}
+		if gerr != nil {
+			grantMode = "write"
+		}
+	}
+	eff := EffectiveWriteMode(peopleOnly, grantMode)
+	if act == RoomActReact {
+		if eff == "read" {
+			return ErrPersonaReadOnly
+		}
+		return nil
+	}
+	// RoomActWrite:
+	if eff == "write" {
+		return nil
+	}
+	if peopleOnly {
+		return ErrPeopleOnlyRoom
+	}
+	if eff == "react" {
+		return ErrPersonaReactOnly
+	}
+	return ErrPersonaReadOnly
+}
+
+// CheckPersonaCanWriteRoomTx checks that personaID may write in roomID.
+func CheckPersonaCanWriteRoomTx(ctx context.Context, q cardQueryer, roomID, personaID string) error {
+	return CheckPersonaRoomActTx(ctx, q, roomID, personaID, RoomActWrite)
+}
+
+// CheckPersonaCanReactRoomTx checks that personaID may react in roomID.
+func CheckPersonaCanReactRoomTx(ctx context.Context, q cardQueryer, roomID, personaID string) error {
+	return CheckPersonaRoomActTx(ctx, q, roomID, personaID, RoomActReact)
+}
+
+// CheckPersonaCanWriteRoom checks whether personaID may write in roomID.
+func (s *Store) CheckPersonaCanWriteRoom(ctx context.Context, roomID, personaID string) error {
+	return CheckPersonaRoomActTx(ctx, s.pool, roomID, personaID, RoomActWrite)
+}
+
+// CheckPersonaCanReactRoom checks whether personaID may react in roomID.
+func (s *Store) CheckPersonaCanReactRoom(ctx context.Context, roomID, personaID string) error {
+	return CheckPersonaRoomActTx(ctx, s.pool, roomID, personaID, RoomActReact)
+}
+
 // RoomWorkPatch carries only the fields explicitly supplied by the caller.
 type RoomWorkPatch struct {
 	ActorUserID   string
@@ -61,6 +156,7 @@ type RoomWorkPatch struct {
 	ExtendHours   *int
 	WorkingUntil  *string
 	WorkingPaused *bool
+	PeopleOnly    *bool
 }
 
 // CreateRoom creates a channel in a server.
@@ -69,9 +165,9 @@ func (s *Store) CreateRoom(ctx context.Context, serverID, slug, name, visibility
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO rooms (server_id, slug, name, visibility, topic, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
+		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
 		serverID, slug, name, visibility, nullIfEmpty(topic), nullIfEmpty(createdBy),
-	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt)
+	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt)
 	if err != nil {
 		return Room{}, fmt.Errorf("insert room: %w", err)
 	}
@@ -82,7 +178,7 @@ func (s *Store) CreateRoom(ctx context.Context, serverID, slug, name, visibility
 // rooms plus the private rooms they belong to.
 func (s *Store) ListRoomsForUser(ctx context.Context, serverID, userID string) ([]Room, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.id, r.server_id, r.slug, r.name, r.visibility, COALESCE(r.topic,''), r.room_kind, r.working_until, r.working_paused, r.working_paused_orphan, r.work_rev, r.created_at
+		SELECT r.id, r.server_id, r.slug, r.name, r.visibility, COALESCE(r.topic,''), r.room_kind, r.working_until, r.working_paused, r.working_paused_orphan, r.people_only, r.work_rev, r.created_at
 		FROM rooms r
 		WHERE r.server_id = $1
 		  AND (r.visibility = 'public'
@@ -95,7 +191,7 @@ func (s *Store) ListRoomsForUser(ctx context.Context, serverID, userID string) (
 	var out []Room
 	for rows.Next() {
 		var r Room
-		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -113,7 +209,7 @@ func (s *Store) ListRoomsForUser(ctx context.Context, serverID, userID string) (
 // by the seed and admin views.
 func (s *Store) ListRoomsInServer(ctx context.Context, serverID string) ([]Room, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at
 		FROM rooms WHERE server_id = $1 ORDER BY created_at`, serverID)
 	if err != nil {
 		return nil, err
@@ -122,7 +218,7 @@ func (s *Store) ListRoomsInServer(ctx context.Context, serverID string) ([]Room,
 	var out []Room
 	for rows.Next() {
 		var r Room
-		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -140,9 +236,9 @@ func (s *Store) ListRoomsInServer(ctx context.Context, serverID string) ([]Room,
 func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
 	var r Room
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at
 		FROM rooms WHERE id = $1`, id,
-	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt)
+	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt)
 	if err != nil {
 		return Room{}, err
 	}
@@ -164,11 +260,11 @@ func (s *Store) SetRoomWorkState(ctx context.Context, roomID, roomKind string, w
 	var r Room
 	err = tx.QueryRow(ctx, `
 		UPDATE rooms
-		SET room_kind = $2, working_until = $3, working_paused = $4, working_paused_orphan = false, work_rev = work_rev + 1, working_resting_at = NULL
+		SET room_kind = $2, working_until = $3, working_paused = $4, working_paused_orphan = false, people_only = CASE WHEN $2 = 'working' THEN false ELSE people_only END, work_rev = work_rev + 1, working_resting_at = NULL
 		WHERE id = $1
-		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
+		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
 		roomID, roomKind, workingUntil, workingPaused,
-	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt)
+	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt)
 	if err != nil {
 		return Room{}, fmt.Errorf("update room work state: %w", err)
 	}
@@ -211,10 +307,10 @@ func (s *Store) UpdateRoomWork(ctx context.Context, roomID string, patch RoomWor
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	err = tx.QueryRow(ctx, `
-		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at
 		FROM rooms WHERE id = $1
 		FOR UPDATE`, roomID,
-	).Scan(&prev.ID, &prev.ServerID, &prev.Slug, &prev.Name, &prev.Visibility, &prev.Topic, &prev.RoomKind, &prev.WorkingUntil, &prev.WorkingPaused, &prev.WorkingPausedOrphan, &prev.WorkRev, &prev.CreatedAt)
+	).Scan(&prev.ID, &prev.ServerID, &prev.Slug, &prev.Name, &prev.Visibility, &prev.Topic, &prev.RoomKind, &prev.WorkingUntil, &prev.WorkingPaused, &prev.WorkingPausedOrphan, &prev.PeopleOnly, &prev.WorkRev, &prev.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Room{}, Room{}, pgx.ErrNoRows
 	}
@@ -230,11 +326,24 @@ func (s *Store) UpdateRoomWork(ctx context.Context, roomID string, patch RoomWor
 	if nextKind == "" {
 		nextKind = "people"
 	}
+	nextPeopleOnly := prev.PeopleOnly
+	if patch.RoomKind != nil && patch.PeopleOnly != nil && *patch.RoomKind == "working" && *patch.PeopleOnly {
+		return Room{}, Room{}, fmt.Errorf("%w: a room cannot be both working and people-only", ErrRoomWorkInvalid)
+	}
 	if patch.RoomKind != nil {
 		if *patch.RoomKind != "people" && *patch.RoomKind != "working" {
 			return Room{}, Room{}, fmt.Errorf("%w: roomKind must be people or working", ErrRoomWorkInvalid)
 		}
 		nextKind = *patch.RoomKind
+		if nextKind == "working" {
+			nextPeopleOnly = false
+		}
+	}
+	if patch.PeopleOnly != nil {
+		nextPeopleOnly = *patch.PeopleOnly
+		if nextPeopleOnly {
+			nextKind = "people"
+		}
 	}
 
 	nextUntil := prev.WorkingUntil
@@ -293,11 +402,11 @@ func (s *Store) UpdateRoomWork(ctx context.Context, roomID string, patch RoomWor
 
 	err = tx.QueryRow(ctx, `
 		UPDATE rooms
-		SET room_kind = $2, working_until = $3, working_paused = $4, working_paused_orphan = $5, work_rev = work_rev + 1, working_resting_at = NULL
+		SET room_kind = $2, working_until = $3, working_paused = $4, working_paused_orphan = $5, people_only = $6, work_rev = work_rev + 1, working_resting_at = NULL
 		WHERE id = $1
-		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
-		roomID, nextKind, nextUntil, nextPaused, nextOrphan,
-	).Scan(&updated.ID, &updated.ServerID, &updated.Slug, &updated.Name, &updated.Visibility, &updated.Topic, &updated.RoomKind, &updated.WorkingUntil, &updated.WorkingPaused, &updated.WorkingPausedOrphan, &updated.WorkRev, &updated.CreatedAt)
+		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
+		roomID, nextKind, nextUntil, nextPaused, nextOrphan, nextPeopleOnly,
+	).Scan(&updated.ID, &updated.ServerID, &updated.Slug, &updated.Name, &updated.Visibility, &updated.Topic, &updated.RoomKind, &updated.WorkingUntil, &updated.WorkingPaused, &updated.WorkingPausedOrphan, &updated.PeopleOnly, &updated.WorkRev, &updated.CreatedAt)
 	if err != nil {
 		return Room{}, Room{}, fmt.Errorf("update room work state: %w", err)
 	}
@@ -316,7 +425,7 @@ func (s *Store) ExpireWorkingRooms(ctx context.Context, now time.Time) ([]Room, 
 		UPDATE rooms
 		SET room_kind = 'people', working_until = NULL, work_rev = work_rev + 1, working_resting_at = NULL
 		WHERE room_kind = 'working' AND (working_until IS NULL OR working_until <= $1)
-		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
+		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
 		now,
 	)
 	if err != nil {
@@ -326,7 +435,7 @@ func (s *Store) ExpireWorkingRooms(ctx context.Context, now time.Time) ([]Room, 
 	var out []Room
 	for rows.Next() {
 		var r Room
-		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -353,9 +462,9 @@ func (s *Store) MarkRoomRestingIfNew(ctx context.Context, roomID string, now tim
 		  AND working_until IS NOT NULL
 		  AND working_until > $2
 		  AND (working_resting_at IS NULL OR working_resting_at < $2 - interval '10 minutes')
-		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
+		RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
 		roomID, now,
-	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt)
+	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.PeopleOnly, &r.WorkRev, &r.CreatedAt)
 	if err != nil {
 		return Room{}, false, nil //nolint:nilerr // no row updated means already resting or not an active working room
 	}

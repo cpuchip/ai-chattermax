@@ -462,8 +462,9 @@ func (a *API) attachApprove(w http.ResponseWriter, r *http.Request) {
 		RequestID    string   `json:"requestId"`
 		ServerID     string   `json:"serverId"`
 		PersonaName  string   `json:"personaName"`
-		RoomIDs      []string `json:"roomIds"`
-		TappedNumber int      `json:"tappedNumber"`
+		RoomIDs      []string                          `json:"roomIds"`
+		RoomGrants   map[string]store.RoomGrantOptions `json:"roomGrants"`
+		TappedNumber int                               `json:"tappedNumber"`
 		NoneOfThese  bool     `json:"noneOfThese"`
 	}
 	if !decode(w, r, &req) {
@@ -476,6 +477,7 @@ func (a *API) attachApprove(w http.ResponseWriter, r *http.Request) {
 		ServerID:     req.ServerID,
 		PersonaName:  req.PersonaName,
 		RoomIDs:      req.RoomIDs,
+		RoomGrants:   req.RoomGrants,
 		TappedNumber: req.TappedNumber,
 		NoneOfThese:  req.NoneOfThese,
 	})

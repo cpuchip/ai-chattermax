@@ -69,8 +69,26 @@ type Room struct {
 	WorkingUntil        *time.Time `json:"workingUntil,omitempty"`
 	WorkingPaused       bool       `json:"workingPaused,omitempty"`
 	WorkingPausedOrphan bool       `json:"workingPausedOrphan,omitempty"`
+	PeopleOnly          bool       `json:"peopleOnly,omitempty"`
 	WorkRev             int64      `json:"workRev,omitempty"`
 	Stops               []RoomStop `json:"stops,omitempty"`
+	// Optional per-grant fields populated on PersonaRooms / PersonaRoomsForUser.
+	WriteMode              string     `json:"writeMode,omitempty"`      // effective: write | react | read
+	GrantWriteMode         string     `json:"grantWriteMode,omitempty"` // stored grant value
+	CanWrite               *bool      `json:"canWrite,omitempty"`
+	CanReact               *bool      `json:"canReact,omitempty"`
+	ReactionNote           string     `json:"reactionNote,omitempty"`
+	WriteModeByUserID      string     `json:"writeModeByUserId,omitempty"`
+	WriteModeByName        string     `json:"writeModeByName,omitempty"`
+	WriteModeByAdmin       bool       `json:"writeModeByAdmin,omitempty"`
+	WriteModeAt            *time.Time `json:"writeModeAt,omitempty"`
+	RespondPolicy          string     `json:"respondPolicy,omitempty"` // legacy-safe wire value
+	RoomRespondPolicy      *string    `json:"roomRespondPolicy,omitempty"`
+	EffectiveRespondPolicy string     `json:"effectiveRespondPolicy,omitempty"`
+	RespondPolicyByUserID  string     `json:"respondPolicyByUserId,omitempty"`
+	RespondPolicyByName    string     `json:"respondPolicyByName,omitempty"`
+	RespondPolicyByAdmin   bool       `json:"respondPolicyByAdmin,omitempty"`
+	RespondPolicyAt        *time.Time `json:"respondPolicyAt,omitempty"`
 	CreatedAt           time.Time  `json:"createdAt"`
 }
 
@@ -85,19 +103,20 @@ type Persona struct {
 	HostKind    string    `json:"hostKind"`
 	HostRef     string    `json:"hostRef,omitempty"`
 	Status      string    `json:"status"`
-	DMEnabled      bool       `json:"dmEnabled"`
-	Paused         bool       `json:"paused,omitempty"`
-	PausedByUserID string     `json:"pausedByUserId,omitempty"`
-	PausedByName   string     `json:"pausedByName,omitempty"`
-	PausedByAdmin  bool       `json:"pausedByAdmin,omitempty"`
-	PausedAt       *time.Time `json:"pausedAt,omitempty"`
-	// RespondPolicy: all | mentioned | judgment — how the persona's host decides
-	// to take a turn on a room message (REM-3).
-	RespondPolicy string    `json:"respondPolicy"`
-	RoomIDs       []string  `json:"roomIds,omitempty"`
-	OwnerName     string    `json:"ownerName,omitempty"`
-	OwnerInRoom   *bool     `json:"ownerInRoom,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
+	DMEnabled      bool                        `json:"dmEnabled"`
+	Paused         bool                        `json:"paused,omitempty"`
+	PausedByUserID string                      `json:"pausedByUserId,omitempty"`
+	PausedByName   string                      `json:"pausedByName,omitempty"`
+	PausedByAdmin  bool                        `json:"pausedByAdmin,omitempty"`
+	PausedAt       *time.Time                  `json:"pausedAt,omitempty"`
+	// RespondPolicy: all | mentioned | judgment | passive — how the persona's
+	// host decides to take a turn on a room message.
+	RespondPolicy string                      `json:"respondPolicy"`
+	RoomIDs       []string                    `json:"roomIds,omitempty"`
+	RoomGrants    map[string]PersonaRoomGrant `json:"roomGrants,omitempty"`
+	OwnerName     string                      `json:"ownerName,omitempty"`
+	OwnerInRoom   *bool                       `json:"ownerInRoom,omitempty"`
+	CreatedAt     time.Time                   `json:"createdAt"`
 }
 
 // PersonaKey is a minted key's metadata (never the hash or raw value). Surfaced

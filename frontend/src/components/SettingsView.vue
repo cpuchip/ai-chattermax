@@ -271,6 +271,37 @@ async function setPolicy(p: Persona, policy: string) {
   try { const np = await api.setPersonaRespondPolicy(p.id, policy); p.respondPolicy = np.respondPolicy }
   catch { /* ignore */ }
 }
+const writeModeRank = (m?: string) => (m === 'write' ? 2 : m === 'react' ? 1 : m === 'read' ? 0 : 2)
+const policyRank = (p?: string) => (p === 'all' ? 3 : p === 'judgment' ? 2 : p === 'mentioned' ? 1 : p === 'passive' ? 0 : 1)
+const grantErr = reactive<Record<string, string>>({})
+function writeModeOptDisabled(r: Room, candidate: string): boolean {
+  if (isAdmin.value || !r.writeModeByAdmin) return false
+  return writeModeRank(candidate) > writeModeRank(r.grantWriteMode || 'write')
+}
+function policyOptDisabled(p: Persona, r: Room, candidate: string): boolean {
+  if (isAdmin.value || !r.respondPolicyByAdmin || !r.roomRespondPolicy) return false
+  const curEff = r.effectiveRespondPolicy || p.respondPolicy || 'mentioned'
+  const nextEff = candidate || p.respondPolicy || 'mentioned'
+  return policyRank(nextEff) > policyRank(curEff)
+}
+async function updateGrant(p: Persona, r: Room, patch: { writeMode?: 'write' | 'react' | 'read'; respondPolicy?: string | null }) {
+  grantErr[p.id] = ''
+  try {
+    const updated = await api.updatePersonaGrant(p.id, r.id, patch)
+    r.grantWriteMode = updated.writeMode
+    r.writeMode = r.peopleOnly && updated.writeMode === 'write' ? 'react' : updated.writeMode
+    r.writeModeByAdmin = updated.writeModeByAdmin
+    r.writeModeByName = updated.writeModeByName
+    r.roomRespondPolicy = updated.respondPolicy ?? null
+    r.effectiveRespondPolicy = updated.effectiveRespondPolicy
+    r.respondPolicyByAdmin = updated.respondPolicyByAdmin
+    r.respondPolicyByName = updated.respondPolicyByName
+    if (!p.roomGrants) p.roomGrants = {}
+    p.roomGrants[r.id] = updated
+  } catch (e) {
+    grantErr[p.id] = e instanceof Error ? e.message : String(e)
+  }
+}
 async function togglePause(p: Persona) {
   pauseErr[p.id] = ''
   try { await actions.setPersonaPaused(p.id, !p.paused) }
@@ -604,13 +635,50 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
             <option value="mentioned">Only when named (default)</option>
             <option value="all">Every message (may stay silent)</option>
             <option value="judgment">Its own judgment (licensed to chime in)</option>
+            <option value="passive">Passive (looks when asked elsewhere)</option>
           </select>
 
           <label class="cm-label" style="margin-top:12px">Granted channels</label>
+          <p v-if="grantErr[p.id]" class="cm-err" role="alert" style="text-align:left;margin:4px 0">{{ grantErr[p.id] }}</p>
           <div v-if="!grants[p.id]?.length" class="cm-hint">Not in any channel yet.</div>
-          <div v-for="r in grants[p.id]" :key="r.id" class="cm-mrow">
-            <span style="flex:1">{{ roomLabel(r) }}</span>
-            <button class="cm-btn xs danger" @click="revokeGrant(p.id, r)">Revoke</button>
+          <div v-for="r in grants[p.id]" :key="r.id" class="cm-grant-card">
+            <div class="cm-mrow">
+              <span style="flex:1">{{ roomLabel(r) }}</span>
+              <button class="cm-btn xs danger" @click="revokeGrant(p.id, r)">Take out</button>
+            </div>
+            <div class="cm-grant-row">
+              <label class="cm-grant-col">
+                <span class="pmeta">May</span>
+                <select
+                  class="cm-select"
+                  :value="r.grantWriteMode || 'write'"
+                  :aria-label="'May in ' + roomLabel(r)"
+                  @change="updateGrant(p, r, { writeMode: ($event.target as HTMLSelectElement).value as 'write' | 'react' | 'read' })"
+                >
+                  <option value="write" :disabled="writeModeOptDisabled(r, 'write')">Read and write</option>
+                  <option value="react" :disabled="writeModeOptDisabled(r, 'react')">Read and react</option>
+                  <option value="read" :disabled="writeModeOptDisabled(r, 'read')">Read only</option>
+                </select>
+                <span v-if="r.peopleOnly && (r.grantWriteMode || 'write') === 'write'" class="pmeta">This room lets only people write, so here it can react and read.</span>
+                <span v-if="r.writeModeByAdmin && r.grantWriteMode !== 'write'" class="pmeta">Set by {{ r.writeModeByName || 'an admin' }}</span>
+              </label>
+              <label class="cm-grant-col">
+                <span class="pmeta">Responds to</span>
+                <select
+                  class="cm-select"
+                  :value="r.roomRespondPolicy || ''"
+                  :aria-label="'Responds to in ' + roomLabel(r)"
+                  @change="updateGrant(p, r, { respondPolicy: ($event.target as HTMLSelectElement).value || null })"
+                >
+                  <option value="" :disabled="policyOptDisabled(p, r, '')">Same as agent</option>
+                  <option value="mentioned" :disabled="policyOptDisabled(p, r, 'mentioned')">Only when named</option>
+                  <option value="all" :disabled="policyOptDisabled(p, r, 'all')">Every message</option>
+                  <option value="judgment" :disabled="policyOptDisabled(p, r, 'judgment')">Its own judgment</option>
+                  <option value="passive" :disabled="policyOptDisabled(p, r, 'passive')">Passive</option>
+                </select>
+                <span v-if="r.respondPolicyByAdmin && r.roomRespondPolicy" class="pmeta">Set by {{ r.respondPolicyByName || 'an admin' }}</span>
+              </label>
+            </div>
           </div>
 
           <label class="cm-label" style="margin-top:14px">Keys</label>

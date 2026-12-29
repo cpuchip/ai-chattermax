@@ -1,0 +1,527 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	static "github.com/cpuchip/ai-chattermax"
+	"github.com/cpuchip/ai-chattermax/internal/auth"
+	"github.com/cpuchip/ai-chattermax/internal/db"
+	"github.com/cpuchip/ai-chattermax/internal/dnd"
+	"github.com/cpuchip/ai-chattermax/internal/filestore"
+	"github.com/cpuchip/ai-chattermax/internal/gateway"
+	"github.com/cpuchip/ai-chattermax/internal/store"
+	"github.com/gorilla/websocket"
+)
+
+func TestPeopleOnlyHTTPAndWebSocket(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool)
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+
+	alice, _ := st.UpsertUserBySubject(ctx, "po-ali-"+tag, "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, "po-bob-"+tag, "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, "po-sv-"+tag, "People Only", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	room, _ := st.CreateRoom(ctx, sv.ID, "po-rm-"+tag, "chat", "public", "", alice.ID)
+	cora, _ := st.CreatePersona(ctx, sv.ID, alice.ID, "po-cora-"+tag, "Cora", "", "host")
+	_ = st.GrantPersonaRoom(ctx, cora.ID, room.ID, alice.ID)
+	coraKey, err := st.MintPersonaKey(ctx, cora.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceSess, _ := st.CreateSession(ctx, alice.ID)
+	bobSess, _ := st.CreateSession(ctx, bob.ID)
+
+	// Seed agent messages while switch is off so edit-refused / delete-allowed can be tested.
+	msgEdit, err := st.InsertRoomPersonaMessage(ctx, room.ID, cora.ID, nil, "agent initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgDelete, err := st.InsertRoomPersonaMessage(ctx, room.ID, cora.ID, nil, "agent removable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	humanMsg, err := st.InsertRoomUserMessage(ctx, room.ID, alice.ID, "alice seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	hub := gateway.NewHub()
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetAccessSyncer(hub)
+	api.SetMessageActionBroadcaster(hub)
+	gw := gateway.NewHandler(hub, st, authSvc.UserFromRequest, dnd.New("", ""))
+	fs, err := filestore.NewDisk(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh := NewFileHandlers(st, fs, authSvc.UserFromRequest, FileLimits{})
+	protected := http.NewServeMux()
+	api.Register(protected)
+	root := http.NewServeMux()
+	root.Handle("GET /gateway", gw)
+	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)
+	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)
+	root.HandleFunc("POST /api/persona/tasks", api.PersonaCreateTaskHandler)
+	root.HandleFunc("PATCH /api/persona/messages/{messageId}", api.PersonaEditMessageHandler)
+	root.HandleFunc("DELETE /api/persona/messages/{messageId}", api.PersonaDeleteMessageHandler)
+	fh.Register(root)
+	root.Handle("/api/", authSvc.Required(protected))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+	wsAlice := dialTestWS(t, wsURL, &http.Cookie{Name: "chattermax_session", Value: aliceSess})
+	defer wsAlice.Close()
+	readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	_ = wsAlice.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+
+	wsCora := dialTestWSWithHeader(t, wsURL, http.Header{"Authorization": {"Bearer " + coraKey}})
+	defer wsCora.Close()
+	readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	_ = wsCora.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+
+	// Non-admin member cannot flip peopleOnly.
+	status, _ := doJSONReq(t, http.MethodPatch, ts.URL+"/api/rooms/"+room.ID+"/work", `{"peopleOnly":true}`, bobSess, "")
+	if status != http.StatusForbidden {
+		t.Fatalf("member PATCH peopleOnly status=%d, want 403", status)
+	}
+
+	// Admin flips peopleOnly on -> receives room.updated with peopleOnly=true.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/rooms/"+room.ID+"/work", `{"peopleOnly":true}`, aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("admin PATCH peopleOnly status=%d, want 200", status)
+	}
+	upd := readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool {
+		return f["type"] == "room.updated" && f["channel"] == room.ID && f["peopleOnly"] == true
+	})
+	if upd["peopleOnly"] != true {
+		t.Fatalf("expected room.updated peopleOnly=true, got %+v", upd)
+	}
+
+	// Simultaneous working + peopleOnly returns 400.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/rooms/"+room.ID+"/work", `{"roomKind":"working","durationHours":4,"peopleOnly":true}`, aliceSess, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("simultaneous working+peopleOnly status=%d, want 400", status)
+	}
+
+	// HTTP agent write roads return 403 with clear message.
+	status, body := doJSONReq(t, http.MethodPatch, ts.URL+"/api/persona/messages/"+msgEdit.ID, `{"body":"edited"}`, "", coraKey)
+	if status != http.StatusForbidden || !strings.Contains(body, "only people write in this room") {
+		t.Fatalf("agent edit status=%d body=%s, want 403 only people write", status, body)
+	}
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/persona/cards",
+		fmt.Sprintf(`{"roomId":%q,"kind":"question","title":"Q","text":"T","choices":["A","B"],"waitingOnIds":[%q]}`, room.ID, alice.ID), "", coraKey)
+	if status != http.StatusForbidden || !strings.Contains(body, "only people write in this room") {
+		t.Fatalf("agent create card status=%d body=%s, want 403", status, body)
+	}
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/persona/tasks",
+		fmt.Sprintf(`{"roomId":%q,"title":"T"}`, room.ID), "", coraKey)
+	if status != http.StatusForbidden || !strings.Contains(body, "only people write in this room") {
+		t.Fatalf("agent create task status=%d body=%s, want 403", status, body)
+	}
+
+	// Agent file upload returns 403; human twin returns 201.
+	status, body = uploadTinyPNG(t, ts.URL+"/api/rooms/"+room.ID+"/files", "", coraKey)
+	if status != http.StatusForbidden || !strings.Contains(body, "only people write in this room") {
+		t.Fatalf("agent upload status=%d body=%s, want 403", status, body)
+	}
+	status, body = uploadTinyPNG(t, ts.URL+"/api/rooms/"+room.ID+"/files", aliceSess, "")
+	if status != http.StatusCreated {
+		t.Fatalf("human upload twin status=%d body=%s, want 201", status, body)
+	}
+
+	// Agent delete own message stays ALLOWED (200).
+	status, body = doJSONReq(t, http.MethodDelete, ts.URL+"/api/persona/messages/"+msgDelete.ID, "", "", coraKey)
+	if status != http.StatusOK {
+		t.Fatalf("agent delete own message status=%d body=%s, want 200", status, body)
+	}
+
+	// WS: agent message returns final error frame with code=people_only.
+	_ = wsCora.WriteJSON(map[string]any{"type": "message", "channel": room.ID, "body": "blocked ws", "echo": true})
+	errFrame := readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "error" })
+	if errFrame["code"] != "people_only" || errFrame["channel"] != room.ID || errFrame["message"] != "only people write in this room" {
+		t.Fatalf("unexpected WS message error frame: %+v", errFrame)
+	}
+
+	// Part 3: in a people_only room, reactions from a write-granted agent SUCCEED (quiet, max 3).
+	var notifsBefore int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE room_id = $1`, room.ID).Scan(&notifsBefore)
+	for _, em := range []string{"👀", "👍", "🎉"} {
+		_ = wsCora.WriteJSON(map[string]any{"type": "reaction", "channel": room.ID, "messageId": humanMsg.ID, "emoji": em, "op": "add"})
+		readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool {
+			return f["type"] == "reaction" && f["emoji"] == em && f["op"] == "add"
+		})
+	}
+	var notifsAfter int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE room_id = $1`, room.ID).Scan(&notifsAfter)
+	if notifsAfter != notifsBefore {
+		t.Fatalf("agent reaction created notifications: before=%d after=%d", notifsBefore, notifsAfter)
+	}
+	// 4th distinct emoji is refused with reaction_limit.
+	_ = wsCora.WriteJSON(map[string]any{"type": "reaction", "channel": room.ID, "messageId": humanMsg.ID, "emoji": "🔥", "op": "add"})
+	errFrame = readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "error" })
+	if errFrame["code"] != "reaction_limit" {
+		t.Fatalf("expected reaction_limit on 4th emoji, got %+v", errFrame)
+	}
+
+	// WS: agent typing broadcasts nothing (verify via sentinel human typing frame).
+	wsBob := dialTestWS(t, wsURL, &http.Cookie{Name: "chattermax_session", Value: bobSess})
+	defer wsBob.Close()
+	readFrameMatching(t, wsBob, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	_ = wsBob.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	readFrameMatching(t, wsBob, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+
+	_ = wsCora.WriteJSON(map[string]any{"type": "typing", "channel": room.ID})
+	_ = wsBob.WriteJSON(map[string]any{"type": "typing", "channel": room.ID})
+	for {
+		var f map[string]any
+		_ = wsAlice.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if err := wsAlice.ReadJSON(&f); err != nil {
+			t.Fatalf("expected sentinel human typing frame: %v", err)
+		}
+		if f["type"] == "typing" && f["whoKind"] == "persona" {
+			t.Fatalf("agent typing leaked into people_only room: %+v", f)
+		}
+		if f["type"] == "typing" && f["whoKind"] == "human" {
+			break
+		}
+	}
+	_ = wsAlice.SetReadDeadline(time.Time{})
+
+	// Read-only grant blocks reactions too.
+	status, body = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+room.ID, `{"writeMode":"read"}`, aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("PATCH grant read status=%d body=%s", status, body)
+	}
+	_ = wsCora.WriteJSON(map[string]any{"type": "reaction", "channel": room.ID, "messageId": humanMsg.ID, "emoji": "❤️", "op": "add"})
+	errFrame = readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "error" })
+	if errFrame["code"] != "read_only" || errFrame["channel"] != room.ID {
+		t.Fatalf("unexpected read-only reaction error frame: %+v", errFrame)
+	}
+	// Restore Cora to write.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+room.ID, `{"writeMode":"write"}`, aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("PATCH grant write status=%d", status)
+	}
+
+	// Human message naming @Cora must NOT wake Cora and must mark suppressed.
+	_ = wsAlice.WriteJSON(map[string]any{"type": "message", "channel": room.ID, "body": "hey @Cora just fyi", "echo": true})
+	msgFrame := readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool {
+		if f["type"] != "message" || f["channel"] != room.ID {
+			return false
+		}
+		m, _ := f["message"].(map[string]any)
+		return m != nil && m["body"] == "hey @Cora just fyi"
+	})
+	if addr, ok := msgFrame["addressed"].([]any); ok && len(addr) > 0 {
+		t.Fatalf("expected no addressed personas in people_only room, got %+v", addr)
+	}
+	m, _ := msgFrame["message"].(map[string]any)
+	msgID, _ := m["id"].(string)
+	var suppressed bool
+	if err := pool.QueryRow(ctx, `SELECT suppressed_addressing FROM messages WHERE id = $1`, msgID).Scan(&suppressed); err != nil || !suppressed {
+		t.Fatalf("expected suppressed_addressing=true on mention in people_only room, got %v err=%v", suppressed, err)
+	}
+
+	// Switch OFF -> agent message succeeds again.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/rooms/"+room.ID+"/work", `{"peopleOnly":false}`, aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("disable peopleOnly status=%d, want 200", status)
+	}
+	readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool {
+		return f["type"] == "room.updated" && f["channel"] == room.ID && f["peopleOnly"] == false
+	})
+	_ = wsCora.WriteJSON(map[string]any{"type": "message", "channel": room.ID, "body": "cora is back", "echo": true})
+	readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool {
+		if f["type"] != "message" || f["channel"] != room.ID {
+			return false
+		}
+		msg, _ := f["message"].(map[string]any)
+		return msg != nil && msg["body"] == "cora is back"
+	})
+}
+
+func doJSONReq(t *testing.T, method, url, body, sessCookie, bearerKey string) (int, string) {
+	t.Helper()
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if sessCookie != "" {
+		req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: sessCookie})
+	}
+	if bearerKey != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerKey)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(raw)
+}
+
+func uploadTinyPNG(t *testing.T, url, sessCookie, bearerKey string) (int, string) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{255, 0, 0, 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("files", "dot.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(pngBuf.Bytes())
+	_ = mw.Close()
+	req, err := http.NewRequest(http.MethodPost, url, &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if sessCookie != "" {
+		req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: sessCookie})
+	}
+	if bearerKey != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerKey)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(raw)
+}
+
+func dialTestWSWithHeader(t *testing.T, url string, hdr http.Header) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.DefaultDialer.Dial(url, hdr)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	return conn
+}
+
+func TestPassiveServerEnforcedAndAdminLockHTTP(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool)
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+
+	alice, _ := st.UpsertUserBySubject(ctx, "psv-ali-"+tag, "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, "psv-bob-"+tag, "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, "psv-sv-"+tag, "Passive Ship", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	room, _ := st.CreateRoom(ctx, sv.ID, "psv-rm-"+tag, "ops", "public", "", alice.ID)
+	cora, _ := st.CreatePersona(ctx, sv.ID, alice.ID, "psv-cora-"+tag, "Cora", "", "host")
+	erin, _ := st.CreatePersona(ctx, sv.ID, bob.ID, "psv-erin-"+tag, "Erin", "", "host")
+	_ = st.GrantPersonaRoom(ctx, cora.ID, room.ID, alice.ID)
+	_ = st.GrantPersonaRoom(ctx, erin.ID, room.ID, bob.ID)
+
+	allPol := "all"
+	passivePol := "passive"
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: cora.ID, RoomID: room.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true,
+		RespondPolicySet: true, RespondPolicy: &allPol,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true,
+		RespondPolicySet: true, RespondPolicy: &passivePol,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	coraKey, _ := st.MintPersonaKey(ctx, cora.ID, "test")
+	erinKey, _ := st.MintPersonaKey(ctx, erin.ID, "test")
+	aliceSess, _ := st.CreateSession(ctx, alice.ID)
+	bobSess, _ := st.CreateSession(ctx, bob.ID)
+
+	// Non-admin owner Bob cannot widen Erin out of admin-set passive.
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	hub := gateway.NewHub()
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetAccessSyncer(hub)
+	gw := gateway.NewHandler(hub, st, authSvc.UserFromRequest, dnd.New("", ""))
+	protected := http.NewServeMux()
+	api.Register(protected)
+	root := http.NewServeMux()
+	root.Handle("GET /gateway", gw)
+	root.Handle("GET /api/persona/rooms", http.HandlerFunc(api.PersonaRoomsHandler))
+	root.Handle("/api/", authSvc.Required(protected))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	// Legacy client sees respondPolicy="mentioned" while effectiveRespondPolicy="passive".
+	status, body := doJSONReq(t, http.MethodGet, ts.URL+"/api/persona/rooms", "", "", erinKey)
+	if status != http.StatusOK || !strings.Contains(body, `"respondPolicy":"mentioned"`) || !strings.Contains(body, `"effectiveRespondPolicy":"passive"`) {
+		t.Fatalf("persona rooms unexpected: status=%d body=%s", status, body)
+	}
+
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+erin.ID+"/grants/"+room.ID, `{"respondPolicy":"mentioned"}`, bobSess, "")
+	if status != http.StatusForbidden {
+		t.Fatalf("Bob widening admin-set passive: status=%d, want 403", status)
+	}
+
+	// Seed a room message before subscribing.
+	_, _ = st.InsertRoomUserMessage(ctx, room.ID, alice.ID, "before subscribe")
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+	wsAlice := dialTestWS(t, wsURL, &http.Cookie{Name: "chattermax_session", Value: aliceSess})
+	defer wsAlice.Close()
+	readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	_ = wsAlice.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	readFrameMatching(t, wsAlice, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+
+	wsCora := dialTestWSWithHeader(t, wsURL, http.Header{"Authorization": {"Bearer " + coraKey}})
+	defer wsCora.Close()
+	readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	_ = wsCora.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+
+	wsErin := dialTestWSWithHeader(t, wsURL, http.Header{"Authorization": {"Bearer " + erinKey}})
+	defer wsErin.Close()
+	readyErin := readFrameMatching(t, wsErin, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	if sess, _ := readyErin["session"].(map[string]any); sess["respondPolicy"] == "passive" {
+		t.Fatalf("ready frame leaked passive to legacy client: %+v", sess)
+	}
+	_ = wsErin.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	// Passive room MUST send presence only, NO history push!
+	_ = wsErin.WriteJSON(map[string]any{"type": "ping"})
+	for {
+		var f map[string]any
+		_ = wsErin.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if err := wsErin.ReadJSON(&f); err != nil {
+			t.Fatalf("expected pong from wsErin: %v", err)
+		}
+		if f["type"] == "history" {
+			t.Fatalf("passive room pushed history catch-up on subscribe: %+v", f)
+		}
+		if f["type"] == "pong" {
+			break
+		}
+	}
+	_ = wsErin.SetReadDeadline(time.Time{})
+
+	// Human message naming @Erin: Cora wakes, Erin receives NOTHING.
+	_ = wsAlice.WriteJSON(map[string]any{"type": "message", "channel": room.ID, "body": "hello @Erin and team", "echo": true})
+	readFrameMatching(t, wsCora, 3*time.Second, func(f map[string]any) bool {
+		m, _ := f["message"].(map[string]any)
+		return f["type"] == "message" && m != nil && m["body"] == "hello @Erin and team"
+	})
+	_ = wsErin.WriteJSON(map[string]any{"type": "ping"})
+	for {
+		var f map[string]any
+		_ = wsErin.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if err := wsErin.ReadJSON(&f); err != nil {
+			t.Fatalf("expected pong from wsErin after message: %v", err)
+		}
+		if f["type"] == "message" {
+			t.Fatalf("passive agent received live message push: %+v", f)
+		}
+		if f["type"] == "pong" {
+			break
+		}
+	}
+	_ = wsErin.SetReadDeadline(time.Time{})
+
+	// Admin switches Erin from passive -> mentioned while connected.
+	// Nothing old floods in; the NEXT message arrives.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+erin.ID+"/grants/"+room.ID, `{"respondPolicy":"mentioned"}`, aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("admin widening passive->mentioned: status=%d, want 200", status)
+	}
+	_ = wsAlice.WriteJSON(map[string]any{"type": "message", "channel": room.ID, "body": "@Erin now live", "echo": true})
+	got := readFrameMatching(t, wsErin, 3*time.Second, func(f map[string]any) bool {
+		return f["type"] == "message"
+	})
+	if m, _ := got["message"].(map[string]any); m == nil || m["body"] != "@Erin now live" {
+		t.Fatalf("expected only new message after leaving passive, got %+v", got)
+	}
+
+	// Attach flow preserves roomGrants (writeMode=react, respondPolicy=passive).
+	req, err := st.CreateAttachRequest(ctx, store.CreateAttachInput{
+		AgentKind:   "claude",
+		DeviceName:  "Laptop",
+		RequesterIP: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LookupAttachRequest(ctx, req.ShortCode, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	reactMode := "react"
+	if _, err := st.ApproveAttachRequest(ctx, store.ApproveAttachInput{
+		RequestID:    req.ID,
+		UserID:       alice.ID,
+		ServerID:     sv.ID,
+		PersonaName:  "Scout",
+		RoomIDs:      []string{room.ID},
+		RoomGrants:   map[string]store.RoomGrantOptions{room.ID: {WriteMode: &reactMode, RespondPolicy: &passivePol}},
+		TappedNumber: req.VerifyNumber,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := st.ClaimAttachRequest(ctx, req.PollSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wm, pol, err := st.EffectiveGrantForPersonaRoom(ctx, claimed.Persona.ID, room.ID)
+	if err != nil || wm != "react" || pol != "passive" {
+		t.Fatalf("attach roomGrants lost: writeMode=%q policy=%q err=%v", wm, pol, err)
+	}
+}

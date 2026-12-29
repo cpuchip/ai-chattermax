@@ -33,6 +33,31 @@ var ErrInitiativeActive = errors.New("an initiative round is already running")
 
 // StartInitiative opens a round for a room (one active per room).
 func (s *Store) StartInitiative(ctx context.Context, roomID string, userID, personaID *string) (InitiativeRound, error) {
+	if personaID != nil && *personaID != "" {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return InitiativeRound{}, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := CheckPersonaCanWriteRoomTx(ctx, tx, roomID, *personaID); err != nil {
+			return InitiativeRound{}, err
+		}
+		var r InitiativeRound
+		err = tx.QueryRow(ctx, `
+			INSERT INTO initiative_rounds (room_id, started_by_user_id, started_by_persona_id)
+			VALUES ($1, $2, $3)
+			RETURNING id, room_id, round, COALESCE(current_entry_id::text,''),
+			          COALESCE(started_by_user_id::text, started_by_persona_id::text, ''), active`,
+			roomID, userID, personaID,
+		).Scan(&r.ID, &r.RoomID, &r.Round, &r.CurrentEntryID, &r.StarterID, &r.Active)
+		if err != nil {
+			return InitiativeRound{}, ErrInitiativeActive
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return InitiativeRound{}, err
+		}
+		return r, nil
+	}
 	var r InitiativeRound
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO initiative_rounds (room_id, started_by_user_id, started_by_persona_id)

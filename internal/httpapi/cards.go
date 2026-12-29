@@ -298,6 +298,9 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Piece:        in.Piece,
 	})
 	switch {
+	case store.IsAgentWriteRefusal(err):
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
 	case errors.Is(err, store.ErrCardForbidden):
 		writeErr(w, http.StatusForbidden, "this agent is not allowed in that room")
 		return
@@ -349,6 +352,9 @@ func (a *API) PersonaUpdateCardHandler(w http.ResponseWriter, r *http.Request) {
 		Piece:    in.Piece,
 	})
 	switch {
+	case store.IsAgentWriteRefusal(err):
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
 	case errors.Is(err, store.ErrCardNotFound):
 		writeErr(w, http.StatusNotFound, "card not found")
 		return

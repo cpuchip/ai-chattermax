@@ -2921,6 +2921,112 @@ input, textarea, select { font-family: inherit; }
   font-family: inherit;
   min-height: 28px;
 }
+.cm-workchip.people-only {
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.45);
+  color: var(--ship-ink);
+  cursor: pointer;
+  font-family: inherit;
+  min-height: 28px;
+  font-size: 11px;
+  padding: 2px 10px;
+  white-space: nowrap;
+  text-align: left;
+  line-height: 1.25;
+}
+.cm-roomhead-acts {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+.cm-workchip.people-only.static {
+  cursor: default;
+}
+.cm-people-only-bar {
+  padding: 6px 14px;
+  background: rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.3);
+  font-size: 12px;
+  color: var(--ship-ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.cm-people-only-title {
+  color: var(--ship-muted);
+}
+.cm-people-only-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cm-people-only-agent {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+}
+.cm-people-only-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: var(--ship-border-subtle);
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.cm-people-only-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cm-work-note {
+  color: var(--ship-muted);
+  font-size: 12px;
+  margin: 0;
+}
+.cm-people-only-hint {
+  padding: 4px 16px 2px;
+  font-size: 12px;
+  color: var(--ship-muted);
+}
+.cm-agent-grant-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--ship-muted);
+  white-space: nowrap;
+}
+.cm-grant-card {
+  padding: 8px 0;
+  border-bottom: var(--ship-border-subtle);
+}
+.cm-grant-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.cm-grant-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 150px;
+}
+@media (max-width: 759px) {
+  .cm-roomhead.is-working-mobile .cm-workchip.people-only {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    white-space: normal;
+  }
+  .cm-people-only-toggle {
+    min-height: 44px;
+    min-width: 56px;
+  }
+}
 .cm-stop-bar {
   padding: 6px 14px;
   background: rgba(248, 113, 113, 0.08);

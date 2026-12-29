@@ -60,6 +60,7 @@ type FileDB interface {
 	ValidatePersonaKey(ctx context.Context, rawKey string) (store.Persona, bool, error)
 	UserCanAccessRoom(ctx context.Context, roomID, userID string) (bool, error)
 	PersonaCanAccessRoom(ctx context.Context, personaID, roomID string) (bool, error)
+	CheckPersonaCanWriteRoom(ctx context.Context, roomID, personaID string) error
 	ReservePendingAttachment(ctx context.Context, in store.PendingAttachmentInput, limits store.AttachmentReserveLimits) (store.Attachment, error)
 	SetAttachmentThumbKey(ctx context.Context, id, thumbKey, thumbMIME string) error
 	DeleteAttachmentRow(ctx context.Context, id string) error
@@ -269,6 +270,15 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !allowed {
 		writeErr(w, http.StatusForbidden, "no access to this channel")
 		return
+	}
+	if caller.persona != nil {
+		if err := fh.db.CheckPersonaCanWriteRoom(r.Context(), roomID, caller.persona.ID); store.IsAgentWriteRefusal(err) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		} else if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+			return
+		}
 	}
 	if fh.fs == nil {
 		writeErr(w, http.StatusServiceUnavailable, "Files aren't available right now. Messages still work.")

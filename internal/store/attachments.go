@@ -188,6 +188,12 @@ func (s *Store) InsertRoomMessageWithAttachmentsThread(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if personaID != nil && *personaID != "" {
+		if err := CheckPersonaCanWriteRoomTx(ctx, tx, roomID, *personaID); err != nil {
+			return Message{}, err
+		}
+	}
+
 	// Filter attachment IDs to valid UUID syntax before touching Postgres.
 	validIDs := make([]string, 0, len(attachmentIDs))
 	for _, id := range attachmentIDs {

@@ -214,6 +214,8 @@ func (a *API) writeMessageActionError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, store.ErrMessageForbidden):
 		writeErr(w, http.StatusForbidden, err.Error())
+	case store.IsAgentWriteRefusal(err):
+		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, store.ErrMessageDeleted):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrPinLimitReached):

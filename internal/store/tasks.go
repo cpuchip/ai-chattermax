@@ -421,6 +421,13 @@ func actorCanAccessRoomTx(ctx context.Context, q cardQueryer, actor TaskActor, r
 	return serverID, ok, err
 }
 
+func checkPersonaTaskWriteTx(ctx context.Context, q cardQueryer, actor TaskActor, roomID string) error {
+	if actor.Kind != "persona" {
+		return nil
+	}
+	return CheckPersonaCanWriteRoomTx(ctx, q, roomID, actor.ID)
+}
+
 func roomAlternativesTx(ctx context.Context, q cardQueryer, roomID string, exclude map[string]bool) ([]string, error) {
 	var names []string
 	seen := map[string]bool{}
@@ -1126,6 +1133,9 @@ func (s *Store) createTask(ctx context.Context, actor TaskActor, in CreateTaskIn
 	if !allowed {
 		return TaskView{}, ErrTaskNotFound
 	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, roomID); err != nil {
+		return TaskView{}, err
+	}
 
 	// Validate optional source message link (same room; copies nothing from body).
 	var srcMsgID *string
@@ -1395,6 +1405,9 @@ func (s *Store) UpdateTaskFace(ctx context.Context, actor TaskActor, taskID, att
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
 	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
+	}
 	if err := guardPersonDecisionTx(ctx, tx, t, actor, taskMutFace, 0, ""); err != nil {
 		return TaskView{}, err
 	}
@@ -1455,6 +1468,9 @@ func (s *Store) SetTaskGoal(ctx context.Context, actor TaskActor, taskID string,
 	}
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
+	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
 	}
 	if err := s.checkTaskMutationRateLimitTx(ctx, tx, actor); err != nil {
 		return TaskView{}, err
@@ -1578,6 +1594,9 @@ func (s *Store) RedactTaskGoal(ctx context.Context, actor TaskActor, taskID stri
 	}
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
+	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
 	}
 
 	var goalID, writtenKind, writtenID string
@@ -1711,6 +1730,9 @@ func (s *Store) PromiseTask(ctx context.Context, actor TaskActor, taskID, text s
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
 	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
+	}
 	if t.state == "finished" {
 		return TaskView{}, errTaskConf("this task is already finished")
 	}
@@ -1812,6 +1834,9 @@ func (s *Store) ReleaseTaskPromise(ctx context.Context, actor TaskActor, taskID,
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
 	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
+	}
 	if t.state == "finished" {
 		return TaskView{}, errTaskConf("this task is already finished")
 	}
@@ -1884,6 +1909,9 @@ func (s *Store) SetTaskStuck(ctx context.Context, actor TaskActor, taskID string
 	}
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
+	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
 	}
 	if t.state == "finished" {
 		return TaskView{}, errTaskConf("a finished task cannot be marked stuck")
@@ -1964,6 +1992,9 @@ func (s *Store) SubmitTaskHandin(ctx context.Context, actor TaskActor, taskID st
 	}
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
+	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
 	}
 	if t.state == "finished" {
 		return TaskView{}, errTaskConf("this task is already finished")
@@ -2143,6 +2174,9 @@ func (s *Store) CheckTask(ctx context.Context, actor TaskActor, taskID string, i
 	}
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
+	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
 	}
 	if t.state == "finished" {
 		return TaskView{}, errTaskConf("this task is already finished")
@@ -2432,15 +2466,34 @@ func (s *Store) CheckTask(ctx context.Context, actor TaskActor, taskID string, i
 // stands on the card without waking another agent. In a working room, agents may
 // wake each other (still held back while a stop stands).
 func queueTaskWakeTx(ctx context.Context, tx pgx.Tx, actor TaskActor, taskID, roomID, targetPersonaID, wakeKind string, goalVersion, handinVersion int) error {
-	if actor.Kind == "persona" {
-		var roomKind string
-		var workingUntil *time.Time
-		if err := tx.QueryRow(ctx, `SELECT room_kind, working_until FROM rooms WHERE id = $1`, roomID).Scan(&roomKind, &workingUntil); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
+	var roomKind string
+	var workingUntil *time.Time
+	var peopleOnly bool
+	if err := tx.QueryRow(ctx, `SELECT room_kind, working_until, people_only FROM rooms WHERE id = $1`, roomID).Scan(&roomKind, &workingUntil, &peopleOnly); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
 		}
+		return err
+	}
+	if peopleOnly {
+		return nil
+	}
+	var targetWriteMode string
+	var targetPolicy, personaPolicy *string
+	if err := tx.QueryRow(ctx, `
+		SELECT g.write_mode, g.respond_policy, p.respond_policy
+		FROM persona_room_grants g
+		JOIN personas p ON p.id = g.persona_id
+		WHERE g.persona_id = $1 AND g.room_id = $2`, targetPersonaID, roomID).Scan(&targetWriteMode, &targetPolicy, &personaPolicy); err == nil {
+		pp := "mentioned"
+		if personaPolicy != nil {
+			pp = *personaPolicy
+		}
+		if targetWriteMode != "write" || EffectiveRespondPolicy(pp, targetPolicy) == "passive" {
+			return nil
+		}
+	}
+	if actor.Kind == "persona" {
 		if roomKind != "working" || (workingUntil != nil && !workingUntil.After(time.Now())) {
 			return nil
 		}
@@ -2482,8 +2535,13 @@ func (s *Store) RunTaskWakePass(ctx context.Context, now time.Time) ([]TaskWakeR
 		SELECT tw.id::text
 		FROM task_wakes tw
 		JOIN rooms r ON r.id = tw.room_id
+		LEFT JOIN personas p ON p.id = tw.target_persona_id
+		LEFT JOIN persona_room_grants g ON g.persona_id = tw.target_persona_id AND g.room_id = tw.room_id
 		WHERE tw.notified_at IS NULL
 		  AND NOT r.working_paused
+		  AND NOT r.people_only
+		  AND COALESCE(g.write_mode, 'write') = 'write'
+		  AND COALESCE(g.respond_policy, p.respond_policy, 'mentioned') <> 'passive'
 		ORDER BY tw.created_at ASC
 		LIMIT 25`)
 	if err != nil {
@@ -2858,6 +2916,9 @@ func (s *Store) AddTaskLink(ctx context.Context, actor TaskActor, taskID, relati
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
 	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
+	}
 	canEdit, err := canEditTaskLinksTx(ctx, tx, t, actor)
 	if err != nil {
 		return TaskView{}, err
@@ -2961,6 +3022,9 @@ func (s *Store) RemoveTaskLink(ctx context.Context, actor TaskActor, taskID, lin
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
 	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
+	}
 	canEdit, err := canEditTaskLinksTx(ctx, tx, t, actor)
 	if err != nil {
 		return TaskView{}, err
@@ -3047,6 +3111,9 @@ func (s *Store) DeleteTask(ctx context.Context, actor TaskActor, taskID string) 
 	}
 	if _, allowed, err := actorCanAccessRoomTx(ctx, tx, actor, t.roomID); err != nil || !allowed {
 		return TaskView{}, ErrTaskNotFound
+	}
+	if err := checkPersonaTaskWriteTx(ctx, tx, actor, t.roomID); err != nil {
+		return TaskView{}, err
 	}
 
 	canDelete := t.createdByKind == "user" && t.createdByID == actor.ID

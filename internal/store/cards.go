@@ -534,6 +534,9 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 	}
 
 	// Verify persona has room access and learn server_id, room name, and visibility.
+	if err := CheckPersonaCanWriteRoomTx(ctx, tx, roomID, p.ID); err != nil {
+		return CardView{}, CardView{}, err
+	}
 	var serverID, roomName, roomVisibility string
 	var allowed bool
 	err = tx.QueryRow(ctx, `
@@ -751,6 +754,9 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 	// An agent may change or withdraw only its own cards.
 	if c.ownerPersonaID == nil || *c.ownerPersonaID != personaID || c.createdByKind != "persona" || c.createdByID != personaID {
 		return CardView{}, CardView{}, ErrCardNotFound
+	}
+	if err := CheckPersonaCanWriteRoomTx(ctx, tx, c.roomID, personaID); err != nil {
+		return CardView{}, CardView{}, err
 	}
 	if c.notifiedAt != nil || c.state == "withdrawn" {
 		return CardView{}, CardView{}, ErrCardLocked
@@ -1352,10 +1358,18 @@ func (s *Store) RunCardWakePass(ctx context.Context, now time.Time) ([]CardWakeR
 	s.settleCardsMissingWaiters(ctx, now)
 
 	// Step B: wake settled cards whose 60 s undo window has elapsed.
+	// Skip rooms switched to people_only, read-only grants, or passive agents
+	// so no agent wake lands where it cannot or should not be pushed.
 	rows, err := s.pool.Query(ctx, `
-		SELECT id FROM cards
-		WHERE state = 'answered' AND pending_until <= $1 AND notified_at IS NULL
-		ORDER BY pending_until ASC
+		SELECT c.id FROM cards c
+		JOIN rooms r ON r.id = c.room_id
+		LEFT JOIN personas p ON p.id = c.owner_persona_id
+		LEFT JOIN persona_room_grants g ON g.persona_id = c.owner_persona_id AND g.room_id = c.room_id
+		WHERE c.state = 'answered' AND c.pending_until <= $1 AND c.notified_at IS NULL
+		  AND NOT r.people_only
+		  AND COALESCE(g.write_mode, 'write') = 'write'
+		  AND COALESCE(g.respond_policy, p.respond_policy, 'mentioned') <> 'passive'
+		ORDER BY c.pending_until ASC
 		LIMIT 25`, now)
 	if err != nil {
 		return results, err

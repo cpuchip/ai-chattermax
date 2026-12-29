@@ -35,6 +35,8 @@ type AccessSyncer interface {
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
 	UpdatePersonaPolicy(personaID, policy string)
 	UpdatePersonaPaused(persona store.Persona)
+	UpdatePersonaRoomGrant(personaID, roomID string, grant store.PersonaRoomGrant)
+	RefreshPersonaPassiveRooms(personaID string, passive map[string]bool)
 	BroadcastRoomUpdated(room store.Room)
 	BroadcastSystemMessage(roomID string, msg store.Message)
 	BroadcastUserAvatar(userID, avatarURL string, peerIDs []string)
@@ -116,6 +118,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/personas/{id}/keys/{keyId}", a.revokePersonaKey)
 	mux.HandleFunc("GET /api/personas/{id}/grants", a.listPersonaGrants)
 	mux.HandleFunc("POST /api/personas/{id}/grants", a.grantPersona)
+	mux.HandleFunc("PATCH /api/personas/{id}/grants/{roomId}", a.updatePersonaGrant)
 	mux.HandleFunc("DELETE /api/personas/{id}/grants/{roomId}", a.revokePersonaGrant)
 	mux.HandleFunc("PATCH /api/rooms/{id}/work", a.updateRoomWork)
 	mux.HandleFunc("GET /api/rooms/{id}/usage", a.roomUsage)
@@ -258,11 +261,12 @@ func (a *API) PersonaRoomsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"persona": map[string]any{
-			"id":            p.ID,
-			"slug":          p.Slug,
-			"displayName":   p.DisplayName,
-			"respondPolicy": p.RespondPolicy,
-			"paused":        p.Paused,
+			"id":                     p.ID,
+			"slug":                   p.Slug,
+			"displayName":            p.DisplayName,
+			"respondPolicy":          store.WireRespondPolicy(p.RespondPolicy),
+			"effectiveRespondPolicy": p.RespondPolicy,
+			"paused":                 p.Paused,
 		},
 		"rooms":            orEmpty(rooms),
 		"alreadyConnected": alreadyConnected,
@@ -880,12 +884,13 @@ func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
 		ExtendHours   *int    `json:"extendHours"`
 		WorkingUntil  *string `json:"workingUntil"`
 		WorkingPaused *bool   `json:"workingPaused"`
+		PeopleOnly    *bool   `json:"peopleOnly"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 
-	stopOnly := in.RoomKind == nil && in.DurationHours == nil && in.ExtendHours == nil && in.WorkingUntil == nil && in.WorkingPaused != nil
+	stopOnly := in.RoomKind == nil && in.DurationHours == nil && in.ExtendHours == nil && in.WorkingUntil == nil && in.PeopleOnly == nil && in.WorkingPaused != nil
 	if !stopOnly && !isAdmin {
 		writeErr(w, 403, "only owners/admins can change working-room settings")
 		return
@@ -916,6 +921,7 @@ func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
 			ExtendHours:   in.ExtendHours,
 			WorkingUntil:  in.WorkingUntil,
 			WorkingPaused: in.WorkingPaused,
+			PeopleOnly:    in.PeopleOnly,
 		}, now)
 		if errors.Is(err, store.ErrStopNotOwner) {
 			msg := strings.TrimPrefix(err.Error(), store.ErrStopNotOwner.Error()+": ")
@@ -985,6 +991,22 @@ func formatRoomWorkNotice(actor string, prev, next store.Room, extendHours *int)
 	prevKind := prev.RoomKind
 	if prevKind == "" {
 		prevKind = "people"
+	}
+	if prev.PeopleOnly != next.PeopleOnly {
+		if next.PeopleOnly {
+			if prevKind == "working" {
+				return fmt.Sprintf("Only people write here (switched Working room off) by %s.", who)
+			}
+			return fmt.Sprintf("Only people write here. Agents can still read along (turned on by %s).", who)
+		}
+		if prevKind != next.RoomKind && next.RoomKind == "working" {
+			until := ""
+			if next.WorkingUntil != nil {
+				until = " until " + next.WorkingUntil.UTC().Format("15:04 UTC")
+			}
+			return fmt.Sprintf("Working room enabled%s (switched Only people write here off) by %s.", until, who)
+		}
+		return fmt.Sprintf("Agents can write here again (turned off by %s).", who)
 	}
 	if prevKind != next.RoomKind {
 		if next.RoomKind == "working" {
@@ -1201,7 +1223,11 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "not allowed to grant this persona")
 		return
 	}
-	var in struct{ RoomID string }
+	var in struct {
+		RoomID        string          `json:"roomId"`
+		WriteMode     *string         `json:"writeMode"`
+		RespondPolicy json.RawMessage `json:"respondPolicy"`
+	}
 	if !decode(w, r, &in) {
 		return
 	}
@@ -1234,7 +1260,105 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not grant")
 		return
 	}
+	if in.WriteMode != nil || len(in.RespondPolicy) > 0 {
+		patch := store.RoomGrantPatch{
+			PersonaID:    personaID,
+			RoomID:       in.RoomID,
+			ActorUserID:  u.ID,
+			ActorName:    u.DisplayName,
+			ActorIsAdmin: role == "owner" || role == "admin",
+			WriteMode:    in.WriteMode,
+		}
+		if len(in.RespondPolicy) > 0 {
+			patch.RespondPolicySet = true
+			raw := strings.TrimSpace(string(in.RespondPolicy))
+			if raw != "null" && raw != `""` {
+				var rp string
+				if json.Unmarshal(in.RespondPolicy, &rp) != nil || !store.IsValidRespondPolicy(rp) {
+					writeErr(w, 400, "respondPolicy must be all, mentioned, judgment, passive, or null")
+					return
+				}
+				patch.RespondPolicy = &rp
+			}
+		}
+		grant, uerr := a.store.UpdatePersonaRoomGrant(r.Context(), patch)
+		if errors.Is(uerr, store.ErrGrantAdminLocked) {
+			writeErr(w, 403, strings.TrimPrefix(uerr.Error(), store.ErrGrantAdminLocked.Error()+": "))
+			return
+		}
+		if errors.Is(uerr, store.ErrRoomWorkInvalid) {
+			writeErr(w, 400, strings.TrimPrefix(uerr.Error(), store.ErrRoomWorkInvalid.Error()+": "))
+			return
+		}
+		if uerr == nil && a.syncer != nil {
+			a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
+		}
+	}
 	writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
+}
+
+func (a *API) updatePersonaGrant(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	personaID := r.PathValue("id")
+	roomID := r.PathValue("roomId")
+	p, err := a.store.GetPersona(r.Context(), personaID)
+	if err != nil {
+		writeErr(w, 404, "persona not found")
+		return
+	}
+	role, ok := a.member(w, r, p.ServerID, u.ID)
+	if !ok {
+		return
+	}
+	isAdmin := role == "owner" || role == "admin"
+	if p.OwnerUserID != u.ID && !isAdmin {
+		writeErr(w, 403, "not allowed to manage this persona")
+		return
+	}
+	var in struct {
+		WriteMode     *string         `json:"writeMode"`
+		RespondPolicy json.RawMessage `json:"respondPolicy"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	patch := store.RoomGrantPatch{
+		PersonaID:    personaID,
+		RoomID:       roomID,
+		ActorUserID:  u.ID,
+		ActorName:    u.DisplayName,
+		ActorIsAdmin: isAdmin,
+		WriteMode:    in.WriteMode,
+	}
+	if len(in.RespondPolicy) > 0 {
+		patch.RespondPolicySet = true
+		raw := strings.TrimSpace(string(in.RespondPolicy))
+		if raw != "null" && raw != `""` {
+			var rp string
+			if json.Unmarshal(in.RespondPolicy, &rp) != nil || !store.IsValidRespondPolicy(rp) {
+				writeErr(w, 400, "respondPolicy must be all, mentioned, judgment, passive, or null")
+				return
+			}
+			patch.RespondPolicy = &rp
+		}
+	}
+	grant, err := a.store.UpdatePersonaRoomGrant(r.Context(), patch)
+	if errors.Is(err, store.ErrGrantAdminLocked) {
+		writeErr(w, 403, strings.TrimPrefix(err.Error(), store.ErrGrantAdminLocked.Error()+": "))
+		return
+	}
+	if errors.Is(err, store.ErrRoomWorkInvalid) {
+		writeErr(w, 400, strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": "))
+		return
+	}
+	if err != nil {
+		writeErr(w, 404, "grant not found")
+		return
+	}
+	if a.syncer != nil {
+		a.syncer.UpdatePersonaRoomGrant(personaID, roomID, grant)
+	}
+	writeJSON(w, 200, grant)
 }
 
 // canManagePersonaRole loads a persona, confirms the user may manage it (its
@@ -1281,10 +1405,8 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 	}
 	isServerAdmin := role == "owner" || role == "admin"
 	if in.RespondPolicy != nil {
-		switch *in.RespondPolicy {
-		case "all", "mentioned", "judgment":
-		default:
-			writeErr(w, 400, "respondPolicy must be all, mentioned, or judgment")
+		if !store.IsValidRespondPolicy(*in.RespondPolicy) {
+			writeErr(w, 400, "respondPolicy must be all, mentioned, judgment, or passive")
 			return
 		}
 	}
@@ -1316,7 +1438,10 @@ func (a *API) updatePersona(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if a.syncer != nil {
-			a.syncer.UpdatePersonaPolicy(p.ID, *in.RespondPolicy)
+			a.syncer.UpdatePersonaPolicy(p.ID, store.WireRespondPolicy(*in.RespondPolicy))
+			if passive, perr := a.store.PassiveRoomsForPersona(r.Context(), p.ID); perr == nil {
+				a.syncer.RefreshPersonaPassiveRooms(p.ID, passive)
+			}
 		}
 	}
 	np, err := a.store.GetPersona(r.Context(), p.ID)

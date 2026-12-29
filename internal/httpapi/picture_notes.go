@@ -93,51 +93,67 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 
 	var addressed, ambiguous []string
 	var personas []store.Persona
-	if ps, perr := a.store.PersonasForRoom(r.Context(), roomID); perr == nil && len(ps) > 0 {
-		personas = ps
-		cast, _ := a.store.RoomCast(r.Context(), roomID)
-		addressed, ambiguous = store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
-		if msg.ReplyTo != nil && msg.ReplyTo.SenderKind == "persona" && msg.ReplyTo.SenderID != "" {
-			found := false
-			for _, id := range addressed {
-				if id == msg.ReplyTo.SenderID {
-					found = true
-					break
-				}
-			}
-			if !found {
-				for _, p := range personas {
-					if p.ID == msg.ReplyTo.SenderID {
-						addressed = append(addressed, p.ID)
+	peopleOnly := false
+	if rm, rerr := a.store.GetRoom(r.Context(), roomID); rerr == nil && rm.PeopleOnly {
+		peopleOnly = true
+		_ = a.store.MarkMessageAddressingSuppressed(r.Context(), msg.ID)
+	}
+	if !peopleOnly {
+		if ps, perr := a.store.PersonasForRoom(r.Context(), roomID); perr == nil && len(ps) > 0 {
+			personas = ps
+			cast, _ := a.store.RoomCast(r.Context(), roomID)
+			addressed, ambiguous = store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
+			if msg.ReplyTo != nil && msg.ReplyTo.SenderKind == "persona" && msg.ReplyTo.SenderID != "" {
+				found := false
+				for _, id := range addressed {
+					if id == msg.ReplyTo.SenderID {
+						found = true
 						break
 					}
 				}
-			}
-		}
-		if len(addressed) > 0 {
-			pausedSet := make(map[string]bool, len(personas))
-			for _, p := range personas {
-				if p.Paused {
-					pausedSet[p.ID] = true
+				if !found {
+					for _, p := range personas {
+						if p.ID == msg.ReplyTo.SenderID {
+							addressed = append(addressed, p.ID)
+							break
+						}
+					}
 				}
 			}
-			filtered := make([]string, 0, len(addressed))
-			var suppressedIDs []string
-			for _, pid := range addressed {
-				if pausedSet[pid] {
-					suppressedIDs = append(suppressedIDs, pid)
-				} else {
-					filtered = append(filtered, pid)
+			if len(addressed) > 0 {
+				pausedSet := make(map[string]bool, len(personas))
+				for _, p := range personas {
+					if p.Paused {
+						pausedSet[p.ID] = true
+					}
 				}
-			}
-			if len(suppressedIDs) > 0 {
-				if len(filtered) == 0 {
-					_ = a.store.MarkMessageAddressingSuppressed(r.Context(), msg.ID)
-				} else {
-					_ = a.store.MarkMessageSuppressedPersonas(r.Context(), msg.ID, suppressedIDs)
+				grants, _ := a.store.EffectiveGrantsForRoom(r.Context(), roomID)
+				filtered := make([]string, 0, len(addressed))
+				var suppressedIDs []string
+				for _, pid := range addressed {
+					suppress := pausedSet[pid]
+					if !suppress {
+						if g, ok := grants[pid]; ok {
+							if g.EffectiveRespondPolicy == "passive" || store.EffectiveWriteMode(peopleOnly, g.WriteMode) != "write" {
+								suppress = true
+							}
+						}
+					}
+					if suppress {
+						suppressedIDs = append(suppressedIDs, pid)
+					} else {
+						filtered = append(filtered, pid)
+					}
 				}
+				if len(suppressedIDs) > 0 {
+					if len(filtered) == 0 {
+						_ = a.store.MarkMessageAddressingSuppressed(r.Context(), msg.ID)
+					} else {
+						_ = a.store.MarkMessageSuppressedPersonas(r.Context(), msg.ID, suppressedIDs)
+					}
+				}
+				addressed = filtered
 			}
-			addressed = filtered
 		}
 	}
 	msg.Addressed = addressed

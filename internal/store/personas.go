@@ -73,10 +73,21 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserI
 	)
 	if viewerUserID != "" {
 		grantQuery = `
-			SELECT g.persona_id::text, g.room_id::text
+			SELECT g.persona_id::text, g.room_id::text, g.write_mode,
+			       CASE WHEN g.write_mode <> 'write' THEN COALESCE(g.write_mode_by_user_id::text, '') ELSE '' END,
+			       CASE WHEN g.write_mode <> 'write' THEN COALESCE(NULLIF(wu.display_name, ''), NULLIF(g.write_mode_by_name, ''), '') ELSE '' END,
+			       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_by_admin ELSE false END,
+			       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_at ELSE NULL END,
+			       p.respond_policy, g.respond_policy,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
 			FROM persona_room_grants g
 			JOIN personas p ON p.id = g.persona_id
 			JOIN rooms r ON r.id = g.room_id
+			LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
+			LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
 			WHERE p.server_id = $1 AND p.status = 'active'
 			  AND (r.visibility = 'public'
 			       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2))
@@ -84,10 +95,21 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserI
 		grantArgs = []any{serverID, viewerUserID}
 	} else {
 		grantQuery = `
-			SELECT g.persona_id::text, g.room_id::text
+			SELECT g.persona_id::text, g.room_id::text, g.write_mode,
+			       CASE WHEN g.write_mode <> 'write' THEN COALESCE(g.write_mode_by_user_id::text, '') ELSE '' END,
+			       CASE WHEN g.write_mode <> 'write' THEN COALESCE(NULLIF(wu.display_name, ''), NULLIF(g.write_mode_by_name, ''), '') ELSE '' END,
+			       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_by_admin ELSE false END,
+			       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_at ELSE NULL END,
+			       p.respond_policy, g.respond_policy,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
+			       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
 			FROM persona_room_grants g
 			JOIN personas p ON p.id = g.persona_id
 			JOIN rooms r ON r.id = g.room_id
+			LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
+			LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
 			WHERE p.server_id = $1 AND p.status = 'active'
 			  AND r.visibility = 'public'
 			ORDER BY g.granted_at`
@@ -99,18 +121,31 @@ func (s *Store) ListPersonasForServer(ctx context.Context, serverID, viewerUserI
 	}
 	defer grows.Close()
 	byPersona := map[string][]string{}
+	grantsByPersona := map[string]map[string]PersonaRoomGrant{}
 	for grows.Next() {
-		var pid, rid string
-		if err := grows.Scan(&pid, &rid); err != nil {
+		var pid, personaPolicy string
+		var g PersonaRoomGrant
+		if err := grows.Scan(
+			&pid, &g.RoomID, &g.WriteMode,
+			&g.WriteModeByUserID, &g.WriteModeByName, &g.WriteModeByAdmin, &g.WriteModeAt,
+			&personaPolicy, &g.RespondPolicy,
+			&g.RespondPolicyByUserID, &g.RespondPolicyByName, &g.RespondPolicyByAdmin, &g.RespondPolicyAt,
+		); err != nil {
 			return nil, err
 		}
-		byPersona[pid] = append(byPersona[pid], rid)
+		g.EffectiveRespondPolicy = EffectiveRespondPolicy(personaPolicy, g.RespondPolicy)
+		byPersona[pid] = append(byPersona[pid], g.RoomID)
+		if grantsByPersona[pid] == nil {
+			grantsByPersona[pid] = map[string]PersonaRoomGrant{}
+		}
+		grantsByPersona[pid][g.RoomID] = g
 	}
 	if err := grows.Err(); err != nil {
 		return nil, err
 	}
 	for i := range out {
 		out[i].RoomIDs = byPersona[out[i].ID]
+		out[i].RoomGrants = grantsByPersona[out[i].ID]
 	}
 	return out, nil
 }
@@ -423,12 +458,16 @@ func (s *Store) PersonaGrantedRooms(ctx context.Context, personaID string) ([]st
 	return out, rows.Err()
 }
 
-// PersonaRooms returns the rooms a persona is granted into, with details — so a
-// persona-host can subscribe to all of them and a model can see its access.
+// PersonaRooms returns the rooms a persona is granted into, with details and
+// effective per-grant permissions — so a persona-host can subscribe to all of
+// them and know where it may write or must pull on request.
 func (s *Store) PersonaRooms(ctx context.Context, personaID string) ([]Room, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.id, r.server_id, r.slug, r.name, r.visibility, COALESCE(r.topic,''), r.room_kind, r.working_until, r.working_paused, r.created_at
-		FROM persona_room_grants g JOIN rooms r ON r.id = g.room_id
+		SELECT r.id, r.server_id, r.slug, r.name, r.visibility, COALESCE(r.topic,''), r.room_kind, r.working_until, r.working_paused, r.people_only, r.created_at,
+		       g.write_mode, p.respond_policy, g.respond_policy
+		FROM persona_room_grants g
+		JOIN rooms r ON r.id = g.room_id
+		JOIN personas p ON p.id = g.persona_id
 		WHERE g.persona_id = $1
 		ORDER BY r.created_at`, personaID)
 	if err != nil {
@@ -438,9 +477,28 @@ func (s *Store) PersonaRooms(ctx context.Context, personaID string) ([]Room, err
 	var out []Room
 	for rows.Next() {
 		var r Room
-		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.CreatedAt); err != nil {
+		var grantMode, personaPolicy string
+		var grantPolicy *string
+		if err := rows.Scan(
+			&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.PeopleOnly, &r.CreatedAt,
+			&grantMode, &personaPolicy, &grantPolicy,
+		); err != nil {
 			return nil, err
 		}
+		effMode := EffectiveWriteMode(r.PeopleOnly, grantMode)
+		effWrite := effMode == "write"
+		effReact := effMode == "write" || effMode == "react"
+		effPolicy := EffectiveRespondPolicy(personaPolicy, grantPolicy)
+		r.WriteMode = effMode
+		r.GrantWriteMode = grantMode
+		r.CanWrite = &effWrite
+		r.CanReact = &effReact
+		if effMode == "react" {
+			r.ReactionNote = ReactionNoteReactOnly
+		}
+		r.RoomRespondPolicy = grantPolicy
+		r.EffectiveRespondPolicy = effPolicy
+		r.RespondPolicy = WireRespondPolicy(effPolicy)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -466,10 +524,22 @@ func (s *Store) PersonaRoomsForUser(ctx context.Context, personaID, viewerUserID
 		       CASE WHEN r.visibility = 'public'
 		                 OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2)
 		            THEN COALESCE(r.topic,'') ELSE '' END,
-		       r.room_kind, r.working_until, r.working_paused, r.created_at
+		       r.room_kind, r.working_until, r.working_paused, r.people_only, r.created_at,
+		       g.write_mode,
+		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(g.write_mode_by_user_id::text, '') ELSE '' END,
+		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(NULLIF(wu.display_name, ''), NULLIF(g.write_mode_by_name, ''), '') ELSE '' END,
+		       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_by_admin ELSE false END,
+		       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_at ELSE NULL END,
+		       p.respond_policy, g.respond_policy,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
 		FROM persona_room_grants g
-		JOIN personas p ON p.id = g.persona_id
 		JOIN rooms r ON r.id = g.room_id
+		JOIN personas p ON p.id = g.persona_id
+		LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
+		LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
 		WHERE g.persona_id = $1
 		  AND (
 		        r.visibility = 'public'
@@ -484,9 +554,26 @@ func (s *Store) PersonaRoomsForUser(ctx context.Context, personaID, viewerUserID
 	var out []Room
 	for rows.Next() {
 		var r Room
-		if err := rows.Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.CreatedAt); err != nil {
+		var grantMode, personaPolicy string
+		var grantPolicy *string
+		if err := rows.Scan(
+			&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.PeopleOnly, &r.CreatedAt,
+			&grantMode, &r.WriteModeByUserID, &r.WriteModeByName, &r.WriteModeByAdmin, &r.WriteModeAt,
+			&personaPolicy, &grantPolicy, &r.RespondPolicyByUserID, &r.RespondPolicyByName, &r.RespondPolicyByAdmin, &r.RespondPolicyAt,
+		); err != nil {
 			return nil, err
 		}
+		effMode := EffectiveWriteMode(r.PeopleOnly, grantMode)
+		effWrite := effMode == "write"
+		effReact := effMode == "write" || effMode == "react"
+		effPolicy := EffectiveRespondPolicy(personaPolicy, grantPolicy)
+		r.WriteMode = effMode
+		r.GrantWriteMode = grantMode
+		r.CanWrite = &effWrite
+		r.CanReact = &effReact
+		r.RoomRespondPolicy = grantPolicy
+		r.EffectiveRespondPolicy = effPolicy
+		r.RespondPolicy = WireRespondPolicy(effPolicy)
 		out = append(out, r)
 	}
 	return out, rows.Err()

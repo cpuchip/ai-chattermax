@@ -19,6 +19,7 @@ type Client struct {
 	mu           sync.Mutex
 	closed       bool
 	subs         map[string]bool      // channels this client is subscribed to
+	passiveRooms map[string]bool      // rooms where this persona is passive (server drops pushes)
 	subscribedAt time.Time            // when this client first subscribed to a channel
 	lastTyping   map[string]time.Time // channel -> last typing frame timestamp
 	lastStatus   time.Time            // last non-clear persona status frame timestamp
@@ -181,17 +182,18 @@ func (h *Hub) BroadcastRestarting(message string, retryMs int) {
 }
 
 // UpdatePersonaPolicy updates the in-memory respondPolicy on every live
-// connection for personaID and pushes a "policy" frame so agent clients switch
-// immediately without reconnecting.
+// connection for personaID and pushes a wire-safe "policy" frame so agent
+// clients switch immediately without reconnecting.
 func (h *Hub) UpdatePersonaPolicy(personaID, policy string) {
 	if personaID == "" || policy == "" {
 		return
 	}
+	wire := store.WireRespondPolicy(policy)
 	h.mu.Lock()
 	var targets []*Client
 	for c := range h.clients {
 		if c.who.Kind == "persona" && c.who.ID == personaID {
-			c.who.RespondPolicy = policy
+			c.who.RespondPolicy = wire
 			targets = append(targets, c)
 		}
 	}
@@ -199,10 +201,87 @@ func (h *Hub) UpdatePersonaPolicy(personaID, policy string) {
 	if len(targets) == 0 {
 		return
 	}
-	payload := marshal(policyFrame{Type: "policy", RespondPolicy: policy})
+	payload := marshal(policyFrame{Type: "policy", RespondPolicy: wire})
 	for _, c := range targets {
 		c.enqueue(payload)
 	}
+}
+
+// UpdatePersonaRoomGrant updates the live passiveRooms flag for personaID in
+// roomID and notifies human UIs watching that room so roster/settings update live.
+func (h *Hub) UpdatePersonaRoomGrant(personaID, roomID string, grant store.PersonaRoomGrant) {
+	if personaID == "" || roomID == "" {
+		return
+	}
+	isPassive := grant.EffectiveRespondPolicy == "passive"
+	h.mu.Lock()
+	for c := range h.clients {
+		if c.who.Kind == "persona" && c.who.ID == personaID {
+			if c.passiveRooms == nil {
+				c.passiveRooms = map[string]bool{}
+			}
+			if isPassive {
+				c.passiveRooms[roomID] = true
+			} else {
+				delete(c.passiveRooms, roomID)
+			}
+		}
+	}
+	subs := h.subs[roomID]
+	observers := make([]*Client, 0, len(subs))
+	for c := range subs {
+		if c.who.Kind != "persona" {
+			observers = append(observers, c)
+		}
+	}
+	h.mu.Unlock()
+	payload := marshal(personaGrantFrame{
+		Type:      "persona.grant",
+		PersonaID: personaID,
+		RoomID:    roomID,
+		Grant:     grant,
+	})
+	for _, c := range observers {
+		c.enqueue(payload)
+	}
+}
+
+// RefreshPersonaPassiveRooms replaces the live passiveRooms set on every open
+// socket for personaID (used when the agent's default respondPolicy changes).
+func (h *Hub) RefreshPersonaPassiveRooms(personaID string, passive map[string]bool) {
+	if personaID == "" {
+		return
+	}
+	h.mu.Lock()
+	for c := range h.clients {
+		if c.who.Kind == "persona" && c.who.ID == personaID {
+			next := make(map[string]bool, len(passive))
+			for rid, v := range passive {
+				if v {
+					next[rid] = true
+				}
+			}
+			c.passiveRooms = next
+		}
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) setClientPassiveRoom(c *Client, channel string, passive bool) {
+	h.mu.Lock()
+	if c.passiveRooms == nil {
+		c.passiveRooms = map[string]bool{}
+	}
+	if passive {
+		c.passiveRooms[channel] = true
+	} else {
+		delete(c.passiveRooms, channel)
+	}
+	h.mu.Unlock()
+}
+
+func (c *Client) isPassiveLocked(channel string) bool {
+	return c.who.Kind == "persona" && c.passiveRooms != nil && c.passiveRooms[channel]
 }
 
 // UpdatePersonaPaused updates the in-memory paused flag on every live
@@ -282,6 +361,7 @@ func (h *Hub) BroadcastRoomUpdated(room store.Room) {
 		WorkingUntil:        until,
 		WorkingPaused:       room.WorkingPaused,
 		WorkingPausedOrphan: room.WorkingPausedOrphan,
+		PeopleOnly:          room.PeopleOnly,
 		WorkRev:             room.WorkRev,
 		Stops:               stops,
 	}), nil)
@@ -576,6 +656,9 @@ func (h *Hub) BroadcastMessageEdited(channel, kind string, msg store.Message, ca
 	subs := h.subs[channel]
 	targets := make([]*Client, 0, len(subs))
 	for c := range subs {
+		if c.isPassiveLocked(channel) {
+			continue
+		}
 		targets = append(targets, c)
 	}
 	h.mu.RUnlock()
@@ -652,6 +735,9 @@ func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, r
 	subs := h.subs[channel]
 	targets := make([]*Client, 0, len(subs))
 	for c := range subs {
+		if c.isPassiveLocked(channel) {
+			continue
+		}
 		targets = append(targets, c)
 	}
 	h.mu.RUnlock()
@@ -703,7 +789,7 @@ func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, pers
 	var humans, personas []*Client
 	for c := range subs {
 		if c.who.Kind == "persona" {
-			if personaPayload != nil {
+			if personaPayload != nil && !c.isPassiveLocked(roomID) {
 				personas = append(personas, c)
 			}
 		} else {
@@ -836,7 +922,7 @@ func (h *Hub) broadcast(channel string, payload []byte, except *Client) {
 	subs := h.subs[channel]
 	targets := make([]*Client, 0, len(subs))
 	for c := range subs {
-		if c != except {
+		if c != except && !c.isPassiveLocked(channel) {
 			targets = append(targets, c)
 		}
 	}
@@ -854,7 +940,7 @@ func (h *Hub) broadcastMessage(channel string, basePayload, calledPayload []byte
 	subs := h.subs[channel]
 	targets := make([]*Client, 0, len(subs))
 	for c := range subs {
-		if c != except {
+		if c != except && !c.isPassiveLocked(channel) {
 			targets = append(targets, c)
 		}
 	}

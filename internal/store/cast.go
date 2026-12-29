@@ -28,6 +28,9 @@ const maxCastPerRoom = 50
 // 2026-06-10 Holodeck-3 table). Returns created=true when this use minted the
 // character.
 func (s *Store) ResolveSubPersona(ctx context.Context, personaID, roomID, name string) (SubPersona, bool, error) {
+	if err := CheckPersonaCanWriteRoomTx(ctx, s.pool, roomID, personaID); err != nil {
+		return SubPersona{}, false, err
+	}
 	var sp SubPersona
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, persona_id, room_id, display_name FROM sub_personas

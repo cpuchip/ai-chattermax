@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { CardView, GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, Room, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
+import type { CardView, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
 
 export interface ServerNotice {
   code: string
@@ -33,7 +33,7 @@ export interface GatewayHandlers {
   onPictureNote?: (channel: string, attachmentId: string, note: PictureNote) => void
   onCustomEmojiChanged?: (serverId: string) => void
   onUserAvatar?: (userId: string, avatarUrl: string) => void
-  onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number) => void
+  onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number, peopleOnly?: boolean) => void
   onRoomAdded?: (room: Room) => void
   onUnsubscribed?: (channel: string) => void
   onRoomMembersChanged?: (channel: string) => void
@@ -45,6 +45,7 @@ export interface GatewayHandlers {
     pausedByName?: string,
     pausedByAdmin?: boolean,
   ) => void
+  onPersonaGrant?: (personaId: string, roomId: string, grant: PersonaRoomGrant) => void
   onTaskChanged?: (channel: string, task: TaskView) => void
   onCardChanged?: (channel: string, card: CardView) => void
   onNotice?: (n: ServerNotice) => void
@@ -360,7 +361,7 @@ export class Gateway {
           const kind = f.roomKind === 'working' ? 'working' : 'people'
           const stops = Array.isArray(f.stops) ? (f.stops as RoomStop[]) : undefined
           const rev = typeof f.workRev === 'number' ? f.workRev : undefined
-          this.handlers.onRoomUpdated?.(f.channel, kind, typeof f.workingUntil === 'string' ? f.workingUntil : undefined, Boolean(f.workingPaused), stops, Boolean(f.workingPausedOrphan), rev)
+          this.handlers.onRoomUpdated?.(f.channel, kind, typeof f.workingUntil === 'string' ? f.workingUntil : undefined, Boolean(f.workingPaused), stops, Boolean(f.workingPausedOrphan), rev, Boolean(f.peopleOnly))
         }
         break
       case 'room.added':
@@ -395,6 +396,11 @@ export class Gateway {
             typeof f.pausedByName === 'string' ? f.pausedByName : undefined,
             Boolean(f.pausedByAdmin),
           )
+        }
+        break
+      case 'persona.grant':
+        if (f.personaId && f.roomId && f.grant) {
+          this.handlers.onPersonaGrant?.(f.personaId, f.roomId, f.grant as PersonaRoomGrant)
         }
         break
       case 'task.changed':

@@ -5,8 +5,69 @@ export interface Server { id: string; slug: string; name: string; ownerUserId: s
 export interface ServerInvite { id: string; serverId: string; createdBy: string; expiresAt: string; createdAt: string }
 export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
 export interface RoomStop { userId: string; name: string; stoppedAt: string }
-export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string; roomKind?: 'people' | 'working'; workingUntil?: string; workingPaused?: boolean; workingPausedOrphan?: boolean; workRev?: number; stops?: RoomStop[] }
-export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; pausedByUserId?: string; pausedByName?: string; pausedByAdmin?: boolean; pausedAt?: string; respondPolicy: string; avatarUrl?: string; roomIds?: string[]; ownerName?: string; ownerInRoom?: boolean }
+export type WriteMode = 'write' | 'react' | 'read'
+export interface PersonaRoomGrant {
+  roomId: string
+  writeMode: WriteMode
+  writeModeByUserId?: string
+  writeModeByName?: string
+  writeModeByAdmin?: boolean
+  writeModeAt?: string
+  respondPolicy?: string | null
+  effectiveRespondPolicy: string
+  respondPolicyByUserId?: string
+  respondPolicyByName?: string
+  respondPolicyByAdmin?: boolean
+  respondPolicyAt?: string
+}
+export interface Room {
+  id: string
+  serverId: string
+  slug: string
+  name: string
+  visibility: string
+  topic?: string
+  roomKind?: 'people' | 'working'
+  workingUntil?: string
+  workingPaused?: boolean
+  workingPausedOrphan?: boolean
+  peopleOnly?: boolean
+  workRev?: number
+  stops?: RoomStop[]
+  writeMode?: WriteMode
+  grantWriteMode?: WriteMode
+  canWrite?: boolean
+  canReact?: boolean
+  reactionNote?: string
+  writeModeByName?: string
+  writeModeByAdmin?: boolean
+  roomRespondPolicy?: string | null
+  effectiveRespondPolicy?: string
+  respondPolicyByName?: string
+  respondPolicyByAdmin?: boolean
+}
+export interface Persona {
+  id: string
+  serverId: string
+  ownerUserId: string
+  slug: string
+  displayName: string
+  hostKind: string
+  hostRef?: string
+  status: string
+  dmEnabled: boolean
+  paused?: boolean
+  pausedByUserId?: string
+  pausedByName?: string
+  pausedByAdmin?: boolean
+  pausedAt?: string
+  respondPolicy: string
+  avatarUrl?: string
+  roomIds?: string[]
+  roomGrants?: Record<string, PersonaRoomGrant>
+  ownerName?: string
+  ownerInRoom?: boolean
+}
 export interface TurnCounts {
   serverRepliesHour: number
   serverRepliesDay: number
@@ -503,7 +564,7 @@ export const api = {
     req<void>('DELETE', `/api/rooms/${roomId}/personas/${personaId}`),
   updateRoomWork: (
     roomId: string,
-    patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean },
+    patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean; peopleOnly?: boolean },
   ) => req<Room>('PATCH', `/api/rooms/${roomId}/work`, patch),
   roomUsage: (roomId: string) => req<RoomUsage>('GET', `/api/rooms/${roomId}/usage`),
 
@@ -513,8 +574,10 @@ export const api = {
     req<Persona>('POST', `/api/servers/${serverId}/personas`, { displayName, hostRef }),
   mintKey: (personaId: string, label?: string) =>
     req<{ key: string; personaId: string }>('POST', `/api/personas/${personaId}/keys`, { label }),
-  grantPersona: (personaId: string, roomId: string) =>
-    req<{ personaId: string; roomId: string }>('POST', `/api/personas/${personaId}/grants`, { roomId }),
+  grantPersona: (personaId: string, roomId: string, opts?: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
+    req<{ personaId: string; roomId: string }>('POST', `/api/personas/${personaId}/grants`, { roomId, ...opts }),
+  updatePersonaGrant: (personaId: string, roomId: string, patch: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
+    req<PersonaRoomGrant>('PATCH', `/api/personas/${personaId}/grants/${roomId}`, patch),
 
   // AXR2 — persona management (owner or server admin).
   personaGrants: (personaId: string) => req<Room[]>('GET', `/api/personas/${personaId}/grants`),

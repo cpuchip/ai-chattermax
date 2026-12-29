@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -145,7 +146,7 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 			return Participant{}, nil, nil, "", false, verr
 		}
 		if found {
-			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: store.SanitizeAvatarURL(p.AvatarURL), RespondPolicy: p.RespondPolicy, Paused: p.Paused}
+			who = Participant{ID: p.ID, Name: p.DisplayName, Kind: "persona", Avatar: store.SanitizeAvatarURL(p.AvatarURL), RespondPolicy: store.WireRespondPolicy(p.RespondPolicy), Paused: p.Paused}
 			return who, nil, &p, kid, true, nil
 		}
 	}
@@ -192,11 +193,21 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			h.handleMessage(c, f, human, persona)
 		case "history":
 			if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
+				if persona != nil && kind == "room" {
+					if _, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, f.Channel); gerr == nil && effPolicy == "passive" {
+						continue
+					}
+				}
 				h.sendHistory(c, f.Channel, kind, f.AfterID, f.AfterNum, f.AfterChangeSeq, f.Limit, f.Threaded)
 			}
 		case "typing":
 			if f.Channel != "" {
-				if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
+				if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
+					if persona != nil && kind == "room" {
+						if err := h.store.CheckPersonaCanWriteRoom(context.Background(), f.Channel, persona.ID); err != nil {
+							continue
+						}
+					}
 					if c.allowTyping(f.Channel, f.Stop, h.hub.now()) {
 						h.hub.broadcast(f.Channel, marshal(typingFrame{Type: "typing", Channel: f.Channel, Who: c.who.Name, WhoID: c.who.ID, WhoKind: c.who.Kind, Stop: f.Stop}), c)
 					}
@@ -207,9 +218,11 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 				noteCh := ""
 				note := ""
 				if f.Channel != "" && f.Note != "" {
-					if _, ok := h.channelKind(c, f.Channel, human, persona); ok {
-						noteCh = f.Channel
-						note = CleanStatusNote(f.Note)
+					if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
+						if kind != "room" || h.store.CheckPersonaCanWriteRoom(context.Background(), f.Channel, persona.ID) == nil {
+							noteCh = f.Channel
+							note = CleanStatusNote(f.Note)
+						}
 					}
 				}
 				h.hub.setPersonaStatus(persona.ID, f.State, noteCh, note)
@@ -244,6 +257,13 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 	if !ok {
 		return
 	}
+	isPassive := false
+	if persona != nil && kind == "room" {
+		if _, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, channel); gerr == nil {
+			isPassive = effPolicy == "passive"
+		}
+		h.hub.setClientPassiveRoom(c, channel, isPassive)
+	}
 	if !h.hub.subscribe(c, channel) {
 		// Already subscribed: still send a fresh presence snapshot so a waking
 		// tab or re-subscribing client refreshes its live roster cleanly.
@@ -259,6 +279,12 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		return
 	}
 	if !h.hub.isClientSubscribed(c, channel) {
+		return
+	}
+	// Passive rooms receive no catch-up history, initiative, or cast push on subscribe.
+	if isPassive {
+		c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.rosterFor(channel, c.who.Kind)}))
+		h.hub.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "join", Who: &c.who}), c)
 		return
 	}
 	// History + roster snapshot to the new subscriber, then announce to others.
@@ -303,6 +329,16 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 		if latest.Paused {
 			c.enqueue(marshal(errorFrame{Type: "error", Message: "this agent is paused"}))
+			return
+		}
+	}
+	if persona != nil && kind == "room" {
+		if err := h.store.CheckPersonaCanWriteRoom(context.Background(), f.Channel, persona.ID); store.IsAgentWriteRefusal(err) {
+			sendWriteRefusal(c, f.Channel, err)
+			return
+		} else if err != nil {
+			log.Printf("gateway people_only check: %v", err)
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "could not send message"}))
 			return
 		}
 	}
@@ -425,6 +461,10 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 	}
 	if err != nil {
+		if store.IsAgentWriteRefusal(err) {
+			sendWriteRefusal(c, f.Channel, err)
+			return
+		}
 		if err == store.ErrNoValidAttachments {
 			c.enqueue(marshal(errorFrame{Type: "error", Message: "could not attach those files"}))
 			return
@@ -558,8 +598,13 @@ func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, m
 		}
 		return []string{pid}, nil, false, nil
 	}
-	if msg.SenderKind == "persona" {
-		if room, err := h.store.GetRoom(ctx, channel); err == nil && room.WorkingPaused {
+	peopleOnly := false
+	if room, err := h.store.GetRoom(ctx, channel); err == nil {
+		peopleOnly = room.PeopleOnly
+		if room.PeopleOnly {
+			return nil, nil, true, nil
+		}
+		if msg.SenderKind == "persona" && room.WorkingPaused {
 			return nil, nil, true, nil
 		}
 	}
@@ -579,10 +624,19 @@ func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, m
 			pausedSet[p.ID] = true
 		}
 	}
+	grants, _ := h.store.EffectiveGrantsForRoom(ctx, channel)
 	filtered := make([]string, 0, len(ids))
 	var suppressedIDs []string
 	for _, id := range ids {
-		if pausedSet[id] {
+		suppress := pausedSet[id]
+		if !suppress {
+			if g, ok := grants[id]; ok {
+				if g.EffectiveRespondPolicy == "passive" || store.EffectiveWriteMode(peopleOnly, g.WriteMode) != "write" {
+					suppress = true
+				}
+			}
+		}
+		if suppress {
 			suppressedIDs = append(suppressedIDs, id)
 		} else {
 			filtered = append(filtered, id)
@@ -620,6 +674,9 @@ func (h *Handler) handleTurnAck(c *Client, f clientFrame, persona *store.Persona
 	}
 	kind, ok := h.channelKind(c, f.Channel, nil, persona)
 	if !ok || kind != "room" {
+		return
+	}
+	if err := h.store.CheckPersonaCanWriteRoom(context.Background(), f.Channel, persona.ID); err != nil {
 		return
 	}
 	now := time.Now().UTC()
@@ -680,6 +737,9 @@ func (h *Handler) handleRoomResting(c *Client, f clientFrame, persona *store.Per
 	}
 	kind, ok := h.channelKind(c, f.Channel, nil, persona)
 	if !ok || kind != "room" {
+		return
+	}
+	if err := h.store.CheckPersonaCanWriteRoom(context.Background(), f.Channel, persona.ID); err != nil {
 		return
 	}
 	now := time.Now().UTC()
@@ -1005,6 +1065,15 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 		}
 	}
 	ctx := context.Background()
+	if persona != nil && kind == "room" {
+		if err := h.store.CheckPersonaCanReactRoom(ctx, f.Channel, persona.ID); store.IsAgentWriteRefusal(err) {
+			sendWriteRefusal(c, f.Channel, err)
+			return
+		} else if err != nil {
+			log.Printf("gateway reaction write_mode check: %v", err)
+			return
+		}
+	}
 	emoji := f.Emoji
 	emojiName := ""
 	if emojiID, isCustom := store.ParseCustomEmojiReaction(emoji); isCustom {
@@ -1050,6 +1119,14 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 		err = h.store.RemoveReaction(ctx, f.MessageID, userID, personaID, emoji)
 	}
 	if err != nil {
+		if store.IsAgentWriteRefusal(err) {
+			sendWriteRefusal(c, f.Channel, err)
+			return
+		}
+		if errors.Is(err, store.ErrReactionLimit) {
+			c.enqueue(marshal(errorFrame{Type: "error", Code: "reaction_limit", Channel: f.Channel, Message: store.ErrReactionLimit.Error()}))
+			return
+		}
 		log.Printf("gateway reaction: %v", err)
 		return
 	}
@@ -1146,8 +1223,13 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 		return
 	}
 	roomPaused := false
-	if room, err := h.store.GetRoom(ctx, channel); err == nil && room.WorkingPaused {
-		roomPaused = true
+	peopleOnly := false
+	if room, err := h.store.GetRoom(ctx, channel); err == nil {
+		roomPaused = room.WorkingPaused
+		peopleOnly = room.PeopleOnly
+	}
+	if peopleOnly {
+		return
 	}
 	personas, err := h.store.PersonasForRoom(ctx, channel)
 	if err != nil || len(personas) == 0 {
@@ -1159,6 +1241,18 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 			pausedSet[p.ID] = true
 		}
 	}
+	grants, _ := h.store.EffectiveGrantsForRoom(ctx, channel)
+	isSuppressedTarget := func(pid string) bool {
+		if pausedSet[pid] {
+			return true
+		}
+		if g, ok := grants[pid]; ok {
+			if g.EffectiveRespondPolicy == "passive" || store.EffectiveWriteMode(peopleOnly, g.WriteMode) != "write" {
+				return true
+			}
+		}
+		return false
+	}
 	cast, _ := h.store.RoomCast(ctx, channel)
 	for i := range msgs {
 		if msgs[i].SystemNotice || msgs[i].SuppressedAddressing {
@@ -1166,9 +1260,9 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 		}
 		// Server-authored card wake notices address only their exact target
 		// persona ID (never parse @names out of the title/body, even if deleted).
-		// Paused personas stay silent; a stopped/paused room still wakes for cards.
+		// Paused/passive/non-write personas stay silent.
 		if msgs[i].SenderKind == "system" {
-			if msgs[i].SystemTargetPersonaID != "" && !pausedSet[msgs[i].SystemTargetPersonaID] {
+			if msgs[i].SystemTargetPersonaID != "" && !isSuppressedTarget(msgs[i].SystemTargetPersonaID) {
 				msgs[i].Addressed = []string{msgs[i].SystemTargetPersonaID}
 			} else {
 				msgs[i].Addressed = nil
@@ -1188,7 +1282,7 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 		}
 		filtered := make([]string, 0, len(ids))
 		for _, id := range ids {
-			if !pausedSet[id] && !supSet[id] {
+			if !isSuppressedTarget(id) && !supSet[id] {
 				filtered = append(filtered, id)
 			}
 		}
@@ -1196,6 +1290,17 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 			msgs[i].Addressed = filtered
 		}
 	}
+}
+
+func sendWriteRefusal(c *Client, channel string, err error) {
+	code := "read_only"
+	switch {
+	case errors.Is(err, store.ErrPeopleOnlyRoom):
+		code = "people_only"
+	case errors.Is(err, store.ErrPersonaReactOnly):
+		code = "react_only"
+	}
+	c.enqueue(marshal(errorFrame{Type: "error", Code: code, Channel: channel, Message: err.Error()}))
 }
 
 // channelKind reports whether the connection may access a channel and whether it

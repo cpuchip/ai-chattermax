@@ -194,10 +194,10 @@ func (s *Store) SetRoomStopByUser(ctx context.Context, roomID, userID string, st
 	}
 
 	err = tx.QueryRow(ctx, `
-		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at
 		FROM rooms WHERE id = $1
 		FOR UPDATE`, roomID,
-	).Scan(&prev.ID, &prev.ServerID, &prev.Slug, &prev.Name, &prev.Visibility, &prev.Topic, &prev.RoomKind, &prev.WorkingUntil, &prev.WorkingPaused, &prev.WorkingPausedOrphan, &prev.WorkRev, &prev.CreatedAt)
+	).Scan(&prev.ID, &prev.ServerID, &prev.Slug, &prev.Name, &prev.Visibility, &prev.Topic, &prev.RoomKind, &prev.WorkingUntil, &prev.WorkingPaused, &prev.WorkingPausedOrphan, &prev.PeopleOnly, &prev.WorkRev, &prev.CreatedAt)
 	if err != nil {
 		return Room{}, Room{}, false, err
 	}
@@ -222,17 +222,17 @@ func (s *Store) SetRoomStopByUser(ctx context.Context, roomID, userID string, st
 			UPDATE rooms
 			SET working_paused = $2, working_paused_orphan = $3, work_rev = work_rev + 1, working_resting_at = NULL
 			WHERE id = $1
-			RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
+			RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
 			roomID, nextPaused, nextOrphan,
-		).Scan(&updated.ID, &updated.ServerID, &updated.Slug, &updated.Name, &updated.Visibility, &updated.Topic, &updated.RoomKind, &updated.WorkingUntil, &updated.WorkingPaused, &updated.WorkingPausedOrphan, &updated.WorkRev, &updated.CreatedAt)
+		).Scan(&updated.ID, &updated.ServerID, &updated.Slug, &updated.Name, &updated.Visibility, &updated.Topic, &updated.RoomKind, &updated.WorkingUntil, &updated.WorkingPaused, &updated.WorkingPausedOrphan, &updated.PeopleOnly, &updated.WorkRev, &updated.CreatedAt)
 	} else {
 		err = tx.QueryRow(ctx, `
 			UPDATE rooms
 			SET working_paused = $2, working_paused_orphan = $3, work_rev = work_rev + 1
 			WHERE id = $1
-			RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at`,
+			RETURNING id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at`,
 			roomID, nextPaused, nextOrphan,
-		).Scan(&updated.ID, &updated.ServerID, &updated.Slug, &updated.Name, &updated.Visibility, &updated.Topic, &updated.RoomKind, &updated.WorkingUntil, &updated.WorkingPaused, &updated.WorkingPausedOrphan, &updated.WorkRev, &updated.CreatedAt)
+		).Scan(&updated.ID, &updated.ServerID, &updated.Slug, &updated.Name, &updated.Visibility, &updated.Topic, &updated.RoomKind, &updated.WorkingUntil, &updated.WorkingPaused, &updated.WorkingPausedOrphan, &updated.PeopleOnly, &updated.WorkRev, &updated.CreatedAt)
 	}
 	if err != nil {
 		return Room{}, Room{}, false, err
@@ -285,10 +285,10 @@ func (s *Store) PruneDepartedRoomStops(ctx context.Context) ([]DepartedStop, err
 		}
 		var rm Room
 		if qerr := tx.QueryRow(ctx, `
-			SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+			SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, people_only, work_rev, created_at
 			FROM rooms WHERE id = $1
 			FOR UPDATE`, roomID,
-		).Scan(&rm.ID, &rm.ServerID, &rm.Slug, &rm.Name, &rm.Visibility, &rm.Topic, &rm.RoomKind, &rm.WorkingUntil, &rm.WorkingPaused, &rm.WorkingPausedOrphan, &rm.WorkRev, &rm.CreatedAt); qerr != nil {
+		).Scan(&rm.ID, &rm.ServerID, &rm.Slug, &rm.Name, &rm.Visibility, &rm.Topic, &rm.RoomKind, &rm.WorkingUntil, &rm.WorkingPaused, &rm.WorkingPausedOrphan, &rm.PeopleOnly, &rm.WorkRev, &rm.CreatedAt); qerr != nil {
 			_ = tx.Rollback(ctx)
 			continue
 		}

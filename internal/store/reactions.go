@@ -2,8 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
+
+// ErrReactionLimit is returned when an agent tries to put more than 3
+// different emoji reactions on a single message.
+var ErrReactionLimit = errors.New("at most 3 emoji reactions per agent and message")
+
+// MaxPersonaReactionsPerMessage caps distinct emoji reactions per agent and message.
+const MaxPersonaReactionsPerMessage = 3
 
 // Reaction is one reactor's emoji on a message, resolved for rendering.
 type Reaction struct {
@@ -30,6 +38,45 @@ func (s *Store) MessageInChannel(ctx context.Context, messageID, channel string)
 // AddReaction stores a reaction. Exactly one of userID/personaID is set.
 // Re-adding an existing reaction is a no-op (unique index).
 func (s *Store) AddReaction(ctx context.Context, messageID string, userID, personaID *string, emoji string) error {
+	if personaID != nil && *personaID != "" {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin add reaction: %w", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var roomID *string
+		if err := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&roomID); err == nil && roomID != nil && *roomID != "" {
+			if cerr := CheckPersonaCanReactRoomTx(ctx, tx, *roomID, *personaID); cerr != nil {
+				return cerr
+			}
+		}
+		var already bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM message_reactions
+				WHERE message_id = $1 AND reactor_persona_id = $2 AND emoji = $3
+			)`, messageID, personaID, emoji).Scan(&already); err != nil {
+			return fmt.Errorf("check existing reaction: %w", err)
+		}
+		if !already {
+			var count int
+			if err := tx.QueryRow(ctx, `
+				SELECT count(DISTINCT emoji) FROM message_reactions
+				WHERE message_id = $1 AND reactor_persona_id = $2`, messageID, personaID).Scan(&count); err != nil {
+				return fmt.Errorf("count persona reactions: %w", err)
+			}
+			if count >= MaxPersonaReactionsPerMessage {
+				return ErrReactionLimit
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO message_reactions (message_id, reactor_user_id, reactor_persona_id, emoji)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT DO NOTHING`, messageID, userID, personaID, emoji); err != nil {
+			return fmt.Errorf("add reaction: %w", err)
+		}
+		return tx.Commit(ctx)
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO message_reactions (message_id, reactor_user_id, reactor_persona_id, emoji)
 		VALUES ($1, $2, $3, $4)
@@ -42,6 +89,27 @@ func (s *Store) AddReaction(ctx context.Context, messageID string, userID, perso
 
 // RemoveReaction deletes the reactor's emoji from a message (no-op if absent).
 func (s *Store) RemoveReaction(ctx context.Context, messageID string, userID, personaID *string, emoji string) error {
+	if personaID != nil && *personaID != "" {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin remove reaction: %w", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var roomID *string
+		if err := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&roomID); err == nil && roomID != nil && *roomID != "" {
+			if cerr := CheckPersonaCanReactRoomTx(ctx, tx, *roomID, *personaID); cerr != nil {
+				return cerr
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM message_reactions
+			WHERE message_id = $1 AND emoji = $4
+			  AND COALESCE(reactor_user_id, reactor_persona_id) = COALESCE($2::uuid, $3::uuid)`,
+			messageID, userID, personaID, emoji); err != nil {
+			return fmt.Errorf("remove reaction: %w", err)
+		}
+		return tx.Commit(ctx)
+	}
 	_, err := s.pool.Exec(ctx, `
 		DELETE FROM message_reactions
 		WHERE message_id = $1 AND emoji = $4

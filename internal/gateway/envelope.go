@@ -269,6 +269,7 @@ type roomUpdatedFrame struct {
 	WorkingUntil        string           `json:"workingUntil,omitempty"`
 	WorkingPaused       bool             `json:"workingPaused"`
 	WorkingPausedOrphan bool             `json:"workingPausedOrphan"`
+	PeopleOnly          bool             `json:"peopleOnly"`
 	WorkRev             int64            `json:"workRev"`
 	Stops               []store.RoomStop `json:"stops"`
 }
@@ -297,6 +298,13 @@ type personaPausedFrame struct {
 	PausedByAdmin  bool   `json:"pausedByAdmin,omitempty"`
 }
 
+type personaGrantFrame struct {
+	Type      string                 `json:"type"` // "persona.grant"
+	PersonaID string                 `json:"personaId"`
+	RoomID    string                 `json:"roomId"`
+	Grant     store.PersonaRoomGrant `json:"grant"`
+}
+
 type pictureNoteFrame struct {
 	Type         string            `json:"type"` // "picture.note"
 	Channel      string            `json:"channel"`
@@ -318,5 +326,7 @@ type taskChangedFrame struct {
 
 type errorFrame struct {
 	Type    string `json:"type"` // "error"
+	Code    string `json:"code,omitempty"`
+	Channel string `json:"channel,omitempty"`
 	Message string `json:"message"`
 }

@@ -65,6 +65,8 @@ func plainTaskErr(err error, sentinel error) string {
 
 func writeTaskErr(w http.ResponseWriter, err error, staleTask *store.TaskView) {
 	switch {
+	case store.IsAgentWriteRefusal(err):
+		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, store.ErrTaskNotFound):
 		writeErr(w, http.StatusNotFound, "task not found")
 	case errors.Is(err, store.ErrTaskHumanOnly):

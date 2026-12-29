@@ -412,6 +412,14 @@ func (s *Store) EditMessageByPersona(ctx context.Context, messageID, personaID, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Serialize against toggling people_only on the message's room.
+	var targetRoomID *string
+	if rerr := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&targetRoomID); rerr == nil && targetRoomID != nil && *targetRoomID != "" {
+		if cerr := CheckPersonaCanWriteRoomTx(ctx, tx, *targetRoomID, personaID); cerr != nil {
+			return EditMessageResult{}, cerr
+		}
+	}
+
 	q := `
 		WITH old AS (
 			SELECT id, body AS prev_body

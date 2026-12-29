@@ -948,6 +948,7 @@ export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room)
       workingUntil: existing.workingUntil,
       workingPaused: existing.workingPaused,
       workingPausedOrphan: existing.workingPausedOrphan,
+      peopleOnly: existing.peopleOnly,
       stops: existing.stops,
       workRev: existing.workRev,
     }
@@ -1189,7 +1190,7 @@ function ensureGateway() {
     onUserAvatar: (userId, avatarUrl) => {
       applyUserAvatarToState(userId, avatarUrl)
     },
-    onRoomUpdated: (ch, roomKind, workingUntil, workingPaused, stops, workingPausedOrphan, workRev) => {
+    onRoomUpdated: (ch, roomKind, workingUntil, workingPaused, stops, workingPausedOrphan, workRev, peopleOnly) => {
       const r = state.rooms.find((x) => x.id === ch)
       if (!r) return
       const curRev = r.workRev ?? 0
@@ -1199,6 +1200,7 @@ function ensureGateway() {
       r.workingUntil = workingUntil
       r.workingPaused = Boolean(workingPaused)
       r.workingPausedOrphan = Boolean(workingPausedOrphan)
+      r.peopleOnly = Boolean(peopleOnly)
       r.workRev = nextRev
       r.stops = stops ?? (workingPaused ? r.stops : [])
       const cachedPref = state.roomNotifPrefs[ch]
@@ -1250,6 +1252,17 @@ function ensureGateway() {
       applyPause(state.personas.find((x) => x.id === personaId))
       for (const m of state.registry) {
         applyPause(m.personas?.find((x) => x.id === personaId))
+      }
+    },
+    onPersonaGrant: (personaId, roomId, grant) => {
+      const apply = (p?: { roomGrants?: Record<string, typeof grant> }) => {
+        if (!p) return
+        if (!p.roomGrants) p.roomGrants = {}
+        p.roomGrants[roomId] = grant
+      }
+      apply(state.personas.find((x) => x.id === personaId))
+      for (const m of state.registry) {
+        apply(m.personas?.find((x) => x.id === personaId))
       }
     },
     onTaskChanged: (ch, task) => {
@@ -2843,7 +2856,7 @@ export const actions = {
 
   async updateRoomWork(
     roomId: string,
-    patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean },
+    patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean; peopleOnly?: boolean },
   ) {
     const updated = await api.updateRoomWork(roomId, patch)
     const idx = state.rooms.findIndex((r) => r.id === roomId)

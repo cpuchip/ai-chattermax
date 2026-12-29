@@ -30,6 +30,21 @@ const workingPersonaIds = computed(() => {
   return new Set(Object.entries(m).filter(([, exp]) => exp > nowTick.value).map(([id]) => id))
 })
 
+const currentRoom = computed(() => state.rooms.find((r) => r.id === state.currentRoomId))
+const agentBadges = (personaId: string): string[] => {
+  const p = state.personas.find((x) => x.id === personaId)
+  if (!p) return []
+  const grant = p.roomGrants?.[state.currentRoomId]
+  const rawMode = grant?.writeMode ?? 'write'
+  const effMode = currentRoom.value?.peopleOnly && rawMode === 'write' ? 'react' : rawMode
+  const effPolicy = grant?.effectiveRespondPolicy ?? p.respondPolicy ?? 'mentioned'
+  const badges: string[] = []
+  if (effMode === 'read') badges.push('reads only')
+  else if (effMode === 'react') badges.push('reacts only')
+  if (effPolicy === 'passive') badges.push('passive')
+  return badges
+}
+
 // All agents in this channel: connected ones plus granted-but-offline ones.
 // Honest status words: working (with elapsed minutes when known), free, not here,
 // or blank when unknown/expired (never guessed).
@@ -121,6 +136,7 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
           <div class="cm-rrow" :class="{ offline: p.status === 'not here', 'has-note': !!(p.note && p.status !== 'not here') }">
             <span class="ico" :class="p.status === 'not here' ? 'off' : ''">◆</span>
             <span class="cm-rname">{{ p.name }}</span>
+            <span v-for="b in agentBadges(p.id)" :key="b" class="cm-agent-grant-tag">{{ b }}</span>
             <span v-if="p.status" class="cm-agent-state" :class="p.status === 'working' ? 'working' : p.status === 'free' ? 'free' : 'offline'">{{ p.label }}</span>
             <button v-if="dmEnabled(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message agent" @click="actions.openDMWithPersona(p.id)">✉</button>
             <div v-if="p.note && p.status !== 'not here'" class="cm-agent-note">{{ p.note }}</div>

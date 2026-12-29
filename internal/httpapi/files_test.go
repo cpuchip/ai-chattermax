@@ -36,6 +36,7 @@ type fakeFileDB struct {
 	personas    map[string]store.Persona // key -> persona
 	userRooms   map[string]bool          // userID:roomID
 	personaRoom map[string]bool          // personaID:roomID
+	peopleOnly  map[string]bool          // roomID -> people_only
 	serverOwner map[string]string        // roomID -> ownerUserID
 	atts        map[string]store.StoredAttachment
 	seq         int
@@ -47,6 +48,7 @@ func newFakeFileDB() *fakeFileDB {
 		personas:    map[string]store.Persona{"key_active": {ID: "p1", DisplayName: "Helper"}},
 		userRooms:   map[string]bool{"u1:r1": true},
 		personaRoom: map[string]bool{"p1:r1": true},
+		peopleOnly:  map[string]bool{},
 		serverOwner: map[string]string{"r1": "u2"},
 		atts:        map[string]store.StoredAttachment{},
 	}
@@ -61,6 +63,12 @@ func (f *fakeFileDB) UserCanAccessRoom(_ context.Context, roomID, userID string)
 }
 func (f *fakeFileDB) PersonaCanAccessRoom(_ context.Context, personaID, roomID string) (bool, error) {
 	return f.personaRoom[personaID+":"+roomID], nil
+}
+func (f *fakeFileDB) CheckPersonaCanWriteRoom(_ context.Context, roomID, _ string) error {
+	if f.peopleOnly[roomID] {
+		return store.ErrPeopleOnlyRoom
+	}
+	return nil
 }
 func (f *fakeFileDB) ReservePendingAttachment(_ context.Context, in store.PendingAttachmentInput, limits store.AttachmentReserveLimits) (store.Attachment, error) {
 	ub, uc, sb, _ := f.AttachmentUsageTotals(context.Background(), in.UploaderUserID, in.UploaderPersonaID, time.Now().Add(-time.Hour))

@@ -120,6 +120,7 @@ export function createGatewayClient({
   onMessage = () => {},
   onRoomsChanged = () => {},
   onAuthRefused = () => {},
+  onError = () => {},
   log = () => {},
 }) {
   const { baseUrl: cleanBase, wsUrl } = validateServerUrl(baseUrl);
@@ -135,6 +136,7 @@ export function createGatewayClient({
   const unsubscribedAt = new Map(); // roomId -> monotonic seq of last server unsubscribed frame
   let unsubscribeSeq = 0;
   const pendingEcho = [];
+  const REFUSED_PEOPLE_ONLY = Symbol("people_only");
   // Unconfirmed or disconnected sends queued for at most one retry after reconnect.
   const retryAfterReconnect = [];
   const MAX_RETRY_QUEUE = 20;
@@ -232,6 +234,10 @@ export function createGatewayClient({
     const echoes = [];
     for (const chunk of chunks) {
       const m = await sendOneChunk(channelId, chunk, { allowRetry: true });
+      if (m === REFUSED_PEOPLE_ONLY) {
+        echoes.push(null);
+        break;
+      }
       echoes.push(m);
     }
     return echoes;
@@ -263,6 +269,33 @@ export function createGatewayClient({
       rooms.delete(f.channel);
       subscribed.delete(f.channel);
       log(`unsubscribed from ${f.channel} by server`);
+      return;
+    }
+    if (f.type === "error") {
+      const msg = redactSecrets(String(f.message || ""));
+      const isFinalRefusal =
+        f.code === "people_only" ||
+        f.code === "read_only" ||
+        f.code === "react_only" ||
+        msg === "only people write in this room" ||
+        msg === "this agent can only read in this room" ||
+        msg === "this agent can only react in this room";
+      if (isFinalRefusal) {
+        const ch = typeof f.channel === "string" ? f.channel : "";
+        if (ch) {
+          for (let i = retryAfterReconnect.length - 1; i >= 0; i--) {
+            if (retryAfterReconnect[i].channelId === ch) retryAfterReconnect.splice(i, 1);
+          }
+          const idx = pendingEcho.findIndex((p) => p.channel === ch);
+          if (idx >= 0) pendingEcho.splice(idx, 1)[0].resolve(REFUSED_PEOPLE_ONLY);
+        } else if (pendingEcho.length > 0) {
+          pendingEcho.shift().resolve(REFUSED_PEOPLE_ONLY);
+        }
+        log(`message refused${ch ? ` in ${ch}` : ""}: ${msg || "only people write in this room"}`);
+      } else if (msg) {
+        log(`gateway error: ${msg}`);
+      }
+      onError(f);
       return;
     }
     if (f.type === "message") {
