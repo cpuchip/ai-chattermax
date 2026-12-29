@@ -2952,8 +2952,8 @@ input, textarea, select { font-family: inherit; }
   .cm-bridge-tag b { margin: 0; font-size: 14px; }
 }
 @container (max-width: 700px) {
-  .cm-bridge { overflow-y: auto; }
-  .cm-bridge-grid { grid-template: minmax(66dvh, auto) auto / minmax(0, 1fr); }
+  /* The grid scrolls, not .cm-bridge: a container query never styles the container itself. */
+  .cm-bridge-grid { grid-template: minmax(66dvh, auto) auto / minmax(0, 1fr); overflow-x: hidden; overflow-y: auto; }
   .cm-bridge-room-col { min-height: 68dvh; }
   .cm-bridge-panel { padding: 12px 14px 36px; border-inline-start: 0; border-top: 1px solid rgba(212, 168, 83, 0.35); overflow: visible; }
   .cm-bridge-tag, .cm-bridge-name { display: none; }
@@ -3374,7 +3374,8 @@ input, textarea, select { font-family: inherit; }
   }
   .cm-bridge-mobile-toggle {
     display: inline-flex;
-    min-height: 36px;
+    align-items: center;
+    min-height: 44px;
   }
   .cm-bridge-mobile-lead {
     display: block;
@@ -3396,7 +3397,7 @@ input, textarea, select { font-family: inherit; }
     line-height: 1.2;
   }
   .cm-bridge-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .cm-bridge-grid:not(.mobile-room) .cm-bridge-room-col {
     display: none;
