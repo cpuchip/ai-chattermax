@@ -282,7 +282,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
   stopCountdown('replaced')
   const targetKey = target.threadRootId ? `${target.channelId}|${target.threadRootId}` : target.channelId
   const getCtx = (): AutoSendCheckContext => {
-    const activeKey = currentActiveThreadRoot() && target.threadRootId
+    const activeKey = currentActiveThreadRoot()
       ? `${currentActiveChannel()}|${currentActiveThreadRoot()}`
       : currentActiveChannel()
     return {
@@ -316,6 +316,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       const atts = (state.pendingAttachments[target.channelId] ?? []).map((a) => a.id)
       actions.send(body, atts.length ? atts : undefined, undefined, { spoken: true })
       delete state.drafts[target.channelId]
+      delete state.pendingAttachments[target.channelId]
       actions.persistChannelDraft(target.channelId)
       state.composerSyncSeq += 1
     }
@@ -423,10 +424,11 @@ export function beginVoiceHold(opts: {
       : true
   const userActivated = opts.userActivated !== undefined ? opts.userActivated : navActivation
 
+  const hasPendingAtts = !opts.threadRootId && (state.pendingAttachments[opts.channelId]?.length ?? 0) > 0
   ensureController().startHold({
     channelId: opts.channelId,
     threadRootId: opts.threadRootId,
-    hadExistingDraft: Boolean(opts.existingDraftText.trim()),
+    hadExistingDraft: Boolean(opts.existingDraftText.trim()) || hasPendingAtts,
     userActivated,
   })
 }

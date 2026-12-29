@@ -5,6 +5,7 @@ import { state, actions } from '../store'
 import VoiceBanner from './VoiceBanner.vue'
 import Sidebar from './Sidebar.vue'
 import SettingsView from './SettingsView.vue'
+import ThreadPanel from './ThreadPanel.vue'
 import {
   voiceState,
   beginVoiceHold,
@@ -269,5 +270,67 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
       expect(sendSpy).not.toHaveBeenCalled()
       expect(state.drafts['room-1']).toBe('short check line')
     }
+  })
+
+  it('blocks room auto-send if a thread opens while transcribing, clears attachments on auto-send, and cancels ThreadPanel hold on unmount', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+
+    // 1. Opening a thread while a room utterance is transcribing prevents room auto-send.
+    state.drafts['room-1'] = ''
+    worker.nextText = 'short room check'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    // Open a thread during the trailing/transcribing phase!
+    state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
+    await vi.advanceTimersByTimeAsync(450)
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(state.drafts['room-1']).toBe('short room check')
+    state.activeThread = null
+
+    // 2. Staged pending attachment counts as existing composer content (no auto-send),
+    // and any pending attachment added during countdown is cleared cleanly on auto-send.
+    state.drafts['room-1'] = ''
+    state.pendingAttachments['room-1'] = [{ id: 'att-1', kind: 'image', name: 'pic.png' }]
+    worker.nextText = 'picture caption'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(450)
+    expect(voiceState.countdownActive).toBe(false)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // Attachment added after countdown started is cleared when auto-send fires.
+    state.drafts['room-1'] = ''
+    delete state.pendingAttachments['room-1']
+    worker.nextText = 'send with late attachment'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(450)
+    expect(voiceState.countdownActive).toBe(true)
+    state.pendingAttachments['room-1'] = [{ id: 'att-2', kind: 'image', name: 'late.png' }]
+    await vi.advanceTimersByTimeAsync(4200)
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect(state.pendingAttachments['room-1']).toBeUndefined()
+
+    // 3. ThreadPanel cancels active hold on unmount and resets state cleanly.
+    state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
+    state.threadRoots['root-msg-1'] = {
+      id: 'root-msg-1', roomId: 'room-1', senderId: 'user-1', sender: 'Alice', senderKind: 'human', body: 'Root', ts: new Date().toISOString(),
+    }
+    state.threadMessages['root-msg-1'] = []
+    const tp = mount(ThreadPanel)
+    await nextTick()
+    const tBtn = tp.find('button.cm-voice-btn')
+    expect(tBtn.exists()).toBe(true)
+    await tBtn.trigger('keydown', { key: ' ' })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(activeTracks).toBe(1)
+    tp.unmount()
+    expect(activeTracks).toBe(0)
   })
 })

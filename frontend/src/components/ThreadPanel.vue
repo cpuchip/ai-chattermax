@@ -466,6 +466,11 @@ function onThreadVoiceKeyup(e: KeyboardEvent) {
   }
 }
 
+function onThreadVoiceBlur() {
+  threadVoicePointerId = null
+  threadVoiceKeyHeld = false
+}
+
 function onThreadDraftInput(e: Event) {
   const val = (e.target as HTMLTextAreaElement).value
   stopCountdown('typing')
@@ -519,6 +524,7 @@ watch(
 
 onMounted(() => {
   document.addEventListener('keydown', onDocKeydown)
+  window.addEventListener('blur', onThreadVoiceBlur)
   stopThreadAttention = subscribeAttention(
     () => scheduleThreadCallRead(),
     () => cancelThreadCallRead(),
@@ -529,6 +535,12 @@ onUnmounted(() => {
   stopThreadAttention = null
   cancelThreadCallRead()
   document.removeEventListener('keydown', onDocKeydown)
+  window.removeEventListener('blur', onThreadVoiceBlur)
+  if (threadVoicePointerId !== null || threadVoiceKeyHeld) {
+    threadVoicePointerId = null
+    threadVoiceKeyHeld = false
+    cancelVoiceHold(false)
+  }
 })
 </script>
 
