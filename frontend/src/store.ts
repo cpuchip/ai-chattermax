@@ -2289,8 +2289,20 @@ export const actions = {
     state.openFocusNotice = ''
     void this.loadMeOpen(scope)
   },
-  async answerCard(cardId: string, rev: number, choice: string | null, note = ''): Promise<CardView> {
-    const updated = await api.answerCard(cardId, rev, choice, note)
+  async answerCard(cardId: string, rev: number, choice: string | null, note = '', seenAnswerAt = ''): Promise<CardView> {
+    let updated: CardView
+    try {
+      updated = seenAnswerAt
+        ? await api.answerCard(cardId, rev, choice, note, seenAnswerAt)
+        : await api.answerCard(cardId, rev, choice, note)
+    } catch (e) {
+      const data = (e as ApiError)?.data as { card?: CardView } | undefined
+      if (data?.card?.roomId) {
+        upsertCard(data.card.roomId, data.card)
+        scheduleRefreshMeOpen(0)
+      }
+      throw e
+    }
     if (updated.roomId) upsertCard(updated.roomId, updated)
     const now = new Date().toISOString()
     let clearedRinging = 0
@@ -2312,8 +2324,18 @@ export const actions = {
     scheduleRefreshMeOpen(0)
     return updated
   },
-  async undoCardAnswer(cardId: string, rev: number): Promise<CardView> {
-    const updated = await api.undoCardAnswer(cardId, rev)
+  async undoCardAnswer(cardId: string, rev: number, seenAnswerAt?: string): Promise<CardView> {
+    let updated: CardView
+    try {
+      updated = await api.undoCardAnswer(cardId, rev, seenAnswerAt)
+    } catch (e) {
+      const data = (e as ApiError)?.data as { card?: CardView } | undefined
+      if (data?.card?.roomId) {
+        upsertCard(data.card.roomId, data.card)
+        scheduleRefreshMeOpen(0)
+      }
+      throw e
+    }
     if (updated.roomId) upsertCard(updated.roomId, updated)
     for (const n of state.notifications) {
       if (n.kind === 'decision_card' && n.cardId === cardId) n.readAt = undefined

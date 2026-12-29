@@ -211,7 +211,7 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     // Undo brings the number right back (1 -> 2) on both Bridge and Waits for me
     await w.find('.cm-bridge-noted-undo').trigger('click')
     await flushPromises()
-    expect(undoSpy).toHaveBeenCalledWith('card-principles', 2)
+    expect(undoSpy).toHaveBeenCalledWith('card-principles', 2, '2026-12-29T02:05:00Z')
     expect(bridgeDoorState.waitingCount).toBe(2)
     expect(state.openAllWaitingCount).toBe(2)
     expect(w.text()).toContain('you · 2')

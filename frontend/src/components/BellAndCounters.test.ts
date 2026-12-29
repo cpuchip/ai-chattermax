@@ -3,8 +3,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import Shell from './Shell.vue'
 import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
+import QuestionCard from './QuestionCard.vue'
 import { actions, state } from '../store'
-import { api, type Message, type Notification, type OpenBoard } from '../api'
+import { api, type CardView, type Message, type Notification, type OpenBoard } from '../api'
 import { resetAttentionForTest } from '../lib/attention'
 import { useScripturePanel } from '../composables/useScripturePanel'
 
@@ -478,5 +479,86 @@ describe('Bell count after reload', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows "You already answered this on another device: <choice>" on 409 conflict and requires a deliberate Change tap', async () => {
+    const baseCard: CardView = {
+      id: 'c-conflict',
+      serverId: 's1',
+      roomId: 'r1',
+      rev: 1,
+      kind: 'question',
+      title: 'Deploy window?',
+      text: 'Pick a time',
+      choices: ['Morning', 'Evening'],
+      owner: 'Helper',
+      waitingOnIds: ['u-alice'],
+      waitingOn: [{ id: 'u-alice', name: 'Alice' }],
+      level: 'needs_answer',
+      state: 'open',
+      answers: [],
+      disclaimer: '',
+      createdAt: '2026-12-29T06:00:00Z',
+      updatedAt: '2026-12-29T06:00:00Z',
+    }
+    const phoneCard: CardView = {
+      ...baseCard,
+      state: 'answered',
+      pendingUntil: new Date(Date.now() + 55_000).toISOString(),
+      answers: [{ byId: 'u-alice', by: 'Alice', choice: 'Morning', note: 'phone note', at: '2026-12-29T06:01:00.123456Z' }],
+    }
+    const changedCard: CardView = {
+      ...baseCard,
+      state: 'answered',
+      pendingUntil: new Date(Date.now() + 58_000).toISOString(),
+      answers: [{ byId: 'u-alice', by: 'Alice', choice: 'Evening', note: '', at: '2026-12-29T06:01:05.000000Z' }],
+    }
+
+    const calls: Array<{ body: Record<string, unknown> }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url === '/api/cards/c-conflict/answer' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        calls.push({ body })
+        if (calls.length === 1) {
+          return new Response(JSON.stringify({
+            error: 'You already answered this on another device',
+            code: 'answer_changed',
+            card: phoneCard,
+          }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify(changedCard), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    const w = mount(QuestionCard, {
+      props: { card: baseCard, me: state.me },
+    })
+    await flushPromises()
+
+    // Tap "Evening" on stale page -> 409 conflict
+    const eveningBtn = w.findAll('.cm-qcard-choice').find((b) => b.text().includes('Evening'))!
+    await eveningBtn.trigger('click')
+    await flushPromises()
+
+    expect(calls.length).toBe(1)
+    expect(calls[0].body.seenAnswerAt).toBe('')
+    const banner = w.find('.cm-qcard-conflict')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('You already answered this on another device: Morning')
+    const changeBtn = banner.find('button.cm-qcard-conflict-change')
+    expect(changeBtn.exists()).toBe(true)
+    expect(changeBtn.text()).toBe('Change')
+
+    // Second, deliberate tap on Change sends seenAnswerAt matching phoneCard's answer timestamp
+    await changeBtn.trigger('click')
+    await flushPromises()
+
+    expect(calls.length).toBe(2)
+    expect(calls[1].body.seenAnswerAt).toBe('2026-12-29T06:01:00.123456Z')
+    expect(calls[1].body.choice).toBe('Evening')
+    expect(w.find('.cm-qcard-conflict').exists()).toBe(false)
+    w.unmount()
   })
 })

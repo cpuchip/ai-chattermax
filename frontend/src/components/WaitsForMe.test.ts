@@ -208,7 +208,7 @@ describe('Waits for me view and QuestionCard', () => {
     expect(undoBtn.exists()).toBe(true)
     await undoBtn.trigger('click')
     await flushPromises()
-    expect(undoSpy).toHaveBeenCalledWith('c1', 1)
+    expect(undoSpy).toHaveBeenCalledWith('c1', 1, expect.any(String))
   })
 
   it('folds card locally on Later without calling the server, and sends note-only with choice=null', async () => {

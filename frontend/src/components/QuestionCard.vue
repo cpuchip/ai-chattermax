@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { CardView, User } from '../api'
+import type { ApiError, CardView, User } from '../api'
 import { renderMarkdown } from '../lib/markdown'
 import { actions } from '../store'
 
@@ -27,6 +27,13 @@ const noteOpen = ref(false)
 const noteText = ref('')
 const internalBusy = ref(false)
 const internalErr = ref('')
+const conflict = ref<{
+  freshCard: CardView
+  choice: string | null
+  note: string
+  label: string
+  kind: 'answer' | 'undo'
+} | null>(null)
 const nowMs = ref(Date.now())
 const rootEl = ref<HTMLElement | null>(null)
 let tickTimer: ReturnType<typeof setInterval> | undefined
@@ -55,6 +62,7 @@ watch(() => props.card.pendingUntil, () => { nowMs.value = Date.now(); syncTimer
 watch(() => props.card.id, () => {
   noteText.value = ''
   internalErr.value = ''
+  conflict.value = null
 })
 onBeforeUnmount(() => { if (tickTimer) clearInterval(tickTimer) })
 
@@ -80,6 +88,21 @@ function formatAnswerTime(iso?: string): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+function formatOtherDeviceChoice(card: CardView): string {
+  const ans = (card.answers ?? []).find((a) => a.byId === props.me?.id)
+  if (!ans) return 'another choice'
+  if (ans.choice && ans.note) return `${ans.choice} ("${ans.note}")`
+  return ans.choice || ans.note || 'another choice'
+}
+
+function extractAnswerConflict(e: unknown): CardView | null {
+  const err = e as ApiError | undefined
+  if (err?.status !== 409) return null
+  const data = err.data as { code?: string; card?: CardView } | undefined
+  if (data?.code !== 'answer_changed' || !data.card) return null
+  return data.card
+}
+
 async function submitAnswer(choice: string | null) {
   if (busy.value) return
   const trimmedNote = noteText.value.trim()
@@ -102,14 +125,65 @@ async function submitAnswer(choice: string | null) {
   }
   internalBusy.value = true
   internalErr.value = ''
+  conflict.value = null
   try {
-    const updated = await actions.answerCard(props.card.id, props.card.rev, choice, trimmedNote)
+    const seenAt = myAnswer.value?.at ?? ''
+    const updated = await actions.answerCard(props.card.id, props.card.rev, choice, trimmedNote, seenAt)
     noteText.value = ''
     noteOpen.value = false
     emit('updated', updated)
   } catch (e) {
-    internalErr.value = (e as Error).message || 'Could not save answer.'
-    emit('updated')
+    const freshCard = extractAnswerConflict(e)
+    if (freshCard) {
+      conflict.value = {
+        freshCard,
+        choice,
+        note: trimmedNote,
+        label: formatOtherDeviceChoice(freshCard),
+        kind: 'answer',
+      }
+      emit('updated', freshCard)
+    } else {
+      internalErr.value = (e as Error).message || 'Could not save answer.'
+      emit('updated')
+    }
+  } finally {
+    internalBusy.value = false
+  }
+}
+
+async function confirmChangeAnswer() {
+  const cur = conflict.value
+  if (!cur || busy.value) return
+  const freshAns = (cur.freshCard.answers ?? []).find((a) => a.byId === props.me?.id)
+  internalBusy.value = true
+  internalErr.value = ''
+  try {
+    const updated = await actions.answerCard(
+      cur.freshCard.id,
+      cur.freshCard.rev,
+      cur.choice,
+      cur.note,
+      freshAns?.at ?? '',
+    )
+    conflict.value = null
+    noteText.value = ''
+    noteOpen.value = false
+    emit('updated', updated)
+  } catch (e) {
+    const newerCard = extractAnswerConflict(e)
+    if (newerCard) {
+      conflict.value = {
+        ...cur,
+        freshCard: newerCard,
+        label: formatOtherDeviceChoice(newerCard),
+      }
+      emit('updated', newerCard)
+    } else {
+      conflict.value = null
+      internalErr.value = (e as Error).message || 'Could not save answer.'
+      emit('updated')
+    }
   } finally {
     internalBusy.value = false
   }
@@ -123,12 +197,26 @@ async function undoAnswer() {
   }
   internalBusy.value = true
   internalErr.value = ''
+  conflict.value = null
   try {
-    const updated = await actions.undoCardAnswer(props.card.id, props.card.rev)
+    const seenAt = myAnswer.value?.at ?? ''
+    const updated = await actions.undoCardAnswer(props.card.id, props.card.rev, seenAt)
     emit('updated', updated)
   } catch (e) {
-    internalErr.value = (e as Error).message || 'Could not undo answer.'
-    emit('updated')
+    const freshCard = extractAnswerConflict(e)
+    if (freshCard) {
+      conflict.value = {
+        freshCard,
+        choice: null,
+        note: '',
+        label: formatOtherDeviceChoice(freshCard),
+        kind: 'undo',
+      }
+      emit('updated', freshCard)
+    } else {
+      internalErr.value = (e as Error).message || 'Could not undo answer.'
+      emit('updated')
+    }
   } finally {
     internalBusy.value = false
   }
@@ -287,6 +375,25 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
     <div v-else-if="card.answers?.length" class="cm-qcard-other-answers">
       <div v-for="a in card.answers" :key="a.byId" class="cm-qcard-ans-txt">
         <strong>{{ a.by }}</strong>: {{ a.choice || a.note }}<span v-if="a.choice && a.note" class="cm-qcard-ans-note"> "{{ a.note }}"</span>
+      </div>
+    </div>
+
+    <div v-if="conflict" class="cm-qcard-conflict" role="alert">
+      <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ conflict.label }}</div>
+      <div class="cm-qcard-conflict-actions">
+        <button
+          v-if="conflict.kind === 'answer'"
+          type="button"
+          class="cm-btn xs cm-qcard-conflict-change"
+          :disabled="busy"
+          @click="confirmChangeAnswer"
+        >Change</button>
+        <button
+          type="button"
+          class="cm-btn xs alt cm-qcard-conflict-keep"
+          :disabled="busy"
+          @click="conflict = null"
+        >Keep it</button>
       </div>
     </div>
 

@@ -4316,6 +4316,25 @@ input, textarea, select { font-family: inherit; }
   background: rgba(56, 178, 172, 0.12);
   border: 1px solid rgba(94, 234, 212, 0.35);
 }
+.cm-qcard-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--ship-radius-sm);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--ship-text-primary);
+}
+.cm-qcard-conflict-txt {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.cm-qcard-conflict-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .cm-qcard-ans-txt {
   font-size: 13px;
   color: var(--ship-text-primary);

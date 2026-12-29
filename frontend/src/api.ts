@@ -688,10 +688,13 @@ export const api = {
     req<OpenBoard>('GET', serverId ? `/api/me/open?server=${encodeURIComponent(serverId)}` : '/api/me/open'),
   listRoomCards: (roomId: string, limit = 50) =>
     req<{ cards: CardView[] }>('GET', `/api/rooms/${roomId}/cards?limit=${limit}`),
-  answerCard: (cardId: string, rev: number, choice: string | null, note: string) =>
-    req<CardView>('POST', `/api/cards/${cardId}/answer`, { rev, choice, note }),
-  undoCardAnswer: (cardId: string, rev: number) =>
-    req<CardView>('DELETE', `/api/cards/${cardId}/answer?rev=${encodeURIComponent(String(rev))}`),
+  answerCard: (cardId: string, rev: number, choice: string | null, note: string, seenAnswerAt = '') =>
+    req<CardView>('POST', `/api/cards/${cardId}/answer`, { rev, choice, note, seenAnswerAt }),
+  undoCardAnswer: (cardId: string, rev: number, seenAnswerAt?: string) => {
+    const qs = new URLSearchParams({ rev: String(rev) })
+    if (seenAnswerAt !== undefined) qs.set('seenAnswerAt', seenAnswerAt)
+    return req<CardView>('DELETE', `/api/cards/${cardId}/answer?${qs.toString()}`)
+  },
 
   messages: (roomId: string) => req<Message[]>('GET', `/api/rooms/${roomId}/messages`),
   roomMessagesAround: (roomId: string, messageId: string) =>

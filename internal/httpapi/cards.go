@@ -134,20 +134,29 @@ func (a *API) AnswerCardHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Rev    int    `json:"rev"`
-		Choice string `json:"choice"`
-		Note   string `json:"note"`
+		Rev          int     `json:"rev"`
+		Choice       string  `json:"choice"`
+		Note         string  `json:"note"`
+		SeenAnswerAt *string `json:"seenAnswerAt"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	card, err := a.store.AnswerCard(r.Context(), u.ID, r.PathValue("id"), in.Rev, in.Choice, in.Note)
+	card, err := a.store.AnswerCardWithSeen(r.Context(), u.ID, r.PathValue("id"), in.Rev, in.Choice, in.Note, in.SeenAnswerAt)
 	switch {
 	case errors.Is(err, store.ErrCardNotFound):
 		writeErr(w, http.StatusNotFound, "card not found")
 		return
 	case errors.Is(err, store.ErrCardForbidden):
 		writeErr(w, http.StatusForbidden, "this card is not waiting on you")
+		return
+	case errors.Is(err, store.ErrCardAnswerChanged):
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardAnswerChanged.Error(),
+			"code":  "answer_changed",
+			"card":  card,
+		})
 		return
 	case errors.Is(err, store.ErrCardStaleRev):
 		w.Header().Set("Cache-Control", "no-store")
@@ -186,6 +195,11 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	rev := 0
 	checkRev := false
+	var seenAnswerAt *string
+	if r.URL.Query().Has("seenAnswerAt") {
+		v := r.URL.Query().Get("seenAnswerAt")
+		seenAnswerAt = &v
+	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("rev")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil {
@@ -200,27 +214,42 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rev, checkRev = n, true
-	} else if r.Body != nil && r.ContentLength != 0 {
+	}
+	if r.Body != nil && r.ContentLength != 0 {
 		var in struct {
-			Rev     *int `json:"rev"`
-			Version *int `json:"version"`
+			Rev          *int    `json:"rev"`
+			Version      *int    `json:"version"`
+			SeenAnswerAt *string `json:"seenAnswerAt"`
 		}
 		if !decode(w, r, &in) {
 			return
 		}
-		if in.Rev != nil {
-			rev, checkRev = *in.Rev, true
-		} else if in.Version != nil {
-			rev, checkRev = *in.Version, true
+		if !checkRev {
+			if in.Rev != nil {
+				rev, checkRev = *in.Rev, true
+			} else if in.Version != nil {
+				rev, checkRev = *in.Version, true
+			}
+		}
+		if seenAnswerAt == nil && in.SeenAnswerAt != nil {
+			seenAnswerAt = in.SeenAnswerAt
 		}
 	}
-	card, err := a.store.UndoCardAnswerWithRev(r.Context(), u.ID, r.PathValue("id"), rev, checkRev)
+	card, err := a.store.UndoCardAnswerWithCheck(r.Context(), u.ID, r.PathValue("id"), rev, checkRev, seenAnswerAt)
 	switch {
 	case errors.Is(err, store.ErrCardNotFound):
 		writeErr(w, http.StatusNotFound, "card not found")
 		return
 	case errors.Is(err, store.ErrCardForbidden):
 		writeErr(w, http.StatusForbidden, "this card is not waiting on you")
+		return
+	case errors.Is(err, store.ErrCardAnswerChanged):
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardAnswerChanged.Error(),
+			"code":  "answer_changed",
+			"card":  card,
+		})
 		return
 	case errors.Is(err, store.ErrCardStaleRev):
 		w.Header().Set("Cache-Control", "no-store")

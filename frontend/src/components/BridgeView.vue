@@ -478,13 +478,37 @@ function advanceAfterNoted() {
   }
 }
 
+const answerConflict = ref<{
+  freshCard: CardView
+  choice: string
+  note: string
+  label: string
+  kind: 'answer' | 'undo'
+  done?: () => void
+} | null>(null)
+
+function formatOtherDeviceAnswer(card: CardView): string {
+  const ans = (card.answers ?? []).find((a) => a.byId === state.me?.id)
+  if (!ans) return 'another choice'
+  if (ans.choice && ans.note) return `${ans.choice} ("${ans.note}")`
+  return ans.choice || ans.note || 'another choice'
+}
+
+function conflictCardFromError(e: unknown): CardView | null {
+  const err = e as { status?: number; data?: { code?: string; card?: CardView } } | undefined
+  if (err?.status !== 409 || err.data?.code !== 'answer_changed' || !err.data.card) return null
+  return err.data.card
+}
+
 async function onAnswerCard(payload: { card: CardView; choice: string; note: string; done?: () => void }) {
   if (answerBusy.value) return
   answerBusy.value = true
   answerErr.value = ''
+  answerConflict.value = null
   clearAdvanceTimer()
   try {
-    const updated = await actions.answerCard(payload.card.id, payload.card.rev, payload.choice, payload.note)
+    const existing = (payload.card.answers ?? []).find((a) => a.byId === state.me?.id)
+    const updated = await actions.answerCard(payload.card.id, payload.card.rev, payload.choice, payload.note, existing?.at ?? '')
     payload.done?.()
     applyCardLocally(updated)
     const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
@@ -501,7 +525,60 @@ async function onAnswerCard(payload: { card: CardView; choice: string; note: str
       advanceAfterNoted()
     }, 1500)
   } catch (e) {
-    answerErr.value = (e as Error).message || 'Could not save answer.'
+    const freshCard = conflictCardFromError(e)
+    if (freshCard) {
+      applyCardLocally(freshCard)
+      answerConflict.value = {
+        freshCard,
+        choice: payload.choice,
+        note: payload.note,
+        label: formatOtherDeviceAnswer(freshCard),
+        kind: 'answer',
+        done: payload.done,
+      }
+      void readOpen()
+    } else {
+      answerErr.value = (e as Error).message || 'Could not save answer.'
+      void readOpen()
+    }
+  } finally {
+    answerBusy.value = false
+  }
+}
+
+async function confirmBridgeChange() {
+  const cur = answerConflict.value
+  if (!cur || answerBusy.value) return
+  const existing = (cur.freshCard.answers ?? []).find((a) => a.byId === state.me?.id)
+  answerBusy.value = true
+  answerErr.value = ''
+  try {
+    const updated = await actions.answerCard(cur.freshCard.id, cur.freshCard.rev, cur.choice, cur.note, existing?.at ?? '')
+    cur.done?.()
+    answerConflict.value = null
+    applyCardLocally(updated)
+    const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
+    lastNoted.value = {
+      card: updated,
+      choice: myAns?.choice ?? cur.choice,
+      note: myAns?.note ?? cur.note,
+      at: myAns?.at || new Date().toISOString(),
+      owner: updated.owner,
+    }
+    notingPause.value = true
+    void readOpen()
+    advanceTimer = setTimeout(() => {
+      advanceAfterNoted()
+    }, 1500)
+  } catch (e) {
+    const newer = conflictCardFromError(e)
+    if (newer) {
+      applyCardLocally(newer)
+      answerConflict.value = { ...cur, freshCard: newer, label: formatOtherDeviceAnswer(newer) }
+    } else {
+      answerConflict.value = null
+      answerErr.value = (e as Error).message || 'Could not save answer.'
+    }
     void readOpen()
   } finally {
     answerBusy.value = false
@@ -512,10 +589,12 @@ async function onUndoCard(card: CardView) {
   if (answerBusy.value) return
   answerBusy.value = true
   answerErr.value = ''
+  answerConflict.value = null
   clearAdvanceTimer()
   notingPause.value = false
   try {
-    const updated = await actions.undoCardAnswer(card.id, card.rev)
+    const existing = (card.answers ?? []).find((a) => a.byId === state.me?.id)
+    const updated = await actions.undoCardAnswer(card.id, card.rev, existing?.at ?? '')
     applyCardLocally(updated)
     lastNoted.value = null
     await readOpen()
@@ -525,8 +604,21 @@ async function onUndoCard(card: CardView) {
       await go({ item: restoredId, pop: true })
     }
   } catch (e) {
-    answerErr.value = (e as Error).message || 'Could not undo answer.'
-    void readOpen()
+    const freshCard = conflictCardFromError(e)
+    if (freshCard) {
+      applyCardLocally(freshCard)
+      answerConflict.value = {
+        freshCard,
+        choice: '',
+        note: '',
+        label: formatOtherDeviceAnswer(freshCard),
+        kind: 'undo',
+      }
+      void readOpen()
+    } else {
+      answerErr.value = (e as Error).message || 'Could not undo answer.'
+      void readOpen()
+    }
   } finally {
     answerBusy.value = false
   }
@@ -942,6 +1034,25 @@ onBeforeUnmount(() => {
                   class="cm-btn xs cm-bridge-next-btn"
                   @click="advanceAfterNoted"
                 >Next ({{ remainingWaitingForMe }} left)</button>
+              </div>
+            </div>
+
+            <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
+              <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+              <div class="cm-qcard-conflict-actions">
+                <button
+                  v-if="answerConflict.kind === 'answer'"
+                  type="button"
+                  class="cm-btn xs cm-qcard-conflict-change"
+                  :disabled="answerBusy"
+                  @click="confirmBridgeChange"
+                >Change</button>
+                <button
+                  type="button"
+                  class="cm-btn xs alt cm-qcard-conflict-keep"
+                  :disabled="answerBusy"
+                  @click="answerConflict = null"
+                >Keep it</button>
               </div>
             </div>
 

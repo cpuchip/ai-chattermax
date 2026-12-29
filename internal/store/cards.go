@@ -41,8 +41,9 @@ var (
 	ErrCardBadInput    = errors.New("invalid card input")
 	ErrCardAnswering   = errors.New("somebody is answering right now, try again in a minute")
 	ErrCardLocked      = errors.New("this card has already been answered and cannot be changed")
-	ErrCardStaleRev    = errors.New("this card changed since you opened it")
-	ErrCardUndoExpired = errors.New("the minute to take back your answer has passed")
+	ErrCardStaleRev      = errors.New("this card changed since you opened it")
+	ErrCardAnswerChanged = errors.New("You already answered this on another device")
+	ErrCardUndoExpired   = errors.New("the minute to take back your answer has passed")
 	ErrCardNoAnswer    = errors.New("you have not answered this card")
 	ErrCardRateLimited = errors.New("card limit reached")
 )
@@ -942,6 +943,16 @@ func (s *Store) UpdateCard(ctx context.Context, personaID, cardID string, in Upd
 // waiting_on membership, exact rev match, and starts the 60 s undo window when
 // the last required person taps.
 func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, choice, note string) (CardView, error) {
+	return s.AnswerCardWithSeen(ctx, userID, cardID, rev, choice, note, nil)
+}
+
+// AnswerCardWithSeen records a person's tap on a card while refusing to
+// silently overwrite an answer made on another device.
+//   - seenAnswerAt == nil (legacy client without the field): allowed for a
+//     first answer, refused with ErrCardAnswerChanged if the user already has one.
+//   - seenAnswerAt != nil: must match "" when no answer exists yet, or the exact
+//     UTC RFC3339Nano timestamp of the user's current answer when changing it.
+func (s *Store) AnswerCardWithSeen(ctx context.Context, userID, cardID string, rev int, choice, note string, seenAnswerAt *string) (CardView, error) {
 	if !isValidUUID(cardID) {
 		return CardView{}, ErrCardNotFound
 	}
@@ -1016,6 +1027,35 @@ func (s *Store) AnswerCard(ctx context.Context, userID, cardID string, rev int, 
 			return CardView{}, berr
 		}
 		return hv, ErrCardStaleRev
+	}
+	var existingAns *CardAnswer
+	for i := range answers {
+		if answers[i].ByID == userID {
+			existingAns = &answers[i]
+			break
+		}
+	}
+	existingToken := ""
+	if existingAns != nil {
+		existingToken = existingAns.AnsweredAt.UTC().Format(time.RFC3339Nano)
+	}
+	if seenAnswerAt == nil {
+		if existingAns != nil {
+			hv, berr := buildCardView(ctx, tx, c, answers, false, now)
+			if berr != nil {
+				return CardView{}, berr
+			}
+			return hv, ErrCardAnswerChanged
+		}
+	} else if strings.TrimSpace(*seenAnswerAt) != existingToken {
+		hv, berr := buildCardView(ctx, tx, c, answers, false, now)
+		if berr != nil {
+			return CardView{}, berr
+		}
+		return hv, ErrCardAnswerChanged
+	}
+	if existingAns != nil && !now.After(existingAns.AnsweredAt) {
+		now = existingAns.AnsweredAt.Add(time.Microsecond)
 	}
 
 	if strings.EqualFold(choice, "later") {
@@ -1144,6 +1184,12 @@ func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (Card
 // window. When checkRev is true, rev must match the card's current rev. Every
 // 409 conflict error returns the current human CardView alongside the error.
 func (s *Store) UndoCardAnswerWithRev(ctx context.Context, userID, cardID string, rev int, checkRev bool) (CardView, error) {
+	return s.UndoCardAnswerWithCheck(ctx, userID, cardID, rev, checkRev, nil)
+}
+
+// UndoCardAnswerWithCheck removes the caller's tap while verifying rev and,
+// when provided, that the caller saw the current answer timestamp.
+func (s *Store) UndoCardAnswerWithCheck(ctx context.Context, userID, cardID string, rev int, checkRev bool, seenAnswerAt *string) (CardView, error) {
 	if !isValidUUID(cardID) {
 		return CardView{}, ErrCardNotFound
 	}
@@ -1215,6 +1261,29 @@ func (s *Store) UndoCardAnswerWithRev(ctx context.Context, userID, cardID string
 			return CardView{}, berr
 		}
 		return hv, ErrCardUndoExpired
+	}
+	if seenAnswerAt != nil {
+		var existingAns *CardAnswer
+		for i := range answers {
+			if answers[i].ByID == userID {
+				existingAns = &answers[i]
+				break
+			}
+		}
+		if existingAns == nil {
+			hv, berr := currentView()
+			if berr != nil {
+				return CardView{}, berr
+			}
+			return hv, ErrCardNoAnswer
+		}
+		if strings.TrimSpace(*seenAnswerAt) != existingAns.AnsweredAt.UTC().Format(time.RFC3339Nano) {
+			hv, berr := currentView()
+			if berr != nil {
+				return CardView{}, berr
+			}
+			return hv, ErrCardAnswerChanged
+		}
 	}
 
 	tag, err := tx.Exec(ctx, `DELETE FROM card_answers WHERE card_id = $1 AND user_id = $2`, cardID, userID)
