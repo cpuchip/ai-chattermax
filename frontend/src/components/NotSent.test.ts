@@ -570,4 +570,55 @@ describe('Unconfirmed sends: Not sent after 10s, Put it back, late confirmation,
     await flushPromises()
     expect(Object.keys(state.unsentIds)).toEqual([])
   })
+
+  it('F3: reconciles pending and put-back sends from reconnect history even while viewing older messages', async () => {
+    const oldMsg = makeMsg('m-old-1', 'r1', 'older context', { num: 5, senderId: 'u2', sender: 'Bob' })
+    state.messages.r1 = [oldMsg]
+    state.viewingAround.r1 = true
+
+    const rw = mount(RoomView)
+    await flushPromises()
+
+    // 1. Pending send while viewing older messages, then reconnect history confirms it
+    const ta = rw.find('textarea.cm-input')
+    ;(ta.element as HTMLTextAreaElement).value = 'sent from old view'
+    await ta.trigger('input')
+    await rw.find('form.cm-composer').trigger('submit')
+    await flushPromises()
+
+    expect(state.messages.r1.some((m) => m.id.startsWith('local-') && m.body === 'sent from old view')).toBe(true)
+
+    const srvSaved = makeMsg('srv-51', 'r1', 'sent from old view', { num: 51 })
+    ;(actions as unknown as { handleHistoryForTest: (ch: string, m: Message[]) => void }).handleHistoryForTest('r1', [srvSaved])
+    await flushPromises()
+
+    vi.advanceTimersByTime(10_500)
+    await flushPromises()
+
+    // Older window stays intact, saved message is NOT marked "Not sent", no local-* remains
+    expect(state.viewingAround.r1).toBe(true)
+    expect(state.messages.r1.some((m) => m.id === 'm-old-1')).toBe(true)
+    expect(state.messages.r1.some((m) => m.id.startsWith('local-'))).toBe(false)
+    expect(Object.keys(state.unsentIds)).toEqual([])
+    expect(rw.text()).not.toContain('Not sent')
+
+    // 2. Put-back send while viewing older messages, then late reconnect history confirms it -> "It was sent after all."
+    ;(ta.element as HTMLTextAreaElement).value = 'put back while viewing old'
+    await ta.trigger('input')
+    await rw.find('form.cm-composer').trigger('submit')
+    await flushPromises()
+    vi.advanceTimersByTime(10_500)
+    await flushPromises()
+    expect(rw.text()).toContain('Not sent')
+    await rw.find('button.cm-unsent-btn').trigger('click')
+    await flushPromises()
+
+    const srvSaved2 = makeMsg('srv-52', 'r1', 'put back while viewing old', { num: 52 })
+    ;(actions as unknown as { handleHistoryForTest: (ch: string, m: Message[]) => void }).handleHistoryForTest('r1', [srvSaved, srvSaved2])
+    await flushPromises()
+
+    expect(state.channelNotice.r1).toBe('It was sent after all.')
+    expect(rw.text()).toContain('It was sent after all.')
+    rw.unmount()
+  })
 })

@@ -950,25 +950,39 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
   if (/^(🩸|💚|⚔️|✨|📼|▶️)/u.test(msg.body)) actions.loadDndRoster(ch)
 }
 
-function setChannelMessages(ch: string, serverMsgs: Message[], opts?: { isLiveTail?: boolean }) {
-  const topMsgs = serverMsgs.filter((m) => !m.threadRootId)
-  if (state.me) {
-    for (const m of topMsgs) {
-      if (m.senderId !== state.me.id) continue
-      const pending = findMatchingRecord(pendingSends, ch, m)
-      if (pending) {
-        claimedServerIds.add(m.id)
-        clearPendingSend(pending.localId)
-        continue
+function reconcilePendingAgainstHistory(ch: string, topMsgs: Message[], replaceLocalsInPlace = false) {
+  if (!state.me) return
+  const list = state.messages[ch]
+  for (const m of topMsgs) {
+    if (m.senderId !== state.me.id) continue
+    const pending = findMatchingRecord(pendingSends, ch, m)
+    if (pending) {
+      claimedServerIds.add(m.id)
+      clearPendingSend(pending.localId)
+      if (replaceLocalsInPlace && list) {
+        const idx = list.findIndex((item) => item.id === pending.localId)
+        if (idx !== -1) {
+          if (list.some((item) => item.id === m.id)) {
+            list.splice(idx, 1)
+          } else {
+            list.splice(idx, 1, m)
+          }
+        }
       }
-      const putBack = findMatchingRecord(putBackSends, ch, m, 5 * 60_000)
-      if (putBack) {
-        claimedServerIds.add(m.id)
-        putBackSends.delete(putBack.localId)
-        state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
-      }
+      continue
+    }
+    const putBack = findMatchingRecord(putBackSends, ch, m, 5 * 60_000)
+    if (putBack) {
+      claimedServerIds.add(m.id)
+      putBackSends.delete(putBack.localId)
+      state.channelNotice[ch] = SENT_AFTER_ALL_NOTICE
     }
   }
+}
+
+function setChannelMessages(ch: string, serverMsgs: Message[], opts?: { isLiveTail?: boolean }) {
+  const topMsgs = serverMsgs.filter((m) => !m.threadRootId)
+  reconcilePendingAgainstHistory(ch, topMsgs, false)
   noteServerWatermark(ch, topMsgs)
   if (opts?.isLiveTail) {
     const existingLocalsById = new Map<string, Message>()
@@ -1098,9 +1112,15 @@ async function reconcilePendingThreadsOnReconnect() {
 }
 
 function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
-  if (!changeOnly && !state.viewingAround[ch]) {
-    setChannelMessages(ch, msgs, { isLiveTail: true })
-    state.hasOlder[ch] = msgs.length >= 50
+  if (!changeOnly) {
+    if (!state.viewingAround[ch]) {
+      setChannelMessages(ch, msgs, { isLiveTail: true })
+      state.hasOlder[ch] = msgs.length >= 50
+    } else if (msgs.length) {
+      const topMsgs = msgs.filter((m) => !m.threadRootId)
+      reconcilePendingAgainstHistory(ch, topMsgs, true)
+      noteServerWatermark(ch, topMsgs)
+    }
   }
   if (updated?.length) {
     for (const u of updated) {
