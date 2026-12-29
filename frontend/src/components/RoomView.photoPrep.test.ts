@@ -99,13 +99,13 @@ describe('RoomView per-file upload, shrink label, and slow-upload retry', () => 
     await input.trigger('change')
     await flushPromises()
 
-    expect(uploadSpy).toHaveBeenLastCalledWith([smallCopy], 'r1')
+    expect(uploadSpy).toHaveBeenLastCalledWith([smallCopy], 'r1', expect.any(String))
     expect(w.find('.cm-att-tag').text()).toBe('sent smaller')
     expect(w.find('button.cm-att-orig').text()).toBe('Send original')
 
     await w.find('button.cm-att-orig').trigger('click')
     await flushPromises()
-    expect(uploadSpy).toHaveBeenLastCalledWith([bigOrig], 'r1')
+    expect(uploadSpy).toHaveBeenLastCalledWith([bigOrig], 'r1', expect.any(String))
     expect(removeSpy).toHaveBeenCalledWith('att-small')
     expect(w.find('.cm-att-tag').exists()).toBe(false)
     expect(w.find('button.cm-att-orig').exists()).toBe(false)

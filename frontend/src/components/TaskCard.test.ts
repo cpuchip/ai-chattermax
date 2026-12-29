@@ -137,13 +137,17 @@ describe('TaskCard (tasks with a goal)', () => {
 
     await w.find('.cm-task-actions button').trigger('click')
     await flushPromises()
-    expect(checkSpy).toHaveBeenCalledWith('task-1', {
-      goalVersion: 1,
-      handinVersion: 1,
-      rev: 3,
-      verdict: 'passed',
-      criteria: ['one-hand'],
-    })
+    expect(checkSpy).toHaveBeenCalledWith(
+      'task-1',
+      {
+        goalVersion: 1,
+        handinVersion: 1,
+        rev: 3,
+        verdict: 'passed',
+        criteria: ['one-hand'],
+      },
+      expect.any(String),
+    )
 
     // No signed-in person (me = null) -> ZERO action buttons.
     const anon = mount(TaskCard, { props: { task, me: null } })
@@ -412,10 +416,14 @@ describe('TaskCard (tasks with a goal)', () => {
     await flushPromises()
     await w.findAll('button').find((b) => b.text() === 'Pass')!.trigger('click')
     await flushPromises()
-    expect(checkSpy).toHaveBeenCalledWith('task-1', expect.objectContaining({
-      verdict: 'passed',
-      criteria: ['a', 'b', 'c'],
-    }))
+    expect(checkSpy).toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({
+        verdict: 'passed',
+        criteria: ['a', 'b', 'c'],
+      }),
+      expect.any(String),
+    )
 
     // Promise and stuck inputs use maxlength 240 (matching server TaskMaxLineRunes).
     const open = makeTask({ promise: undefined, handin: undefined, handinVersion: 0, waitingFor: 'promise' })

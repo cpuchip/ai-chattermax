@@ -2461,8 +2461,8 @@ export const actions = {
     }
   },
 
-  async createTask(roomId: string, input: CreateTaskInput): Promise<TaskView> {
-    const created = await api.createRoomTask(roomId, input)
+  async createTask(roomId: string, input: CreateTaskInput, idempotencyKey?: string): Promise<TaskView> {
+    const created = await api.createRoomTask(roomId, input, idempotencyKey)
     upsertTask(created.roomId || roomId, created)
     scheduleRefreshMeOpen(0)
     return created
@@ -2516,16 +2516,16 @@ export const actions = {
     return updated
   },
 
-  async submitTaskHandin(taskId: string, input: TaskHandinInput): Promise<TaskView> {
-    const updated = await api.submitTaskHandin(taskId, input)
+  async submitTaskHandin(taskId: string, input: TaskHandinInput, idempotencyKey?: string): Promise<TaskView> {
+    const updated = await api.submitTaskHandin(taskId, input, idempotencyKey)
     upsertTask(updated.roomId, updated)
     scheduleRefreshMeOpen(0)
     return updated
   },
 
-  async checkTask(taskId: string, input: TaskCheckInput): Promise<TaskView> {
+  async checkTask(taskId: string, input: TaskCheckInput, idempotencyKey?: string): Promise<TaskView> {
     try {
-      const updated = await api.checkTask(taskId, input)
+      const updated = await api.checkTask(taskId, input, idempotencyKey)
       upsertTask(updated.roomId, updated)
       scheduleRefreshMeOpen(0)
       return updated
@@ -3592,8 +3592,8 @@ export const actions = {
   resetPendingSendsForTest() {
     resetAllPendingSends()
   },
-  async addPictureNote(roomId: string, attachmentId: string, xPct: number, yPct: number, body: string): Promise<PictureNote> {
-    const res = await api.createPictureNote(roomId, attachmentId, xPct, yPct, body)
+  async addPictureNote(roomId: string, attachmentId: string, xPct: number, yPct: number, body: string, idempotencyKey?: string): Promise<PictureNote> {
+    const res = await api.createPictureNote(roomId, attachmentId, xPct, yPct, body, idempotencyKey)
     const list = (state.pictureNotes[attachmentId] ||= [])
     if (!list.some((n) => n.id === res.note.id)) {
       list.push(res.note)
@@ -3659,13 +3659,13 @@ export const actions = {
     }
   },
 
-  async uploadFiles(files: File[], targetRoomId?: string) {
+  async uploadFiles(files: File[], targetRoomId?: string, idempotencyKey?: string) {
     const roomId = targetRoomId || state.currentRoomId
     if (!roomId || (!targetRoomId && state.currentDMId)) {
       throw new Error('Files can only be shared in channels.')
     }
     try {
-      const res = await api.uploadFiles(roomId, files)
+      const res = await api.uploadFiles(roomId, files, idempotencyKey)
       state.filesAvailable = true
       return res
     } catch (e: unknown) {
@@ -3896,14 +3896,14 @@ export const actions = {
     gateway?.send(ch, text, attachmentIds, gifs, { replyTo: rep?.id, echo: true, spoken: isSpoken || undefined })
   },
 
-  async createServer(name: string) {
-    const sv = await api.createServer(name)
+  async createServer(name: string, idempotencyKey?: string) {
+    const sv = await api.createServer(name, idempotencyKey)
     state.servers.push(sv)
     await this.selectServer(sv.id)
   },
 
-  async createRoom(name: string, visibility: string) {
-    const r = await api.createRoom(state.currentServerId, name, visibility)
+  async createRoom(name: string, visibility: string, idempotencyKey?: string) {
+    const r = await api.createRoom(state.currentServerId, name, visibility, idempotencyKey)
     state.rooms.push(r)
     this.selectRoom(r.id)
   },
@@ -4011,8 +4011,8 @@ export const actions = {
     return updated
   },
 
-  async createPersona(displayName: string, hostRef: string) {
-    await api.createPersona(state.currentServerId, displayName, hostRef)
+  async createPersona(displayName: string, hostRef: string, idempotencyKey?: string) {
+    await api.createPersona(state.currentServerId, displayName, hostRef, idempotencyKey)
     await this.refreshPersonas()
   },
 

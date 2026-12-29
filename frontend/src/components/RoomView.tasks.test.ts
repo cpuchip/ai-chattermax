@@ -122,16 +122,20 @@ describe('RoomView tasks integration', () => {
     await w.find('#make-task-form').trigger('submit')
     await flushPromises()
 
-    expect(createSpy).toHaveBeenCalledWith('r1', {
-      title: 'Ship the task card',
-      sourceMessageId: 'm1',
-      reason: undefined,
-      faceLine: undefined,
-      goal: {
-        outcome: 'Card appears in chat and flips on tap',
-        criteria: [{ name: 'worked', text: 'Card appears in chat and flips on tap', personDecides: true }],
+    expect(createSpy).toHaveBeenCalledWith(
+      'r1',
+      {
+        title: 'Ship the task card',
+        sourceMessageId: 'm1',
+        reason: undefined,
+        faceLine: undefined,
+        goal: {
+          outcome: 'Card appears in chat and flips on tap',
+          criteria: [{ name: 'worked', text: 'Card appears in chat and flips on tap', personDecides: true }],
+        },
       },
-    })
+      expect.any(String),
+    )
 
     // Task card stands in chat right after message m1 and lights up once.
     const card = w.find('[data-task-id="t1"]')
@@ -319,9 +323,13 @@ describe('RoomView tasks integration', () => {
     await w.find('#mt-who').setValue('ask:persona:p-bob')
     await w.find('#make-task-form').trigger('submit')
     await flushPromises()
-    expect(createSpy).toHaveBeenCalledWith('r1', expect.objectContaining({
-      asked: { kind: 'persona', id: 'p-bob' },
-    }))
+    expect(createSpy).toHaveBeenCalledWith(
+      'r1',
+      expect.objectContaining({
+        asked: { kind: 'persona', id: 'p-bob' },
+      }),
+      expect.any(String),
+    )
     w.unmount()
   })
 })

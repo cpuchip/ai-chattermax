@@ -582,7 +582,19 @@ export interface TaskCheckInput {
   note?: string
 }
 
-export type ApiError = Error & { status?: number; data?: unknown }
+export type ApiError = Error & { status?: number; data?: unknown; isTimeout?: boolean }
+
+export interface ReqOptions {
+  signal?: AbortSignal
+  idempotencyKey?: string
+}
+
+export function makeIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `ik-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
 
 const notificationsUnreadByList = new WeakMap<Notification[], number | null>()
 export function takeNotificationsUnreadCount(list: Notification[]): number | null {
@@ -591,13 +603,28 @@ export function takeNotificationsUnreadCount(list: Notification[]): number | nul
   return v
 }
 
-async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+function normalizeReqOpts(signalOrOpts?: AbortSignal | ReqOptions): ReqOptions {
+  if (!signalOrOpts) return {}
+  if (typeof AbortSignal !== 'undefined' && signalOrOpts instanceof AbortSignal) {
+    return { signal: signalOrOpts }
+  }
+  if ('aborted' in signalOrOpts && typeof (signalOrOpts as AbortSignal).aborted === 'boolean') {
+    return { signal: signalOrOpts as AbortSignal }
+  }
+  return signalOrOpts as ReqOptions
+}
+
+async function req<T>(method: string, path: string, body?: unknown, signalOrOpts?: AbortSignal | ReqOptions): Promise<T> {
+  const opts = normalizeReqOpts(signalOrOpts)
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey
   const res = await fetch(path, {
     method,
     credentials: 'include',
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
+    headers: Object.keys(headers).length ? headers : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: opts.signal,
   })
   if (!res.ok) {
     const msg = await res.json().catch(() => ({ error: res.statusText }))
@@ -671,12 +698,13 @@ export const api = {
   createInvite: (serverId: string) => req<CreatedInvite>('POST', `/api/servers/${serverId}/invites`, {}),
   revokeInvite: (serverId: string, inviteId: string) =>
     req<void>('DELETE', `/api/servers/${serverId}/invites/${inviteId}`),
-  createServer: (name: string) => req<Server>('POST', '/api/servers', { name }),
+  createServer: (name: string, idempotencyKey?: string) =>
+    req<Server>('POST', '/api/servers', { name }, idempotencyKey ? { idempotencyKey } : undefined),
   joinServer: (token: string) => req<Server>('POST', '/api/servers/join', { token }),
 
   rooms: (serverId: string) => req<Room[]>('GET', `/api/servers/${serverId}/rooms`),
-  createRoom: (serverId: string, name: string, visibility: string) =>
-    req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }),
+  createRoom: (serverId: string, name: string, visibility: string, idempotencyKey?: string) =>
+    req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }, idempotencyKey ? { idempotencyKey } : undefined),
   searchServer: (
     serverId: string,
     opts: { q: string; roomId?: string; sender?: string; after?: string; before?: string; limit?: number },
@@ -727,8 +755,8 @@ export const api = {
 
   registry: (serverId: string) => req<RegistryMember[]>('GET', `/api/servers/${serverId}/registry`),
   personas: (serverId: string) => req<Persona[]>('GET', `/api/servers/${serverId}/personas`),
-  createPersona: (serverId: string, displayName: string, hostRef: string) =>
-    req<Persona>('POST', `/api/servers/${serverId}/personas`, { displayName, hostRef }),
+  createPersona: (serverId: string, displayName: string, hostRef: string, idempotencyKey?: string) =>
+    req<Persona>('POST', `/api/servers/${serverId}/personas`, { displayName, hostRef }, idempotencyKey ? { idempotencyKey } : undefined),
   mintKey: (personaId: string, label?: string) =>
     req<{ key: string; personaId: string }>('POST', `/api/personas/${personaId}/keys`, { label }),
   grantPersona: (personaId: string, roomId: string, opts?: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
@@ -809,12 +837,13 @@ export const api = {
 
   // Channel file attachments.
   filesHealth: () => req<{ available: boolean }>('GET', '/api/files/health'),
-  async uploadFiles(roomId: string, files: File[]): Promise<{ attachments: Attachment[]; warnings?: string[] }> {
+  async uploadFiles(roomId: string, files: File[], idempotencyKey?: string): Promise<{ attachments: Attachment[]; warnings?: string[] }> {
     const fd = new FormData()
     for (const f of files) fd.append('files', f)
     const res = await fetch(`/api/rooms/${roomId}/files`, {
       method: 'POST',
       credentials: 'include',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: fd,
     })
     if (!res.ok) {
@@ -828,8 +857,13 @@ export const api = {
   removeFile: (id: string) => req<{ attachmentId: string; removedAt: string }>('DELETE', `/api/files/${id}`),
   listPictureNotes: (roomId: string, attachmentId: string) =>
     req<{ picture?: PictureInfo; notes: PictureNote[] }>('GET', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`),
-  createPictureNote: (roomId: string, attachmentId: string, xPct: number, yPct: number, body: string) =>
-    req<{ note: PictureNote; message: Message }>('POST', `/api/rooms/${roomId}/attachments/${attachmentId}/notes`, { xPct, yPct, body }),
+  createPictureNote: (roomId: string, attachmentId: string, xPct: number, yPct: number, body: string, idempotencyKey?: string) =>
+    req<{ note: PictureNote; message: Message }>(
+      'POST',
+      `/api/rooms/${roomId}/attachments/${attachmentId}/notes`,
+      { xPct, yPct, body },
+      idempotencyKey ? { idempotencyKey } : undefined,
+    ),
   // Verify a restored waiting attachment still exists on the server. Uses GET
   // (aborting immediately after headers for non-thumbnails) because the file
   // route streams the body on any 200 response.
@@ -860,13 +894,14 @@ export const api = {
   listCustomEmoji: (serverId: string) => req<CustomEmojiListResponse>('GET', `/api/servers/${serverId}/emoji`),
   setCustomEmojiPolicy: (serverId: string, policy: 'members' | 'owner_admin') =>
     req<{ policy: 'members' | 'owner_admin' }>('PUT', `/api/servers/${serverId}/emoji/policy`, { policy }),
-  async uploadCustomEmoji(serverId: string, name: string, file: File): Promise<CustomEmoji> {
+  async uploadCustomEmoji(serverId: string, name: string, file: File, idempotencyKey?: string): Promise<CustomEmoji> {
     const fd = new FormData()
     fd.append('name', name)
     fd.append('file', file)
     const res = await fetch(`/api/servers/${serverId}/emoji`, {
       method: 'POST',
       credentials: 'include',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: fd,
     })
     if (!res.ok) {
@@ -931,8 +966,8 @@ export const api = {
   listRoomTasks: (roomId: string, limit = 50) =>
     req<{ tasks: TaskView[] }>('GET', `/api/rooms/${roomId}/tasks?limit=${limit}`),
   getTask: (taskId: string) => req<TaskView>('GET', `/api/tasks/${taskId}`),
-  createRoomTask: (roomId: string, input: CreateTaskInput) =>
-    req<TaskView>('POST', `/api/rooms/${roomId}/tasks`, input),
+  createRoomTask: (roomId: string, input: CreateTaskInput, idempotencyKey?: string) =>
+    req<TaskView>('POST', `/api/rooms/${roomId}/tasks`, input, idempotencyKey ? { idempotencyKey } : undefined),
   setTaskGoal: (taskId: string, input: TaskGoalInput) =>
     req<TaskView>('PUT', `/api/tasks/${taskId}/goal`, input),
   redactTaskGoal: (taskId: string, goalVersion: number, reason = '') =>
@@ -945,10 +980,10 @@ export const api = {
     req<TaskView>('DELETE', `/api/tasks/${taskId}/promise`, reason ? { reason } : undefined),
   setTaskStuck: (taskId: string, stuck: boolean, reason?: string) =>
     req<TaskView>('POST', `/api/tasks/${taskId}/stuck`, { stuck, reason: reason ?? '' }),
-  submitTaskHandin: (taskId: string, input: TaskHandinInput) =>
-    req<TaskView>('POST', `/api/tasks/${taskId}/handin`, input),
-  checkTask: (taskId: string, input: TaskCheckInput) =>
-    req<TaskView>('POST', `/api/tasks/${taskId}/check`, input),
+  submitTaskHandin: (taskId: string, input: TaskHandinInput, idempotencyKey?: string) =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/handin`, input, idempotencyKey ? { idempotencyKey } : undefined),
+  checkTask: (taskId: string, input: TaskCheckInput, idempotencyKey?: string) =>
+    req<TaskView>('POST', `/api/tasks/${taskId}/check`, input, idempotencyKey ? { idempotencyKey } : undefined),
 
   // Shared page ("What we're building") — linked boards step 1.
   sharedPage: (serverId: string) =>

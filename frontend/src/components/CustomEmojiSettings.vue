@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { api, type CustomEmoji } from '../api'
+import { api, makeIdempotencyKey, type CustomEmoji } from '../api'
 import { state } from '../store'
 import { useStillEmoji } from '../lib/animatedEmoji'
 import {
@@ -25,6 +25,7 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 const msg = ref('')
 const err = ref('')
+let emojiAttemptKey = makeIdempotencyKey()
 
 const cleanName = computed(() => name.value.trim().toLowerCase().replace(/^:|:$/g, ''))
 const nameValid = computed(() => CUSTOM_EMOJI_NAME_RE.test(cleanName.value))
@@ -46,6 +47,7 @@ async function refresh() {
 watch(() => props.serverId, () => {
   msg.value = ''
   err.value = ''
+  emojiAttemptKey = makeIdempotencyKey()
   void refresh()
 }, { immediate: true })
 
@@ -65,6 +67,7 @@ function canRemove(e: CustomEmoji): boolean {
 function onPick(ev: Event) {
   const input = ev.target as HTMLInputElement
   pickedFile.value = input.files?.[0] ?? null
+  emojiAttemptKey = makeIdempotencyKey()
   err.value = ''
 }
 
@@ -103,7 +106,9 @@ async function addEmoji() {
       err.value = prep.error
       return
     }
-    await api.uploadCustomEmoji(props.serverId, cleanName.value, prep.file)
+    if (!emojiAttemptKey) emojiAttemptKey = makeIdempotencyKey()
+    await api.uploadCustomEmoji(props.serverId, cleanName.value, prep.file, emojiAttemptKey)
+    emojiAttemptKey = makeIdempotencyKey()
     name.value = ''
     pickedFile.value = null
     if (fileInput.value) fileInput.value.value = ''

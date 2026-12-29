@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BridgeModal from './BridgeModal.vue'
 import { actions, state } from '../store'
-import type { Message, TaskView } from '../api'
+import { makeIdempotencyKey, type Message, type TaskView } from '../api'
 
 const props = defineProps<{
   roomId: string
@@ -25,6 +25,7 @@ const title = ref(suggestTitle(props.sourceMessage.body))
 const howWorked = ref('')
 const whoTakes = ref('') // '' = open, 'me' = I take it, 'ask:<name>' = ask room member/agent
 const createdTask = ref<TaskView | null>(null)
+const createAttemptKey = makeIdempotencyKey()
 const busy = ref(false)
 const err = ref('')
 
@@ -177,7 +178,7 @@ async function submit() {
             }
           : undefined,
       }
-      created = await actions.createTask(props.roomId, payload)
+      created = await actions.createTask(props.roomId, payload, createAttemptKey)
       createdTask.value = created
     }
     let finalTask = created

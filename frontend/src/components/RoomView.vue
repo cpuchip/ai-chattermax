@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { state, actions, upsertCard, LIVE_MESSAGE_LIMIT, OFFLINE_SEND_NOTICE } from '../store'
-import { api, type Attachment, type CardView, type Message, type Notification, type PictureSpotRef, type RoomUsage, type TaskView } from '../api'
+import { api, makeIdempotencyKey, type Attachment, type CardView, type Message, type Notification, type PictureSpotRef, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import { LruCache } from '../lib/lruCache'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
@@ -1654,6 +1654,7 @@ const typingLabel = computed(() => {
 interface PendingMeta {
   roomId: string
   originalFile?: File
+  originalIdempotencyKey?: string
   shrunk: boolean
   convertedFromHeic: boolean
   originalSize: number
@@ -1663,6 +1664,7 @@ interface FailedUpload {
   id: string
   roomId: string
   prepared: PreparedPhoto
+  idempotencyKey: string
   message: string
 }
 
@@ -1717,11 +1719,11 @@ function openFilePicker() {
 const MAX_429_RETRIES = 3
 const RETRY_429_DELAY_MS = 2000
 
-async function uploadWithRetry(file: File, roomId: string) {
+async function uploadWithRetry(file: File, roomId: string, idempotencyKey: string) {
   let attempt = 0
   while (true) {
     try {
-      return await actions.uploadFiles([file], roomId)
+      return await actions.uploadFiles([file], roomId, idempotencyKey)
     } catch (e: unknown) {
       const status = (e as { status?: number } | null)?.status
       const message = e instanceof Error ? e.message : ''
@@ -1736,9 +1738,9 @@ async function uploadWithRetry(file: File, roomId: string) {
   }
 }
 
-async function uploadSinglePrepared(item: PreparedPhoto, roomId: string) {
+async function uploadSinglePrepared(item: PreparedPhoto, roomId: string, idempotencyKey: string) {
   ensureRoomBuckets(roomId)
-  const res = await uploadWithRetry(item.file, roomId)
+  const res = await uploadWithRetry(item.file, roomId, idempotencyKey)
   for (const att of res.attachments) {
     state.pendingAttachments[roomId].push(att)
     metaByRoom.value[roomId][att.id] = {
@@ -1767,13 +1769,15 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
     // Upload each file in its own request pinned to the channel chosen when picking.
     for (const rawFile of files) {
       const item = await preparePhotoForUpload(rawFile)
+      const idempotencyKey = makeIdempotencyKey()
       try {
-        await uploadSinglePrepared(item, roomId)
+        await uploadSinglePrepared(item, roomId, idempotencyKey)
       } catch (e: unknown) {
         failedByRoom.value[roomId].push({
           id: `fail-${++failSeq}`,
           roomId,
           prepared: item,
+          idempotencyKey,
           message: uploadErrorMessage(e),
         })
       }
@@ -1793,7 +1797,7 @@ async function retryFailedUpload(failId: string) {
   const targetRoomId = entry.roomId
   addRoomUploading(targetRoomId, 1)
   try {
-    await uploadSinglePrepared(entry.prepared, targetRoomId)
+    await uploadSinglePrepared(entry.prepared, targetRoomId, entry.idempotencyKey)
     failedByRoom.value[targetRoomId] = (failedByRoom.value[targetRoomId] ?? []).filter((f) => f.id !== failId)
   } catch (e: unknown) {
     const cur = failedByRoom.value[targetRoomId] ?? []
@@ -1820,10 +1824,14 @@ async function sendOriginalPending(attId: string) {
   if (!meta?.originalFile || uploading.value) return
   const targetRoomId = meta.roomId
   const orig = meta.originalFile
+  if (!meta.originalIdempotencyKey) {
+    meta.originalIdempotencyKey = makeIdempotencyKey()
+  }
+  const origKey = meta.originalIdempotencyKey
   addRoomUploading(targetRoomId, 1)
   uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: '' }
   try {
-    const res = await actions.uploadFiles([orig], targetRoomId)
+    const res = await actions.uploadFiles([orig], targetRoomId, origKey)
     if (res.attachments.length) {
       ensureRoomBuckets(targetRoomId)
       state.pendingAttachments[targetRoomId] = state.pendingAttachments[targetRoomId].filter((a) => a.id !== attId)

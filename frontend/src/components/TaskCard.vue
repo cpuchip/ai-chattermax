@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
-import type { TaskCriterion, TaskHandinAnswer, TaskView, User } from '../api'
+import { makeIdempotencyKey, type TaskCriterion, type TaskHandinAnswer, type TaskView, type User } from '../api'
 import { actions, state } from '../store'
 
 const props = defineProps<{
@@ -36,6 +36,10 @@ const goalOutOfScope = ref('')
 const goalCriteria = ref<{ name: string; text: string; personDecides: boolean }[]>([])
 const handinSummary = ref('')
 const handinAnswers = ref<Record<string, { answer: string; evidence: string }>>({})
+let handinAttemptKey = ''
+let handbackAttemptKey = ''
+let passAttemptScope = ''
+let passAttemptKey = ''
 
 onUnmounted(() => {
   if (flipTimerOut) clearTimeout(flipTimerOut)
@@ -411,6 +415,8 @@ watch(
 function closeForm() {
   activeForm.value = ''
   actionError.value = ''
+  handinAttemptKey = ''
+  handbackAttemptKey = ''
 }
 
 function openPromiseForm() {
@@ -422,6 +428,7 @@ function openPromiseForm() {
 function openHandbackForm() {
   actionError.value = ''
   handbackNote.value = ''
+  handbackAttemptKey = makeIdempotencyKey()
   activeForm.value = 'handback'
   nextTick(() => {
     const el = document.getElementById(`thb-${props.task.id}`)
@@ -489,6 +496,7 @@ function openHandinForm() {
     }
   }
   handinAnswers.value = next
+  handinAttemptKey = makeIdempotencyKey()
   activeForm.value = 'handin'
 }
 
@@ -637,11 +645,17 @@ async function submitHandin() {
   }
   busy.value = true
   actionError.value = ''
+  if (!handinAttemptKey) handinAttemptKey = makeIdempotencyKey()
   try {
-    await actions.submitTaskHandin(props.task.id, {
-      summary: handinSummary.value.trim() || undefined,
-      answers,
-    })
+    await actions.submitTaskHandin(
+      props.task.id,
+      {
+        summary: handinSummary.value.trim() || undefined,
+        answers,
+      },
+      handinAttemptKey,
+    )
+    handinAttemptKey = ''
     activeForm.value = ''
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : String(e)
@@ -654,16 +668,27 @@ async function doPass(fromFront = false) {
   if (busy.value || !canCheck.value) return
   const criteria = visibleCriteriaToPass(fromFront)
   if (!criteria.length) return
+  const scope = `${props.task.id}:${props.task.rev}:${props.task.handinVersion}:${criteria.join(',')}`
+  if (passAttemptScope !== scope || !passAttemptKey) {
+    passAttemptScope = scope
+    passAttemptKey = makeIdempotencyKey()
+  }
   busy.value = true
   actionError.value = ''
   try {
-    await actions.checkTask(props.task.id, {
-      goalVersion: props.task.goalVersion,
-      handinVersion: props.task.handinVersion,
-      rev: props.task.rev,
-      verdict: 'passed',
-      criteria,
-    })
+    await actions.checkTask(
+      props.task.id,
+      {
+        goalVersion: props.task.goalVersion,
+        handinVersion: props.task.handinVersion,
+        rev: props.task.rev,
+        verdict: 'passed',
+        criteria,
+      },
+      passAttemptKey,
+    )
+    passAttemptKey = ''
+    passAttemptScope = ''
     activeForm.value = ''
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : String(e)
@@ -675,16 +700,22 @@ async function doPass(fromFront = false) {
 async function submitHandback() {
   const note = handbackNote.value.trim()
   if (!note || busy.value || !canCheck.value) return
+  if (!handbackAttemptKey) handbackAttemptKey = makeIdempotencyKey()
   busy.value = true
   actionError.value = ''
   try {
-    await actions.checkTask(props.task.id, {
-      goalVersion: props.task.goalVersion,
-      handinVersion: props.task.handinVersion,
-      rev: props.task.rev,
-      verdict: 'handed_back',
-      note,
-    })
+    await actions.checkTask(
+      props.task.id,
+      {
+        goalVersion: props.task.goalVersion,
+        handinVersion: props.task.handinVersion,
+        rev: props.task.rev,
+        verdict: 'handed_back',
+        note,
+      },
+      handbackAttemptKey,
+    )
+    handbackAttemptKey = ''
     activeForm.value = ''
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : String(e)

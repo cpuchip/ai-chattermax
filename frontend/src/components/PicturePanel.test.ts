@@ -163,7 +163,7 @@ describe('PicturePanel', () => {
     await w.find('form.cm-pic-note-form').trigger('submit')
     await nextTick()
 
-    expect(addSpy).toHaveBeenCalledWith('r1', 'att-1', 60, 30, 'Move lantern left')
+    expect(addSpy).toHaveBeenCalledWith('r1', 'att-1', 60, 30, 'Move lantern left', expect.any(String))
     expect(w.findAll('button.cm-pic-pin').length).toBe(3)
     expect(w.find('.cm-pic-note-card').text()).toContain('Move lantern left')
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { state, actions } from '../store'
+import { makeIdempotencyKey } from '../api'
 import { safeAvatarUrl } from '../lib/avatar'
 import { bridgeDoorState, refreshBridgeDoor, resetBridgeDoor, syncBridgeDoorWithOpen } from '../lib/bridge'
 import { computeRoomLoudCounts, formatChannelUnreadSR, formatLoudBadge, formatQuietUnread } from '../lib/roomUnread'
@@ -68,13 +69,33 @@ const joinErr = ref('')
 const showRoom = ref(false)
 const roomName = ref('')
 const roomVis = ref<'public' | 'private'>('public')
+const roomErr = ref('')
 const busy = ref(false)
+let createServerKey = ''
+let createRoomKey = ''
+
+watch(showAdd, (open) => {
+  createServerKey = open ? makeIdempotencyKey() : ''
+  if (open) joinErr.value = ''
+})
+watch(showRoom, (open) => {
+  createRoomKey = open ? makeIdempotencyKey() : ''
+  if (open) roomErr.value = ''
+})
 
 async function createServer() {
   if (!serverName.value.trim()) return
+  if (!createServerKey) createServerKey = makeIdempotencyKey()
+  joinErr.value = ''
   busy.value = true
-  try { await actions.createServer(serverName.value.trim()); serverName.value = ''; showAdd.value = false }
-  finally { busy.value = false }
+  try {
+    await actions.createServer(serverName.value.trim(), createServerKey)
+    createServerKey = ''
+    serverName.value = ''
+    showAdd.value = false
+  } catch (e) {
+    joinErr.value = e instanceof Error ? e.message : String(e)
+  } finally { busy.value = false }
 }
 async function joinServer() {
   const t = parseJoin(joinToken.value)
@@ -92,9 +113,17 @@ function parseJoin(v: string): string {
 }
 async function createRoom() {
   if (!roomName.value.trim()) return
+  if (!createRoomKey) createRoomKey = makeIdempotencyKey()
+  roomErr.value = ''
   busy.value = true
-  try { await actions.createRoom(roomName.value.trim(), roomVis.value); roomName.value = ''; showRoom.value = false }
-  finally { busy.value = false }
+  try {
+    await actions.createRoom(roomName.value.trim(), roomVis.value, createRoomKey)
+    createRoomKey = ''
+    roomName.value = ''
+    showRoom.value = false
+  } catch (e) {
+    roomErr.value = e instanceof Error ? e.message : String(e)
+  } finally { busy.value = false }
 }
 
 const showDM = ref(false)
@@ -364,6 +393,7 @@ onBeforeUnmount(() => {
         <label :class="{ sel: roomVis === 'public' }" tabindex="0" @click="roomVis = 'public'" @keyup.enter="roomVis = 'public'"># Public</label>
         <label :class="{ sel: roomVis === 'private' }" tabindex="0" @click="roomVis = 'private'" @keyup.enter="roomVis = 'private'">🔒 Private</label>
       </div>
+      <p v-if="roomErr" class="cm-err" style="text-align:left;margin-top:8px" role="alert">{{ roomErr }}</p>
       <template #footer>
         <button type="button" class="cm-btn sm alt" @click="showRoom = false">Cancel</button>
         <button type="button" class="cm-btn sm" :disabled="busy" @click="createRoom">Create</button>

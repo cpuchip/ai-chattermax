@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { state, actions } from '../store'
-import type { PictureNote } from '../api'
+import { makeIdempotencyKey, type PictureNote } from '../api'
 
 const pic = computed(() => state.activePicture)
 const notes = computed<PictureNote[]>(() => {
@@ -21,6 +21,7 @@ const draftSpot = ref<{ xPct: number; yPct: number } | null>(null)
 const draftBody = ref('')
 const posting = ref(false)
 const postError = ref('')
+let noteAttemptKey = ''
 const selectedNoteId = ref(pic.value?.selectNoteId || '')
 const hideNumbers = ref(false)
 const confirmDiscard = ref(false)
@@ -527,6 +528,7 @@ function onImageClick(e: MouseEvent) {
   const yPct = clampPct(((e.clientY - rect.top) / rect.height) * 100)
   selectedNoteId.value = ''
   draftSpot.value = { xPct, yPct }
+  noteAttemptKey = makeIdempotencyKey()
   postError.value = ''
   confirmDiscard.value = false
   ensureSpotVisibleOnPhone(draftSpot.value)
@@ -587,6 +589,7 @@ function clearDraftNow() {
   posting.value = false
   draftSpot.value = null
   draftBody.value = ''
+  noteAttemptKey = ''
   postError.value = ''
   confirmDiscard.value = false
   pendingOpenNoteId.value = ''
@@ -666,6 +669,8 @@ async function submitNote() {
   const sentX = draftSpot.value.xPct
   const sentY = draftSpot.value.yPct
   const myToken = ++activeSubmitToken
+  if (!noteAttemptKey) noteAttemptKey = makeIdempotencyKey()
+  const idemKey = noteAttemptKey
   posting.value = true
   postError.value = ''
   try {
@@ -675,6 +680,7 @@ async function submitNote() {
       sentX,
       sentY,
       body,
+      idemKey,
     )
     const sameDraftStillOpen =
       activeSubmitToken === myToken &&
@@ -687,6 +693,7 @@ async function submitNote() {
     hideNumbers.value = false
     draftSpot.value = null
     draftBody.value = ''
+    noteAttemptKey = ''
     confirmDiscard.value = false
     pendingOpenNoteId.value = ''
     selectedNoteId.value = created.id

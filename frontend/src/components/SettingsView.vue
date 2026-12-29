@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
 import { state, actions } from '../store'
-import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig, type SharedLineKey } from '../api'
+import { api, makeIdempotencyKey, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig, type SharedLineKey } from '../api'
 import { safeAvatarUrl } from '../lib/avatar'
 import CustomEmojiSettings from './CustomEmojiSettings.vue'
 import GiphySettings from './GiphySettings.vue'
@@ -233,11 +233,25 @@ async function bindCampaign(name: string) {
   }
 }
 
+const createPersonaErr = ref('')
+let createPersonaKey = makeIdempotencyKey()
+watch(() => state.currentServerId, () => {
+  createPersonaKey = makeIdempotencyKey()
+  createPersonaErr.value = ''
+})
+
 async function createPersona() {
   if (!newName.value.trim()) return
+  if (!createPersonaKey) createPersonaKey = makeIdempotencyKey()
+  createPersonaErr.value = ''
   busy.value = true
-  try { await actions.createPersona(newName.value.trim(), newHostRef.value.trim()); newName.value = '' }
-  finally { busy.value = false }
+  try {
+    await actions.createPersona(newName.value.trim(), newHostRef.value.trim(), createPersonaKey)
+    createPersonaKey = makeIdempotencyKey()
+    newName.value = ''
+  } catch (e) {
+    createPersonaErr.value = e instanceof Error ? e.message : String(e)
+  } finally { busy.value = false }
 }
 async function mint(id: string) {
   const room = grantSel[id] || state.rooms[0]?.id
@@ -800,6 +814,7 @@ function clearVoiceStats() {
           </div>
           <button class="cm-btn sm" :disabled="busy" @click="createPersona">Create</button>
         </div>
+        <p v-if="createPersonaErr" class="cm-err" role="alert" style="margin-top:6px">{{ createPersonaErr }}</p>
       </details>
 
       <div class="cm-sec">Server — {{ actions.currentServer()?.name }}</div>
