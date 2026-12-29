@@ -1260,67 +1260,56 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 			rpPtr = &rp
 		}
 	}
+	patch := store.RoomGrantPatch{
+		PersonaID:        personaID,
+		RoomID:           in.RoomID,
+		ActorUserID:      u.ID,
+		ActorName:        u.DisplayName,
+		ActorIsAdmin:     role == "owner" || role == "admin",
+		WriteMode:        in.WriteMode,
+		RespondPolicySet: rpSet,
+		RespondPolicy:    rpPtr,
+	}
 	if room.Visibility == "private" {
 		if role != "owner" && role != "admin" {
 			writeErr(w, 403, "only server owners and admins can add agents to a locked room")
 			return
 		}
-		if err := a.store.AddPrivateRoomPersona(r.Context(), in.RoomID, u.ID, personaID); err != nil {
+		grant, err := a.store.AddPrivateRoomPersonaWithGrant(r.Context(), in.RoomID, u.ID, personaID, patch)
+		if errors.Is(err, store.ErrGrantAdminLocked) {
+			writeErr(w, 403, strings.TrimPrefix(err.Error(), store.ErrGrantAdminLocked.Error()+": "))
+			return
+		}
+		if errors.Is(err, store.ErrRoomWorkInvalid) {
+			writeErr(w, 400, strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": "))
+			return
+		}
+		if err != nil {
 			a.writeRoomMemberErr(w, err)
 			return
 		}
-		if in.WriteMode != nil || rpSet {
-			patch := store.RoomGrantPatch{
-				PersonaID:        personaID,
-				RoomID:           in.RoomID,
-				ActorUserID:      u.ID,
-				ActorName:        u.DisplayName,
-				ActorIsAdmin:     role == "owner" || role == "admin",
-				WriteMode:        in.WriteMode,
-				RespondPolicySet: rpSet,
-				RespondPolicy:    rpPtr,
-			}
-			if grant, uerr := a.store.UpdatePersonaRoomGrant(r.Context(), patch); uerr == nil && a.syncer != nil {
-				a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
-			}
-		}
 		if a.syncer != nil {
+			a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
 			a.syncer.BroadcastRoomMembersChanged(in.RoomID)
 		}
 		writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
 		return
 	}
-	if err := a.store.GrantPersonaRoom(r.Context(), personaID, in.RoomID, u.ID); err != nil {
+	grant, err := a.store.GrantPersonaRoomWithOptions(r.Context(), patch)
+	if errors.Is(err, store.ErrGrantAdminLocked) {
+		writeErr(w, 403, strings.TrimPrefix(err.Error(), store.ErrGrantAdminLocked.Error()+": "))
+		return
+	}
+	if errors.Is(err, store.ErrRoomWorkInvalid) {
+		writeErr(w, 400, strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": "))
+		return
+	}
+	if err != nil {
 		writeErr(w, 500, "could not grant")
 		return
 	}
-	if in.WriteMode != nil || rpSet {
-		patch := store.RoomGrantPatch{
-			PersonaID:        personaID,
-			RoomID:           in.RoomID,
-			ActorUserID:      u.ID,
-			ActorName:        u.DisplayName,
-			ActorIsAdmin:     role == "owner" || role == "admin",
-			WriteMode:        in.WriteMode,
-			RespondPolicySet: rpSet,
-			RespondPolicy:    rpPtr,
-		}
-		grant, uerr := a.store.UpdatePersonaRoomGrant(r.Context(), patch)
-		if errors.Is(uerr, store.ErrGrantAdminLocked) {
-			writeErr(w, 403, strings.TrimPrefix(uerr.Error(), store.ErrGrantAdminLocked.Error()+": "))
-			return
-		}
-		if errors.Is(uerr, store.ErrRoomWorkInvalid) {
-			writeErr(w, 400, strings.TrimPrefix(uerr.Error(), store.ErrRoomWorkInvalid.Error()+": "))
-			return
-		}
-		if uerr != nil {
-			writeErr(w, 500, "could not update grant")
-			return
-		}
-		if a.syncer != nil {
-			a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
-		}
+	if a.syncer != nil && (in.WriteMode != nil || rpSet) {
+		a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
 	}
 	writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
 }

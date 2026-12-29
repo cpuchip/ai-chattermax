@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -619,5 +620,188 @@ func TestOldClientPassiveRoomReceivesNoPushOrReconnectHistory(t *testing.T) {
 	msgs, _ := pull["messages"].([]any)
 	if len(msgs) == 0 {
 		t.Fatalf("un-cursored explicit pull returned empty in passive room: %+v", pull)
+	}
+}
+
+func TestGrantPersonaAtomicWithOptions(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool)
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+
+	alice, _ := st.UpsertUserBySubject(ctx, "atm-ali-"+tag, "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, "atm-bob-"+tag, "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, "atm-sv-"+tag, "Atomic Ship", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	openRoom, _ := st.CreateRoom(ctx, sv.ID, "atm-opn-"+tag, "deck", "public", "", alice.ID)
+	lockRoom, _ := st.CreateRoom(ctx, sv.ID, "atm-lck-"+tag, "vault", "private", "", alice.ID)
+	if err := st.AddRoomMember(ctx, lockRoom.ID, alice.ID, "moderator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, lockRoom.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	outsideAdmin, _ := st.UpsertUserBySubject(ctx, "atm-adm-"+tag, "Erin", "", "")
+	_ = st.AddServerMember(ctx, sv.ID, outsideAdmin.ID, "admin")
+
+	cora, _ := st.CreatePersona(ctx, sv.ID, bob.ID, "atm-cora-"+tag, "Cora", "", "host")
+	coraKey, _ := st.MintPersonaKey(ctx, cora.ID, "test")
+	aliceSess, _ := st.CreateSession(ctx, alice.ID)
+	bobSess, _ := st.CreateSession(ctx, bob.ID)
+	outsideAdminSess, _ := st.CreateSession(ctx, outsideAdmin.ID)
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	hub := gateway.NewHub()
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetAccessSyncer(hub)
+	gw := gateway.NewHandler(hub, st, authSvc.UserFromRequest, dnd.New("", ""))
+	protected := http.NewServeMux()
+	api.Register(protected)
+	root := http.NewServeMux()
+	root.Handle("GET /gateway", gw)
+	root.Handle("GET /api/persona/rooms", http.HandlerFunc(api.PersonaRoomsHandler))
+	root.Handle("/api/", authSvc.Required(protected))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	// Install temporary trigger that fails whenever write_mode='read' is written on openRoom or lockRoom.
+	fnName := "fail_read_grant_" + tag
+	trigName := "trg_fail_read_grant_" + tag
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE FUNCTION %s() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.write_mode = 'read' AND NEW.room_id IN ('%s'::uuid, '%s'::uuid) THEN
+				RAISE EXCEPTION 'forced grant setting failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER %s BEFORE INSERT OR UPDATE ON persona_room_grants
+		FOR EACH ROW EXECUTE FUNCTION %s();`, fnName, openRoom.ID, lockRoom.ID, trigName, fnName)); err != nil {
+		t.Fatal(err)
+	}
+	dropTrig := func() {
+		_, _ = pool.Exec(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON persona_room_grants; DROP FUNCTION IF EXISTS %s();`, trigName, fnName))
+	}
+	defer dropTrig()
+
+	assertNoGrant := func(roomID, label string) {
+		t.Helper()
+		var cnt int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2`, cora.ID, roomID).Scan(&cnt); err != nil {
+			t.Fatal(err)
+		}
+		if cnt != 0 {
+			t.Fatalf("%s: expected 0 grant rows after failed option, got %d", label, cnt)
+		}
+		_, body := doJSONReq(t, http.MethodGet, ts.URL+"/api/persona/rooms", "", "", coraKey)
+		if strings.Contains(body, roomID) {
+			t.Fatalf("%s: persona must not see rolled-back room in /api/persona/rooms: %s", label, body)
+		}
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+		ws := dialTestWSWithHeader(t, wsURL, http.Header{"Authorization": {"Bearer " + coraKey}})
+		defer ws.Close()
+		readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+		_ = ws.WriteJSON(map[string]any{"type": "subscribe", "channel": roomID})
+		_ = ws.WriteJSON(map[string]any{"type": "message", "channel": roomID, "body": "sneak", "echo": true})
+		_ = ws.WriteJSON(map[string]any{"type": "ping"})
+		for {
+			var f map[string]any
+			_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if err := ws.ReadJSON(&f); err != nil {
+				t.Fatalf("%s: expected pong after blocked subscribe/message: %v", label, err)
+			}
+			if f["type"] == "history" || f["type"] == "message" {
+				t.Fatalf("%s: ungranted persona must not read or write room, got frame %+v", label, f)
+			}
+			if f["type"] == "pong" {
+				break
+			}
+		}
+		var msgCnt int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE room_id = $1`, roomID).Scan(&msgCnt); err != nil {
+			t.Fatal(err)
+		}
+		if msgCnt != 0 {
+			t.Fatalf("%s: expected 0 messages after rolled-back grant, got %d", label, msgCnt)
+		}
+	}
+
+	// 1. Forced error on locked room: non-200, no grant row, agent cannot read or write.
+	status, body := doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"read"}`, lockRoom.ID), aliceSess, "")
+	if status == http.StatusOK {
+		t.Fatalf("locked room forced error returned 200: %s", body)
+	}
+	assertNoGrant(lockRoom.ID, "locked room")
+
+	// 2. Forced error on open room: non-200, no grant row, agent cannot read or write.
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"read"}`, openRoom.ID), aliceSess, "")
+	if status == http.StatusOK {
+		t.Fatalf("open room forced error returned 200: %s", body)
+	}
+	assertNoGrant(openRoom.ID, "open room")
+
+	// 3. Drop trigger: grant with "read" succeeds on both locked and open rooms,
+	//    and the very first write straight after is refused immediately.
+	dropTrig()
+	for _, tc := range []struct {
+		name, roomID string
+	}{
+		{"locked", lockRoom.ID},
+		{"open", openRoom.ID},
+	} {
+		status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+			fmt.Sprintf(`{"roomId":%q,"writeMode":"read"}`, tc.roomID), aliceSess, "")
+		if status != http.StatusOK {
+			t.Fatalf("%s grant with read failed: status=%d body=%s", tc.name, status, body)
+		}
+		if err := st.CheckPersonaCanWriteRoom(ctx, tc.roomID, cora.ID); !errors.Is(err, store.ErrPersonaReadOnly) {
+			t.Fatalf("%s first write check right after read grant: got %v, want ErrPersonaReadOnly", tc.name, err)
+		}
+		wm, _, _ := st.EffectiveGrantForPersonaRoom(ctx, cora.ID, tc.roomID)
+		if wm != "read" {
+			t.Fatalf("%s grant write_mode=%q, want read", tc.name, wm)
+		}
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+		ws := dialTestWSWithHeader(t, wsURL, http.Header{"Authorization": {"Bearer " + coraKey}})
+		readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+		_ = ws.WriteJSON(map[string]any{"type": "subscribe", "channel": tc.roomID})
+		readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+		_ = ws.WriteJSON(map[string]any{"type": "message", "channel": tc.roomID, "body": "first blocked write", "echo": true})
+		errFrame := readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "error" })
+		_ = ws.Close()
+		if errFrame["code"] != "read_only" {
+			t.Fatalf("%s first WS write after read grant: expected error code read_only, got %+v", tc.name, errFrame)
+		}
+	}
+
+	// 4. Existing grant keeps its old setting when a non-admin owner tries to widen an admin-locked grant.
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"write"}`, openRoom.ID), bobSess, "")
+	if status != http.StatusForbidden {
+		t.Fatalf("Bob widening admin-locked grant via POST /grants: status=%d body=%s, want 403", status, body)
+	}
+	if wm, _, _ := st.EffectiveGrantForPersonaRoom(ctx, cora.ID, openRoom.ID); wm != "read" {
+		t.Fatalf("existing grant must stay read after 403, got %q", wm)
+	}
+
+	// 5. Locked-room ruling on PATCH /grants: outside non-owner admin gets 404.
+	status, _ = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+lockRoom.ID,
+		`{"writeMode":"write"}`, outsideAdminSess, "")
+	if status != http.StatusNotFound {
+		t.Fatalf("outside admin PATCH on locked room grant: status=%d, want 404", status)
 	}
 }

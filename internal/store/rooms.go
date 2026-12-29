@@ -731,43 +731,62 @@ func (s *Store) RemovePrivateRoomMember(ctx context.Context, roomID, actorUserID
 // The actor must be a server owner or admin who is already in that room, and
 // the persona's owner must also currently be in that locked room.
 func (s *Store) AddPrivateRoomPersona(ctx context.Context, roomID, actorUserID, personaID string) error {
+	_, err := s.AddPrivateRoomPersonaWithGrant(ctx, roomID, actorUserID, personaID, RoomGrantPatch{
+		PersonaID:    personaID,
+		RoomID:       roomID,
+		ActorUserID:  actorUserID,
+		ActorIsAdmin: true,
+	})
+	return err
+}
+
+// AddPrivateRoomPersonaWithGrant adds a persona to a locked room and applies
+// initial writeMode/respondPolicy in one transaction so a failed option never
+// leaves a default writable grant behind.
+func (s *Store) AddPrivateRoomPersonaWithGrant(ctx context.Context, roomID, actorUserID, personaID string, patch RoomGrantPatch) (PersonaRoomGrant, error) {
 	if !IsValidUUID(roomID) || !IsValidUUID(actorUserID) || !IsValidUUID(personaID) {
-		return ErrRoomNotFound
+		return PersonaRoomGrant{}, ErrRoomNotFound
+	}
+	if patch.WriteMode != nil && !IsValidWriteMode(*patch.WriteMode) {
+		return PersonaRoomGrant{}, fmt.Errorf("%w: writeMode must be write, react, or read", ErrRoomWorkInvalid)
+	}
+	if patch.RespondPolicySet && patch.RespondPolicy != nil && !IsValidRespondPolicy(*patch.RespondPolicy) {
+		return PersonaRoomGrant{}, fmt.Errorf("%w: respondPolicy must be all, mentioned, judgment, passive, or null", ErrRoomWorkInvalid)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return PersonaRoomGrant{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var serverID, visibility string
 	err = tx.QueryRow(ctx, `SELECT server_id::text, visibility FROM rooms WHERE id = $1::uuid FOR UPDATE`, roomID).Scan(&serverID, &visibility)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrRoomNotFound
+		return PersonaRoomGrant{}, ErrRoomNotFound
 	}
 	if err != nil {
-		return err
+		return PersonaRoomGrant{}, err
 	}
 	var actorRole string
 	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, serverID, actorUserID).Scan(&actorRole)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrRoomNotFound
+		return PersonaRoomGrant{}, ErrRoomNotFound
 	}
 	if err != nil {
-		return err
+		return PersonaRoomGrant{}, err
 	}
 	if visibility != "private" {
-		return ErrRoomNotPrivate
+		return PersonaRoomGrant{}, ErrRoomNotPrivate
 	}
 	var actorInRoom bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, roomID, actorUserID).Scan(&actorInRoom); err != nil {
-		return err
+		return PersonaRoomGrant{}, err
 	}
 	if !actorInRoom {
-		return ErrRoomNotFound
+		return PersonaRoomGrant{}, ErrRoomNotFound
 	}
 	if actorRole != "owner" && actorRole != "admin" {
-		return ErrRoomForbidden
+		return PersonaRoomGrant{}, ErrRoomForbidden
 	}
 
 	var ownerUserID, ownerName string
@@ -777,27 +796,32 @@ func (s *Store) AddPrivateRoomPersona(ctx context.Context, roomID, actorUserID, 
 		LEFT JOIN users u ON u.id = p.owner_user_id
 		WHERE p.id = $1::uuid AND p.server_id = $2::uuid AND p.status = 'active'`, personaID, serverID).Scan(&ownerUserID, &ownerName)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrPersonaNotInServer
+		return PersonaRoomGrant{}, ErrPersonaNotInServer
 	}
 	if err != nil {
-		return err
+		return PersonaRoomGrant{}, err
 	}
 
 	var ownerInRoom bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, roomID, ownerUserID).Scan(&ownerInRoom); err != nil {
-		return err
+		return PersonaRoomGrant{}, err
 	}
 	if !ownerInRoom {
-		return &PersonaOwnerNotInRoomError{OwnerName: ownerName}
+		return PersonaRoomGrant{}, &PersonaOwnerNotInRoomError{OwnerName: ownerName}
 	}
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO persona_room_grants (persona_id, room_id, granted_by)
-		VALUES ($1::uuid, $2::uuid, $3::uuid)
-		ON CONFLICT (persona_id, room_id) DO NOTHING`, personaID, roomID, actorUserID); err != nil {
-		return err
+	patch.PersonaID = personaID
+	patch.RoomID = roomID
+	patch.ActorUserID = actorUserID
+	patch.ActorIsAdmin = true
+	grant, err := grantPersonaRoomTx(ctx, tx, patch)
+	if err != nil {
+		return PersonaRoomGrant{}, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	return grant, nil
 }
 
 // RemovePrivateRoomPersona removes a persona's grant from a locked room.

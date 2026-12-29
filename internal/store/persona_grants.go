@@ -253,8 +253,167 @@ func (s *Store) UpdatePersonaRoomGrant(ctx context.Context, patch RoomGrantPatch
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	out, err := updatePersonaRoomGrantTx(ctx, tx, patch)
+	if err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	return out, nil
+}
+
+// GrantPersonaRoomWithOptions grants personaID into an open room and applies
+// any initial writeMode/respondPolicy in one transaction, so there is never an
+// intermediate moment where the agent can write with default settings.
+func (s *Store) GrantPersonaRoomWithOptions(ctx context.Context, patch RoomGrantPatch) (PersonaRoomGrant, error) {
+	if patch.WriteMode != nil && !IsValidWriteMode(*patch.WriteMode) {
+		return PersonaRoomGrant{}, fmt.Errorf("%w: writeMode must be write, react, or read", ErrRoomWorkInvalid)
+	}
+	if patch.RespondPolicySet && patch.RespondPolicy != nil && !IsValidRespondPolicy(*patch.RespondPolicy) {
+		return PersonaRoomGrant{}, fmt.Errorf("%w: respondPolicy must be all, mentioned, judgment, passive, or null", ErrRoomWorkInvalid)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	out, err := grantPersonaRoomTx(ctx, tx, patch)
+	if err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	return out, nil
+}
+
+// grantPersonaRoomTx inserts a new persona_room_grants row carrying the
+// requested write_mode and respond_policy in the same INSERT, or updates an
+// existing row via updatePersonaRoomGrantTx. Any error rolls back the caller's tx.
+func grantPersonaRoomTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPatch) (PersonaRoomGrant, error) {
+	if patch.WriteMode != nil && !IsValidWriteMode(*patch.WriteMode) {
+		return PersonaRoomGrant{}, fmt.Errorf("%w: writeMode must be write, react, or read", ErrRoomWorkInvalid)
+	}
+	if patch.RespondPolicySet && patch.RespondPolicy != nil && !IsValidRespondPolicy(*patch.RespondPolicy) {
+		return PersonaRoomGrant{}, fmt.Errorf("%w: respondPolicy must be all, mentioned, judgment, passive, or null", ErrRoomWorkInvalid)
+	}
+
 	var ownerUserID, personaPolicy string
-	err = tx.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
+		SELECT owner_user_id::text, respond_policy
+		FROM personas
+		WHERE id = $1 AND status = 'active'
+		FOR SHARE`, patch.PersonaID,
+	).Scan(&ownerUserID, &personaPolicy); err != nil {
+		return PersonaRoomGrant{}, err
+	}
+
+	isOwn := ownerUserID == patch.ActorUserID
+	effectiveAdminLock := patch.ActorIsAdmin && !isOwn
+	now := time.Now().UTC()
+	var actorIDPtr *string
+	if patch.ActorUserID != "" {
+		aid := patch.ActorUserID
+		actorIDPtr = &aid
+	}
+	var actorNamePtr *string
+	if patch.ActorName != "" {
+		an := patch.ActorName
+		actorNamePtr = &an
+	}
+
+	initMode := "write"
+	var wmByID, wmByName *string
+	var wmByAdmin bool
+	var wmAt *time.Time
+	if patch.WriteMode != nil {
+		initMode = *patch.WriteMode
+		if initMode != "write" {
+			wmByID = actorIDPtr
+			wmByName = actorNamePtr
+			wmByAdmin = effectiveAdminLock
+			wmAt = &now
+		}
+	}
+
+	var initPol *string
+	var rpByID, rpByName *string
+	var rpByAdmin bool
+	var rpAt *time.Time
+	if patch.RespondPolicySet && patch.RespondPolicy != nil {
+		np := *patch.RespondPolicy
+		initPol = &np
+		rpByID = actorIDPtr
+		rpByName = actorNamePtr
+		rpByAdmin = effectiveAdminLock
+		rpAt = &now
+	}
+
+	var insertedRoom string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO persona_room_grants (
+			persona_id, room_id, granted_by,
+			write_mode, write_mode_by_user_id, write_mode_by_name, write_mode_by_admin, write_mode_at,
+			respond_policy, respond_policy_by_user_id, respond_policy_by_name, respond_policy_by_admin, respond_policy_at
+		) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (persona_id, room_id) DO NOTHING
+		RETURNING room_id::text`,
+		patch.PersonaID, patch.RoomID, nullIfEmpty(patch.ActorUserID),
+		initMode, wmByID, wmByName, wmByAdmin, wmAt,
+		initPol, rpByID, rpByName, rpByAdmin, rpAt,
+	).Scan(&insertedRoom)
+	if err == nil {
+		return loadPersonaRoomGrantTx(ctx, tx, patch.PersonaID, patch.RoomID)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return PersonaRoomGrant{}, fmt.Errorf("grant persona room: %w", err)
+	}
+
+	// Row already existed: apply requested patch inside the same transaction so
+	// an error preserves the existing grant untouched.
+	if patch.WriteMode != nil || patch.RespondPolicySet {
+		return updatePersonaRoomGrantTx(ctx, tx, patch)
+	}
+	return loadPersonaRoomGrantTx(ctx, tx, patch.PersonaID, patch.RoomID)
+}
+
+func loadPersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, personaID, roomID string) (PersonaRoomGrant, error) {
+	var out PersonaRoomGrant
+	var personaPolicy string
+	err := tx.QueryRow(ctx, `
+		SELECT g.room_id::text, g.write_mode,
+		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(g.write_mode_by_user_id::text, '') ELSE '' END,
+		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(NULLIF(wu.display_name, ''), NULLIF(g.write_mode_by_name, ''), '') ELSE '' END,
+		       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_by_admin ELSE false END,
+		       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_at ELSE NULL END,
+		       p.respond_policy, g.respond_policy,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
+		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
+		FROM persona_room_grants g
+		JOIN personas p ON p.id = g.persona_id
+		LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
+		LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
+		WHERE g.persona_id = $1 AND g.room_id = $2`, personaID, roomID,
+	).Scan(
+		&out.RoomID, &out.WriteMode,
+		&out.WriteModeByUserID, &out.WriteModeByName, &out.WriteModeByAdmin, &out.WriteModeAt,
+		&personaPolicy, &out.RespondPolicy,
+		&out.RespondPolicyByUserID, &out.RespondPolicyByName, &out.RespondPolicyByAdmin, &out.RespondPolicyAt,
+	)
+	if err != nil {
+		return PersonaRoomGrant{}, err
+	}
+	out.EffectiveRespondPolicy = EffectiveRespondPolicy(personaPolicy, out.RespondPolicy)
+	return out, nil
+}
+
+func updatePersonaRoomGrantTx(ctx context.Context, tx pgx.Tx, patch RoomGrantPatch) (PersonaRoomGrant, error) {
+	var ownerUserID, personaPolicy string
+	err := tx.QueryRow(ctx, `
 		SELECT owner_user_id::text, respond_policy
 		FROM personas
 		WHERE id = $1 AND status = 'active'
@@ -400,35 +559,5 @@ func (s *Store) UpdatePersonaRoomGrant(ctx context.Context, patch RoomGrantPatch
 		return PersonaRoomGrant{}, fmt.Errorf("update persona room grant: %w", err)
 	}
 
-	var out PersonaRoomGrant
-	err = tx.QueryRow(ctx, `
-		SELECT g.room_id::text, g.write_mode,
-		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(g.write_mode_by_user_id::text, '') ELSE '' END,
-		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(NULLIF(wu.display_name, ''), NULLIF(g.write_mode_by_name, ''), '') ELSE '' END,
-		       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_by_admin ELSE false END,
-		       CASE WHEN g.write_mode <> 'write' THEN g.write_mode_at ELSE NULL END,
-		       p.respond_policy, g.respond_policy,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(g.respond_policy_by_user_id::text, '') ELSE '' END,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN COALESCE(NULLIF(ru.display_name, ''), NULLIF(g.respond_policy_by_name, ''), '') ELSE '' END,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_by_admin ELSE false END,
-		       CASE WHEN g.respond_policy IS NOT NULL THEN g.respond_policy_at ELSE NULL END
-		FROM persona_room_grants g
-		JOIN personas p ON p.id = g.persona_id
-		LEFT JOIN users wu ON wu.id = g.write_mode_by_user_id
-		LEFT JOIN users ru ON ru.id = g.respond_policy_by_user_id
-		WHERE g.persona_id = $1 AND g.room_id = $2`, patch.PersonaID, patch.RoomID,
-	).Scan(
-		&out.RoomID, &out.WriteMode,
-		&out.WriteModeByUserID, &out.WriteModeByName, &out.WriteModeByAdmin, &out.WriteModeAt,
-		&personaPolicy, &out.RespondPolicy,
-		&out.RespondPolicyByUserID, &out.RespondPolicyByName, &out.RespondPolicyByAdmin, &out.RespondPolicyAt,
-	)
-	if err != nil {
-		return PersonaRoomGrant{}, err
-	}
-	out.EffectiveRespondPolicy = EffectiveRespondPolicy(personaPolicy, out.RespondPolicy)
-	if err := tx.Commit(ctx); err != nil {
-		return PersonaRoomGrant{}, err
-	}
-	return out, nil
+	return loadPersonaRoomGrantTx(ctx, tx, patch.PersonaID, patch.RoomID)
 }
