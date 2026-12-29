@@ -574,6 +574,7 @@ onBeforeUnmount(() => {
     talkBtnRef.value.removeEventListener('touchmove', onActiveTouchMove)
   }
   clearPendingTouch()
+  if (touchHoldActive) cancelVoiceHold(false)
   touchHoldActive = false
   touchHoldPointerId = null
   detachTouchWindowListeners()

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import BridgeView from './BridgeView.vue'
+import BridgeCardTalk from './BridgeCardTalk.vue'
 import RoomView from './RoomView.vue'
 import { api, type CardView, type OpenBoard } from '../api'
 import { actions, state } from '../store'
@@ -737,5 +738,42 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
     expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Held five seconds while sliding')
 
     w.unmount()
+  })
+
+  it('turns microphone off immediately if BridgeCardTalk unmounts during an active touch hold while the card stays the same', async () => {
+    const card = makeCard('c-unmount', 'r-work', 'Unmount mid-hold card')
+    state.activeVoiceCardKey = 'open-card-c-unmount'
+    const item = {
+      id: 'open-card-c-unmount',
+      title: card.title,
+      level: 'needs_answer' as const,
+      owner: 'Cora',
+      waitingOn: 'Alice',
+      updatedAt: card.updatedAt,
+      card,
+    }
+    const w = mount(BridgeCardTalk, {
+      props: { item: item as never, generalRoom: state.rooms[0] },
+    })
+    await flushPromises()
+
+    const btnEl = w.find('.cm-bridge-card-talk-btn').element as HTMLButtonElement
+    const downHold = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent
+    Object.defineProperties(downHold, {
+      pointerType: { value: 'touch' },
+      pointerId: { value: 44 },
+      button: { value: 0 },
+      clientX: { value: 180 },
+      clientY: { value: 300 },
+    })
+    btnEl.dispatchEvent(downHold)
+    await vi.advanceTimersByTimeAsync(280)
+    await flushPromises()
+    expect(activeTracks).toBe(1)
+
+    // Unmount only BridgeCardTalk (e.g. rotating phone swaps the strip while card stays the same)
+    w.unmount()
+    await flushPromises()
+    expect(activeTracks).toBe(0)
   })
 })
