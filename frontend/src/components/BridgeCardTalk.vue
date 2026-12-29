@@ -250,24 +250,29 @@ function findConfirmedMessage(s: NonNullable<typeof lastSent.value>) {
 watch(
   () => {
     const s = lastSent.value
-    if (!s || s.restoredOnFailure) return ''
-    if (findConfirmedMessage(s)) return ''
+    if (!s || s.restoredOnFailure) return null
+    if (findConfirmedMessage(s)) return null
     const msgs = state.messages[s.roomId] ?? []
     const failedLocal = msgs.find(
       (m) => m.id.startsWith('local-') && Boolean(state.unsentIds[m.id]) && m.body === s.body,
     )
-    if (failedLocal) return state.sendError || 'Could not send right now. Your words are kept above.'
-    return ''
-  },
-  (errMsg) => {
-    const s = lastSent.value
-    if (!errMsg || !s || s.restoredOnFailure) return
-    if (!state.cardTalkDrafts[s.cardKey]) {
-      state.cardTalkDrafts[s.cardKey] = s.raw
-      if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
-      recordCardTalkMeta()
+    if (failedLocal) {
+      return {
+        localId: failedLocal.id,
+        errMsg: state.sendError || 'Could not send right now. Your words are kept above.',
+      }
     }
-    sendErr.value = errMsg
+    return null
+  },
+  (failed) => {
+    const s = lastSent.value
+    if (!failed || !s || s.restoredOnFailure) return
+    const cur = (state.cardTalkDrafts[s.cardKey] ?? '').trimEnd()
+    state.cardTalkDrafts[s.cardKey] = cur ? `${cur}\n${s.raw}` : s.raw
+    if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
+    recordCardTalkMeta()
+    actions.dismissUnsent(failed.localId)
+    sendErr.value = failed.errMsg
     lastSent.value = { ...s, restoredOnFailure: true }
   },
 )

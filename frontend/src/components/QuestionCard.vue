@@ -105,9 +105,24 @@ watch([() => props.card.id, () => props.me?.id], () => {
 })
 watch(() => props.card.state, (st) => {
   if (st !== 'open') {
+    internalErr.value = ''
     clearCurrentCardDraft()
     hydratingDraft = true
     try { noteText.value = '' } finally { hydratingDraft = false }
+  }
+})
+watch(() => myAnswer.value?.at ?? '', (nextAt, prevAt) => {
+  if (nextAt && nextAt !== prevAt) {
+    internalErr.value = ''
+    if (conflict.value) return
+    const savedNote = (myAnswer.value?.note ?? '').trim()
+    const currentNote = noteText.value.trim()
+    if (!currentNote || currentNote === savedNote) {
+      clearCurrentCardDraft()
+      hydratingDraft = true
+      try { noteText.value = '' } finally { hydratingDraft = false }
+      noteOpen.value = false
+    }
   }
 })
 watch(noteText, (val) => {
@@ -212,6 +227,16 @@ async function submitAnswer(choice: string | null) {
       }
       emit('updated', freshCard)
     } else {
+      const liveMine = myAnswer.value
+      if (liveMine && (liveMine.choice ?? '').trim() === (choice ?? '').trim() && (liveMine.note ?? '').trim() === trimmedNote) {
+        clearCurrentCardDraft()
+        hydratingDraft = true
+        try { noteText.value = '' } finally { hydratingDraft = false }
+        noteOpen.value = false
+        internalErr.value = ''
+        emit('updated', props.card)
+        return
+      }
       internalErr.value = (e as Error).message || 'Could not save answer.'
       emit('updated')
     }

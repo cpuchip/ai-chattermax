@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import RoomView from './RoomView.vue'
-import { state, actions } from '../store'
+import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import { api } from '../api'
 
 describe('Message actions: edit, delete, pins, and message links', () => {
@@ -247,6 +247,121 @@ describe('Message actions: edit, delete, pins, and message links', () => {
     expect(failed).toBe(false)
     await flushPromises()
     expect(w.text()).toContain('Message not found.')
+
+    w.unmount()
+  })
+
+  it('closes the edit box cleanly when a live update confirms the edit after a dropped HTTP response', async () => {
+    vi.spyOn(api, 'editRoomMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('Saved despite drop')
+
+    // Simulate WS message.edited arriving before/while HTTP response drops
+    state.messages.r1[0] = {
+      ...state.messages.r1[0],
+      body: 'Saved despite drop',
+      editedAt: '2026-12-28T01:06:00Z',
+    }
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(m1Row.text()).toContain('Saved despite drop')
+    expect(m1Row.text()).not.toContain('Failed to fetch')
+
+    // Also handle WS arriving AFTER the fetch rejection
+    vi.spyOn(api, 'editRoomMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('Saved slightly later')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(true)
+
+    state.messages.r1[0] = {
+      ...state.messages.r1[0],
+      body: 'Saved slightly later',
+      editedAt: '2026-12-28T01:07:00Z',
+    }
+    await flushPromises()
+    expect(w.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(m1Row.text()).not.toContain('Failed to fetch')
+
+    w.unmount()
+  })
+
+  it('refuses delete while offline with offline notice and suppresses error when live delete confirms after dropped HTTP response', async () => {
+    const deleteSpy = vi.spyOn(api, 'deleteRoomMessage')
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    // Case 1: offline delete shows offline notice without prompting or calling API
+    state.connected = false
+    state.sendError = ''
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="delete"]').trigger('click')
+    await flushPromises()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(state.sendError).toBe(OFFLINE_SEND_NOTICE)
+
+    // Case 2: online delete whose HTTP response drops after WS already delivered deletedAt
+    state.connected = true
+    state.sendError = ''
+    deleteSpy.mockImplementationOnce(async () => {
+      state.messages.r1[0] = {
+        ...state.messages.r1[0],
+        body: '',
+        deletedAt: '2026-12-28T01:08:00Z',
+      }
+      throw new TypeError('Failed to fetch')
+    })
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="delete"]').trigger('click')
+    await flushPromises()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(deleteSpy).toHaveBeenCalledTimes(1)
+    expect(state.sendError).toBe('')
+
+    w.unmount()
+  })
+
+  it('keeps the room edit box open and preserves newer typed words when a late live update matches only the earlier failed save', async () => {
+    vi.spyOn(api, 'editRoomMessage').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('First saved text')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+    expect(m1Row.text()).toContain('Failed to fetch')
+
+    // User keeps typing newer words while the late live update for the first save arrives
+    await m1Row.find('textarea.cm-edit-input').setValue('First saved text plus more')
+    state.messages.r1[0] = {
+      ...state.messages.r1[0],
+      body: 'First saved text',
+      editedAt: '2026-12-28T01:09:00Z',
+    }
+    await flushPromises()
+
+    const editor = m1Row.find('textarea.cm-edit-input')
+    expect(editor.exists()).toBe(true)
+    expect((editor.element as HTMLTextAreaElement).value).toBe('First saved text plus more')
+    expect(m1Row.text()).not.toContain('Failed to fetch')
 
     w.unmount()
   })

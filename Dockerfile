@@ -77,7 +77,7 @@ COPY --from=node-build /src/frontend/dist ./frontend/dist
 # CACHEBUST: Dokploy/buildkit has served a stale `go build` layer despite source
 # changes (a backend deploy silently ran the old binary). Bump this value to
 # force a fresh compile when a backend change must land.
-ARG CACHEBUST=release-long-evening-2026-12-29
+ARG CACHEBUST=release-bad-line-2026-12-29
 RUN echo "cachebust ${CACHEBUST}" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /chattermax ./cmd/server
 
 # --- runtime stage ---

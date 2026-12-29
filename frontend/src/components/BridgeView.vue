@@ -315,6 +315,13 @@ function sendGeneral() {
     talkErr.value = state.sendError || 'Could not send right now.'
   }
 }
+function putBackGeneralUnsent(m: Message) {
+  actions.dismissUnsent(m.id)
+  const restored = (m.body ?? '').trim()
+  if (!restored) return
+  const cur = talkText.value.trimEnd()
+  talkText.value = cur ? `${cur} ${restored}` : restored
+}
 
 // --- Anchored in-room card state ------------------------------------------
 const groupCards = computed<BridgeItem[]>(() => {
@@ -1648,7 +1655,7 @@ onBeforeUnmount(() => {
             <button type="button" class="cm-link cm-bridge-open-chat" @click="actions.selectRoom(generalRoom.id)">Open #{{ generalRoom.name }}</button>
           </div>
           <div class="cm-bridge-talk-msgs">
-            <div v-for="m in generalRecent" :key="m.id" class="cm-bridge-talk-row">
+            <div v-for="m in generalRecent" :key="m.id" class="cm-bridge-talk-row" :class="{ unsent: state.unsentIds[m.id] }">
               <span class="cm-bridge-talk-who" :class="m.senderKind">{{ m.sender }}</span>
               <span class="cm-bridge-talk-body">
                 <button
@@ -1658,6 +1665,10 @@ onBeforeUnmount(() => {
                   @click="openAboutCardFromTalk(m.aboutCard)"
                 >About: {{ m.aboutCard.title }}</button>
                 <span class="cm-bridge-talk-txt" v-html="renderTalkBody(m)" />
+              </span>
+              <span v-if="state.unsentIds[m.id]" class="cm-unsent-bar cm-bridge-talk-unsent" role="status">
+                <span class="cm-unsent-label">Not sent</span>
+                <button type="button" class="cm-unsent-btn" @click.stop="putBackGeneralUnsent(m)">Put it back</button>
               </span>
               <span class="cm-bridge-talk-time">{{ shortTime(m.ts) }}</span>
             </div>

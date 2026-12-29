@@ -57,11 +57,13 @@ const editingId = ref('')
 const editDraft = ref('')
 const editSaving = ref(false)
 const editError = ref('')
+const lastAttemptedEdit = ref<{ id: string; body: string } | null>(null)
 
 function startEditReply(m: Message) {
   editingId.value = m.id
   editDraft.value = m.body
   editError.value = ''
+  lastAttemptedEdit.value = null
 }
 
 function cancelEditReply() {
@@ -69,7 +71,32 @@ function cancelEditReply() {
   editDraft.value = ''
   editError.value = ''
   showEditChecking.value = false
+  lastAttemptedEdit.value = null
 }
+
+watch(
+  () => {
+    if (!editingId.value) return null
+    const live = replies.value.find((x) => x.id === editingId.value)
+    return live ? { id: live.id, body: live.body, deletedAt: live.deletedAt } : null
+  },
+  (live) => {
+    if (!editingId.value || !live) return
+    if (live.deletedAt) {
+      cancelEditReply()
+      return
+    }
+    const attempted = lastAttemptedEdit.value
+    if (attempted && attempted.id === live.id && live.body.trim() === attempted.body) {
+      if (editDraft.value.trim() === attempted.body) {
+        cancelEditReply()
+      } else {
+        editError.value = ''
+        lastAttemptedEdit.value = null
+      }
+    }
+  },
+)
 
 const showEditChecking = ref(false)
 
@@ -89,6 +116,7 @@ async function saveEditReply(m: Message) {
   const expectedEditId = editingId.value
   editSaving.value = true
   editError.value = ''
+  lastAttemptedEdit.value = { id: m.id, body: next }
   if (actions.isCheckingLiveness()) {
     const labelTimer = setTimeout(() => {
       if (editSaving.value) showEditChecking.value = true
@@ -115,6 +143,20 @@ async function saveEditReply(m: Message) {
     await actions.editMessage(active.value.roomId, false, m.id, next)
     cancelEditReply()
   } catch (e: unknown) {
+    const live = replies.value.find((x) => x.id === m.id)
+    if (live && live.deletedAt) {
+      cancelEditReply()
+      return
+    }
+    if (live && live.body.trim() === next) {
+      if (editDraft.value.trim() === next) {
+        cancelEditReply()
+      } else {
+        editError.value = ''
+        lastAttemptedEdit.value = null
+      }
+      return
+    }
     editError.value = e instanceof Error ? e.message : 'Could not save edit.'
   } finally {
     editSaving.value = false
@@ -134,14 +176,28 @@ function onEditKeydown(e: KeyboardEvent, m: Message) {
   }
 }
 
+const deletingReplyIds = new Set<string>()
+
 async function deleteReply(m: Message) {
-  if (!active.value) return
+  if (!active.value || deletingReplyIds.has(m.id)) return
+  if (!state.connected) {
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
   if (typeof window !== 'undefined' && !window.confirm('Delete this reply?')) return
+  deletingReplyIds.add(m.id)
   try {
     await actions.deleteMessage(active.value.roomId, false, m.id)
     if (editingId.value === m.id) cancelEditReply()
   } catch (e: unknown) {
+    const live = replies.value.find((x) => x.id === m.id)
+    if (!live || live.deletedAt) {
+      if (editingId.value === m.id) cancelEditReply()
+      return
+    }
     state.sendError = e instanceof Error ? e.message : 'Could not delete reply.'
+  } finally {
+    deletingReplyIds.delete(m.id)
   }
 }
 
