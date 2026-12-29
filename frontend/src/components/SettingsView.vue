@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch } from 'vue'
 import { state, actions } from '../store'
-import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig } from '../api'
+import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type GiphyConfig, type SharedLineKey } from '../api'
 import { safeAvatarUrl } from '../lib/avatar'
 import CustomEmojiSettings from './CustomEmojiSettings.vue'
 import GiphySettings from './GiphySettings.vue'
@@ -120,7 +120,73 @@ async function loadGiphy() {
   catch { giphyCfg.value = { enabled: false, apiKey: '', rating: 'g' } }
 }
 loadGiphy()
-watch(() => state.currentServerId, () => { void loadGiphy() })
+
+const sharedKeys = ref<SharedLineKey[]>([])
+const sharedTeamName = ref('')
+const sharedKeySecret = ref('')
+const sharedKeyCopied = ref(false)
+const sharedKeyBusy = ref(false)
+const sharedKeyErr = ref('')
+async function loadSharedKeys() {
+  if (!isOwner.value || !state.currentServerId) { sharedKeys.value = []; return }
+  try {
+    const res = await api.listSharedLineKeys(state.currentServerId)
+    sharedKeys.value = res.keys ?? []
+  } catch {
+    sharedKeys.value = []
+  }
+}
+loadSharedKeys()
+watch([() => state.currentServerId, isOwner], () => {
+  sharedKeySecret.value = ''
+  sharedKeyErr.value = ''
+  void loadGiphy()
+  void loadSharedKeys()
+})
+function sharedCopyAgeLabel(age: string): string {
+  if (age === 'today') return 'Our copy is from today'
+  if (age === 'older') return 'Our copy is older than a day'
+  return 'No copy yet'
+}
+async function createSharedKey() {
+  if (!state.currentServerId || !sharedTeamName.value.trim()) return
+  sharedKeyBusy.value = true
+  sharedKeyErr.value = ''
+  sharedKeySecret.value = ''
+  try {
+    const res = await api.createSharedLineKey(state.currentServerId, sharedTeamName.value.trim())
+    sharedKeySecret.value = res.secret
+    sharedTeamName.value = ''
+    await loadSharedKeys()
+  } catch (e) {
+    sharedKeyErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    sharedKeyBusy.value = false
+  }
+}
+async function copySharedKeySecret() {
+  try {
+    await navigator.clipboard.writeText(sharedKeySecret.value)
+    sharedKeyCopied.value = true
+    setTimeout(() => (sharedKeyCopied.value = false), 1800)
+  } catch { /* clipboard blocked */ }
+}
+async function revokeSharedKey(keyId: string) {
+  if (!state.currentServerId) return
+  sharedKeyBusy.value = true
+  sharedKeyErr.value = ''
+  try {
+    await api.revokeSharedLineKey(state.currentServerId, keyId)
+    await loadSharedKeys()
+    if (state.sharedPage?.serverId === state.currentServerId) {
+      void actions.loadSharedPage(state.currentServerId)
+    }
+  } catch (e) {
+    sharedKeyErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    sharedKeyBusy.value = false
+  }
+}
 async function onGiphyUpdated(cfg: { enabled: boolean; rating: 'g' | 'pg' }) {
   giphyCfg.value = { ...giphyCfg.value, enabled: cfg.enabled, rating: cfg.rating, apiKey: cfg.enabled ? giphyCfg.value.apiKey : '' }
   if (state.currentServerId && cfg.enabled) {
@@ -785,6 +851,56 @@ function clearVoiceStats() {
         <p v-if="roleMsg" class="cm-hint">{{ roleMsg }}</p>
         <p v-if="roleErr" class="cm-err" role="alert">{{ roleErr }}</p>
       </div>
+
+      <template v-if="isOwner">
+        <div class="cm-sec">What we're building</div>
+        <div class="cm-card cm-shared-keys-card">
+          <p class="cm-hint" style="margin-top:0">
+            Make a key for one team to send lines to this server's shared page. The key only works on that one address and is shown once.
+          </p>
+          <label class="cm-label" for="cm-shared-team-input">Team name</label>
+          <div class="cm-formrow">
+            <input
+              id="cm-shared-team-input"
+              v-model="sharedTeamName"
+              class="cm-field"
+              placeholder="e.g. Alpha Team"
+              maxlength="60"
+              @keyup.enter="createSharedKey"
+            />
+            <button
+              type="button"
+              class="cm-btn sm cm-shared-key-btn"
+              :disabled="sharedKeyBusy || !sharedTeamName.trim()"
+              @click="createSharedKey"
+            >Make key</button>
+          </div>
+          <div v-if="sharedKeySecret" class="cm-keybox" role="status">
+            <div class="warn">Copy now, shown once</div>
+            <code>{{ sharedKeySecret }}</code>
+            <div style="margin-top:8px">
+              <button type="button" class="cm-btn sm alt cm-shared-key-btn" @click="copySharedKeySecret">
+                {{ sharedKeyCopied ? 'Copied' : 'Copy key' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="sharedKeyErr" class="cm-err" style="text-align:left" role="alert">{{ sharedKeyErr }}</p>
+          <label class="cm-label" style="margin-top:14px">Active keys</label>
+          <p v-if="!sharedKeys.length" class="cm-hint">No keys active for this server.</p>
+          <div v-for="k in sharedKeys" :key="k.id" class="cm-mrow cm-shared-key-row">
+            <div style="flex:1;min-width:0">
+              <span class="cm-shared-key-team">{{ k.teamName }}</span>
+              <span class="pmeta"> · {{ k.keyPrefix }}… · {{ sharedCopyAgeLabel(k.copyAge) }}</span>
+            </div>
+            <button
+              type="button"
+              class="cm-btn sm danger cm-shared-key-btn"
+              :disabled="sharedKeyBusy"
+              @click="revokeSharedKey(k.id)"
+            >Take back</button>
+          </div>
+        </div>
+      </template>
 
       <div class="cm-sec">GIFs (GIPHY)</div>
       <GiphySettings

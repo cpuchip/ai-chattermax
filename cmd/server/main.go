@@ -364,6 +364,7 @@ func main() {
 	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)         // cookie-only auth
 	root.HandleFunc("POST /api/tasks/{id}/check", api.CheckTaskHandler)                 // cookie-only auth
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth
+	api.RegisterSharedLines(root)                                                       // shared-lines key (PUT) + human-only page/keys (403 for personas)
 	api.RegisterAttachPublic(root)                                                      // one-button connect start/poll/cancel/claim
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
@@ -383,7 +384,7 @@ func main() {
 	// SPA + static assets.
 	root.Handle("/", spaHandler(staticFS))
 
-	srv := &http.Server{Addr: ":" + cfg.Port, Handler: redirectOldHosts(os.Getenv("OLD_HOSTS"), os.Getenv("PUBLIC_ORIGIN"), root)}
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: redirectOldHosts(os.Getenv("OLD_HOSTS"), os.Getenv("PUBLIC_ORIGIN"), api.SharedLineKeyGuard(root))}
 	go func() {
 		log.Printf("listening on :%s (auth=%s)", cfg.Port, cfg.AuthMode)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

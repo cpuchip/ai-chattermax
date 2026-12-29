@@ -30,6 +30,7 @@ import {
   type CardView,
   type OpenBoard,
   type OpenItem,
+  type SharedPageView,
   type Notification,
   type RoomNotificationPref,
   type Participant,
@@ -117,6 +118,9 @@ interface State {
   openLoading: boolean
   openFocusCardId: string
   openFocusNotice: string
+  sharedPage: SharedPageView | null
+  sharedLoading: boolean
+  sharedError: string
   commands: Command[]
   initiative: Record<string, InitiativeRound | undefined> // channel → active round
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
@@ -154,7 +158,7 @@ interface State {
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' | 'shared' }
 }
 
 export const state = reactive<State>({
@@ -197,6 +201,9 @@ export const state = reactive<State>({
   openLoading: false,
   openFocusCardId: '',
   openFocusNotice: '',
+  sharedPage: null,
+  sharedLoading: false,
+  sharedError: '',
   commands: [],
   initiative: {},
   cast: {},
@@ -1598,8 +1605,11 @@ export const actions = {
     state.currentServerToken = ''
     state.currentDMId = ''
     state.bridgeEnabled = false
+    state.sharedPage = null
+    state.sharedError = ''
     state.pinsOpen = false
     if (state.ui.view === 'bridge') state.ui.view = 'chat'
+    if (state.ui.view === 'shared') void this.loadSharedPage(id)
     const fetchedRooms = await api.rooms(id)
     if (!state.me || state.currentServerId !== id) return
     const prevById = new Map(state.rooms.map((r) => [r.id, r]))
@@ -2432,6 +2442,51 @@ export const actions = {
     state.ui.drawer = false
     state.activePicture = null
     state.activeThread = null
+  },
+  openShared() {
+    state.ui.view = 'shared'
+    state.ui.drawer = false
+    state.activePicture = null
+    state.activeThread = null
+    void this.loadSharedPage()
+  },
+  async loadSharedPage(serverId?: string) {
+    const id = serverId || state.currentServerId
+    if (!id) {
+      state.sharedPage = null
+      return
+    }
+    state.sharedLoading = true
+    state.sharedError = ''
+    try {
+      const page = await api.sharedPage(id)
+      if (state.currentServerId === id) {
+        state.sharedPage = page
+      }
+    } catch (e) {
+      if (state.currentServerId === id) {
+        state.sharedError = e instanceof Error ? e.message : String(e)
+      }
+    } finally {
+      if (state.currentServerId === id) {
+        state.sharedLoading = false
+      }
+    }
+  },
+  async voteSharedTrial(choice: 'keep' | 'let_go') {
+    const id = state.currentServerId
+    if (!id) return
+    state.sharedError = ''
+    try {
+      const page = await api.voteSharedTrial(id, choice)
+      if (state.currentServerId === id) {
+        state.sharedPage = page
+      }
+    } catch (e) {
+      if (state.currentServerId === id) {
+        state.sharedError = e instanceof Error ? e.message : String(e)
+      }
+    }
   },
   openChat() {
     state.ui.view = 'chat'

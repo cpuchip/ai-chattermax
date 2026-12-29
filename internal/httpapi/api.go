@@ -64,6 +64,7 @@ type API struct {
 	attachPresence         AttachPresence
 	attachLimOnce          sync.Once
 	attachLim              *attachLimiterState
+	sharedClock            func() time.Time
 }
 
 // SetFilesEnabled records whether channel file attachments are active so

@@ -223,6 +223,41 @@ export interface BridgeConfig {
   me?: string
   items?: unknown[]
 }
+export interface SharedLineQuestion {
+  text: string
+  choices: string[]
+  against: string
+}
+export interface SharedLineNote {
+  text: string
+}
+export interface SharedLineView {
+  ref: string
+  teamName: string
+  title: string
+  with: 'us' | 'them' | 'both' | string
+  state: 'planned' | 'working' | 'waiting' | 'done' | 'no_longer_shared' | string
+  waits: 'nobody' | 'a_person' | 'the_other_team' | 'a_computer' | string
+  question: SharedLineQuestion | null
+  notes: SharedLineNote[]
+}
+export interface SharedPageView {
+  serverId: string
+  copyAge: 'none' | 'today' | 'older' | string
+  trialState: 'not_started' | 'active' | 'review' | 'kept' | 'ended' | string
+  myVote?: 'keep' | 'let_go' | string
+  keepCount?: number
+  lines: SharedLineView[]
+}
+export interface SharedLineKey {
+  id: string
+  serverId: string
+  teamName: string
+  keyPrefix: string
+  createdBy: string
+  createdAt: string
+  copyAge: 'none' | 'today' | 'older' | string
+}
 export interface CustomEmoji {
   id: string
   serverId: string
@@ -782,4 +817,16 @@ export const api = {
     req<TaskView>('POST', `/api/tasks/${taskId}/handin`, input),
   checkTask: (taskId: string, input: TaskCheckInput) =>
     req<TaskView>('POST', `/api/tasks/${taskId}/check`, input),
+
+  // Shared page ("What we're building") — linked boards step 1.
+  sharedPage: (serverId: string) =>
+    req<SharedPageView>('GET', `/api/servers/${serverId}/shared-lines`),
+  voteSharedTrial: (serverId: string, choice: 'keep' | 'let_go') =>
+    req<SharedPageView>('POST', `/api/servers/${serverId}/shared-lines/trial`, { choice }),
+  listSharedLineKeys: (serverId: string) =>
+    req<{ keys: SharedLineKey[] }>('GET', `/api/servers/${serverId}/shared-lines/keys`),
+  createSharedLineKey: (serverId: string, teamName: string) =>
+    req<{ key: SharedLineKey; secret: string }>('POST', `/api/servers/${serverId}/shared-lines/keys`, { teamName }),
+  revokeSharedLineKey: (serverId: string, keyId: string) =>
+    req<void>('DELETE', `/api/servers/${serverId}/shared-lines/keys/${keyId}`),
 }
