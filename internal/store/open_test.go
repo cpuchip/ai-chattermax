@@ -265,9 +265,9 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 		t.Fatalf("withdrawn card must not appear in open board")
 	}
 
-	// 6. Waiter sort order: parentTask (asked to Bob, waiterCount=3) sorts first in Alice's Working group ahead of 0-waiter tasks.
-	if len(aliceAfterWithdraw.Working) == 0 || aliceAfterWithdraw.Working[0].ID != parentTask.ID || aliceAfterWithdraw.Working[0].WaiterCount != 3 {
-		t.Fatalf("expected parentTask (waiterCount=3) first in Working, got %+v", aliceAfterWithdraw.Working)
+	// 6. Waiter sort order: parentTask (no goal yet, asked to Bob, waiterCount=3) sorts first in Alice's WaitsForYou ahead of 0-waiter tasks.
+	if len(aliceAfterWithdraw.WaitsForYou) == 0 || aliceAfterWithdraw.WaitsForYou[0].ID != parentTask.ID || aliceAfterWithdraw.WaitsForYou[0].WaiterCount != 3 {
+		t.Fatalf("expected parentTask (waiterCount=3) first in WaitsForYou, got %+v", aliceAfterWithdraw.WaitsForYou)
 	}
 
 	// 7. Bystander human visibility during 60s undo window: single-waiter card for Alice answered
@@ -368,5 +368,99 @@ func TestOpenStoppedWorkingRoomCardBadge(t *testing.T) {
 	}
 	if resumed.WaitingCount != 1 || !resumed.WaitsForYou[0].CountsOnBadge {
 		t.Fatalf("resumed working room card must count on badge: count=%d item=%+v", resumed.WaitingCount, resumed.WaitsForYou)
+	}
+}
+
+func TestOpenGoalWaitingAndCardAlertAndHumanBody(t *testing.T) {
+	st, ctx := testStore(t)
+
+	alice, _ := st.UpsertUserBySubject(ctx, uniq("gch-a"), "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, uniq("gch-b"), "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, uniq("gch-sv"), "Goal Ship", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	privRoom, _ := st.CreateRoom(ctx, sv.ID, uniq("gch-prv"), "vault", "private", "", alice.ID)
+	if err := st.AddRoomMember(ctx, privRoom.ID, alice.ID, "moderator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, privRoom.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	cora, _ := st.CreatePersona(ctx, sv.ID, alice.ID, uniq("gch-c"), "Cora", "", "host")
+	_ = st.GrantPersonaRoom(ctx, cora.ID, privRoom.ID, alice.ID)
+
+	// S5: task with no goal stands under WaitsForYou with "Waiting for you to write the goal".
+	task, err := st.CreateTask(ctx, TaskActor{Kind: "user", ID: alice.ID, Name: "Alice"}, CreateTaskInput{
+		RoomID: privRoom.ID, Title: "Paint the hull",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	board, err := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(board.WaitsForYou) != 1 || board.WaitsForYou[0].ID != task.ID || board.WaitsForYou[0].Needed != "Waiting for you to write the goal" {
+		t.Fatalf("no-goal task should be in WaitsForYou with write-goal line: waits=%+v working=%+v", board.WaitsForYou, board.Working)
+	}
+	if len(board.Working) != 0 {
+		t.Fatalf("no-goal task should not be in Working: %+v", board.Working)
+	}
+
+	// Twin: once Alice writes a goal and Bob promises it, Alice sees it in Working.
+	if _, err := st.SetTaskGoal(ctx, TaskActor{Kind: "user", ID: alice.ID, Name: "Alice"}, task.ID, TaskGoalInput{
+		Outcome: "Hull painted", Criteria: []TaskCriterionInput{{Name: "coats", Text: "Two even coats", PersonDecides: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PromiseTask(ctx, TaskActor{Kind: "user", ID: bob.ID, Name: "Bob"}, task.ID, "On it"); err != nil {
+		t.Fatal(err)
+	}
+	afterGoal, err := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterGoal.WaitsForYou) != 0 || len(afterGoal.Working) != 1 || afterGoal.Working[0].ID != task.ID {
+		t.Fatalf("task with goal promised by Bob should move to Working: waits=%+v working=%+v", afterGoal.WaitsForYou, afterGoal.Working)
+	}
+
+	// S1/S2: decision_card alert fetches CardTitle fresh in ListNotifications (never in live push or Snippet).
+	var liveNotifs []CreatedNotification
+	hv, _, err := st.createCard(ctx, cora, CreateCardInput{
+		RoomID: privRoom.ID, Title: "Launch at dawn?", Text: "Check tide", Choices: []string{"Go", "Hold"}, WaitingOnIDs: []string{alice.ID},
+	}, &liveNotifs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(liveNotifs) != 1 || liveNotifs[0].Notification.CardTitle != "" || liveNotifs[0].Notification.Snippet != DecisionCardNotifBody {
+		t.Fatalf("live decision_card push must omit CardTitle and keep privacy-safe Snippet: %+v", liveNotifs)
+	}
+	notifs, err := st.ListNotifications(ctx, alice.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notifs) != 1 || notifs[0].CardID != hv.ID || notifs[0].CardTitle != "Launch at dawn?" || notifs[0].RoomVisibility != "private" || notifs[0].Snippet != DecisionCardNotifBody {
+		t.Fatalf("unexpected decision_card notification: %+v", notifs)
+	}
+
+	// MUST C: old stored wake message gets HumanBody "<name> answered: <title>" while Body stays untouched for agents.
+	if _, err := st.AnswerCard(ctx, alice.ID, hv.ID, hv.Rev, "Go", ""); err != nil {
+		t.Fatal(err)
+	}
+	rawBody := `Card answered: "Launch at dawn?" (card ` + hv.ID + `). Use chattermax_card_read to read the answers.`
+	if _, err := st.pool.Exec(ctx, `
+		INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sender_system, system_target_persona_id, body)
+		VALUES ($1, NULL, $2, true, $2, $3)`, privRoom.ID, cora.ID, rawBody); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := st.ListRoomMessages(ctx, privRoom.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := msgs[len(msgs)-1]
+	if last.Body != rawBody {
+		t.Fatalf("wire body must stay unchanged: got %q", last.Body)
+	}
+	if last.HumanBody != "Alice answered: Launch at dawn?" {
+		t.Fatalf("expected HumanBody %q, got %q", "Alice answered: Launch at dawn?", last.HumanBody)
 	}
 }

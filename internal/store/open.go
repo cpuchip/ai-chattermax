@@ -753,7 +753,10 @@ func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, 
 				needLine = "Stuck"
 			}
 		default:
-			if hasCurrentHandin {
+			if !hasActiveGoal {
+				waitFor = "goal"
+				needLine = "Waiting for a goal"
+			} else if hasCurrentHandin {
 				for _, cr := range goal.criteria {
 					low := strings.ToLower(cr.name)
 					if cr.personDecides {
@@ -796,6 +799,7 @@ func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, 
 				needsMyCheck = true
 			}
 		}
+		needsGoal := waitFor == "goal" && actor.Kind == "user" && !isBuilder
 		humanInvolved := t.createdByKind == "user" || waitFor == "person_check" || len(needHuman) > 0
 
 		item := OpenItem{
@@ -826,17 +830,19 @@ func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, 
 		} else if t.state == "stuck" {
 			item.Group = "stuck"
 			board.Stuck = append(board.Stuck, item)
-		} else if needsMyCheck || (isPromiser && waitFor != "check" && waitFor != "person_check") || (isAsked && (t.promisedByID == nil || *t.promisedByID == "")) {
+		} else if needsMyCheck || needsGoal || (isPromiser && waitFor != "check" && waitFor != "person_check") || (isAsked && (t.promisedByID == nil || *t.promisedByID == "")) {
 			item.Group = "waits_for_you"
 			if needsMyCheck {
 				item.Needed = needLine
+			} else if needsGoal {
+				item.Needed = "Waiting for you to write the goal"
 			} else if isPromiser {
 				item.Needed = "You promised this"
 			} else if isAsked {
 				item.Needed = t.createdByName + " asked you to take this"
 			}
 			// Keep badge parity with the quiet bell rule.
-			badgeWait := needsMyCheck || (isAsked && (t.promisedByID == nil || *t.promisedByID == ""))
+			badgeWait := needsMyCheck || needsGoal || (isAsked && (t.promisedByID == nil || *t.promisedByID == ""))
 			item.CountsOnBadge = badgeWait && !quietRuleForOpen(rm, false, humanInvolved)
 			board.WaitsForYou = append(board.WaitsForYou, item)
 		} else {

@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provi
 import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import { api, type Attachment, type Message, type Notification, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
+import { formatSystemNoticeForPerson } from '../lib/cardWire'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
@@ -2413,7 +2414,7 @@ watch(
         <template v-else>
           <div v-if="firstUnreadId === item.message.id" class="cm-unread-line" role="separator"><span>New messages</span></div>
           <div v-if="item.message.systemNotice || item.message.senderKind === 'system'" :data-msg-id="item.message.id" class="cm-sysline" role="status">
-            <span class="cm-sysline-txt">{{ item.message.body }}</span>
+            <span class="cm-sysline-txt">{{ formatSystemNoticeForPerson(item.message) }}</span>
             <span class="cm-time">{{ timeOf(item.message.ts) }}</span>
             <span v-if="item.message.num" class="cm-msg-num">#{{ item.message.num }}</span>
           </div>

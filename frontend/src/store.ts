@@ -104,6 +104,8 @@ interface State {
   openBoard: OpenBoard | null
   openScope: 'server' | 'all'
   openLoading: boolean
+  openFocusCardId: string
+  openFocusNotice: string
   commands: Command[]
   initiative: Record<string, InitiativeRound | undefined> // channel → active round
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
@@ -174,6 +176,8 @@ export const state = reactive<State>({
   openBoard: null,
   openScope: 'server',
   openLoading: false,
+  openFocusCardId: '',
+  openFocusNotice: '',
   commands: [],
   initiative: {},
   cast: {},
@@ -236,6 +240,27 @@ const windowOwnedPendingIds = new Set<string>()
 const freshLocalSendIds = new Set<string>()
 let openRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let openFetchSeq = 0
+let notifFetchSeq = 0
+
+async function refreshNotificationsQuiet() {
+  if (!state.me) return
+  const seq = ++notifFetchSeq
+  try {
+    const list = await api.notifications()
+    if (!state.me || seq !== notifFetchSeq) return
+    state.notifications = list
+    const capped = list.length >= 50 && !list[list.length - 1]?.readAt
+    state.notificationsCapped = capped
+    const cappedRooms: Record<string, boolean> = {}
+    if (capped) {
+      const tail = list[list.length - 1]
+      if (tail?.roomId) cappedRooms[tail.roomId] = true
+    }
+    state.notificationsCappedRooms = cappedRooms
+  } catch {
+    // Non-fatal: keep optimistic notification state until next refresh.
+  }
+}
 
 function scheduleRefreshMeOpen(delayMs = 250) {
   if (!state.me) return
@@ -1338,6 +1363,7 @@ export const actions = {
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
     state.openBoard = null; state.openLoading = false; state.openScope = 'server'
+    state.openFocusCardId = ''; state.openFocusNotice = ''
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
@@ -1897,6 +1923,8 @@ export const actions = {
     state.ui.drawer = false
     state.activePicture = null
     state.activeThread = null
+    state.openFocusCardId = ''
+    state.openFocusNotice = ''
     void this.loadMeOpen()
   },
   async loadMeOpen(scope?: 'server' | 'all') {
@@ -1920,15 +1948,29 @@ export const actions = {
   },
   setOpenScope(scope: 'server' | 'all') {
     state.openScope = scope
+    state.openFocusNotice = ''
     void this.loadMeOpen(scope)
   },
   async answerCard(cardId: string, rev: number, choice: string | null, note = ''): Promise<CardView> {
     const updated = await api.answerCard(cardId, rev, choice, note)
+    const now = new Date().toISOString()
+    for (const n of state.notifications) {
+      if (n.kind === 'decision_card' && n.cardId === cardId && !n.readAt) n.readAt = now
+    }
+    if (this.unreadCount() === 0) {
+      state.notificationsCapped = false
+      state.notificationsCappedRooms = {}
+    }
+    void refreshNotificationsQuiet()
     scheduleRefreshMeOpen(0)
     return updated
   },
   async undoCardAnswer(cardId: string, rev: number): Promise<CardView> {
     const updated = await api.undoCardAnswer(cardId, rev)
+    for (const n of state.notifications) {
+      if (n.kind === 'decision_card' && n.cardId === cardId) n.readAt = undefined
+    }
+    void refreshNotificationsQuiet()
     scheduleRefreshMeOpen(0)
     return updated
   },
@@ -1948,6 +1990,23 @@ export const actions = {
     if (!n.readAt) {
       n.readAt = new Date().toISOString()
       try { await api.readNotifications([n.id]) } catch { /* ignore */ }
+    }
+    if (n.kind === 'decision_card') {
+      state.ui.view = 'waits'
+      state.ui.drawer = false
+      state.activePicture = null
+      state.activeThread = null
+      const otherServer = Boolean(n.serverId && n.serverId !== state.currentServerId)
+      if (otherServer) {
+        state.openScope = 'all'
+        state.openBoard = null
+      }
+      const targetScope: 'server' | 'all' = otherServer ? 'all' : state.openScope
+      state.openLoading = true
+      state.openFocusNotice = n.cardId ? '' : 'That question is no longer waiting for you.'
+      state.openFocusCardId = n.cardId || ''
+      await this.loadMeOpen(targetScope)
+      return
     }
     if (!n.roomId) return
 
@@ -2160,7 +2219,11 @@ export const actions = {
     state.activePicture = null
     state.activeThread = null
   },
-  openChat() { state.ui.view = 'chat' },
+  openChat() {
+    state.ui.view = 'chat'
+    state.openFocusCardId = ''
+    state.openFocusNotice = ''
+  },
 
   async refreshActivePictureNotes() {
     const pic = state.activePicture

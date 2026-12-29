@@ -131,6 +131,9 @@ func (s *Store) ListRoomMessagesTopLevel(ctx context.Context, roomID string, lim
 	if err := s.attachThreadSummaries(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachCardAnsweredHumanBody(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -165,6 +168,9 @@ func (s *Store) ListThreadMessages(ctx context.Context, roomID, messageRef strin
 		return Message{}, nil, 0, err
 	}
 	if err := s.attachThreadSummaries(ctx, rootSlice); err != nil {
+		return Message{}, nil, 0, err
+	}
+	if err := s.attachCardAnsweredHumanBody(ctx, rootSlice); err != nil {
 		return Message{}, nil, 0, err
 	}
 	root = rootSlice[0]

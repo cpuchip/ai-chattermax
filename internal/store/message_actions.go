@@ -136,6 +136,9 @@ func (s *Store) hydrateMessages(ctx context.Context, msgs []Message, includeRoom
 		if err := s.attachThreadSummaries(ctx, msgs); err != nil {
 			return err
 		}
+		if err := s.attachCardAnsweredHumanBody(ctx, msgs); err != nil {
+			return err
+		}
 	}
 	return nil
 }

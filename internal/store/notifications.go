@@ -24,18 +24,21 @@ var (
 
 // Notification is a mention alert for a human, resolved for rendering.
 type Notification struct {
-	ID           string     `json:"id"`
-	Kind         string     `json:"kind"`
-	ServerID     string     `json:"serverId,omitempty"`
-	RoomID       string     `json:"roomId"`
-	RoomName     string     `json:"roomName"`
-	MessageID    string     `json:"messageId"`
-	ThreadRootID string     `json:"threadRootId,omitempty"`
-	From         string     `json:"from"`
-	Snippet      string     `json:"snippet"`
-	Quiet        bool       `json:"quiet,omitempty"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	ReadAt       *time.Time `json:"readAt,omitempty"`
+	ID             string     `json:"id"`
+	Kind           string     `json:"kind"`
+	ServerID       string     `json:"serverId,omitempty"`
+	RoomID         string     `json:"roomId"`
+	RoomName       string     `json:"roomName"`
+	RoomVisibility string     `json:"roomVisibility,omitempty"`
+	CardID         string     `json:"cardId,omitempty"`
+	CardTitle      string     `json:"cardTitle,omitempty"`
+	MessageID      string     `json:"messageId"`
+	ThreadRootID   string     `json:"threadRootId,omitempty"`
+	From           string     `json:"from"`
+	Snippet        string     `json:"snippet"`
+	Quiet          bool       `json:"quiet,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	ReadAt         *time.Time `json:"readAt,omitempty"`
 }
 
 // CreatedNotification pairs a persisted notification with its recipient so HTTP
@@ -488,7 +491,8 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	rows, err := s.pool.Query(ctx, `
 		SELECT n.id, n.kind,
 		       COALESCE(r.server_id::text,''),
-		       COALESCE(n.room_id::text,''), COALESCE(r.name,''),
+		       COALESCE(n.room_id::text,''), COALESCE(r.name,''), COALESCE(r.visibility,''),
+		       COALESCE(n.card_id::text,''), COALESCE(c.title,''),
 		       COALESCE(n.message_id::text,''),
 		       COALESCE(m.thread_root_id::text,''),
 		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind IN ('room_resting', 'task_asked', 'decision_card') THEN 'Chattermax' ELSE '' END),
@@ -497,6 +501,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		       n.created_at, n.read_at
 		FROM notifications n
 		LEFT JOIN rooms r     ON r.id = n.room_id
+		LEFT JOIN cards c     ON c.id = n.card_id
 		LEFT JOIN messages m  ON m.id = n.message_id
 		LEFT JOIN users u     ON u.id = m.sender_user_id
 		LEFT JOIN personas p  ON p.id = m.sender_persona_id
@@ -517,7 +522,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.Quiet, &n.CreatedAt, &n.ReadAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.RoomVisibility, &n.CardID, &n.CardTitle, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.Quiet, &n.CreatedAt, &n.ReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

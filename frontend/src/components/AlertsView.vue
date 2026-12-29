@@ -37,10 +37,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
           <span class="who">{{ n.from }}</span>
           <span v-if="kindTag(n.kind)" class="cm-alert-tag">{{ kindTag(n.kind) }}</span>
           <span v-if="n.quiet && n.kind !== 'room_resting'" class="cm-alert-tag quiet">silent</span>
-          <span class="where" v-if="n.roomName"># {{ n.roomName }}</span>
+          <span class="where" v-if="n.roomName">{{ n.roomVisibility === 'private' ? '🔒 ' : '# ' }}{{ n.roomName }}</span>
           <span class="when">{{ timeOf(n.createdAt) }}</span>
         </span>
-        <span class="cm-alert-body" :class="{ deleted: !n.snippet && !!n.messageId }">{{ n.snippet || (n.messageId ? 'Message deleted' : '') }}</span>
+        <span class="cm-alert-body" :class="{ deleted: !n.snippet && !!n.messageId }">{{ (n.kind === 'decision_card' && n.cardTitle) ? n.cardTitle : (n.snippet || (n.messageId ? 'Message deleted' : '')) }}</span>
       </button>
     </div>
   </section>

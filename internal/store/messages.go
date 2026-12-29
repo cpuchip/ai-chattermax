@@ -208,6 +208,9 @@ func (s *Store) GetMessageByNum(ctx context.Context, num int64) (Message, error)
 	if err := s.attachThreadSummaries(ctx, msgs); err != nil {
 		return Message{}, err
 	}
+	if err := s.attachCardAnsweredHumanBody(ctx, msgs); err != nil {
+		return Message{}, err
+	}
 	return msgs[0], nil
 }
 
@@ -274,6 +277,9 @@ func (s *Store) ListRoomMessages(ctx context.Context, roomID string, limit int) 
 	if err := s.attachThreadSummaries(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachCardAnsweredHumanBody(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -328,6 +334,9 @@ func (s *Store) ListRoomMessagesAfter(ctx context.Context, roomID, afterID strin
 	if err := s.attachThreadSummaries(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachCardAnsweredHumanBody(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -372,6 +381,9 @@ func (s *Store) ListRoomMessagesAfterNum(ctx context.Context, roomID string, aft
 		return nil, err
 	}
 	if err := s.attachThreadSummaries(ctx, out); err != nil {
+		return nil, err
+	}
+	if err := s.attachCardAnsweredHumanBody(ctx, out); err != nil {
 		return nil, err
 	}
 	return out, nil

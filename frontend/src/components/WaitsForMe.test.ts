@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import WaitsForMeView from './WaitsForMeView.vue'
+import AlertsView from './AlertsView.vue'
 import QuestionCard from './QuestionCard.vue'
 import { actions, state } from '../store'
 import { api } from '../api'
+import { formatSystemNoticeForPerson } from '../lib/cardWire'
 
 describe('Waits for me view and QuestionCard', () => {
   beforeEach(() => {
@@ -12,6 +14,11 @@ describe('Waits for me view and QuestionCard', () => {
     state.currentServerId = 's1'
     state.openScope = 'server'
     state.openLoading = false
+    state.openFocusCardId = ''
+    state.openFocusNotice = ''
+    state.notifications = []
+    state.notificationsCapped = false
+    state.notificationsCappedRooms = {}
     state.openBoard = {
       serverId: 's1',
       waitingCount: 1,
@@ -121,6 +128,13 @@ describe('Waits for me view and QuestionCard', () => {
       generatedAt: '2026-12-29T00:10:00Z',
     }
     vi.spyOn(actions, 'loadMeOpen').mockResolvedValue()
+    vi.spyOn(api, 'meOpen').mockResolvedValue(state.openBoard!)
+  })
+
+  enableAutoUnmount(afterEach)
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('renders the four groups in order with blocker counts and stopped pill', async () => {
@@ -219,5 +233,120 @@ describe('Waits for me view and QuestionCard', () => {
     await w.find('.cm-qcard-note-send').trigger('click')
     await flushPromises()
     expect(ansSpy).toHaveBeenCalledWith('c1', 1, null, 'hold till Tuesday')
+  })
+
+  it('MUST A: updates bell unreadCount immediately on answer and undo without touching unrelated alerts', async () => {
+    state.notifications = [
+      { id: 'n1', kind: 'decision_card', serverId: 's1', roomId: 'r1', roomName: 'ops', cardId: 'c1', cardTitle: 'Ship tonight?', messageId: '', from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z' },
+      { id: 'n2', kind: 'mention', serverId: 's1', roomId: 'r1', roomName: 'ops', messageId: 'm9', from: 'Bob', snippet: '@Alice check this', createdAt: '2026-12-29T00:01:00Z' },
+    ]
+    expect(actions.unreadCount()).toBe(2)
+    vi.spyOn(api, 'answerCard').mockResolvedValue({
+      ...state.openBoard!.waitsForYou[0].card!,
+      state: 'answered',
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Morning', at: new Date().toISOString() }],
+      pendingUntil: new Date(Date.now() + 45000).toISOString(),
+    })
+    vi.spyOn(api, 'undoCardAnswer').mockResolvedValue({
+      ...state.openBoard!.waitsForYou[0].card!,
+      state: 'open',
+      answers: [],
+    })
+    vi.spyOn(api, 'notifications').mockImplementation(async () => state.notifications.map((n) => ({ ...n })))
+
+    await actions.answerCard('c1', 1, 'Morning', '')
+    expect(actions.unreadCount()).toBe(1)
+    expect(state.notifications.find((n) => n.id === 'n1')?.readAt).toBeTruthy()
+    expect(state.notifications.find((n) => n.id === 'n2')?.readAt).toBeFalsy()
+
+    await actions.undoCardAnswer('c1', 1)
+    expect(actions.unreadCount()).toBe(2)
+    expect(state.notifications.find((n) => n.id === 'n1')?.readAt).toBeFalsy()
+  })
+
+  it('MUST B: decision alert opens Waits for me, switches to All for another server, focuses card, or reports when gone', async () => {
+    vi.mocked(actions.loadMeOpen).mockRestore()
+    state.servers = [
+      { id: 's1', slug: 's1', name: 'One', ownerUserId: 'u1' },
+      { id: 's2', slug: 's2', name: 'Two', ownerUserId: 'u1' },
+    ]
+    state.currentServerId = 's1'
+    state.openScope = 'server'
+    vi.spyOn(api, 'readNotifications').mockResolvedValue(undefined)
+    const cardTwo = {
+      id: 'c2',
+      kind: 'card' as const,
+      serverId: 's2',
+      serverName: 'Two',
+      roomId: 'r2',
+      roomName: 'secret',
+      roomVisibility: 'private',
+      roomKind: 'people',
+      roomStopped: false,
+      title: 'Other server question?',
+      needed: 'Waiting for your answer',
+      who: 'Cora',
+      state: 'open',
+      group: 'waits_for_you' as const,
+      waiterCount: 0,
+      countsOnBadge: true,
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+      card: {
+        id: 'c2', serverId: 's2', roomId: 'r2', rev: 1, kind: 'question' as const, title: 'Other server question?',
+        text: '', choices: ['Yes', 'No'], owner: 'Cora', waitingOnIds: ['u1'], waitingOn: [{ id: 'u1', name: 'Alice' }],
+        level: 'normal' as const, disclaimer: '', state: 'open' as const, answers: [], createdAt: '2026-12-29T00:00:00Z', updatedAt: '2026-12-29T00:00:00Z',
+      },
+    }
+    vi.spyOn(api, 'meOpen').mockResolvedValue({
+      serverId: '', waitingCount: 1, waitsForYou: [cardTwo], stuck: [], working: [], finishedWeek: [], generatedAt: '2026-12-29T00:00:00Z',
+    })
+
+    await actions.openNotification({
+      id: 'n-other', kind: 'decision_card', serverId: 's2', roomId: 'r2', roomName: 'secret',
+      roomVisibility: 'private', cardId: 'c2', cardTitle: 'Other server question?', messageId: '',
+      from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z',
+    })
+    expect(state.ui.view).toBe('waits')
+    expect(state.openScope).toBe('all')
+
+    const w = mount(WaitsForMeView, { attachTo: document.body })
+    await flushPromises()
+    expect(w.find('.cm-wait-row[data-card-id="c2"].is-focused').exists()).toBe(true)
+    w.unmount()
+
+    // Twin: gone card shows one-sentence notice.
+    vi.spyOn(api, 'meOpen').mockResolvedValue({
+      serverId: '', waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '2026-12-29T00:00:00Z',
+    })
+    await actions.openNotification({
+      id: 'n-gone', kind: 'decision_card', serverId: 's1', roomId: 'r1', roomName: 'ops',
+      cardId: 'c-missing', cardTitle: 'Gone?', messageId: '',
+      from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z',
+    })
+    const wGone = mount(WaitsForMeView)
+    await flushPromises()
+    expect(wGone.find('.cm-waits-notice').text()).toBe('That question is no longer waiting for you.')
+    wGone.unmount()
+  })
+
+  it('MUST C and Alerts S1/S2: draws friendly card-answered line and alert title + lock icon', async () => {
+    const raw = 'Card answered: "Ship tonight?" (card 11111111-2222-3333-4444-555555555555). Use chattermax_card_read to read the answers.'
+    expect(formatSystemNoticeForPerson({ body: raw, humanBody: 'Alice answered: Ship tonight?' })).toBe('Alice answered: Ship tonight?')
+    expect(formatSystemNoticeForPerson({ body: raw })).toBe('Answered: Ship tonight?')
+    expect(formatSystemNoticeForPerson({ body: raw })).not.toContain('chattermax_card_read')
+    expect(formatSystemNoticeForPerson({ body: 'Room paused by Alice.' })).toBe('Room paused by Alice.')
+
+    state.notifications = [
+      { id: 'n-priv', kind: 'decision_card', serverId: 's1', roomId: 'r2', roomName: 'vault', roomVisibility: 'private', cardId: 'c2', cardTitle: 'Lock the hatch?', messageId: '', from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z' },
+      { id: 'n-pub', kind: 'decision_card', serverId: 's1', roomId: 'r1', roomName: 'ops', roomVisibility: 'public', cardId: 'c3', cardTitle: '', messageId: '', from: 'Chattermax', snippet: 'A decision is waiting for you', createdAt: '2026-12-29T00:00:00Z' },
+    ]
+    const w = mount(AlertsView)
+    const rows = w.findAll('.cm-alert')
+    expect(rows[0].text()).toContain('Lock the hatch?')
+    expect(rows[0].text()).toContain('🔒 vault')
+    expect(rows[1].text()).toContain('A decision is waiting for you')
+    expect(rows[1].text()).toContain('# ops')
+    w.unmount()
   })
 })

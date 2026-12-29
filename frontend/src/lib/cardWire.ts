@@ -151,3 +151,22 @@ export function guestTapToServerRequest(tap: GuestTap): TranslatedTapRequest {
   }
   return { kind: 'answer', body: { rev: tap.version, choice, note } }
 }
+
+const CARD_ANSWERED_RE = /^Card answered: ("(?:\\.|[^"\\])*") \(card [0-9a-fA-F-]{36}\)\. Use chattermax_card_read to read the answers\.$/
+
+/**
+ * Formats a server-authored system notice for human eyes while leaving the
+ * underlying wire `body` intact for agents.
+ */
+export function formatSystemNoticeForPerson(msg: { body: string; humanBody?: string }): string {
+  if (msg.humanBody) return msg.humanBody
+  const m = CARD_ANSWERED_RE.exec((msg.body || '').trim())
+  if (!m) return msg.body
+  try {
+    const title = JSON.parse(m[1]) as string
+    if (typeof title === 'string' && title.length > 0) return `Answered: ${title}`
+  } catch {
+    // Fall back to raw body if quote cannot be decoded.
+  }
+  return msg.body
+}

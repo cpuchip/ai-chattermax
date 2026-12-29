@@ -30,7 +30,7 @@ export interface RoomUsage {
   totals: TurnCounts
   agents: PersonaTurnUsage[]
 }
-export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; quiet?: boolean; createdAt: string; readAt?: string }
+export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; roomVisibility?: string; cardId?: string; cardTitle?: string; messageId: string; threadRootId?: string; from: string; snippet: string; quiet?: boolean; createdAt: string; readAt?: string }
 export interface RoomNotificationPref { roomId: string; roomKind: 'people' | 'working'; mode: 'called' | 'silent'; summary: string }
 export interface CardWaiter { id: string; name: string }
 export interface CardAnswer { by: string; byId: string; choice: string; note?: string; at: string }
@@ -185,7 +185,7 @@ export interface PictureSpotRef {
 export interface ThreadSummary { count: number; lastAt: string; lastSender: string; lastSenderKind: string }
 export interface ThreadResponse { root: Message; messages: Message[]; total: number }
 export interface ReplyQuote { id: string; num: number; senderId?: string; sender: string; senderKind: string; quote: string; deleted?: boolean }
-export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; ts: string; editedAt?: string; deletedAt?: string; changeSeq?: number; systemNotice?: boolean; replyTo?: ReplyQuote; threadRootId?: string; thread?: ThreadSummary; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef; callsMe?: boolean }
+export interface Message { id: string; num?: number; roomId?: string; dmId?: string; senderId: string; sender: string; senderKind: string; senderAvatar?: string; body: string; humanBody?: string; ts: string; editedAt?: string; deletedAt?: string; changeSeq?: number; systemNotice?: boolean; replyTo?: ReplyQuote; threadRootId?: string; thread?: ThreadSummary; reactions?: Reaction[]; attachments?: Attachment[]; pictureSpot?: PictureSpotRef; callsMe?: boolean }
 export interface SearchHit extends Message { roomName: string; roomVisibility: string }
 export interface RoomPin {
   roomId: string

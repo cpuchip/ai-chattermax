@@ -183,6 +183,7 @@ type Message struct {
 	SenderKind            string          `json:"senderKind"` // human | persona | system
 	SenderAvatar          string          `json:"senderAvatar,omitempty"`
 	Body                  string          `json:"body"`
+	HumanBody             string          `json:"humanBody,omitempty"`
 	CreatedAt             time.Time       `json:"ts"`
 	EditedAt              *time.Time      `json:"editedAt,omitempty"`
 	DeletedAt             *time.Time      `json:"deletedAt,omitempty"`

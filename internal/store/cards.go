@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -531,16 +533,16 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 		return CardView{}, CardView{}, err
 	}
 
-	// Verify persona has room access and learn server_id and room name.
-	var serverID, roomName string
+	// Verify persona has room access and learn server_id, room name, and visibility.
+	var serverID, roomName, roomVisibility string
 	var allowed bool
 	err = tx.QueryRow(ctx, `
-		SELECT r.server_id, r.name,
+		SELECT r.server_id, r.name, r.visibility,
 			EXISTS (
 				SELECT 1 FROM persona_room_grants g
 				WHERE g.persona_id = $2 AND g.room_id = r.id
 			)
-		FROM rooms r WHERE r.id = $1`, roomID, p.ID).Scan(&serverID, &roomName, &allowed)
+		FROM rooms r WHERE r.id = $1`, roomID, p.ID).Scan(&serverID, &roomName, &roomVisibility, &allowed)
 	if errors.Is(err, pgx.ErrNoRows) || !allowed {
 		return CardView{}, CardView{}, ErrCardForbidden
 	}
@@ -692,15 +694,17 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 			*outNotifs = append(*outNotifs, CreatedNotification{
 				UserID: uid,
 				Notification: Notification{
-					ID:        nid,
-					Kind:      "decision_card",
-					ServerID:  serverID,
-					RoomID:    roomID,
-					RoomName:  roomName,
-					From:      "Chattermax",
-					Snippet:   DecisionCardNotifBody,
-					Quiet:     quiet,
-					CreatedAt: createdAt,
+					ID:             nid,
+					Kind:           "decision_card",
+					ServerID:       serverID,
+					RoomID:         roomID,
+					RoomName:       roomName,
+					RoomVisibility: roomVisibility,
+					CardID:         c.id,
+					From:           "Chattermax",
+					Snippet:        DecisionCardNotifBody,
+					Quiet:          quiet,
+					CreatedAt:      createdAt,
 				},
 			})
 		}
@@ -1717,6 +1721,24 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 		if !personaPaused {
 			m.Addressed = []string{targetPersonaID}
 		}
+		if nameRows, nerr := tx.Query(ctx, `
+			SELECT u.display_name
+			FROM card_answers a
+			JOIN users u ON u.id = a.user_id
+			WHERE a.card_id = $1
+			ORDER BY a.answered_at ASC`, c.id); nerr == nil {
+			var names []string
+			for nameRows.Next() {
+				var nm string
+				if nameRows.Scan(&nm) == nil && strings.TrimSpace(nm) != "" {
+					names = append(names, strings.TrimSpace(nm))
+				}
+			}
+			nameRows.Close()
+			m.HumanBody = formatCardAnsweredHumanBody(names, c.title)
+		} else {
+			m.HumanBody = formatCardAnsweredHumanBody(nil, c.title)
+		}
 		wakeMsg = &m
 		mid := m.ID
 		wakeMsgID = &mid
@@ -1762,4 +1784,92 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 		HumanCard:   hv,
 		PersonaCard: pv,
 	}, true, nil
+}
+
+var cardAnsweredBodyRe = regexp.MustCompile(`^Card answered: ("(?:\\.|[^"\\])*") \(card ([0-9a-fA-F-]{36})\)\. Use chattermax_card_read to read the answers\.$`)
+
+func parseCardAnsweredNotice(body string) (title, cardID string, ok bool) {
+	m := cardAnsweredBodyRe.FindStringSubmatch(strings.TrimSpace(body))
+	if len(m) != 3 {
+		return "", "", false
+	}
+	unq, err := strconv.Unquote(m[1])
+	if err != nil {
+		return "", "", false
+	}
+	return unq, m[2], true
+}
+
+func formatCardAnsweredHumanBody(names []string, title string) string {
+	switch len(names) {
+	case 0:
+		return "Answered: " + title
+	case 1:
+		return names[0] + " answered: " + title
+	case 2:
+		return names[0] + " and " + names[1] + " answered: " + title
+	default:
+		return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1] + " answered: " + title
+	}
+}
+
+// attachCardAnsweredHumanBody fills HumanBody on server-authored card-answered
+// system notices (including older stored rows) while leaving Body untouched
+// for agents on the wire.
+func (s *Store) attachCardAnsweredHumanBody(ctx context.Context, msgs []Message) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	type parsed struct {
+		idx   int
+		title string
+		cid   string
+	}
+	var hits []parsed
+	var cardIDs []string
+	seen := map[string]bool{}
+	for i := range msgs {
+		if !msgs[i].SystemNotice && msgs[i].SenderKind != "system" {
+			continue
+		}
+		title, cid, ok := parseCardAnsweredNotice(msgs[i].Body)
+		if !ok {
+			continue
+		}
+		hits = append(hits, parsed{idx: i, title: title, cid: cid})
+		if !seen[cid] {
+			seen[cid] = true
+			cardIDs = append(cardIDs, cid)
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	namesByCard := map[string][]string{}
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.card_id::text, u.display_name
+		FROM card_answers a
+		JOIN users u ON u.id = a.user_id
+		WHERE a.card_id = ANY($1::uuid[])
+		ORDER BY a.answered_at ASC`, cardIDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, nm string
+		if err := rows.Scan(&cid, &nm); err != nil {
+			return err
+		}
+		if nm = strings.TrimSpace(nm); nm != "" {
+			namesByCard[cid] = append(namesByCard[cid], nm)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, h := range hits {
+		msgs[h.idx].HumanBody = formatCardAnsweredHumanBody(namesByCard[h.cid], h.title)
+	}
+	return nil
 }

@@ -114,7 +114,8 @@ func TestOpenHTTPUserAndPersona(t *testing.T) {
 		t.Fatalf("expected 401 signed out, got %d", rec.Code)
 	}
 
-	// Alice sees card waiting + private task; Bob sees card under working and zero private task.
+	// Alice sees the card waiting AND the goal-less private task under WaitsForYou;
+	// Bob sees card under working and zero private task.
 	rec = httptest.NewRecorder()
 	root.ServeHTTP(rec, withCookie(aliceTok, httptest.NewRequest("GET", "/api/me/open?server="+sv.ID, nil)))
 	if rec.Code != http.StatusOK {
@@ -124,7 +125,7 @@ func TestOpenHTTPUserAndPersona(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &aliceBoard); err != nil {
 		t.Fatal(err)
 	}
-	if aliceBoard.WaitingCount != 1 || len(aliceBoard.WaitsForYou) != 1 || len(aliceBoard.Working) != 1 {
+	if aliceBoard.WaitingCount != 2 || len(aliceBoard.WaitsForYou) != 2 || len(aliceBoard.Working) != 0 {
 		t.Fatalf("unexpected alice board: %+v", aliceBoard)
 	}
 
@@ -139,7 +140,8 @@ func TestOpenHTTPUserAndPersona(t *testing.T) {
 		t.Fatalf("unexpected bob board (must not see priv task): %+v", bobBoard)
 	}
 
-	// Alice answers card via existing POST /api/cards/{id}/answer -> pendingUndo, waitingCount drops to 0.
+	// Alice answers card via existing POST /api/cards/{id}/answer -> card becomes pendingUndo (0 badge),
+	// while goal-less Private task still waits for Alice's goal (waitingCount=1).
 	ansBody, _ := json.Marshal(map[string]any{"rev": card.Rev, "choice": "Yes", "note": "go"})
 	rec = httptest.NewRecorder()
 	root.ServeHTTP(rec, withCookie(aliceTok, httptest.NewRequest("POST", "/api/cards/"+card.ID+"/answer", bytes.NewReader(ansBody))))
@@ -149,8 +151,8 @@ func TestOpenHTTPUserAndPersona(t *testing.T) {
 	rec = httptest.NewRecorder()
 	root.ServeHTTP(rec, withCookie(aliceTok, httptest.NewRequest("GET", "/api/me/open?server="+sv.ID, nil)))
 	_ = json.Unmarshal(rec.Body.Bytes(), &aliceBoard)
-	if aliceBoard.WaitingCount != 0 || !aliceBoard.WaitsForYou[0].PendingUndo {
-		t.Fatalf("expected pendingUndo and waitingCount=0, got %+v", aliceBoard)
+	if aliceBoard.WaitingCount != 1 || !aliceBoard.WaitsForYou[0].PendingUndo {
+		t.Fatalf("expected pendingUndo and waitingCount=1 (goal-less task still waits), got %+v", aliceBoard)
 	}
 
 	// Persona read-only GET /api/persona/open: rejects missing key, hides pending answer & ungranted privRoom.

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { OpenItem, TaskView } from '../api'
 import { api } from '../api'
 import { actions, state } from '../store'
@@ -7,6 +7,8 @@ import QuestionCard from './QuestionCard.vue'
 import TaskCard from './TaskCard.vue'
 
 const expandedTaskId = ref('')
+const focusedCardId = ref('')
+const focusTriedAll = ref(false)
 const foldedCardIds = reactive<Record<string, boolean>>({})
 const loadedTasks = reactive<Record<string, TaskView>>({})
 const taskErrors = reactive<Record<string, string>>({})
@@ -121,8 +123,67 @@ function onKey(e: KeyboardEvent) {
   actions.openChat()
 }
 
+function findCardOnBoard(cardId: string): OpenItem | undefined {
+  const b = board.value
+  if (!b || !cardId) return undefined
+  const all = [...b.waitsForYou, ...b.stuck, ...b.working, ...b.finishedWeek]
+  return all.find((it) => it.kind === 'card' && it.id === cardId)
+}
+
+async function resolveFocusCard() {
+  const targetId = state.openFocusCardId
+  if (!targetId || state.openLoading || !board.value) return
+  const found = findCardOnBoard(targetId)
+  if (found) {
+    delete foldedCardIds[targetId]
+    focusedCardId.value = targetId
+    state.openFocusNotice = ''
+    state.openFocusCardId = ''
+    focusTriedAll.value = false
+    await nextTick()
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId
+    const el = document.querySelector<HTMLElement>(`.cm-wait-row[data-card-id="${escaped}"]`)
+    if (el) {
+      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' })
+      el.focus({ preventScroll: true })
+    }
+    return
+  }
+  if (state.openScope === 'server' && !focusTriedAll.value) {
+    focusTriedAll.value = true
+    state.openScope = 'all'
+    await actions.loadMeOpen('all')
+    return
+  }
+  focusedCardId.value = ''
+  state.openFocusCardId = ''
+  focusTriedAll.value = false
+  state.openFocusNotice = 'That question is no longer waiting for you.'
+}
+
+watch(
+  () => state.openFocusCardId,
+  (id) => {
+    if (id) {
+      focusTriedAll.value = false
+      void resolveFocusCard()
+    }
+  },
+)
+watch(
+  [() => state.openBoard, () => state.openLoading],
+  () => {
+    if (state.openFocusCardId && !state.openLoading) {
+      void resolveFocusCard()
+    }
+  },
+)
+
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  if (state.openFocusCardId) {
+    void resolveFocusCard()
+  }
   void actions.loadMeOpen()
 })
 onUnmounted(() => {
@@ -158,6 +219,7 @@ const hasAny = computed(() =>
     </header>
 
     <div class="cm-msgs cm-waits-body">
+      <p v-if="state.openFocusNotice" class="cm-waits-notice" role="status">{{ state.openFocusNotice }}</p>
       <p v-if="state.openLoading && !board" class="cm-empty">Reading your open items…</p>
       <p v-else-if="!hasAny" class="cm-empty">Nothing is waiting for you right now.</p>
 
@@ -178,6 +240,7 @@ const hasAny = computed(() =>
           <article
             v-for="item in sec.items"
             :key="`${item.kind}-${item.id}`"
+            :data-card-id="item.kind === 'card' ? item.id : undefined"
             class="cm-wait-row"
             :class="[
               `kind-${item.kind}`,
@@ -185,10 +248,11 @@ const hasAny = computed(() =>
               {
                 'pending-undo': item.pendingUndo,
                 'is-quiet': isQuietRow(item.group),
+                'is-focused': item.kind === 'card' && focusedCardId === item.id,
                 'is-expanded': item.kind === 'task' && expandedTaskId === item.id,
               },
             ]"
-            :tabindex="isQuietRow(item.group) && !(item.kind === 'task' && expandedTaskId === item.id) ? 0 : undefined"
+            :tabindex="item.kind === 'card' ? -1 : (isQuietRow(item.group) && !(item.kind === 'task' && expandedTaskId === item.id) ? 0 : undefined)"
             :role="isQuietRow(item.group) && !(item.kind === 'task' && expandedTaskId === item.id) ? 'button' : undefined"
             @click="isQuietRow(item.group) && !(item.kind === 'task' && expandedTaskId === item.id) ? onRowActivate(item) : undefined"
             @keydown.enter.prevent="isQuietRow(item.group) && !(item.kind === 'task' && expandedTaskId === item.id) ? onRowActivate(item) : undefined"

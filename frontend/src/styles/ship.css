@@ -2927,8 +2927,12 @@ input, textarea, select { font-family: inherit; }
   flex: none;
 }
 .cm-waits-seg-btn {
-  min-height: 30px;
-  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
   border: 0;
   border-radius: calc(var(--ship-radius-sm) - 2px);
   background: transparent;
@@ -2944,8 +2948,12 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-primary);
 }
 .cm-waits-back {
-  min-height: 34px;
-  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
   border-radius: var(--ship-radius-sm);
   border: var(--ship-border-hair);
   background: transparent;
@@ -3107,7 +3115,12 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-muted);
 }
 .cm-wait-room-link {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 6px;
   border: 0;
   background: none;
   color: var(--ship-teal-light);
@@ -3118,6 +3131,19 @@ input, textarea, select { font-family: inherit; }
   text-decoration: underline;
   text-decoration-color: rgba(94, 234, 212, 0.4);
   text-underline-offset: 2px;
+}
+.cm-wait-row.is-focused {
+  outline: 2px solid var(--ship-gold);
+  outline-offset: 2px;
+}
+.cm-waits-notice {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: var(--ship-radius-sm);
+  border: var(--ship-border-subtle);
+  background: var(--ship-navy-deep);
+  color: var(--ship-text-secondary);
+  font-size: 13px;
 }
 .cm-wait-room-link:hover {
   color: #99f6e4;
@@ -3260,7 +3286,7 @@ input, textarea, select { font-family: inherit; }
   }
   .cm-waits-seg-btn,
   .cm-waits-back {
-    min-height: 36px;
+    min-height: 44px;
   }
   .cm-waits-back {
     margin-left: auto;
@@ -4250,6 +4276,9 @@ input, textarea, select { font-family: inherit; }
 .cm-search-fitem .cm-field {
   min-height: var(--ship-touch-min);
   font-size: 15px;
+}
+.cm-search-fitem input[type="date"] {
+  color-scheme: dark;
 }
 .cm-search-results {
   padding: 10px 14px 14px;
