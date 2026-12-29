@@ -3211,6 +3211,17 @@ export const actions = {
     state.pendingComposerFocus = true
     state.composerSyncSeq++
   },
+  dismissUnsent(localId: string) {
+    const rec = pendingSends.get(localId)
+    if (!rec) return
+    clearPendingSend(localId)
+    putBackSends.set(localId, rec)
+    const list = rec.threadRootId ? state.threadMessages[rec.threadRootId] : state.messages[rec.channel]
+    if (list) {
+      const idx = list.findIndex((m) => m.id === localId)
+      if (idx !== -1) list.splice(idx, 1)
+    }
+  },
   handleIncomingMessageForTest(ch: string, msg: Message) {
     reconcileIncomingMessage(ch, msg)
   },

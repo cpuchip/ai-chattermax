@@ -776,4 +776,59 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
     await flushPromises()
     expect(activeTracks).toBe(0)
   })
+
+  it('clears the failed local row on restore so retrying after reconnect leaves no phantom Not sent row in the room', async () => {
+    actions.resetPendingSendsForTest()
+    const card = makeCard('c-retry', 'r-work', 'Retry card talk')
+    state.messages['r-work'] = []
+    state.cardTalkDrafts['open-card-c-retry'] = 'Please check the rope length'
+    state.cardTalkSpoken['open-card-c-retry'] = true
+    const item = {
+      id: 'open-card-c-retry',
+      title: card.title,
+      level: 'needs_answer' as const,
+      owner: 'Cora',
+      waitingOn: 'Alice',
+      updatedAt: card.updatedAt,
+      card,
+    }
+    const w = mount(BridgeCardTalk, {
+      props: { item: item as never, generalRoom: state.rooms[0] },
+    })
+    await flushPromises()
+
+    // First send times out after 10s -> restores words into textarea
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(10_500)
+    await flushPromises()
+
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Please check the rope length')
+
+    // Retry succeeds and server echoes the message once
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+    actions.handleIncomingMessageForTest('r-work', {
+      id: 'srv-msg-1',
+      num: 10,
+      roomId: 'r-work',
+      senderId: 'u1',
+      sender: 'Alice',
+      senderKind: 'human',
+      body: 'Please check the rope length',
+      ts: new Date().toISOString(),
+      spoken: true,
+      aboutCard: { id: card.id, title: card.title },
+    })
+    await vi.advanceTimersByTimeAsync(10_500)
+    await flushPromises()
+
+    // Room must hold only the single confirmed server message with zero phantom Not sent rows.
+    const rows = state.messages['r-work'] ?? []
+    expect(rows.map((m) => m.id)).toEqual(['srv-msg-1'])
+    expect(Object.keys(state.unsentIds)).toEqual([])
+
+    w.unmount()
+    actions.resetPendingSendsForTest()
+  })
 })
