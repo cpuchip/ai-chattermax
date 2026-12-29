@@ -202,6 +202,15 @@ type ReplyQuote struct {
 	Deleted    bool   `json:"deleted,omitempty"`
 }
 
+// AboutCardRef identifies a decision card that a chat message discusses.
+// OwnerPersonaID and OwnerName stay server-internal for automatic addressing.
+type AboutCardRef struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	OwnerPersonaID string `json:"-"`
+	OwnerName      string `json:"-"`
+}
+
 // Message is a stored message with its sender resolved for rendering.
 type Message struct {
 	ID                    string          `json:"id"`
@@ -230,5 +239,6 @@ type Message struct {
 	Addressed             []string        `json:"addressed,omitempty"`
 	CallsMe               bool            `json:"callsMe,omitempty"`
 	Spoken                bool            `json:"spoken,omitempty"`
+	AboutCard             *AboutCardRef   `json:"aboutCard,omitempty"`
 	SystemTargetPersonaID string          `json:"-"`
 }

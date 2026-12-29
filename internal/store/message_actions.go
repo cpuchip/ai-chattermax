@@ -83,6 +83,7 @@ func scanMessageWithPrev(row interface{ Scan(...any) error }) (Message, string, 
 	var repID, repSenderID, repSenderName, repSenderKind, repBody string
 	var repNum int64
 	var repDeleted bool
+	var aboutCardID, aboutCardTitle, aboutCardOwnerPersonaID, aboutCardOwnerName string
 	var prevBody string
 	err := row.Scan(
 		&m.ID, &m.Num, &m.RoomID, &m.DMID,
@@ -93,6 +94,7 @@ func scanMessageWithPrev(row interface{ Scan(...any) error }) (Message, string, 
 		&m.SystemTargetPersonaID,
 		&m.ThreadRootID,
 		&m.Spoken,
+		&aboutCardID, &aboutCardTitle, &aboutCardOwnerPersonaID, &aboutCardOwnerName,
 		&prevBody,
 	)
 	if err == nil {
@@ -100,6 +102,13 @@ func scanMessageWithPrev(row interface{ Scan(...any) error }) (Message, string, 
 		if m.DeletedAt != nil {
 			m.Body = ""
 			m.EditedAt = nil
+		} else if aboutCardID != "" {
+			m.AboutCard = &AboutCardRef{
+				ID:             aboutCardID,
+				Title:          aboutCardTitle,
+				OwnerPersonaID: aboutCardOwnerPersonaID,
+				OwnerName:      aboutCardOwnerName,
+			}
 		}
 		if repID != "" {
 			q := shortQuote(repBody)
@@ -287,7 +296,7 @@ func (s *Store) EditRoomMessageByUser(ctx context.Context, roomID, messageID, us
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, m.spoken, old.prev_body
+			          m.thread_root_id, m.spoken, m.about_card_id, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -374,7 +383,7 @@ func (s *Store) EditDMMessageByUser(ctx context.Context, dmID, messageID, userID
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, m.spoken, old.prev_body
+			          m.thread_root_id, m.spoken, m.about_card_id, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -451,7 +460,7 @@ func (s *Store) EditMessageByPersona(ctx context.Context, messageID, personaID, 
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, m.spoken, old.prev_body
+			          m.thread_root_id, m.spoken, m.about_card_id, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -631,7 +640,7 @@ func (s *Store) DeleteRoomMessageByUser(ctx context.Context, roomID, messageID, 
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, m.spoken, old.prev_body
+			          m.thread_root_id, m.spoken, m.about_card_id, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -701,7 +710,7 @@ func (s *Store) DeleteDMMessageByUser(ctx context.Context, dmID, messageID, user
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, m.spoken, old.prev_body
+			          m.thread_root_id, m.spoken, m.about_card_id, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -759,7 +768,7 @@ func (s *Store) DeleteMessageByPersona(ctx context.Context, messageID, personaID
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, m.spoken, old.prev_body
+			          m.thread_root_id, m.spoken, m.about_card_id, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins

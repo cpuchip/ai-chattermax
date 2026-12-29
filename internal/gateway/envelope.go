@@ -77,6 +77,9 @@ type clientFrame struct {
 	// Spoken (type == "message", signed-in humans only): hint that the message
 	// was transcribed from voice input. Refused from persona connections.
 	Spoken bool `json:"spoken,omitempty"`
+	// AboutCardID (type == "message", room channels): optional decision card UUID
+	// in the same room that this message discusses.
+	AboutCardID string `json:"aboutCardId,omitempty"`
 	// Scene chair / away fields (type == "scene.sit" | "scene.stand" | "scene.away").
 	Chair string `json:"chair,omitempty"`
 	Away  bool   `json:"away,omitempty"`

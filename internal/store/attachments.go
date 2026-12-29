@@ -182,7 +182,7 @@ func (s *Store) InsertRoomMessageWithAttachmentsThread(
 	attachmentIDs []string,
 	gifs []giphy.GIF,
 ) (Message, error) {
-	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, attachmentIDs, gifs, false)
+	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, attachmentIDs, gifs, false, nil)
 }
 
 // InsertRoomMessageWithAttachmentsThreadSpoken persists a human's room message
@@ -196,7 +196,22 @@ func (s *Store) InsertRoomMessageWithAttachmentsThreadSpoken(
 	gifs []giphy.GIF,
 	spoken bool,
 ) (Message, error) {
-	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, nil, nil, replyToID, threadRootID, body, attachmentIDs, gifs, spoken)
+	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, nil, nil, replyToID, threadRootID, body, attachmentIDs, gifs, spoken, nil)
+}
+
+// InsertRoomMessageWithAttachmentsThreadSpokenAboutCard persists a room message
+// with attachments/GIFs, optional spoken hint, and optional linked decision card.
+func (s *Store) InsertRoomMessageWithAttachmentsThreadSpokenAboutCard(
+	ctx context.Context,
+	roomID string,
+	userID, personaID, subPersonaID, replyToID, threadRootID *string,
+	body string,
+	attachmentIDs []string,
+	gifs []giphy.GIF,
+	spoken bool,
+	aboutCardID *string,
+) (Message, error) {
+	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, attachmentIDs, gifs, spoken, aboutCardID)
 }
 
 func (s *Store) insertRoomMessageWithAttachmentsThread(
@@ -207,6 +222,7 @@ func (s *Store) insertRoomMessageWithAttachmentsThread(
 	attachmentIDs []string,
 	gifs []giphy.GIF,
 	spoken bool,
+	aboutCardID *string,
 ) (Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -240,13 +256,13 @@ func (s *Store) insertRoomMessageWithAttachmentsThread(
 
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body, spoken)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body, spoken, about_card_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken))
+	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken, aboutCardID))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}

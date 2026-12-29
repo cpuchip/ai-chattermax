@@ -539,6 +539,34 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 			}
 		}
 	}
+	var aboutCardID *string
+	if strings.TrimSpace(f.AboutCardID) != "" {
+		if kind != "room" {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "could not link that card"}))
+			return
+		}
+		var uid, pid string
+		if human != nil {
+			uid = human.ID
+		}
+		if persona != nil {
+			pid = persona.ID
+		}
+		ref, cerr := h.store.ResolveCardForRoomMessage(ctx, f.Channel, strings.TrimSpace(f.AboutCardID), uid, pid)
+		if cerr != nil {
+			switch cerr {
+			case store.ErrCardRoomPaused:
+				c.enqueue(marshal(errorFrame{Type: "error", Message: "this room is paused"}))
+			case store.ErrCardRoomReadOnly:
+				c.enqueue(marshal(errorFrame{Type: "error", Message: "agents cannot answer in this room"}))
+			default:
+				c.enqueue(marshal(errorFrame{Type: "error", Message: "could not link that card"}))
+			}
+			return
+		}
+		id := ref.ID
+		aboutCardID = &id
+	}
 	var (
 		msg store.Message
 		err error
@@ -549,12 +577,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		msg, err = h.store.InsertDMUserMessageReplySpoken(ctx, f.Channel, human.ID, f.Body, replyToID, spoken)
 	case human != nil && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0):
 		uid := human.ID
-		msg, err = h.store.InsertRoomMessageWithAttachmentsThreadSpoken(ctx, f.Channel, &uid, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs, spoken)
+		msg, err = h.store.InsertRoomMessageWithAttachmentsThreadSpokenAboutCard(ctx, f.Channel, &uid, nil, nil, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs, spoken, aboutCardID)
 		if len(msg.Attachments) > 0 {
 			transformed = true // echo authoritative message with resolved URLs/ids to sender
 		}
 	case human != nil:
-		msg, err = h.store.InsertRoomUserMessageInThreadSpoken(ctx, f.Channel, human.ID, f.Body, replyToID, threadRootID, spoken)
+		msg, err = h.store.InsertRoomUserMessageInThreadSpokenAboutCard(ctx, f.Channel, human.ID, f.Body, replyToID, threadRootID, spoken, aboutCardID)
 	case persona != nil && kind == "dm":
 		msg, err = h.store.InsertDMPersonaMessageReply(ctx, f.Channel, persona.ID, f.Body, replyToID)
 	case persona != nil:
@@ -575,12 +603,12 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 		if len(f.AttachmentIDs) > 0 || len(validGIFs) > 0 {
 			pid := persona.ID
-			msg, err = h.store.InsertRoomMessageWithAttachmentsThread(ctx, f.Channel, nil, &pid, subID, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs)
+			msg, err = h.store.InsertRoomMessageWithAttachmentsThreadSpokenAboutCard(ctx, f.Channel, nil, &pid, subID, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs, false, aboutCardID)
 			if len(msg.Attachments) > 0 {
 				transformed = true
 			}
 		} else {
-			msg, err = h.store.InsertRoomPersonaMessageInThread(ctx, f.Channel, persona.ID, subID, replyToID, threadRootID, f.Body)
+			msg, err = h.store.InsertRoomPersonaMessageInThreadAboutCard(ctx, f.Channel, persona.ID, subID, replyToID, threadRootID, f.Body, aboutCardID)
 		}
 	}
 	if err != nil {
@@ -739,6 +767,7 @@ func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, m
 	cast, _ := h.store.RoomCast(ctx, channel)
 	ids, amb := store.ResolvePersonaMentions(msg.Body, msg.SenderID, personas, cast)
 	ids = mergeReplyPersona(ids, msg, personas)
+	ids = mergeAboutCardPersona(ids, msg, personas)
 	if len(ids) == 0 {
 		return nil, amb, false, nil
 	}
@@ -978,6 +1007,32 @@ func mergeReplyPersona(ids []string, msg store.Message, granted []store.Persona)
 		}
 	}
 	return append(ids, msg.ReplyTo.SenderID)
+}
+
+// mergeAboutCardPersona addresses the persona that asked a card (or the granted
+// persona matching the card's owner name) when a human sends a message linked to
+// that card and has not explicitly mentioned a different persona.
+func mergeAboutCardPersona(ids []string, msg store.Message, granted []store.Persona) []string {
+	if msg.SenderKind != "human" || msg.AboutCard == nil || len(ids) > 0 {
+		return ids
+	}
+	targetID := msg.AboutCard.OwnerPersonaID
+	if targetID != "" {
+		for _, p := range granted {
+			if p.ID == targetID {
+				return append(ids, p.ID)
+			}
+		}
+	}
+	ownerName := strings.TrimSpace(msg.AboutCard.OwnerName)
+	if ownerName != "" {
+		for _, p := range granted {
+			if strings.EqualFold(p.DisplayName, ownerName) || strings.EqualFold(p.Slug, ownerName) {
+				return append(ids, p.ID)
+			}
+		}
+	}
+	return ids
 }
 
 // broadcastExcept decides who is excluded from a message broadcast — the one

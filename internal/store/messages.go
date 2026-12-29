@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const messageReturningCols = `id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, edited_at, deleted_at, change_seq, system_notice, suppressed_addressing, suppressed_persona_ids, sender_system, system_target_persona_id, thread_root_id, spoken`
+const messageReturningCols = `id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, edited_at, deleted_at, change_seq, system_notice, suppressed_addressing, suppressed_persona_ids, sender_system, system_target_persona_id, thread_root_id, spoken, about_card_id`
 
 // resolvedCols is the SELECT list that resolves a message's sender (human or
 // persona, with an optional sub-persona display override) and any replied-to
@@ -37,7 +37,11 @@ const resolvedCols = `
 	(rm.deleted_at IS NOT NULL) AS reply_deleted,
 	COALESCE(m.system_target_persona_id::text, '') AS system_target_persona_id,
 	COALESCE(m.thread_root_id::text, '') AS thread_root_id,
-	COALESCE(m.spoken, false) AS spoken`
+	COALESCE(m.spoken, false) AS spoken,
+	COALESCE(ac.id::text, '') AS about_card_id,
+	COALESCE(ac.title, '') AS about_card_title,
+	COALESCE(ac.owner_persona_id::text, '') AS about_card_owner_persona_id,
+	COALESCE(ac.owner_persona_name, '') AS about_card_owner_name`
 
 const resolvedJoins = `
 	LEFT JOIN users u           ON u.id   = m.sender_user_id
@@ -46,7 +50,8 @@ const resolvedJoins = `
 	LEFT JOIN messages rm       ON rm.id  = m.reply_to_id
 	LEFT JOIN users ru          ON ru.id  = rm.sender_user_id
 	LEFT JOIN personas rp       ON rp.id  = rm.sender_persona_id
-	LEFT JOIN sub_personas rsp  ON rsp.id = rm.sub_persona_id`
+	LEFT JOIN sub_personas rsp  ON rsp.id = rm.sub_persona_id
+	LEFT JOIN cards ac          ON ac.id  = m.about_card_id`
 
 func shortQuote(body string) string {
 	s := strings.Join(strings.Fields(body), " ")
@@ -64,6 +69,7 @@ func scanMessage(row interface {
 	var repID, repSenderID, repSenderName, repSenderKind, repBody string
 	var repNum int64
 	var repDeleted bool
+	var aboutCardID, aboutCardTitle, aboutCardOwnerPersonaID, aboutCardOwnerName string
 	err := row.Scan(
 		&m.ID, &m.Num, &m.RoomID, &m.DMID,
 		&m.SenderID, &m.SenderName, &m.SenderKind, &m.SenderAvatar,
@@ -73,12 +79,20 @@ func scanMessage(row interface {
 		&m.SystemTargetPersonaID,
 		&m.ThreadRootID,
 		&m.Spoken,
+		&aboutCardID, &aboutCardTitle, &aboutCardOwnerPersonaID, &aboutCardOwnerName,
 	)
 	if err == nil {
 		m.SenderAvatar = SanitizeAvatarURL(m.SenderAvatar)
 		if m.DeletedAt != nil {
 			m.Body = ""
 			m.EditedAt = nil
+		} else if aboutCardID != "" {
+			m.AboutCard = &AboutCardRef{
+				ID:             aboutCardID,
+				Title:          aboutCardTitle,
+				OwnerPersonaID: aboutCardOwnerPersonaID,
+				OwnerName:      aboutCardOwnerName,
+			}
 		}
 		if repID != "" {
 			q := shortQuote(repBody)
@@ -101,23 +115,23 @@ func scanMessage(row interface {
 
 // InsertRoomUserMessage stores a human's room message and returns it resolved.
 func (s *Store) InsertRoomUserMessage(ctx context.Context, roomID, userID, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body, false)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body, false, nil)
 }
 
 // InsertRoomUserMessageReply stores a human's room reply and returns it resolved.
 func (s *Store) InsertRoomUserMessageReply(ctx context.Context, roomID, userID, body string, replyToID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body, false)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body, false, nil)
 }
 
 // InsertRoomPersonaMessage stores a persona's room message (optionally under a
 // sub-persona) and returns it resolved.
 func (s *Store) InsertRoomPersonaMessage(ctx context.Context, roomID, personaID string, subPersonaID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body, false)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body, false, nil)
 }
 
 // InsertRoomPersonaMessageReply stores a persona's room reply and returns it resolved.
 func (s *Store) InsertRoomPersonaMessageReply(ctx context.Context, roomID, personaID string, subPersonaID, replyToID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body, false)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body, false, nil)
 }
 
 // InsertRoomSystemNotice stores a server-authored room state line.
@@ -174,7 +188,7 @@ func (s *Store) AddMessageSuppressedPersonas(ctx context.Context, messageID stri
 	return err
 }
 
-func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string, spoken bool) (Message, error) {
+func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string, spoken bool, aboutCardID *string) (Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Message{}, fmt.Errorf("begin room message: %w", err)
@@ -187,13 +201,13 @@ func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, pe
 	}
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body, spoken)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body, spoken, about_card_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	m, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken))
+	m, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken, aboutCardID))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}

@@ -137,6 +137,7 @@ func scanSearchHits(rows interface {
 		var repID, repSenderID, repSenderName, repSenderKind, repBody string
 		var repNum int64
 		var repDeleted bool
+		var aboutCardID, aboutCardTitle, aboutCardOwnerPersonaID, aboutCardOwnerName string
 		err := rows.Scan(
 			&h.ID, &h.Num, &h.RoomID, &h.DMID,
 			&h.SenderID, &h.SenderName, &h.SenderKind, &h.SenderAvatar,
@@ -146,6 +147,7 @@ func scanSearchHits(rows interface {
 			&h.SystemTargetPersonaID,
 			&h.ThreadRootID,
 			&h.Spoken,
+			&aboutCardID, &aboutCardTitle, &aboutCardOwnerPersonaID, &aboutCardOwnerName,
 			&h.RoomName, &h.RoomVisibility,
 		)
 		if err != nil {
@@ -154,6 +156,14 @@ func scanSearchHits(rows interface {
 		h.SenderAvatar = SanitizeAvatarURL(h.SenderAvatar)
 		if h.DeletedAt != nil {
 			continue
+		}
+		if aboutCardID != "" {
+			h.AboutCard = &AboutCardRef{
+				ID:             aboutCardID,
+				Title:          aboutCardTitle,
+				OwnerPersonaID: aboutCardOwnerPersonaID,
+				OwnerName:      aboutCardOwnerName,
+			}
 		}
 		if repID != "" {
 			qt := shortQuote(repBody)

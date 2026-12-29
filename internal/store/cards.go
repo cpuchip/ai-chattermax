@@ -45,8 +45,10 @@ var (
 	ErrCardAnswerChanged      = errors.New("You already answered this on another device")
 	ErrCardUndoReloadRequired = errors.New("Reload the page to take this back")
 	ErrCardUndoExpired   = errors.New("the minute to take back your answer has passed")
-	ErrCardNoAnswer    = errors.New("you have not answered this card")
-	ErrCardRateLimited = errors.New("card limit reached")
+	ErrCardNoAnswer     = errors.New("you have not answered this card")
+	ErrCardRateLimited  = errors.New("card limit reached")
+	ErrCardRoomPaused   = errors.New("this room is paused")
+	ErrCardRoomReadOnly = errors.New("agents cannot answer in this room")
 )
 
 // CardWaiter describes one person listed in waiting_on_ids.
@@ -1414,6 +1416,70 @@ func (s *Store) undoCardAnswer(ctx context.Context, userID, cardID string, rev i
 		return CardView{}, err
 	}
 	return hv, nil
+}
+
+// ResolveCardForRoomMessage validates that cardID can be linked to a message in
+// targetRoomID by either userID or personaID:
+//   - card must exist, be on the same chat server, and live in targetRoomID
+//     (so a card from a private room never reaches another room, and cross-server
+//     cards are always rejected with the exact same error as a missing card).
+//   - sender must have access to targetRoomID (and card's room).
+//   - targetRoomID must not be paused or read-only/people-only for card talk
+//     (checked only AFTER verifying the sender can access the room and card, so
+//     unauthorized callers never learn whether a card exists).
+func (s *Store) ResolveCardForRoomMessage(ctx context.Context, targetRoomID, cardID, userID, personaID string) (AboutCardRef, error) {
+	if !isValidUUID(targetRoomID) || !isValidUUID(cardID) {
+		return AboutCardRef{}, ErrCardNotFound
+	}
+	room, err := s.GetRoom(ctx, targetRoomID)
+	if err != nil {
+		return AboutCardRef{}, ErrCardNotFound
+	}
+	if userID != "" {
+		ok, aerr := s.UserCanAccessRoom(ctx, room.ID, userID)
+		if aerr != nil || !ok {
+			return AboutCardRef{}, ErrCardNotFound
+		}
+	} else if personaID != "" {
+		ok, aerr := s.PersonaCanAccessRoom(ctx, personaID, room.ID)
+		if aerr != nil || !ok {
+			return AboutCardRef{}, ErrCardNotFound
+		}
+	} else {
+		return AboutCardRef{}, ErrCardNotFound
+	}
+	var (
+		ref      AboutCardRef
+		serverID string
+		roomID   string
+	)
+	err = s.pool.QueryRow(ctx, `
+		SELECT id::text, server_id::text, room_id::text, title,
+		       COALESCE(owner_persona_id::text, ''), COALESCE(owner_persona_name, '')
+		FROM cards
+		WHERE id = $1::uuid`, cardID,
+	).Scan(&ref.ID, &serverID, &roomID, &ref.Title, &ref.OwnerPersonaID, &ref.OwnerName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AboutCardRef{}, ErrCardNotFound
+	}
+	if err != nil {
+		return AboutCardRef{}, err
+	}
+	if serverID != room.ServerID || roomID != room.ID {
+		return AboutCardRef{}, ErrCardNotFound
+	}
+	if room.WorkingPaused {
+		return AboutCardRef{}, ErrCardRoomPaused
+	}
+	if room.PeopleOnly {
+		return AboutCardRef{}, ErrCardRoomReadOnly
+	}
+	if personaID != "" {
+		if err := s.CheckPersonaCanWriteRoom(ctx, room.ID, personaID); err != nil {
+			return AboutCardRef{}, ErrCardRoomReadOnly
+		}
+	}
+	return ref, nil
 }
 
 // GetCardForUser returns a card visible to userID, or ErrCardNotFound.
