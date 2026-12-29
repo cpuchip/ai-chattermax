@@ -94,6 +94,12 @@ type Room struct {
 	AdminRespondPolicyLock   *string    `json:"adminRespondPolicyLock,omitempty"`
 	AdminRespondPolicyByName string     `json:"adminRespondPolicyByName,omitempty"`
 	HasScene                 bool       `json:"hasScene,omitempty"`
+	// Per-user private read watermark fields populated only on the
+	// authenticated user's own room list (never on persona or admin lists).
+	HasReadMark              bool       `json:"hasReadMark,omitempty"`
+	LastReadNum              int64      `json:"lastReadNum,omitempty"`
+	LastReadID               string     `json:"lastReadId,omitempty"`
+	UnreadCount              int        `json:"unreadCount,omitempty"`
 	CreatedAt           time.Time  `json:"createdAt"`
 }
 

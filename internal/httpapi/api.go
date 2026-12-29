@@ -32,6 +32,7 @@ type AccessSyncer interface {
 	UnsubscribePersonaChannel(personaID, channel string)
 	UnsubscribeUserChannel(userID, channel string)
 	SendRoomAdded(userID string, room store.Room)
+	SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int)
 	BroadcastRoomMembersChanged(roomID string)
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
 	BroadcastSharedLinesChanged(serverID string, userIDs []string)
@@ -111,6 +112,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/invites", a.listInvites)
 	mux.HandleFunc("DELETE /api/servers/{id}/invites/{inviteId}", a.revokeInvite)
 	mux.HandleFunc("GET /api/servers/{id}/rooms", a.listRooms)
+	mux.HandleFunc("GET /api/servers/{id}/unread", a.listServerUnreads)
+	mux.HandleFunc("POST /api/servers/{id}/read-marks/init", a.initServerReadMarks)
+	mux.HandleFunc("PUT /api/rooms/{id}/read", a.markRoomRead)
 	mux.HandleFunc("POST /api/servers/{id}/rooms", a.createRoom)
 	mux.HandleFunc("GET /api/servers/{id}/search", a.serverSearch)
 	mux.HandleFunc("POST /api/me/avatar", a.uploadMyAvatar)
@@ -795,6 +799,11 @@ func (a *API) listRooms(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not list rooms")
 		return
 	}
+	if err := a.store.AttachRoomUnreadsForUser(r.Context(), serverID, u.ID, rooms); err != nil {
+		writeErr(w, 500, "could not load room unread counts")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, orEmpty(rooms))
 }
 

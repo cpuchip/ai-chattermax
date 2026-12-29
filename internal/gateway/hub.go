@@ -36,8 +36,9 @@ type Hub struct {
 	chairs         map[string]map[string]*chairRecord // roomID -> chairName -> seat
 	peopleOnly     map[string]bool                    // roomID -> true while room is people-only
 	seatGrace      time.Duration
-	roomAccess     func(ctx context.Context, roomID string, who Participant) (bool, error)
-	roomPeopleOnly func(ctx context.Context, roomID string) (bool, error)
+	roomAccess       func(ctx context.Context, roomID string, who Participant) (bool, error)
+	roomAccessFilter func(ctx context.Context, roomID string, userIDs []string) (string, []string, error)
+	roomPeopleOnly   func(ctx context.Context, roomID string) (bool, error)
 	nowFn          func() time.Time
 }
 
@@ -522,6 +523,97 @@ func (h *Hub) SendRoomAdded(userID string, room store.Room) {
 	h.sendToUser(userID, marshal(roomAddedFrame{Type: "room.added", Room: room}))
 }
 
+// SetRoomAccessFilter wires the per-room human-access filter used for
+// room-level live unread frames (identical access predicate to UserCanAccessRoom).
+func (h *Hub) SetRoomAccessFilter(fn func(ctx context.Context, roomID string, userIDs []string) (string, []string, error)) {
+	h.mu.Lock()
+	h.roomAccessFilter = fn
+	h.mu.Unlock()
+}
+
+// SendRoomReadMark pushes a person's updated read watermark ONLY to that
+// person's own open human connections (never other users, never personas).
+func (h *Hub) SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int) {
+	if userID == "" || roomID == "" {
+		return
+	}
+	payload := marshal(roomReadFrame{
+		Type:        "room.read",
+		ServerID:    serverID,
+		Channel:     roomID,
+		LastReadNum: lastReadNum,
+		LastReadID:  lastReadID,
+		UnreadCount: unreadCount,
+	})
+	h.mu.RLock()
+	targets := make([]*Client, 0, 2)
+	for c := range h.clients {
+		if c.who.Kind == "human" && c.who.ID == userID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
+// BroadcastRoomUnread notifies connected human users who currently satisfy
+// UserCanAccessRoom for roomID (excluding excludeUserID, never personas) that
+// a countable top-level message was added or removed. Fails closed on error.
+func (h *Hub) BroadcastRoomUnread(ctx context.Context, roomID, excludeUserID string, messageNum int64, op string) {
+	if roomID == "" || messageNum <= 0 || (op != "add" && op != "remove") {
+		return
+	}
+	h.mu.RLock()
+	filter := h.roomAccessFilter
+	seen := make(map[string]struct{})
+	candidates := make([]string, 0, len(h.clients))
+	for c := range h.clients {
+		if c.who.Kind != "human" || c.who.ID == "" || c.who.ID == excludeUserID {
+			continue
+		}
+		if _, ok := seen[c.who.ID]; ok {
+			continue
+		}
+		seen[c.who.ID] = struct{}{}
+		candidates = append(candidates, c.who.ID)
+	}
+	h.mu.RUnlock()
+	if filter == nil || len(candidates) == 0 {
+		return
+	}
+	serverID, allowed, err := filter(ctx, roomID, candidates)
+	if err != nil || len(allowed) == 0 {
+		return
+	}
+	want := make(map[string]struct{}, len(allowed))
+	for _, uid := range allowed {
+		want[uid] = struct{}{}
+	}
+	payload := marshal(roomUnreadFrame{
+		Type:       "room.unread",
+		ServerID:   serverID,
+		Channel:    roomID,
+		Op:         op,
+		MessageNum: messageNum,
+	})
+	h.mu.RLock()
+	targets := make([]*Client, 0, len(allowed))
+	for c := range h.clients {
+		if c.who.Kind != "human" {
+			continue
+		}
+		if _, ok := want[c.who.ID]; ok {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
 // BroadcastRoomMembersChanged notifies subscribers of roomID that its member or
 // persona list changed so open panels refresh live.
 func (h *Hub) BroadcastRoomMembersChanged(roomID string) {
@@ -779,6 +871,13 @@ func (h *Hub) BroadcastMessageEdited(channel, kind string, msg store.Message, ca
 			c.enqueue(basePayload)
 		}
 	}
+	if kind == "room" && msg.ThreadRootID == "" && !msg.SystemNotice && msg.SenderKind != "system" && msg.Num > 0 {
+		excludeUID := ""
+		if msg.SenderKind == "human" {
+			excludeUID = msg.SenderID
+		}
+		h.BroadcastRoomUnread(context.Background(), channel, excludeUID, msg.Num, "remove")
+	}
 }
 
 // BroadcastMessageDeleted fans a deleted message out to subscribers of channel
@@ -860,6 +959,13 @@ func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, r
 		} else {
 			c.enqueue(basePayload)
 		}
+	}
+	if kind == "room" && msg.ThreadRootID == "" && !msg.SystemNotice && msg.SenderKind != "system" && msg.Num > 0 {
+		excludeUID := ""
+		if msg.SenderKind == "human" {
+			excludeUID = msg.SenderID
+		}
+		h.BroadcastRoomUnread(context.Background(), channel, excludeUID, msg.Num, "remove")
 	}
 }
 

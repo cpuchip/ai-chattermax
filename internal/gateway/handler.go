@@ -672,6 +672,13 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		})
 	}
 	h.hub.broadcastMessage(f.Channel, basePayload, calledPayload, calledUserIDs, broadcastExcept(c, transformed, f.Echo))
+	if kind == "room" && msg.ThreadRootID == "" && !msg.SystemNotice && msg.SenderKind != "system" && msg.Num > 0 {
+		excludeUID := ""
+		if human != nil {
+			excludeUID = human.ID
+		}
+		h.hub.BroadcastRoomUnread(ctx, f.Channel, excludeUID, msg.Num, "add")
+	}
 	for _, nf := range notifFrames {
 		h.hub.sendToUser(nf.uid, nf.frame)
 	}

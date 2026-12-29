@@ -729,6 +729,10 @@ func (s *Store) RemovePrivateRoomMember(ctx context.Context, roomID, actorUserID
 		departed = &DepartedStop{Room: r, UserID: targetUserID, Name: stoppedName}
 	}
 
+	if _, err := tx.Exec(ctx, `DELETE FROM room_read_marks WHERE room_id = $1 AND user_id = $2`, r.ID, targetUserID); err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return RemovePrivateRoomMemberResult{}, err
 	}

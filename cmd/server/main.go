@@ -136,6 +136,7 @@ func main() {
 		}
 		return false, nil
 	})
+	hub.SetRoomAccessFilter(st.FilterRoomAccessibleUserIDs)
 	hub.SetRoomPeopleOnlyChecker(func(ctx context.Context, roomID string) (bool, error) {
 		rm, err := st.GetRoom(ctx, roomID)
 		if err != nil {

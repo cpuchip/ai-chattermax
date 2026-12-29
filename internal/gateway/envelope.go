@@ -16,10 +16,11 @@ import (
 // "message.edited", "message.deleted", "history", "presence", "typing",
 // "reaction", "mood", "status", "cast", "program", "initiative",
 // "notification", "policy", "notice", "unsubscribed", "room.updated",
-// "room.added", "room.members", "server.roles", "persona.paused",
-// "card.changed", "task.changed", "pins.changed", "picture.note",
-// "picture.note.updated", "picture.note.deleted", "attachment.removed",
-// "emoji.changed", "user.avatar", "scene.state", "scene.updated", "error".
+// "room.added", "room.members", "room.unread", "room.read", "server.roles",
+// "persona.paused", "card.changed", "task.changed", "pins.changed",
+// "picture.note", "picture.note.updated", "picture.note.deleted",
+// "attachment.removed", "emoji.changed", "user.avatar", "scene.state",
+// "scene.updated", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -292,6 +293,23 @@ type roomAddedFrame struct {
 type roomMembersChangedFrame struct {
 	Type    string `json:"type"` // "room.members"
 	Channel string `json:"channel"`
+}
+
+type roomUnreadFrame struct {
+	Type       string `json:"type"` // "room.unread"
+	ServerID   string `json:"serverId"`
+	Channel    string `json:"channel"`
+	Op         string `json:"op"` // add | remove
+	MessageNum int64  `json:"messageNum"`
+}
+
+type roomReadFrame struct {
+	Type        string `json:"type"` // "room.read"
+	ServerID    string `json:"serverId"`
+	Channel     string `json:"channel"`
+	LastReadNum int64  `json:"lastReadNum"`
+	LastReadID  string `json:"lastReadId,omitempty"`
+	UnreadCount int    `json:"unreadCount"`
 }
 
 type serverRolesChangedFrame struct {
