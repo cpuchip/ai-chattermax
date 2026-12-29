@@ -1226,6 +1226,8 @@ function ensureGateway() {
           if (state.currentServerId) {
             void actions.refreshServerState(state.currentServerId)
           }
+          void actions.loadMeOpen()
+          void refreshNotificationsQuiet()
           if (state.filesEnabled && state.currentServerId) {
             void loadCustomEmoji(state.currentServerId, true)
           }
