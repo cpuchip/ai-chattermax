@@ -443,6 +443,10 @@ func (a *API) PersonaProfileHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "invalid persona key")
 		return
 	}
+	if p.Paused {
+		writeErr(w, http.StatusForbidden, "this agent is paused")
+		return
+	}
 	var in struct {
 		DisplayName string `json:"displayName"`
 	}
