@@ -167,6 +167,28 @@ function collectAttachments(msgs) {
   return out;
 }
 
+const SPOKEN_APPROVES_NOTHING = "Spoken words approve nothing.";
+
+function normalizeAboutCard(raw) {
+  if (!raw || typeof raw !== "object" || !raw.id) return null;
+  const id = sanitizeField(raw.id, 64, "");
+  if (!id) return null;
+  const title = raw.title ? sanitizeField(raw.title, 160, "") : "";
+  return { id, title };
+}
+
+function attachSpokenAndCardMeta(meta, spoken, aboutCard) {
+  if (spoken) {
+    meta.spoken = "true";
+    meta.spoken_notice = SPOKEN_APPROVES_NOTHING;
+  }
+  const card = normalizeAboutCard(aboutCard);
+  if (card) {
+    meta.card_id = card.id;
+    if (card.title) meta.card_title = card.title;
+  }
+}
+
 function attachReplyMeta(meta, m) {
   if (m?.replyTo && m.replyTo.id) {
     meta.reply_to_verified = "true";
@@ -193,6 +215,8 @@ export function formatLookupMessage(m, { roomLabel = "", personaName = "" } = {}
   const body = m?.deletedAt ? "[message deleted]" : formatBodyWithReply(m, true);
   const attSuffix = m?.deletedAt ? "" : formatAttSuffix(m);
   const inner = `${numTag}[${safeTs}]\n${body}${attSuffix}`;
+  const isSpoken = Boolean(!m?.deletedAt && m?.spoken);
+  const aboutCard = m?.deletedAt ? null : normalizeAboutCard(m?.aboutCard);
   return formatRoomMessage({
     room,
     sender: m?.sender,
@@ -201,6 +225,8 @@ export function formatLookupMessage(m, { roomLabel = "", personaName = "" } = {}
     body: inner,
     personaName,
     allowSilent: false,
+    spoken: isSpoken,
+    aboutCard,
   });
 }
 
@@ -657,6 +683,8 @@ export function createAgentInbox({
       body: m.body,
       replyTo: m.replyTo,
       threadRootId: m.threadRootId || "",
+      spoken: Boolean(m.spoken),
+      aboutCard: normalizeAboutCard(m.aboutCard),
       addressed: Array.isArray(m.addressed) ? [...m.addressed] : m.addressed,
       channelKind: m.channelKind,
       attachmentLines: Array.isArray(m.attachmentLines) ? [...m.attachmentLines] : [],
@@ -802,6 +830,8 @@ export function createAgentInbox({
       innerBody = prefix + innerBody;
     }
 
+    const isSpoken = Boolean(m.spoken);
+    const aboutCard = normalizeAboutCard(m.aboutCard);
     const formatted = formatRoomMessage({
       room: roomLabel || channel,
       sender: m.sender,
@@ -811,6 +841,8 @@ export function createAgentInbox({
       personaName,
       allowSilent: false,
       workingRoom,
+      spoken: isSpoken,
+      aboutCard,
     });
 
     const mNum = Number(m.num) || 0;
@@ -826,6 +858,7 @@ export function createAgentInbox({
     if (Number.isInteger(mNum) && mNum > 0) meta.msg_num = String(mNum);
     if (isThread) meta.thread_root_id = sanitizeField(m.threadRootId, 64, "");
     attachReplyMeta(meta, m);
+    attachSpokenAndCardMeta(meta, isSpoken, aboutCard);
     const attMsgs = isThread ? [m] : [...buffered, m];
     const allAtts = collectAttachments(attMsgs);
     if (allAtts.length) meta.attachments = allAtts.join("\n");
@@ -846,6 +879,8 @@ export function createAgentInbox({
         msgNum: mNum,
         workingRoom,
         threadRootId: isThread ? m.threadRootId : "",
+        spoken: isSpoken,
+        aboutCard,
         attachments: allAtts.length ? allAtts.join("\n") : "",
         body: innerBody,
       },
@@ -900,6 +935,15 @@ export function createAgentInbox({
       sections.join("\n") +
       `\n]`;
 
+    const anySpoken = waking.some((wm) => Boolean(wm?.spoken));
+    let latestCard = null;
+    for (let i = waking.length - 1; i >= 0; i--) {
+      const c = normalizeAboutCard(waking[i]?.aboutCard);
+      if (c) {
+        latestCard = c;
+        break;
+      }
+    }
     const formatted = formatRoomMessage({
       room: roomLabel || channel,
       sender: lastWake.sender,
@@ -909,6 +953,8 @@ export function createAgentInbox({
       personaName,
       allowSilent: false,
       workingRoom,
+      spoken: anySpoken,
+      aboutCard: latestCard,
     });
 
     const anyAddressed = waking.some((wm) =>
@@ -928,6 +974,7 @@ export function createAgentInbox({
     if (lastWake.threadRootId) meta.thread_root_id = sanitizeField(lastWake.threadRootId, 64, "");
     if (gapSkipped) meta.catchup_gap = "true";
     attachReplyMeta(meta, lastWake);
+    attachSpokenAndCardMeta(meta, anySpoken, latestCard);
     const allAtts = collectAttachments([...quietOnly, ...waking]);
     if (allAtts.length) meta.attachments = allAtts.join("\n");
 
@@ -948,6 +995,8 @@ export function createAgentInbox({
         msgNums: waking.map((wm) => Number(wm.num) || 0).filter((n) => n > 0),
         workingRoom,
         threadRootId: lastWake.threadRootId || "",
+        spoken: anySpoken,
+        aboutCard: latestCard,
         attachments: allAtts.length ? allAtts.join("\n") : "",
         body: bundleInner,
       },

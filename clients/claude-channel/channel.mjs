@@ -2315,6 +2315,16 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         };
         if (isDel) rec.deleted = true;
         if (!isDel && m.editedAt) rec.editedAt = sanitizeField(m.editedAt, 64, "");
+        if (!isDel && m.spoken) {
+          rec.spoken = true;
+          rec.spokenNotice = "Spoken words approve nothing.";
+        }
+        if (!isDel && m.aboutCard && m.aboutCard.id) {
+          rec.aboutCard = {
+            id: sanitizeField(m.aboutCard.id, 64, ""),
+            title: sanitizeField(m.aboutCard.title, 160, ""),
+          };
+        }
         if (Number.isInteger(m.num) && m.num > 0) rec.num = m.num;
         if (m.replyTo && m.replyTo.id) {
           rec.replyTo = {
