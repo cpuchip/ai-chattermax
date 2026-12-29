@@ -3269,6 +3269,10 @@ export const actions = {
   toggleReaction(messageId: string, emoji: string, emojiName?: string) {
     const ch = state.currentDMId || state.currentRoomId
     if (!ch || !state.me || messageId.startsWith('local-')) return
+    if (!state.connected) {
+      state.sendError = OFFLINE_SEND_NOTICE
+      return
+    }
     const msg = state.messages[ch]?.find((m) => m.id === messageId)
     if (!msg) return
     const rs = msg.reactions ||= []

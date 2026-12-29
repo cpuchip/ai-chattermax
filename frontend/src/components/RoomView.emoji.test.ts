@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import RoomView from './RoomView.vue'
-import { state } from '../store'
+import { actions, state } from '../store'
 import { resetCustomEmojiCache, setCustomEmojiCache } from '../lib/customEmoji'
 import { osReducedMotion, setMotionOff } from '../lib/animatedEmoji'
 
@@ -254,5 +254,28 @@ describe('RoomView composer emoji picker', () => {
     expect(w.find('.cm-bubble').text()).toContain('And this one 🦊')
     expect(w.findAll('.cm-chip').some((c) => c.text().includes('🦊'))).toBe(true)
     setMotionOff(false)
+  })
+
+  it('refuses reaction toggles while offline without adding a phantom chip', async () => {
+    state.currentDMId = ''
+    state.connected = false
+    state.sendError = ''
+    state.messages.r1 = [
+      {
+        id: 'm-off-react',
+        num: 2,
+        senderId: 'u2',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'Hello offline world',
+        ts: '2026-12-29T03:00:00Z',
+        reactions: [],
+      },
+    ]
+    actions.toggleReaction('m-off-react', '👍')
+    expect(state.messages.r1[0].reactions).toEqual([])
+    expect(state.sendError).toContain('No connection right now')
+    state.connected = true
+    state.sendError = ''
   })
 })
