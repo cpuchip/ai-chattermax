@@ -26,6 +26,9 @@ import {
   type Room,
   type Persona,
   type Message,
+  type CardView,
+  type OpenBoard,
+  type OpenItem,
   type Notification,
   type RoomNotificationPref,
   type Participant,
@@ -98,6 +101,9 @@ interface State {
   notificationsCappedRooms: Record<string, boolean>
   roomNotifPrefs: Record<string, RoomNotificationPref>
   roomNotifOpen: boolean
+  openBoard: OpenBoard | null
+  openScope: 'server' | 'all'
+  openLoading: boolean
   commands: Command[]
   initiative: Record<string, InitiativeRound | undefined> // channel → active round
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
@@ -130,7 +136,7 @@ interface State {
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' }
 }
 
 export const state = reactive<State>({
@@ -165,6 +171,9 @@ export const state = reactive<State>({
   notificationsCappedRooms: {},
   roomNotifPrefs: {},
   roomNotifOpen: false,
+  openBoard: null,
+  openScope: 'server',
+  openLoading: false,
   commands: [],
   initiative: {},
   cast: {},
@@ -225,6 +234,16 @@ const claimedServerIds = new Set<string>()
 const channelWatermarks = new Map<string, { maxNum: number; maxTsMs: number }>()
 const windowOwnedPendingIds = new Set<string>()
 const freshLocalSendIds = new Set<string>()
+let openRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+function scheduleRefreshMeOpen(delayMs = 250) {
+  if (!state.me) return
+  if (openRefreshTimer) clearTimeout(openRefreshTimer)
+  openRefreshTimer = setTimeout(() => {
+    openRefreshTimer = undefined
+    void actions.loadMeOpen()
+  }, delayMs)
+}
 
 function watermarkKey(ch: string, threadRootId?: string): string {
   return threadRootId ? `${ch}:${threadRootId}` : ch
@@ -1110,6 +1129,10 @@ function ensureGateway() {
     },
     onTaskChanged: (ch, task) => {
       upsertTask(ch, task)
+      scheduleRefreshMeOpen()
+    },
+    onCardChanged: () => {
+      scheduleRefreshMeOpen()
     },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
@@ -1311,6 +1334,8 @@ export const actions = {
     state.messages = {}; state.tasks = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
+    if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
+    state.openBoard = null; state.openLoading = false; state.openScope = 'server'
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
@@ -1337,6 +1362,7 @@ export const actions = {
     }
     try { state.commands = await api.commands() } catch { state.commands = [] }
     this.checkFilesHealth()
+    void this.loadMeOpen()
     // Invite link: chat.ibeco.me/?join=<token> auto-joins that server.
     const params = new URLSearchParams(location.search)
     const joinTok = params.get('join')
@@ -1408,6 +1434,9 @@ export const actions = {
       this.selectRoom(state.rooms[0].id)
     } else if (!state.rooms.length) {
       state.currentRoomId = ''
+    }
+    if (state.openScope === 'server') {
+      void this.loadMeOpen('server')
     }
   },
 
@@ -1851,6 +1880,55 @@ export const actions = {
     state.roomNotifPrefs[roomId] = pref
   },
   openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
+  openWaits() {
+    state.ui.view = 'waits'
+    state.ui.drawer = false
+    state.activePicture = null
+    state.activeThread = null
+    void this.loadMeOpen()
+  },
+  async loadMeOpen(scope?: 'server' | 'all') {
+    if (!state.me) return
+    const targetScope = scope ?? state.openScope
+    const serverParam = targetScope === 'server' ? (state.currentServerId || undefined) : undefined
+    state.openLoading = true
+    try {
+      const board = await api.meOpen(serverParam)
+      if (!state.me) return
+      if (state.openScope !== targetScope) return
+      state.openBoard = board
+    } catch {
+      // Non-fatal: keep previous list until next refresh.
+    } finally {
+      state.openLoading = false
+    }
+  },
+  setOpenScope(scope: 'server' | 'all') {
+    state.openScope = scope
+    void this.loadMeOpen(scope)
+  },
+  async answerCard(cardId: string, rev: number, choice: string, note = ''): Promise<CardView> {
+    const updated = await api.answerCard(cardId, rev, choice, note)
+    scheduleRefreshMeOpen(0)
+    return updated
+  },
+  async undoCardAnswer(cardId: string, rev: number): Promise<CardView> {
+    const updated = await api.undoCardAnswer(cardId, rev)
+    scheduleRefreshMeOpen(0)
+    return updated
+  },
+  async openOpenItem(item: OpenItem) {
+    if (!item.roomId) return
+    const wasInCurrent = state.rooms.some((r) => r.id === item.roomId)
+    if (!wasInCurrent && item.serverId && state.servers.some((s) => s.id === item.serverId)) {
+      await this.selectServer(item.serverId, item.roomId)
+    } else {
+      this.selectRoom(item.roomId)
+    }
+    if (item.sourceMessageId) {
+      await this.jumpToMessage(item.roomId, false, item.sourceMessageId)
+    }
+  },
   async openNotification(n: Notification) {
     if (!n.readAt) {
       n.readAt = new Date().toISOString()

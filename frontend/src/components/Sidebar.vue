@@ -105,6 +105,15 @@ async function dmUser(id: string) {
         <kbd class="cm-switch-kbd">Ctrl+K</kbd>
       </button>
 
+      <button type="button" class="cm-pill cm-waits-nav" :class="{ active: state.ui.view === 'waits' }" @click="actions.openWaits()">
+        <span class="ico">◎</span>
+        <span class="cm-pill-label">Waits for me</span>
+        <span
+          v-if="(state.openBoard?.waitingCount ?? 0) > 0"
+          class="cm-room-calls-badge"
+          :aria-label="`${state.openBoard?.waitingCount} waiting for you`"
+        >{{ state.openBoard?.waitingCount }}</span>
+      </button>
       <button v-if="state.bridgeEnabled" type="button" class="cm-pill" :class="{ active: state.ui.view === 'bridge' }" @click="actions.openBridge()">
         <span class="ico">✦</span><span class="cm-pill-label">Bridge</span>
       </button>

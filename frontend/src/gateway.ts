@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
+import type { CardView, GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
 
 export interface ServerNotice {
   code: string
@@ -36,6 +36,7 @@ export interface GatewayHandlers {
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number) => void
   onPersonaPaused?: (personaId: string, paused: boolean) => void
   onTaskChanged?: (channel: string, task: TaskView) => void
+  onCardChanged?: (channel: string, card: CardView) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -360,6 +361,11 @@ export class Gateway {
       case 'task.changed':
         if (f.channel && f.task) {
           this.handlers.onTaskChanged?.(f.channel, f.task)
+        }
+        break
+      case 'card.changed':
+        if (f.channel && f.card) {
+          this.handlers.onCardChanged?.(f.channel, f.card)
         }
         break
       case 'notice':

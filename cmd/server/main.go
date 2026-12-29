@@ -334,6 +334,7 @@ func main() {
 	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)            // persona-key auth
 	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)      // persona-key auth
 	root.HandleFunc("GET /api/persona/cards", api.PersonaListCardsHandler)              // persona-key auth
+	root.HandleFunc("GET /api/persona/open", api.PersonaOpenHandler)                    // persona-key auth (read-only)
 	root.HandleFunc("GET /api/persona/cards/{id}", api.PersonaGetCardHandler)                                         // persona-key auth
 	root.HandleFunc("GET /api/persona/tasks", api.PersonaListTasksHandler)                                            // persona-key auth
 	root.HandleFunc("GET /api/persona/tasks/{id}", api.PersonaGetTaskHandler)                                         // persona-key auth

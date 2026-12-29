@@ -120,6 +120,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/rooms/{id}/pins/{messageId}", a.unpinRoomMessage)
 	mux.HandleFunc("GET /api/rooms/{id}/search", a.roomSearch)
 	mux.HandleFunc("GET /api/rooms/{id}/cards", a.listRoomCards)
+	mux.HandleFunc("GET /api/me/open", a.getMeOpen)
 	mux.HandleFunc("GET /api/rooms/{id}/tasks", a.listRoomTasks)
 	mux.HandleFunc("POST /api/rooms/{id}/tasks", a.createRoomTask)
 	mux.HandleFunc("GET /api/tasks/{id}", a.getTask)

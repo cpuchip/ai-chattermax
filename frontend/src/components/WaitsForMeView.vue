@@ -1,0 +1,198 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import type { OpenItem, TaskView } from '../api'
+import { api } from '../api'
+import { actions, state } from '../store'
+import QuestionCard from './QuestionCard.vue'
+import TaskCard from './TaskCard.vue'
+
+const expandedTaskId = ref('')
+const loadedTasks = reactive<Record<string, TaskView>>({})
+const taskErrors = reactive<Record<string, string>>({})
+const taskLoading = reactive<Record<string, boolean>>({})
+
+const board = computed(() => state.openBoard)
+const scope = computed(() => state.openScope)
+const showServerTag = computed(() => scope.value === 'all' && state.servers.length > 1)
+
+const sections = computed(() => [
+  { key: 'waits_for_you', title: 'Waits for you', empty: 'Nothing is waiting for you right now.', items: board.value?.waitsForYou ?? [] },
+  { key: 'stuck', title: 'Stuck', empty: '', items: board.value?.stuck ?? [] },
+  { key: 'working', title: 'Being worked on', empty: '', items: board.value?.working ?? [] },
+  { key: 'finished_week', title: 'Finished this week', empty: '', items: board.value?.finishedWeek ?? [] },
+])
+
+function ageOf(iso: string): string {
+  const ms = Math.max(0, Date.now() - Date.parse(iso))
+  const mins = Math.floor(ms / 60000)
+  if (mins < 1) return 'now'
+  if (mins < 60) return `${mins}m`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 48) return `${hrs}h`
+  return `${Math.floor(hrs / 24)}d`
+}
+
+function waitersLabel(n: number): string {
+  return n === 1 ? '1 other waits for this' : `${n} others wait for this`
+}
+
+async function toggleTask(item: OpenItem) {
+  if (item.kind !== 'task') return
+  if (expandedTaskId.value === item.id) {
+    expandedTaskId.value = ''
+    return
+  }
+  expandedTaskId.value = item.id
+  await reloadTask(item.id)
+}
+
+async function reloadTask(taskId: string) {
+  taskLoading[taskId] = true
+  taskErrors[taskId] = ''
+  try {
+    loadedTasks[taskId] = await api.getTask(taskId)
+  } catch (e) {
+    taskErrors[taskId] = (e as Error).message || 'Could not load task.'
+  } finally {
+    taskLoading[taskId] = false
+  }
+}
+
+function onCardUpdated() {
+  void actions.loadMeOpen()
+}
+
+function displayTask(item: OpenItem): TaskView | undefined {
+  return state.tasks[item.roomId]?.find((t) => t.id === item.id) ?? loadedTasks[item.id]
+}
+
+function onTaskJumpSource(item: OpenItem, messageId: string) {
+  void actions.openOpenItem({ ...item, sourceMessageId: messageId })
+}
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') actions.openChat()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  void actions.loadMeOpen()
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
+})
+
+const hasAny = computed(() =>
+  sections.value.some((s) => s.items.length > 0),
+)
+</script>
+
+<template>
+  <section class="cm-main cm-waits-view">
+    <header class="cm-roomhead">
+      <span class="h">Waits for me</span>
+      <div class="cm-waits-scope" role="group" aria-label="Scope">
+        <button
+          type="button"
+          class="cm-btn xs"
+          :class="scope === 'server' ? '' : 'alt'"
+          :aria-pressed="scope === 'server'"
+          @click="actions.setOpenScope('server')"
+        >This server</button>
+        <button
+          type="button"
+          class="cm-btn xs"
+          :class="scope === 'all' ? '' : 'alt'"
+          :aria-pressed="scope === 'all'"
+          @click="actions.setOpenScope('all')"
+        >All servers</button>
+      </div>
+      <button type="button" class="cm-btn xs alt" @click="actions.openChat()">← Back</button>
+    </header>
+
+    <div class="cm-msgs cm-waits-body">
+      <p v-if="state.openLoading && !board" class="cm-empty">Reading your open items…</p>
+      <p v-else-if="!hasAny" class="cm-empty">Nothing is waiting for you right now.</p>
+
+      <template v-else>
+        <section
+          v-for="sec in sections"
+          :key="sec.key"
+          v-show="sec.items.length > 0 || sec.key === 'waits_for_you'"
+          class="cm-waits-group"
+          :class="{ 'is-primary': sec.key === 'waits_for_you' }"
+        >
+          <h2 class="cm-waits-h">
+            <span>{{ sec.title }}</span>
+            <span v-if="sec.items.length" class="cm-waits-cnt">{{ sec.items.length }}</span>
+          </h2>
+          <p v-if="!sec.items.length && sec.empty" class="cm-waits-empty">{{ sec.empty }}</p>
+
+          <article
+            v-for="item in sec.items"
+            :key="`${item.kind}-${item.id}`"
+            class="cm-wait-row"
+            :class="[`kind-${item.kind}`, `grp-${item.group}`, { 'pending-undo': item.pendingUndo }]"
+          >
+            <div class="cm-wait-top">
+              <div class="cm-wait-title-wrap">
+                <button
+                  v-if="item.kind === 'task'"
+                  type="button"
+                  class="cm-wait-title-btn"
+                  :aria-expanded="expandedTaskId === item.id"
+                  @click="toggleTask(item)"
+                >{{ item.title }}</button>
+                <span v-else class="cm-wait-title">{{ item.title }}</span>
+                <span v-if="item.waiterCount > 0" class="cm-wait-blockers">{{ waitersLabel(item.waiterCount) }}</span>
+                <span v-if="item.roomStopped" class="cm-wait-tag stopped">Stopped</span>
+              </div>
+              <div class="cm-wait-meta">
+                <span v-if="showServerTag" class="cm-wait-tag">{{ item.serverName }}</span>
+                <span class="cm-wait-room">{{ item.roomVisibility === 'private' ? '🔒' : '#' }} {{ item.roomName }}</span>
+                <span class="cm-wait-age">{{ ageOf(item.group === 'finished_week' ? item.updatedAt : item.createdAt) }}</span>
+              </div>
+            </div>
+
+            <div class="cm-wait-sub">
+              <span class="cm-wait-needed">{{ item.needed }}</span>
+              <div class="cm-wait-acts">
+                <button
+                  v-if="item.kind === 'task'"
+                  type="button"
+                  class="cm-btn xs"
+                  :class="expandedTaskId === item.id ? 'alt' : ''"
+                  @click="toggleTask(item)"
+                >{{ expandedTaskId === item.id ? 'Close' : 'Open task' }}</button>
+                <button
+                  type="button"
+                  class="cm-btn xs alt"
+                  @click="actions.openOpenItem(item)"
+                >Open in room</button>
+              </div>
+            </div>
+
+            <QuestionCard
+              v-if="item.kind === 'card' && item.card && (item.group === 'waits_for_you' || item.group === 'finished_week')"
+              :card="item.card"
+              :me="state.me"
+              compact
+              @updated="onCardUpdated"
+            />
+
+            <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-wait-inline-task">
+              <p v-if="taskLoading[item.id] && !loadedTasks[item.id]" class="cm-muted">Loading task…</p>
+              <p v-else-if="taskErrors[item.id]" class="cm-err">{{ taskErrors[item.id] }}</p>
+              <TaskCard
+                v-else-if="displayTask(item)"
+                :task="displayTask(item)!"
+                :me="state.me"
+                @jump-source="(mid) => onTaskJumpSource(item, mid)"
+              />
+            </div>
+          </article>
+        </section>
+      </template>
+    </div>
+  </section>
+</template>

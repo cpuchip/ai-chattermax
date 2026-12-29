@@ -32,6 +32,69 @@ export interface RoomUsage {
 }
 export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; messageId: string; threadRootId?: string; from: string; snippet: string; quiet?: boolean; createdAt: string; readAt?: string }
 export interface RoomNotificationPref { roomId: string; roomKind: 'people' | 'working'; mode: 'called' | 'silent'; summary: string }
+export interface CardWaiter { id: string; name: string }
+export interface CardAnswer { by: string; byId: string; choice: string; note?: string; at: string }
+export interface CardView {
+  id: string
+  serverId: string
+  roomId: string
+  rev: number
+  kind: string
+  title: string
+  text: string
+  choices: string[]
+  owner: string
+  ownerPersonaId?: string
+  waitingOnIds: string[]
+  waitingOn: CardWaiter[]
+  waitingGone?: CardWaiter[]
+  waitingStatus?: string
+  level: 'roadblock' | 'needs_answer' | 'none' | string
+  stopped?: string
+  state: 'open' | 'answered' | 'withdrawn' | string
+  answers: CardAnswer[]
+  pendingUntil?: string
+  notifiedAt?: string
+  wakeStatus?: string
+  disclaimer: string
+  createdAt: string
+  updatedAt: string
+}
+export interface OpenItem {
+  id: string
+  kind: 'card' | 'task'
+  group: 'waits_for_you' | 'stuck' | 'working' | 'finished_week'
+  serverId: string
+  serverName: string
+  roomId: string
+  roomName: string
+  roomVisibility: string
+  roomKind: 'people' | 'working' | string
+  roomStopped: boolean
+  title: string
+  needed: string
+  who?: string
+  state: string
+  waitingFor?: string
+  waiterCount: number
+  countsOnBadge: boolean
+  pendingUndo?: boolean
+  sourceMessageId?: string
+  stuckReason?: string
+  promisedByName?: string
+  createdAt: string
+  updatedAt: string
+  card?: CardView
+}
+export interface OpenBoard {
+  serverId?: string
+  waitingCount: number
+  waitsForYou: OpenItem[]
+  stuck: OpenItem[]
+  working: OpenItem[]
+  finishedWeek: OpenItem[]
+  generatedAt: string
+}
 export interface Command { name: string; args?: string; help?: string; group?: string }
 export interface SubPersona { id: string; personaId: string; personaName?: string; roomId: string; displayName: string }
 export interface InitiativeEntry { id: string; name: string; modifier: number; roll: number; total: number }
@@ -465,6 +528,12 @@ export const api = {
     req<RoomNotificationPref>('GET', `/api/rooms/${roomId}/notifications`),
   setRoomNotificationPref: (roomId: string, mode: 'called' | 'silent') =>
     req<RoomNotificationPref>('PUT', `/api/rooms/${roomId}/notifications`, { mode }),
+  meOpen: (serverId?: string) =>
+    req<OpenBoard>('GET', serverId ? `/api/me/open?server=${encodeURIComponent(serverId)}` : '/api/me/open'),
+  answerCard: (cardId: string, rev: number, choice: string, note: string) =>
+    req<CardView>('POST', `/api/cards/${cardId}/answer`, { rev, choice, note }),
+  undoCardAnswer: (cardId: string, rev: number) =>
+    req<CardView>('DELETE', `/api/cards/${cardId}/answer?rev=${encodeURIComponent(String(rev))}`),
 
   messages: (roomId: string) => req<Message[]>('GET', `/api/rooms/${roomId}/messages`),
   roomMessagesAround: (roomId: string, messageId: string) =>

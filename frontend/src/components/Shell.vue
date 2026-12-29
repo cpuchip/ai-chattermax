@@ -7,6 +7,7 @@ import RosterPanel from './RosterPanel.vue'
 import SettingsView from './SettingsView.vue'
 import AttachAgentView from './AttachAgentView.vue'
 import AlertsView from './AlertsView.vue'
+import WaitsForMeView from './WaitsForMeView.vue'
 import BridgeView from './BridgeView.vue'
 import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
@@ -21,6 +22,7 @@ const bridgeOpen = computed(() => state.ui.view === 'bridge' && state.bridgeEnab
 const roomPinCount = computed(() => (state.currentRoomId && !state.currentDMId ? (state.pins[state.currentRoomId]?.length ?? 0) : 0))
 const roomIsSilent = computed(() => (state.currentRoomId && !state.currentDMId ? actions.roomNotifMode(state.currentRoomId) === 'silent' : false))
 const activeLabel = computed(() => {
+  if (state.ui.view === 'waits') return 'Waits for me'
   if (bridgeOpen.value) return 'Bridge'
   return dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax'))
 })
@@ -206,6 +208,7 @@ onUnmounted(() => {
     <SettingsView v-else-if="state.ui.view === 'settings'" />
     <AttachAgentView v-else-if="state.ui.view === 'attach'" />
     <AlertsView v-else-if="state.ui.view === 'alerts'" />
+    <WaitsForMeView v-else-if="state.ui.view === 'waits'" />
     <BridgeView v-else-if="bridgeOpen" />
     <section v-else class="cm-main">
       <p class="cm-empty" style="margin:auto">Pick a channel to begin.</p>

@@ -1,0 +1,310 @@
+package store
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
+	st, ctx := testStore(t)
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("ob-a"), "Alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, uniq("ob-b"), "Bob", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("ob-sv"), "Bridge", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	pubRoom, err := st.CreateRoom(ctx, sv.ID, uniq("ob-pub"), "Public", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privRoom, err := st.CreateRoom(ctx, sv.ID, uniq("ob-priv"), "Secret", "private", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, privRoom.ID, alice.ID, "moderator"); err != nil {
+		t.Fatal(err)
+	}
+	workRoom, err := st.CreateRoom(ctx, sv.ID, uniq("ob-wrk"), "Work", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `UPDATE rooms SET room_kind = 'working', working_paused = true WHERE id = $1`, workRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	cora, err := st.CreatePersona(ctx, sv.ID, alice.ID, uniq("ob-cora"), "Cora", "", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rid := range []string{pubRoom.ID, privRoom.ID, workRoom.ID} {
+		if err := st.GrantPersonaRoom(ctx, cora.ID, rid, alice.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Private room twin + cross-room waiter count privacy:
+	// Public parent task; 1 public child + 2 private children linked as part_of parent.
+	parentTask, err := st.CreateTask(ctx, UserTaskActor(alice), CreateTaskInput{
+		RoomID: pubRoom.ID,
+		Title:  "Parent hub",
+		Asked:  &TaskActorRef{Kind: "user", ID: bob.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubChild, err := st.CreateTask(ctx, UserTaskActor(alice), CreateTaskInput{RoomID: pubRoom.ID, Title: "Pub child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddTaskLink(ctx, UserTaskActor(alice), pubChild.ID, "part_of", "task", parentTask.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		privChild, err := st.CreateTask(ctx, UserTaskActor(alice), CreateTaskInput{
+			RoomID: privRoom.ID,
+			Title:  fmt.Sprintf("TOP_SECRET_CHILD_%d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AddTaskLink(ctx, UserTaskActor(alice), privChild.ID, "part_of", "task", parentTask.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Private card for Alice only.
+	if _, _, err := st.CreateCard(ctx, cora, CreateCardInput{
+		RoomID:       privRoom.ID,
+		Title:        "SECRET_PRIV_CARD",
+		Choices:      []string{"Yes", "No"},
+		WaitingOnIDs: []string{alice.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice sees 3 waiters on parentTask (1 pub + 2 priv); Bob sees ONLY 1 (no private count leak!).
+	aliceBoard, err := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobBoard, err := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findWaiter := func(b OpenBoard, id string) (OpenItem, bool) {
+		for _, grp := range [][]OpenItem{b.WaitsForYou, b.Stuck, b.Working, b.FinishedWeek} {
+			for _, it := range grp {
+				if it.ID == id {
+					return it, true
+				}
+			}
+		}
+		return OpenItem{}, false
+	}
+	ap, ok := findWaiter(aliceBoard, parentTask.ID)
+	if !ok || ap.WaiterCount != 3 {
+		t.Fatalf("alice parent waiterCount=%d found=%v, want 3", ap.WaiterCount, ok)
+	}
+	bp, ok := findWaiter(bobBoard, parentTask.ID)
+	if !ok || bp.WaiterCount != 1 {
+		t.Fatalf("bob parent waiterCount=%d found=%v, want 1 (must not leak private children)", bp.WaiterCount, ok)
+	}
+	if _, leaked := findWaiter(bobBoard, privRoom.ID); leaked {
+		t.Fatalf("private room leaked")
+	}
+	for _, grp := range [][]OpenItem{bobBoard.WaitsForYou, bobBoard.Stuck, bobBoard.Working, bobBoard.FinishedWeek} {
+		for _, it := range grp {
+			if it.RoomID == privRoom.ID {
+				t.Fatalf("private room item leaked to Bob: %+v", it)
+			}
+		}
+	}
+
+	// 2. Taken out of a room a moment ago twin:
+	if err := st.AddRoomMember(ctx, privRoom.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	bobBoardIn, err := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpIn, _ := findWaiter(bobBoardIn, parentTask.ID)
+	if bpIn.WaiterCount != 3 {
+		t.Fatalf("bob after joining privRoom expected waiterCount=3, got %d", bpIn.WaiterCount)
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, privRoom.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	bobBoardOut, err := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpOut, _ := findWaiter(bobBoardOut, parentTask.ID)
+	if bpOut.WaiterCount != 1 {
+		t.Fatalf("bob after removal expected waiterCount=1, got %d", bpOut.WaiterCount)
+	}
+
+	// 3. Deleted source message twin:
+	srcMsg, err := st.insertRoomMessage(ctx, pubRoom.ID, &alice.ID, nil, nil, nil, nil, "Origin message")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcTask, err := st.CreateTask(ctx, UserTaskActor(alice), CreateTaskInput{
+		RoomID:          pubRoom.ID,
+		Title:           "From msg",
+		SourceMessageID: srcMsg.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bBeforeDel, _ := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	stBefore, _ := findWaiter(bBeforeDel, srcTask.ID)
+	if stBefore.SourceMessageID != srcMsg.ID {
+		t.Fatalf("expected sourceMessageId before delete, got %q", stBefore.SourceMessageID)
+	}
+	if _, err := st.pool.Exec(ctx, `UPDATE messages SET deleted_at = now() WHERE id = $1`, srcMsg.ID); err != nil {
+		t.Fatal(err)
+	}
+	bAfterDel, _ := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	stAfter, _ := findWaiter(bAfterDel, srcTask.ID)
+	if stAfter.SourceMessageID != "" {
+		t.Fatalf("expected empty sourceMessageId after message delete, got %q", stAfter.SourceMessageID)
+	}
+
+	// 4. Stopped working room + two people answering at once + undo + quiet bell parity + persona privacy:
+	sharedCard, _, err := st.CreateCard(ctx, cora, CreateCardInput{
+		RoomID:       workRoom.ID,
+		Title:        "Deploy window",
+		Choices:      []string{"Now", "Tomorrow"},
+		WaitingOnIDs: []string{alice.ID, bob.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Agent-asked task in working room: visible to Bob, does NOT increment badge!
+	agTask, err := st.CreateTask(ctx, PersonaTaskActor(cora), CreateTaskInput{
+		RoomID: workRoom.ID,
+		Title:  "Check logs",
+		Asked:  &TaskActorRef{Kind: "user", ID: bob.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bobWork, err := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scBob, ok := findWaiter(bobWork, sharedCard.ID)
+	if !ok || !scBob.RoomStopped || !scBob.CountsOnBadge || scBob.Group != "waits_for_you" {
+		t.Fatalf("unexpected sharedCard for bob in stopped work room: %+v ok=%v", scBob, ok)
+	}
+	atBob, ok := findWaiter(bobWork, agTask.ID)
+	if !ok || atBob.CountsOnBadge || atBob.Group != "waits_for_you" {
+		t.Fatalf("agent-asked task in working room should be in waits_for_you with countsOnBadge=false, got %+v", atBob)
+	}
+
+	// Alice answers sharedCard -> Alice gets pendingUndo (countsOnBadge=false), Bob STILL waits (countsOnBadge=true), Persona sees NO answer!
+	if _, err := st.AnswerCard(ctx, alice.ID, sharedCard.ID, sharedCard.Rev, "Now", "my reason"); err != nil {
+		t.Fatal(err)
+	}
+	aliceAns, _ := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	scAlice, _ := findWaiter(aliceAns, sharedCard.ID)
+	if !scAlice.PendingUndo || scAlice.CountsOnBadge {
+		t.Fatalf("expected alice pendingUndo=true countsOnBadge=false, got %+v", scAlice)
+	}
+	bobStill, _ := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	scBobStill, _ := findWaiter(bobStill, sharedCard.ID)
+	if scBobStill.PendingUndo || !scBobStill.CountsOnBadge {
+		t.Fatalf("expected bob still waiting with countsOnBadge=true, got %+v", scBobStill)
+	}
+	personaBoard, err := st.ListOpenForPersona(ctx, cora.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scPersona, ok := findWaiter(personaBoard, sharedCard.ID)
+	if !ok || scPersona.Card == nil || len(scPersona.Card.Answers) != 0 {
+		t.Fatalf("persona must not see pending/partial card answer, got %+v", scPersona)
+	}
+
+	// Alice undoes -> back to countsOnBadge=true!
+	if _, err := st.UndoCardAnswerWithRev(ctx, alice.ID, sharedCard.ID, sharedCard.Rev, true); err != nil {
+		t.Fatal(err)
+	}
+	aliceUndo, _ := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	scAliceUndo, _ := findWaiter(aliceUndo, sharedCard.ID)
+	if scAliceUndo.PendingUndo || !scAliceUndo.CountsOnBadge {
+		t.Fatalf("expected alice back to waiting after undo, got %+v", scAliceUndo)
+	}
+
+	// Silent room parity: card stays in waits_for_you, countsOnBadge=false!
+	if _, err := st.SetRoomNotificationPref(ctx, bob.ID, workRoom.ID, "silent"); err != nil {
+		t.Fatal(err)
+	}
+	bobSilent, _ := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	scBobSilent, _ := findWaiter(bobSilent, sharedCard.ID)
+	if scBobSilent.Group != "waits_for_you" || scBobSilent.CountsOnBadge {
+		t.Fatalf("silent room card should stay in waits_for_you with countsOnBadge=false, got %+v", scBobSilent)
+	}
+
+	// 5. Withdrawn card twin:
+	if _, _, err := st.UpdateCard(ctx, cora.ID, sharedCard.ID, UpdateCardInput{Withdraw: true}); err != nil {
+		t.Fatal(err)
+	}
+	aliceAfterWithdraw, _ := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	if _, exists := findWaiter(aliceAfterWithdraw, sharedCard.ID); exists {
+		t.Fatalf("withdrawn card must not appear in open board")
+	}
+
+	// 6. Waiter sort order: parentTask (asked to Bob, waiterCount=3) sorts first in Alice's Working group ahead of 0-waiter tasks.
+	if len(aliceAfterWithdraw.Working) == 0 || aliceAfterWithdraw.Working[0].ID != parentTask.ID || aliceAfterWithdraw.Working[0].WaiterCount != 3 {
+		t.Fatalf("expected parentTask (waiterCount=3) first in Working, got %+v", aliceAfterWithdraw.Working)
+	}
+}
+
+func TestOpenBoard200RowsUnderOneSecond(t *testing.T) {
+	st, ctx := testStore(t)
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("op-a"), "Alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("op-sv"), "Perf", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoom(ctx, sv.ID, uniq("op-r"), "Main", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		if _, err := st.pool.Exec(ctx, `
+			INSERT INTO tasks (server_id, room_id, kind, title, state, created_by_kind, created_by_id, created_by_name)
+			VALUES ($1, $2, 'task', $3, 'waiting', 'user', $4, 'Alice')`,
+			sv.ID, room.ID, fmt.Sprintf("Task %d", i), alice.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	board, err := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := len(board.WaitsForYou) + len(board.Stuck) + len(board.Working) + len(board.FinishedWeek)
+	if total != 200 {
+		t.Fatalf("expected 200 open rows, got %d", total)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("expected 200 open rows in under 1s, took %s", elapsed)
+	}
+}
