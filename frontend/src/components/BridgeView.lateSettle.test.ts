@@ -317,4 +317,48 @@ describe('Bridge undo errors, late lost replies, and entry-scoped feedback', () 
     expect(w.find('.cm-bridge-panel h2').text()).toBe('All calm')
     expect(w.findAll('.cm-bridge-panel > button').some((b) => b.text() === 'Back' || b.text() === 'Step back')).toBe(false)
   })
+
+  for (const late of [false, true]) {
+    it(`keeps focus in the General talking strip when the next question opens (${late ? 'late answer' : 'normal answer'})`, async () => {
+      const A = q('card-a', 'Question A')
+      const B = q('card-b', 'Question B')
+      vi.spyOn(api, 'bridgeConfig').mockResolvedValue(cfg([]))
+      const open = vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([A, B]))
+      const done = ansd(A, 'Yes, agree')
+      const sent = vi.spyOn(api, 'answerCard')
+      if (late) sent.mockRejectedValue(new Error('Failed to fetch'))
+      else sent.mockResolvedValue(done)
+      phone(false)
+
+      const w = track(mount(BridgeView, { attachTo: document.body }))
+      await flushPromises()
+      await goTo(w, { waiter: 'Alice', pop: true })
+      if (!late) open.mockResolvedValue(makeOpenBoard([done, B]))
+
+      vi.useFakeTimers()
+      await w.find('.cm-bridge-panel .cm-qcard-choice').trigger('click')
+      await flushPromises()
+
+      const talk = w.find('.cm-bridge-talk-input').element as HTMLInputElement
+      talk.focus()
+      typeInto(talk, 'good morn')
+      await flushPromises()
+
+      if (late) {
+        const b2 = makeOpenBoard([done, B])
+        open.mockResolvedValue(b2)
+        state.openBoard = b2
+        await vi.advanceTimersByTimeAsync(0)
+        await flushPromises()
+      }
+
+      await vi.advanceTimersByTimeAsync(1800)
+      vi.useRealTimers()
+      await flushPromises()
+
+      if (!late) expect(w.find('.cm-bridge-panel h2').text()).toBe('Question B')
+      expect(document.activeElement).toBe(talk)
+      expect(talk.value).toBe('good morn')
+    })
+  }
 })

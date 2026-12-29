@@ -106,6 +106,7 @@ function armFocus() {
 function focusFirst() {
   const active = document.activeElement
   if (active && rootEl.value?.contains(active)) return
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return
   if (props.item.card) {
     questionCardRef.value?.focusFirstAction()
     return
