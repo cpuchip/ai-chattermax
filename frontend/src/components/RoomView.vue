@@ -320,23 +320,69 @@ function onEmojiImgError(ev: Event) {
     target.parentNode.replaceChild(document.createTextNode(label), target)
   }
 }
+const STOP_FAILED_MSG = 'The agents are NOT stopped. Try again.'
+const isPhoneViewport = ref(false)
+let phoneViewportMql: MediaQueryList | null = null
+function updatePhoneViewport() {
+  if (typeof window === 'undefined') {
+    isPhoneViewport.value = false
+    return
+  }
+  isPhoneViewport.value = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 820px)').matches
+    : window.innerWidth <= 820
+}
+onMounted(() => {
+  updatePhoneViewport()
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    phoneViewportMql = window.matchMedia('(max-width: 820px)')
+    phoneViewportMql.addEventListener?.('change', updatePhoneViewport)
+  }
+})
+onUnmounted(() => {
+  phoneViewportMql?.removeEventListener?.('change', updatePhoneViewport)
+  phoneViewportMql = null
+})
+
 const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
 const showSceneRoom = computed(() =>
   Boolean(!dm.value && room.value?.hasScene && state.roomViewMode[room.value.id] !== 'chat'),
 )
 const sceneSetupBusy = ref(false)
-async function setupDefaultRoomScene() {
+const setupSceneConfirmOpen = computed(() =>
+  Boolean(!dm.value && room.value && !room.value.hasScene && isRoomAdmin.value && state.ui.setupSceneConfirmRoomId === room.value.id),
+)
+const hideSetupBtnInHeader = computed(() =>
+  isPhoneViewport.value && (workBusy.value || isWorkingStopped.value || isWorkingRoom.value),
+)
+function requestSetupRoomScene() {
+  if (!room.value || room.value.hasScene || sceneSetupBusy.value) return
+  state.ui.setupSceneConfirmRoomId = room.value.id
+}
+function cancelSetupRoomScene() {
+  state.ui.setupSceneConfirmRoomId = ''
+}
+async function confirmSetupRoomScene() {
   if (!room.value || sceneSetupBusy.value) return
+  const rid = room.value.id
   sceneSetupBusy.value = true
   try {
-    await actions.saveRoomScene(room.value.id, defaultRoomScene())
+    await actions.saveRoomScene(rid, defaultRoomScene())
+    state.ui.setupSceneConfirmRoomId = ''
+    state.sendError = ''
   } catch (err) {
+    state.ui.setupSceneConfirmRoomId = ''
     state.sendError = (err as Error).message || 'Could not set up room scene'
   } finally {
     sceneSetupBusy.value = false
   }
 }
+watch(() => room.value?.hasScene, (hasScene) => {
+  if (hasScene && room.value && state.ui.setupSceneConfirmRoomId === room.value.id) {
+    state.ui.setupSceneConfirmRoomId = ''
+  }
+})
 const activeCh = computed(() => state.currentDMId || state.currentRoomId)
 const messages = computed(() => state.messages[activeCh.value] ?? [])
 const roomTasks = computed<TaskView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.tasks[state.currentRoomId] ?? [])))
@@ -870,13 +916,22 @@ async function setRoomWork(patch: { roomKind?: 'people' | 'working'; durationHou
   workErr.value = ''
   try {
     await actions.updateRoomWork(state.currentRoomId, patch)
+    workErr.value = ''
     if (workPanelOpen.value) void loadUsage()
   } catch (e) {
-    workErr.value = e instanceof Error ? e.message : String(e)
+    workErr.value = patch.workingPaused === true
+      ? STOP_FAILED_MSG
+      : (e instanceof Error ? e.message : String(e))
   } finally {
     workBusy.value = false
   }
 }
+
+watch(myStop, (hasStop) => {
+  if (hasStop && workErr.value === STOP_FAILED_MSG) {
+    workErr.value = ''
+  }
+})
 
 // Locked-room membership panel: view who is in a locked room, and (for server
 // owners/admins who are in the room) let server members or personas in/out.
@@ -2574,6 +2629,7 @@ watch(activeCh, async (ch, prevCh) => {
   workPanelOpen.value = false
   roomUsage.value = null
   workErr.value = ''
+  state.ui.setupSceneConfirmRoomId = ''
   membersErr.value = ''
   membersMsg.value = ''
   menuFor.value = ''
@@ -2613,9 +2669,12 @@ watch(activeCh, async (ch, prevCh) => {
 
 watch(
   () => state.connected,
-  (isConnected) => {
+  (isConnected, wasConnected) => {
     if (!isConnected) return
-    if (state.sendError === OFFLINE_SEND_NOTICE) state.sendError = ''
+    workErr.value = ''
+    membersErr.value = ''
+    notifError.value = ''
+    if (wasConnected === false || state.sendError === OFFLINE_SEND_NOTICE) state.sendError = ''
     if (editError.value === OFFLINE_SEND_NOTICE) editError.value = ''
   },
 )
@@ -2753,6 +2812,15 @@ watch(
         <span v-if="room?.topic" class="topic">{{ room.topic }}</span>
         <span class="cm-roomhead-acts">
           <button
+            v-if="state.me && (isWorkingRoom || isWorkingStopped) && stopActionNextPaused"
+            type="button"
+            class="cm-btn xs danger cm-work-stop-btn"
+            :disabled="workBusy"
+            @click="setRoomWork({ workingPaused: true })"
+          >
+            {{ isWorkingStopped ? 'Stop too' : 'Stop agents' }}
+          </button>
+          <button
             v-if="isPrivateRoom"
             type="button"
             class="cm-btn xs alt cm-members-btn"
@@ -2770,23 +2838,6 @@ watch(
             data-testid="room-enter-scene"
             @click="actions.setRoomViewMode(room.id, 'scene')"
           >Room</button>
-          <button
-            v-else-if="room && isRoomAdmin"
-            type="button"
-            class="cm-btn xs alt cm-scene-setup-btn"
-            data-testid="room-setup-scene"
-            :disabled="sceneSetupBusy"
-            @click="setupDefaultRoomScene"
-          >Set up room</button>
-          <button
-            v-if="state.me && (isWorkingRoom || isWorkingStopped) && stopActionNextPaused"
-            type="button"
-            class="cm-btn xs danger cm-work-stop-btn"
-            :disabled="workBusy"
-            @click="setRoomWork({ workingPaused: true })"
-          >
-            {{ isWorkingStopped ? 'Stop too' : 'Stop agents' }}
-          </button>
           <button type="button" class="cm-btn xs alt cm-work-usage-btn" :aria-expanded="workPanelOpen" @click="toggleWorkPanel">
             {{ workPanelOpen ? 'Close' : (isRoomAdmin ? 'Room settings' : 'Room usage') }}
           </button>
@@ -2813,6 +2864,14 @@ watch(
           >
             📌 <span class="cm-pins-lbl">Pins</span><span v-if="roomPins.length" class="cm-pins-cnt">{{ roomPins.length }}</span>
           </button>
+          <button
+            v-if="!room?.hasScene && room && isRoomAdmin && !hideSetupBtnInHeader"
+            type="button"
+            class="cm-btn xs alt cm-scene-setup-btn"
+            data-testid="room-setup-scene"
+            :disabled="sceneSetupBusy"
+            @click="requestSetupRoomScene"
+          >Set up room</button>
         </span>
       </template>
     </header>
@@ -3085,6 +3144,11 @@ watch(
 
     <div v-if="state.restarting && !state.connected" class="cm-notice-bar" role="status" aria-live="polite">
       {{ state.restartNote || 'Back in a minute' }}, reconnecting automatically and catching up.
+    </div>
+
+    <div v-if="workErr && !workPanelOpen && !dm" class="cm-notice-bar error" data-testid="room-work-err" role="alert">
+      <span>{{ workErr }}</span>
+      <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="workErr = ''">✕</button>
     </div>
 
     <div v-if="state.sendError" class="cm-notice-bar error" role="alert">
@@ -3539,6 +3603,21 @@ watch(
       @close="makeTaskSource = null"
       @created="onTaskCreated"
     />
+
+    <div v-if="setupSceneConfirmOpen && room" class="cm-scene-modal-backdrop" @click.self="cancelSetupRoomScene">
+      <div class="cm-scene-modal cm-scene-setup-modal" role="alertdialog" aria-modal="true" aria-label="Set up room" data-testid="room-setup-scene-dialog">
+        <div class="cm-scene-modal-head">
+          <h3>Set up room for #{{ room.name }}?</h3>
+        </div>
+        <p class="cm-scene-muted">
+          This adds a gray-box room layout and chairs for everyone in this channel.
+        </p>
+        <div class="cm-scene-modal-acts">
+          <button type="button" class="cm-scene-btn" data-testid="room-setup-scene-cancel" :disabled="sceneSetupBusy" @click="cancelSetupRoomScene">Cancel</button>
+          <button type="button" class="cm-scene-btn primary" data-testid="room-setup-scene-confirm" :disabled="sceneSetupBusy" @click="confirmSetupRoomScene">Set up room</button>
+        </div>
+      </div>
+    </div>
     </template>
   </section>
 </template>

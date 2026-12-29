@@ -21,6 +21,7 @@ let stageRO: ResizeObserver | null = null
 const brokenLayers = reactive<Record<string, boolean>>({})
 const selectedPlace = ref<string>('')
 const placeStatusMsg = ref<string>('')
+const STOP_FAILED_MSG = 'The agents are NOT stopped. Try again.'
 const actionBusy = ref(false)
 const workBusy = ref(false)
 const workErr = ref('')
@@ -142,8 +143,10 @@ async function stopAgents() {
   workErr.value = ''
   try {
     await actions.updateRoomWork(props.room.id, { workingPaused: true })
-  } catch (err) {
-    workErr.value = (err as Error).message || 'Could not stop agents'
+    workErr.value = ''
+    chairErr.value = ''
+  } catch {
+    workErr.value = STOP_FAILED_MSG
   } finally {
     workBusy.value = false
   }
@@ -155,12 +158,30 @@ async function resumeAgents() {
   workErr.value = ''
   try {
     await actions.updateRoomWork(props.room.id, { workingPaused: false })
+    workErr.value = ''
+    chairErr.value = ''
   } catch (err) {
     workErr.value = (err as Error).message || 'Could not resume agents'
   } finally {
     workBusy.value = false
   }
 }
+
+watch(myStop, (s) => {
+  if (s && workErr.value === STOP_FAILED_MSG) {
+    workErr.value = ''
+  }
+})
+
+watch(
+  () => state.connected,
+  (isConnected) => {
+    if (!isConnected) return
+    workErr.value = ''
+    chairErr.value = ''
+    editorErr.value = ''
+  },
+)
 
 const layerStatusByName = computed(() => {
   const m = new Map<string, SceneLayerStatus>()
@@ -427,6 +448,8 @@ async function onChairTap(p: ScenePlace) {
   actionBusy.value = true
   try {
     await actions.sitInChair(props.room.id, p.name)
+    chairErr.value = ''
+    if (workErr.value && workErr.value !== STOP_FAILED_MSG) workErr.value = ''
     selectedPlace.value = p.name
     placeStatusMsg.value = `Sitting in ${p.label || p.name}.`
   } catch (err) {
@@ -443,6 +466,8 @@ async function standUp() {
   actionBusy.value = true
   try {
     await actions.standUpFromChair(props.room.id)
+    chairErr.value = ''
+    if (workErr.value && workErr.value !== STOP_FAILED_MSG) workErr.value = ''
     placeStatusMsg.value = 'You stood up.'
   } catch (err) {
     chairErr.value = (err as Error).message || 'Could not stand up'
@@ -488,6 +513,8 @@ async function saveEditor() {
   editorBusy.value = true
   try {
     await actions.saveRoomScene(props.room.id, parsed)
+    editorErr.value = ''
+    chairErr.value = ''
     editorOpen.value = false
     placeStatusMsg.value = 'Room scene saved.'
   } catch (err) {
@@ -580,7 +607,7 @@ const stageTransform = computed(() =>
     </header>
 
     <div v-if="workErr || chairNotice" class="cm-scene-alerts" role="status" aria-live="polite">
-      <span v-if="workErr" class="cm-scene-alert danger">{{ workErr }}</span>
+      <span v-if="workErr" class="cm-scene-alert danger" role="alert">{{ workErr }}</span>
       <span v-if="chairNotice" class="cm-scene-alert">{{ chairNotice }}</span>
     </div>
 

@@ -1462,7 +1462,8 @@ input, textarea, select { font-family: inherit; }
   .cm-roomhead.is-working-mobile .topic,
   .cm-roomhead.is-working-mobile .cm-work-usage-btn,
   .cm-roomhead.is-working-mobile .cm-pins-btn,
-  .cm-roomhead.is-working-mobile .cm-notif-btn {
+  .cm-roomhead.is-working-mobile .cm-notif-btn,
+  .cm-roomhead .cm-scene-setup-btn {
     display: none;
   }
   .cm-roomhead.is-working-mobile .cm-workchip {
@@ -6401,6 +6402,9 @@ input, textarea, select { font-family: inherit; }
   border: var(--ship-border);
   background: var(--ship-navy-panel);
   box-shadow: var(--ship-shadow);
+}
+.cm-scene-setup-modal {
+  width: min(420px, 100%);
 }
 .cm-scene-modal-head {
   display: flex;

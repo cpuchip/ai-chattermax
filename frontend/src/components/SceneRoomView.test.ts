@@ -316,4 +316,62 @@ describe('SceneRoomView', () => {
     expect(wrapper.find('[data-testid="scene-viewport"] [data-testid="scene-zoom-pill"]').exists()).toBe(true)
     expect(header.findAll('button').map((b) => b.text())).toEqual(['Back to list', 'Stop agents', 'Chat'])
   })
+
+  it('shows exact failed Stop message and clears failure lines on next success or reconnect', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      media: '(max-width: 820px)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    state.connected = true
+    state.roomScenes['room-1'] = {
+      exists: true,
+      canEdit: true,
+      scene: makeScene(),
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+    const workSpy = vi.spyOn(actions, 'updateRoomWork')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(makeRoom({
+        workingPaused: true,
+        stops: [{ userId: 'u-alice', name: 'Alice', stoppedAt: '2026-12-29T14:00:00Z' }],
+      }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const sitSpy = vi.spyOn(actions, 'sitInChair')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom({ workingPaused: false, stops: [] }) } })
+    await wrapper.vm.$nextTick()
+
+    // 1. Failed Stop says "The agents are NOT stopped. Try again." (not "Failed to fetch")
+    await wrapper.find('[data-testid="scene-stop-btn"]').trigger('click')
+    await Promise.resolve()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.cm-scene-alerts').text()).toContain('The agents are NOT stopped. Try again.')
+    expect(wrapper.find('.cm-scene-alerts').text()).not.toContain('Failed to fetch')
+
+    // 2. Next successful Stop clears the failure line
+    await wrapper.find('[data-testid="scene-stop-btn"]').trigger('click')
+    await Promise.resolve()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.cm-scene-alerts').exists()).toBe(false)
+
+    // 3. Failed chair sit + failed Stop while offline both clear when the line comes back
+    state.connected = false
+    await wrapper.find('[data-testid="scene-list-chair-1"]').trigger('click')
+    await wrapper.find('[data-testid="scene-stop-btn"]').trigger('click')
+    await Promise.resolve()
+    await wrapper.vm.$nextTick()
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+    expect(workSpy).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('.cm-scene-alerts').text()).toContain('The agents are NOT stopped. Try again.')
+    expect(wrapper.find('.cm-scene-alerts').text()).toContain('Failed to fetch')
+
+    state.connected = true
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.cm-scene-alerts').exists()).toBe(false)
+  })
 })

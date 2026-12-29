@@ -16,7 +16,6 @@ import PicturePanel from './PicturePanel.vue'
 import ThreadPanel from './ThreadPanel.vue'
 import SearchModal from './SearchModal.vue'
 import QuickSwitcher from './QuickSwitcher.vue'
-import { defaultRoomScene } from '../lib/sceneDefaults'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
@@ -62,14 +61,10 @@ const toggleSceneFromMenu = () => {
   const cur = state.roomViewMode[room.value.id] === 'chat' ? 'chat' : 'scene'
   actions.setRoomViewMode(room.value.id, cur === 'scene' ? 'chat' : 'scene')
 }
-const setupSceneFromMenu = async () => {
+const setupSceneFromMenu = () => {
   channelMenuOpen.value = false
-  if (!room.value) return
-  try {
-    await actions.saveRoomScene(room.value.id, defaultRoomScene())
-  } catch (err) {
-    state.sendError = (err as Error).message || 'Could not set up room scene'
-  }
+  if (!room.value || room.value.hasScene) return
+  state.ui.setupSceneConfirmRoomId = room.value.id
 }
 const reloadPage = () => window.location.reload()
 

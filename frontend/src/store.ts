@@ -168,7 +168,7 @@ interface State {
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; channelMenuOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' | 'shared' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; channelMenuOpen?: boolean; setupSceneConfirmRoomId?: string; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' | 'shared' }
 }
 
 export const state = reactive<State>({
@@ -257,7 +257,7 @@ export const state = reactive<State>({
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   attachInitialCode: '',
   error: '',
-  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, membersPanelOpen: false, searchOpen: false, switcherOpen: false, channelMenuOpen: false, view: 'chat' },
+  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, membersPanelOpen: false, searchOpen: false, switcherOpen: false, channelMenuOpen: false, setupSceneConfirmRoomId: '', view: 'chat' },
 })
 
 let gateway: Gateway | null = null
@@ -1119,6 +1119,7 @@ function handleUnsubscribed(ch: string) {
   scheduleRefreshMeOpen(0)
   if (state.currentRoomId === ch) {
     state.ui.membersPanelOpen = false
+    state.ui.setupSceneConfirmRoomId = ''
     state.pinsOpen = false
     state.roomNotifOpen = false
     if (state.rooms.length) {
@@ -1902,6 +1903,7 @@ export const actions = {
     state.ui.drawer = false
     state.ui.workPanelOpen = false
     state.ui.membersPanelOpen = false
+    state.ui.setupSceneConfirmRoomId = ''
     this.loadDndRoster(id)
     void this.loadPins(id)
     void this.loadRoomTasks(id)
@@ -2110,6 +2112,7 @@ export const actions = {
     state.ui.view = 'chat'
     state.ui.drawer = false
     state.ui.workPanelOpen = false
+    state.ui.setupSceneConfirmRoomId = ''
   },
 
   async loadPins(roomId: string) {
