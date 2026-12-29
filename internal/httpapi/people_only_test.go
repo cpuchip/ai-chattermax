@@ -805,3 +805,214 @@ func TestGrantPersonaAtomicWithOptions(t *testing.T) {
 		t.Fatalf("outside admin PATCH on locked room grant: status=%d, want 404", status)
 	}
 }
+
+func TestAdminGrantLockOutlivesLeaveAndPassiveCardsQuiet(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool)
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+
+	alice, _ := st.UpsertUserBySubject(ctx, "lck-ali-"+tag, "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, "lck-bob-"+tag, "Bob", "", "")
+	sv, _ := st.CreateServer(ctx, "lck-sv-"+tag, "Lock Ship", alice.ID)
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	openRoom, _ := st.CreateRoom(ctx, sv.ID, "lck-opn-"+tag, "deck", "public", "", alice.ID)
+	lockRoom, _ := st.CreateRoom(ctx, sv.ID, "lck-prv-"+tag, "vault", "private", "", alice.ID)
+	if err := st.AddRoomMember(ctx, lockRoom.ID, alice.ID, "moderator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, lockRoom.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	cora, _ := st.CreatePersona(ctx, sv.ID, bob.ID, "lck-cora-"+tag, "Cora", "", "host")
+	_, _ = st.MintPersonaKey(ctx, cora.ID, "test")
+	aliceSess, _ := st.CreateSession(ctx, alice.ID)
+	bobSess, _ := st.CreateSession(ctx, bob.ID)
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	hub := gateway.NewHub()
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetAccessSyncer(hub)
+	protected := http.NewServeMux()
+	api.Register(protected)
+	root := http.NewServeMux()
+	root.Handle("/api/", authSvc.Required(protected))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	// 1. Open room: admin locks May=read and Responds to=passive; Bob removes and re-adds.
+	status, body := doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"read","respondPolicy":"passive"}`, openRoom.ID), aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("admin lock grant open room: status=%d body=%s", status, body)
+	}
+	status, _ = doJSONReq(t, http.MethodDelete, ts.URL+"/api/personas/"+cora.ID+"/grants/"+openRoom.ID, "", bobSess, "")
+	if status != http.StatusOK && status != http.StatusNoContent {
+		t.Fatalf("Bob remove cora from open room: status=%d", status)
+	}
+	// Explicit wider re-add must fail 403 and leave 0 grant rows.
+	for _, payload := range []string{
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"write"}`, openRoom.ID),
+		fmt.Sprintf(`{"roomId":%q,"respondPolicy":"mentioned"}`, openRoom.ID),
+		fmt.Sprintf(`{"roomId":%q,"respondPolicy":null}`, openRoom.ID),
+	} {
+		status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants", payload, bobSess, "")
+		if status != http.StatusForbidden {
+			t.Fatalf("Bob wider re-add %s: status=%d body=%s, want 403", payload, status, body)
+		}
+	}
+	// Default re-add preserves both admin locks and surfaces attribution in the response.
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q}`, openRoom.ID), bobSess, "")
+	if status != http.StatusOK ||
+		!strings.Contains(body, `"writeMode":"read"`) ||
+		!strings.Contains(body, `"writeModeByAdmin":true`) ||
+		!strings.Contains(body, `"writeModeByName":"Alice"`) ||
+		!strings.Contains(body, `"respondPolicy":"passive"`) ||
+		!strings.Contains(body, `"respondPolicyByAdmin":true`) {
+		t.Fatalf("default re-add lost admin lock: status=%d body=%s", status, body)
+	}
+	if err := st.CheckPersonaCanWriteRoom(ctx, openRoom.ID, cora.ID); !errors.Is(err, store.ErrPersonaReadOnly) {
+		t.Fatalf("re-added agent must still be read-only, got %v", err)
+	}
+	if wm, pol, err := st.EffectiveGrantForPersonaRoom(ctx, cora.ID, openRoom.ID); err != nil || wm != "read" || pol != "passive" {
+		t.Fatalf("re-added grant=(%q,%q,%v), want (read,passive,nil)", wm, pol, err)
+	}
+
+	// Admin lifts lock -> cleared from persona_room_grant_locks and agent writes again.
+	status, body = doJSONReq(t, http.MethodPatch, ts.URL+"/api/personas/"+cora.ID+"/grants/"+openRoom.ID,
+		`{"writeMode":"write","respondPolicy":null}`, aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("admin lift lock: status=%d body=%s", status, body)
+	}
+	var lockCnt int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM persona_room_grant_locks WHERE persona_id = $1 AND room_id = $2`, cora.ID, openRoom.ID).Scan(&lockCnt)
+	if lockCnt != 0 {
+		t.Fatalf("expected 0 lock rows after admin lift, got %d", lockCnt)
+	}
+	if err := st.CheckPersonaCanWriteRoom(ctx, openRoom.ID, cora.ID); err != nil {
+		t.Fatalf("expected write allowed after admin lift, got %v", err)
+	}
+
+	// 2. Locked room: admin locks May=read and Responds to=passive; Bob removes; default re-add preserves lock.
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"read","respondPolicy":"passive"}`, lockRoom.ID), aliceSess, "")
+	if status != http.StatusOK {
+		t.Fatalf("admin lock grant locked room: status=%d body=%s", status, body)
+	}
+	status, _ = doJSONReq(t, http.MethodDelete, ts.URL+"/api/personas/"+cora.ID+"/grants/"+lockRoom.ID, "", bobSess, "")
+	if status != http.StatusOK && status != http.StatusNoContent {
+		t.Fatalf("Bob remove cora from locked room: status=%d", status)
+	}
+	// Re-add via default GrantPersonaRoom (non-admin) and via admin default POST /grants both preserve the lock.
+	if err := st.GrantPersonaRoom(ctx, cora.ID, lockRoom.ID, bob.ID); err != nil {
+		t.Fatalf("default GrantPersonaRoom on locked room: %v", err)
+	}
+	if wm, pol, err := st.EffectiveGrantForPersonaRoom(ctx, cora.ID, lockRoom.ID); err != nil || wm != "read" || pol != "passive" {
+		t.Fatalf("locked room GrantPersonaRoom lost lock: (%q,%q,%v)", wm, pol, err)
+	}
+	_ = st.RevokePersonaRoom(ctx, cora.ID, lockRoom.ID)
+	status, body = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+cora.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q}`, lockRoom.ID), aliceSess, "")
+	if status != http.StatusOK || !strings.Contains(body, `"writeMode":"read"`) || !strings.Contains(body, `"respondPolicy":"passive"`) {
+		t.Fatalf("admin default re-add in locked room lost lock: status=%d body=%s", status, body)
+	}
+
+	// 3. Delete agent & recreate twin: lock cascades away and new agent starts with write.
+	if _, err := pool.Exec(ctx, `DELETE FROM personas WHERE id = $1`, cora.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM persona_room_grant_locks WHERE persona_id = $1`, cora.ID).Scan(&lockCnt)
+	if lockCnt != 0 {
+		t.Fatalf("deleting persona should cascade lock rows, got %d", lockCnt)
+	}
+	cora2, _ := st.CreatePersona(ctx, sv.ID, bob.ID, "lck-cora-"+tag, "Cora", "", "host")
+	if err := st.GrantPersonaRoom(ctx, cora2.ID, lockRoom.ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if wm, pol, err := st.EffectiveGrantForPersonaRoom(ctx, cora2.ID, lockRoom.ID); err != nil || wm != "write" || pol != "mentioned" {
+		t.Fatalf("new recreated agent should start unlocked, got (%q,%q,%v)", wm, pol, err)
+	}
+
+	// 4. Passive card wake rule: 3 cards answered while passive settle quietly (0 wakes now, 0 delayed wakes after lift, 3 answers readable).
+	cardRoom, _ := st.CreateRoom(ctx, sv.ID, "lck-crd-"+tag, "cards", "public", "", alice.ID)
+	_, _ = st.MintPersonaKey(ctx, cora2.ID, "cards-key")
+	_ = st.GrantPersonaRoom(ctx, cora2.ID, cardRoom.ID, alice.ID)
+	var cids []string
+	for i := 1; i <= 3; i++ {
+		hv, _, err := st.CreateCard(ctx, cora2, store.CreateCardInput{
+			RoomID: cardRoom.ID, Title: fmt.Sprintf("Passive Q %d", i), Choices: []string{"Yes", "No"}, WaitingOnIDs: []string{alice.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cids = append(cids, hv.ID)
+	}
+	passivePol := "passive"
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: cora2.ID, RoomID: cardRoom.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true,
+		RespondPolicySet: true, RespondPolicy: &passivePol,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cid := range cids {
+		cv, _ := st.GetCardForUser(ctx, alice.ID, cid)
+		if _, err := st.AnswerCard(ctx, alice.ID, cid, cv.Rev, "Yes", ""); err != nil {
+			t.Fatal(err)
+		}
+		// Advance undo window past 60 s so RunCardWakePass and GetCardForPersona both run at real now.
+		if _, err := pool.Exec(ctx, `UPDATE cards SET pending_until = now() - interval '1 second' WHERE id = $1`, cid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.RunCardWakePass(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var wakeMsgs int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE room_id = $1 AND sender_system = true`, cardRoom.ID).Scan(&wakeMsgs)
+	if wakeMsgs != 0 {
+		t.Fatalf("expected 0 wake messages while passive, got %d", wakeMsgs)
+	}
+	for _, cid := range cids {
+		var ws string
+		var notified bool
+		if err := pool.QueryRow(ctx, `SELECT wake_status, notified_at IS NOT NULL FROM cards WHERE id = $1`, cid).Scan(&ws, &notified); err != nil {
+			t.Fatal(err)
+		}
+		if ws != "quiet_passive" || !notified {
+			t.Fatalf("card %s expected wake_status=quiet_passive notified=true, got (%q,%v)", cid, ws, notified)
+		}
+	}
+	// Lift passive -> run wake pass again -> STILL 0 delayed wake messages!
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: cora2.ID, RoomID: cardRoom.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true,
+		RespondPolicySet: true, RespondPolicy: nil,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RunCardWakePass(ctx, time.Now().Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE room_id = $1 AND sender_system = true`, cardRoom.ID).Scan(&wakeMsgs)
+	if wakeMsgs != 0 {
+		t.Fatalf("lifting passive fired %d delayed card wake(s), want 0", wakeMsgs)
+	}
+	// Agent still finds all 3 answers on request!
+	for _, cid := range cids {
+		pv, err := st.GetCardForPersona(ctx, cora2.ID, cid)
+		if err != nil || len(pv.Answers) != 1 || pv.Answers[0].Choice != "Yes" {
+			t.Fatalf("agent could not read passive card %s answer: pv=%+v err=%v", cid, pv, err)
+		}
+	}
+}

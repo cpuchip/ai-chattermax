@@ -179,7 +179,20 @@ async function mint(id: string) {
 async function grant(id: string) {
   const room = grantSel[id] || state.rooms[0]?.id
   if (!room) { grantMsg[id] = 'create a channel first'; return }
-  try { await api.grantPersona(id, room); grantMsg[id] = 'granted to #' + (state.rooms.find(r => r.id === room)?.name ?? ''); if (manageOpen[id]) loadManage(id) }
+  try {
+    const res = await api.grantPersona(id, room) as { writeMode?: string; writeModeByAdmin?: boolean; writeModeByName?: string; respondPolicy?: string | null; respondPolicyByAdmin?: boolean; respondPolicyByName?: string }
+    const name = state.rooms.find(r => r.id === room)?.name ?? ''
+    const notes: string[] = []
+    if (res?.writeModeByAdmin && res.writeMode && res.writeMode !== 'write') {
+      const lbl = res.writeMode === 'read' ? 'Read only' : 'React only'
+      notes.push(`${lbl} here, set by ${res.writeModeByName || 'an admin'}.`)
+    }
+    if (res?.respondPolicyByAdmin && res.respondPolicy) {
+      notes.push(`Responds to ${res.respondPolicy} here, set by ${res.respondPolicyByName || 'an admin'}.`)
+    }
+    grantMsg[id] = notes.length ? `Granted to #${name}. ${notes.join(' ')}` : `granted to #${name}`
+    if (manageOpen[id]) loadManage(id)
+  }
   catch (e) { grantMsg[id] = (e as Error).message }
 }
 

@@ -1292,7 +1292,17 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 			a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
 			a.syncer.BroadcastRoomMembersChanged(in.RoomID)
 		}
-		writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
+		writeJSON(w, 200, map[string]any{
+			"personaId":              personaID,
+			"roomId":                 in.RoomID,
+			"writeMode":              grant.WriteMode,
+			"writeModeByAdmin":       grant.WriteModeByAdmin,
+			"writeModeByName":        grant.WriteModeByName,
+			"respondPolicy":          grant.RespondPolicy,
+			"respondPolicyByAdmin":   grant.RespondPolicyByAdmin,
+			"respondPolicyByName":    grant.RespondPolicyByName,
+			"effectiveRespondPolicy": grant.EffectiveRespondPolicy,
+		})
 		return
 	}
 	grant, err := a.store.GrantPersonaRoomWithOptions(r.Context(), patch)
@@ -1308,10 +1318,20 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not grant")
 		return
 	}
-	if a.syncer != nil && (in.WriteMode != nil || rpSet) {
+	if a.syncer != nil && (in.WriteMode != nil || rpSet || grant.WriteModeByAdmin || grant.RespondPolicyByAdmin) {
 		a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
 	}
-	writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
+	writeJSON(w, 200, map[string]any{
+		"personaId":              personaID,
+		"roomId":                 in.RoomID,
+		"writeMode":              grant.WriteMode,
+		"writeModeByAdmin":       grant.WriteModeByAdmin,
+		"writeModeByName":        grant.WriteModeByName,
+		"respondPolicy":          grant.RespondPolicy,
+		"respondPolicyByAdmin":   grant.RespondPolicyByAdmin,
+		"respondPolicyByName":    grant.RespondPolicyByName,
+		"effectiveRespondPolicy": grant.EffectiveRespondPolicy,
+	})
 }
 
 func (a *API) updatePersonaGrant(w http.ResponseWriter, r *http.Request) {

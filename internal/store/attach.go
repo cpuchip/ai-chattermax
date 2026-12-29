@@ -756,6 +756,7 @@ func (s *Store) ClaimAttachRequest(ctx context.Context, pollSecret string) (Clai
 	}
 	p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
 
+	// Newly created persona ID has no prior persona_room_grant_locks rows.
 	roomGrants := map[string]RoomGrantOptions{}
 	if len(roomGrantsRaw) > 0 {
 		_ = json.Unmarshal(roomGrantsRaw, &roomGrants)

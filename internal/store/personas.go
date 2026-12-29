@@ -434,9 +434,14 @@ func (s *Store) IsPersonaKeyActive(ctx context.Context, personaID, keyID string)
 
 // GrantPersonaRoom grants a persona into a room (idempotent).
 func (s *Store) GrantPersonaRoom(ctx context.Context, personaID, roomID, grantedBy string) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO persona_room_grants (persona_id, room_id, granted_by) VALUES ($1, $2, $3)
-		ON CONFLICT (persona_id, room_id) DO NOTHING`, personaID, roomID, nullIfEmpty(grantedBy))
+	// Route through GrantPersonaRoomWithOptions with ActorIsAdmin=false so any
+	// surviving admin lock in persona_room_grant_locks is always preserved.
+	_, err := s.GrantPersonaRoomWithOptions(ctx, RoomGrantPatch{
+		PersonaID:    personaID,
+		RoomID:       roomID,
+		ActorUserID:  grantedBy,
+		ActorIsAdmin: false,
+	})
 	return err
 }
 

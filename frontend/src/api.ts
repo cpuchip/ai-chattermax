@@ -575,7 +575,7 @@ export const api = {
   mintKey: (personaId: string, label?: string) =>
     req<{ key: string; personaId: string }>('POST', `/api/personas/${personaId}/keys`, { label }),
   grantPersona: (personaId: string, roomId: string, opts?: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
-    req<{ personaId: string; roomId: string }>('POST', `/api/personas/${personaId}/grants`, { roomId, ...opts }),
+    req<{ personaId: string; roomId: string } & Partial<PersonaRoomGrant>>('POST', `/api/personas/${personaId}/grants`, { roomId, ...opts }),
   updatePersonaGrant: (personaId: string, roomId: string, patch: { writeMode?: WriteMode; respondPolicy?: string | null }) =>
     req<PersonaRoomGrant>('PATCH', `/api/personas/${personaId}/grants/${roomId}`, patch),
 

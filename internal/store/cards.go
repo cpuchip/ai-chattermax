@@ -1358,17 +1358,16 @@ func (s *Store) RunCardWakePass(ctx context.Context, now time.Time) ([]CardWakeR
 	s.settleCardsMissingWaiters(ctx, now)
 
 	// Step B: wake settled cards whose 60 s undo window has elapsed.
-	// Skip rooms switched to people_only, read-only grants, or passive agents
-	// so no agent wake lands where it cannot or should not be pushed.
+	// Skip rooms switched to people_only or read-only grants; passive rooms
+	// ARE picked up so wakeOneCard marks them quiet_passive without firing a
+	// delayed wake when the room later returns to normal.
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id FROM cards c
 		JOIN rooms r ON r.id = c.room_id
-		LEFT JOIN personas p ON p.id = c.owner_persona_id
 		LEFT JOIN persona_room_grants g ON g.persona_id = c.owner_persona_id AND g.room_id = c.room_id
 		WHERE c.state = 'answered' AND c.pending_until <= $1 AND c.notified_at IS NULL
 		  AND NOT r.people_only
 		  AND COALESCE(g.write_mode, 'write') = 'write'
-		  AND COALESCE(g.respond_policy, p.respond_policy, 'mentioned') <> 'passive'
 		ORDER BY c.pending_until ASC
 		LIMIT 25`, now)
 	if err != nil {
@@ -1690,13 +1689,17 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 	} else {
 		targetPersonaID = *c.ownerPersonaID
 		var personaExists, inRoom, hasActiveKey bool
+		var personaPolicy string
+		var grantPolicy *string
 		err = tx.QueryRow(ctx, `
 			SELECT
 				EXISTS (SELECT 1 FROM personas WHERE id = $1 AND status = 'active'),
 				EXISTS (SELECT 1 FROM personas WHERE id = $1 AND status = 'active' AND paused = true),
 				EXISTS (SELECT 1 FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2),
-				EXISTS (SELECT 1 FROM persona_keys WHERE persona_id = $1 AND revoked_at IS NULL)`,
-			targetPersonaID, c.roomID).Scan(&personaExists, &personaPaused, &inRoom, &hasActiveKey)
+				EXISTS (SELECT 1 FROM persona_keys WHERE persona_id = $1 AND revoked_at IS NULL),
+				COALESCE((SELECT respond_policy FROM personas WHERE id = $1 AND status = 'active'), 'mentioned'),
+				(SELECT respond_policy FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2)`,
+			targetPersonaID, c.roomID).Scan(&personaExists, &personaPaused, &inRoom, &hasActiveKey, &personaPolicy, &grantPolicy)
 		if err != nil {
 			return CardWakeResult{}, false, err
 		}
@@ -1707,6 +1710,8 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 			wakeStatus = "persona_removed"
 		case !hasActiveKey:
 			wakeStatus = "key_revoked"
+		case EffectiveRespondPolicy(personaPolicy, grantPolicy) == "passive":
+			wakeStatus = "quiet_passive"
 		}
 	}
 
@@ -1770,7 +1775,7 @@ func (s *Store) wakeOneCard(ctx context.Context, cardID string, now time.Time) (
 	}
 
 	ev := "wake_sent"
-	if wakeStatus != "sent" {
+	if wakeStatus != "sent" && wakeStatus != "quiet_passive" {
 		ev = "wake_failed"
 	}
 	if err := s.recordCardEventTx(ctx, tx, c.id, "system", nil, ev, map[string]any{"status": wakeStatus}); err != nil {
