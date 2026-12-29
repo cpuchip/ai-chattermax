@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
-import { state, actions, upsertCard, OFFLINE_SEND_NOTICE } from '../store'
+import { state, actions, upsertCard, LIVE_MESSAGE_LIMIT, OFFLINE_SEND_NOTICE } from '../store'
 import { api, type Attachment, type CardView, type Message, type Notification, type PictureSpotRef, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import { LruCache } from '../lib/lruCache'
@@ -412,10 +412,20 @@ watch(
   },
   { immediate: true },
 )
+const knownMessageNums = new LruCache<string, number>(2000)
 const messageNumById = computed(() => {
   const map = new Map<string, number>()
   for (const m of messages.value) {
-    if (m.num) map.set(m.id, m.num)
+    if (m.num) {
+      map.set(m.id, m.num)
+      knownMessageNums.set(m.id, m.num)
+    }
+  }
+  for (const t of roomTasks.value) {
+    if (t.sourceMessageId && !map.has(t.sourceMessageId)) {
+      const seen = knownMessageNums.get(t.sourceMessageId)
+      if (seen !== undefined) map.set(t.sourceMessageId, seen)
+    }
   }
   return map
 })
@@ -2574,6 +2584,62 @@ function saveLastRead(ch: string) {
     }
   }
 }
+const loadingOlder = ref(false)
+let prependingOlder = false
+
+function canTrimActiveWindow(ch: string): boolean {
+  if (!ch || !nearBottom.value) return false
+  if (state.viewingAround[ch] || hasPendingHighlightFor(ch)) return false
+  if (editingMsgId.value || sheetMsg.value || pickerFor.value || menuFor.value) return false
+  return true
+}
+
+async function maybeLoadOlder() {
+  const ch = activeCh.value
+  const el = scroller.value
+  if (!ch || !el || loadingOlder.value) return
+  if (nearBottom.value || el.scrollTop > 120) return
+  if (!state.hasOlder[ch]) return
+  const prevScrollHeight = el.scrollHeight
+  const prevScrollTop = el.scrollTop
+  const cTop = el.getBoundingClientRect().top
+  let anchorId = ''
+  let anchorRelTop = 0
+  const rows = el.querySelectorAll('[data-msg-id]')
+  for (const row of rows) {
+    const r = row.getBoundingClientRect()
+    if (r.bottom >= cTop) {
+      anchorId = row.getAttribute('data-msg-id') || ''
+      anchorRelTop = r.top - cTop
+      break
+    }
+  }
+  loadingOlder.value = true
+  prependingOlder = true
+  try {
+    const added = await actions.loadOlderMessages(ch, !!dm.value)
+    if (added > 0 && activeCh.value === ch && scroller.value === el) {
+      await nextTick()
+      const heightDelta = el.scrollHeight - prevScrollHeight
+      el.scrollTop = prevScrollTop + heightDelta
+      if (anchorId) {
+        const anchorEl = el.querySelector(`[data-msg-id="${CSS.escape(anchorId)}"]`) as HTMLElement | null
+        if (anchorEl) {
+          const afterRelTop = anchorEl.getBoundingClientRect().top - el.getBoundingClientRect().top
+          const drift = afterRelTop - anchorRelTop
+          if (Math.abs(drift) > 0.5) {
+            el.scrollTop += drift
+          }
+        }
+      }
+    }
+  } finally {
+    loadingOlder.value = false
+    await nextTick()
+    prependingOlder = false
+  }
+}
+
 function onScroll() {
   const el = scroller.value
   if (!el) return
@@ -2582,6 +2648,8 @@ function onScroll() {
   if (atBottom) {
     unreadBelow.value = 0
     saveLastRead(activeCh.value)
+  } else if (el.scrollTop <= 120 && state.hasOlder[activeCh.value]) {
+    void maybeLoadOlder()
   }
   refreshCallIndicators(false)
   if (callReadTimer !== undefined) clearTimeout(callReadTimer)
@@ -2599,20 +2667,27 @@ function openUnsentThreadNotice(ch: string) {
 
 async function jumpToNewest() {
   jumpedInRoom.value = false
-  if (activeCh.value && state.viewingAround[activeCh.value]) {
-    await actions.returnToLiveTail(activeCh.value, !!dm.value)
+  const ch = activeCh.value
+  if (ch && state.viewingAround[ch]) {
+    await actions.returnToLiveTail(ch, !!dm.value)
+    await nextTick()
+  } else if (ch && messages.value.length > LIVE_MESSAGE_LIMIT) {
+    actions.trimLiveWindow(ch, LIVE_MESSAGE_LIMIT)
     await nextTick()
   }
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
   nearBottom.value = true
   unreadBelow.value = 0
   firstUnreadId.value = ''
-  saveLastRead(activeCh.value)
+  saveLastRead(ch)
 }
 
 watch(activeCh, async (ch, prevCh) => {
   if (prevCh && prevCh !== ch) {
     stopTypingNow(prevCh)
+    if (!state.viewingAround[prevCh] && (state.messages[prevCh]?.length ?? 0) > LIVE_MESSAGE_LIMIT) {
+      actions.trimLiveWindow(prevCh, LIVE_MESSAGE_LIMIT)
+    }
   }
   if (prevCh && state.channelNotice[prevCh]) {
     delete state.channelNotice[prevCh]
@@ -2725,8 +2800,10 @@ const lastServerMsgId = computed(() => {
 
 watch(
   () => [messages.value.length, lastServerMsgId.value] as const,
-  async ([newLen], prev) => {
+  async ([newLen, newTailId], prev) => {
     const oldLen = prev?.[0] ?? 0
+    const prevTailId = prev?.[1] ?? ''
+    if (prependingOlder) return
     if (activeCh.value && state.viewingAround[activeCh.value]) return
     if (hasPendingHighlightFor(activeCh.value)) {
       void tryScrollToHighlighted()
@@ -2750,6 +2827,9 @@ watch(
     )
     if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {
       nearBottom.value = true
+      if (canTrimActiveWindow(activeCh.value) && list.length > LIVE_MESSAGE_LIMIT) {
+        actions.trimLiveWindow(activeCh.value, LIVE_MESSAGE_LIMIT)
+      }
       await nextTick()
       if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
       if (isOwnNew) {
@@ -2758,10 +2838,15 @@ watch(
       }
       saveLastRead(activeCh.value)
       scheduleCallIndicatorCheck()
-    } else if (newLen > oldLen && newest) {
-      if (!firstUnreadId.value) firstUnreadId.value = newest.id
-      unreadBelow.value += newLen - oldLen
-      scheduleCallIndicatorCheck()
+    } else if (newTailId && newTailId !== prevTailId && newest) {
+      const prevIdx = prevTailId ? list.findIndex((m) => m.id === prevTailId) : -1
+      const addedAtTail = prevIdx >= 0 ? Math.max(0, list.length - 1 - prevIdx) : Math.max(1, newLen - oldLen)
+      if (addedAtTail > 0) {
+        const firstAdded = prevIdx >= 0 ? list[prevIdx + 1] : newest
+        if (!firstUnreadId.value && firstAdded) firstUnreadId.value = firstAdded.id
+        unreadBelow.value += addedAtTail
+        scheduleCallIndicatorCheck()
+      }
     }
   },
 )
@@ -3183,6 +3268,7 @@ watch(
       <RoomMessageFeed
         :feed-items="feedItems"
         :has-any-items="hasAnyFeedItems"
+        :loading-older="loadingOlder"
         :message-num-by-id="messageNumById"
         :first-unread-id="firstUnreadId"
         :highlight-task-id="highlightTaskId"

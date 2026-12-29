@@ -82,6 +82,8 @@ export function registerLogoutCleanup(fn: () => void) {
   logoutCleanups.push(fn)
 }
 
+export const LIVE_MESSAGE_LIMIT = 300
+
 interface State {
   loading: boolean
   authMode: string
@@ -158,6 +160,7 @@ interface State {
   pins: Record<string, RoomPin[]>
   pinsOpen: boolean
   viewingAround: Record<string, boolean>
+  hasOlder: Record<string, boolean>
   highlightMessageId: string
   highlightChannelId: string
   highlightThreadMessageId: string
@@ -251,6 +254,7 @@ export const state = reactive<State>({
   pins: {},
   pinsOpen: false,
   viewingAround: {},
+  hasOlder: {},
   highlightMessageId: '',
   highlightChannelId: '',
   highlightThreadMessageId: '',
@@ -572,6 +576,17 @@ function appendBehindDraft(existing: string, added: string): string {
   return `${existing}\n${added}`
 }
 
+const loadingOlderChannels = new Set<string>()
+
+function trimChannelTail(ch: string, limit = LIVE_MESSAGE_LIMIT): number {
+  const list = state.messages[ch]
+  if (!ch || !list || list.length <= limit || state.viewingAround[ch]) return 0
+  const drop = list.length - limit
+  list.splice(0, drop)
+  state.hasOlder[ch] = true
+  return drop
+}
+
 function reconcileIncomingMessage(ch: string, msg: Message) {
   if (msg.threadRootId) {
     const rootId = msg.threadRootId
@@ -651,6 +666,10 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
     if (list.some((m) => m.id === msg.id)) return
   }
   list.push(msg)
+  const openCh = state.currentDMId || state.currentRoomId
+  if ((state.ui.view !== 'chat' || openCh !== ch) && !state.viewingAround[ch] && list.length > LIVE_MESSAGE_LIMIT) {
+    trimChannelTail(ch, LIVE_MESSAGE_LIMIT)
+  }
   // A real message from a sender clears their "typing…" immediately.
   if (state.typing[ch]) delete state.typing[ch][msg.sender]
   if (msg.senderKind === 'persona' && state.typingPersonas[ch]) delete state.typingPersonas[ch][msg.senderId]
@@ -719,6 +738,7 @@ function handleGatewayError(msg: string) {
 function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], changeOnly?: boolean) {
   if (!changeOnly && !state.viewingAround[ch]) {
     setChannelMessages(ch, msgs, { isLiveTail: true })
+    state.hasOlder[ch] = msgs.length >= 50
   }
   if (updated?.length) {
     for (const u of updated) {
@@ -1117,6 +1137,7 @@ function handleUnsubscribed(ch: string) {
   delete state.channelNotice[ch]
   delete state.unsentThreadNotice[ch]
   delete state.viewingAround[ch]
+  delete state.hasOlder[ch]
   if (state.replyTarget?.channel === ch) state.replyTarget = null
   if (state.activeThread?.roomId === ch) {
     const rootId = state.activeThread.rootId
@@ -1773,7 +1794,7 @@ export const actions = {
     state.drafts = {}; state.threadDrafts = {}; state.unsentIds = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
     resetAllPendingSends()
     state.activePicture = null; state.pictureNotes = {}
-    state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.highlightMessageId = ''; state.highlightChannelId = ''; state.highlightThreadMessageId = ''; state.threadNotice = ''; state.linkError = ''
+    state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.hasOlder = {}; state.highlightMessageId = ''; state.highlightChannelId = ''; state.highlightThreadMessageId = ''; state.threadNotice = ''; state.linkError = ''
     state.activeThread = null; state.threadRoots = {}; state.threadMessages = {}; state.threadLoading = false
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
@@ -2208,6 +2229,7 @@ export const actions = {
       state.highlightChannelId = roomId
       state.highlightMessageId = targetId
       state.viewingAround[roomId] = res.hasNewer
+      state.hasOlder[roomId] = Boolean(res.hasOlder)
       setChannelMessages(roomId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       if (targetServerId && targetServerId !== state.currentServerId && state.servers.some((s) => s.id === targetServerId)) {
         await this.selectServer(targetServerId, roomId)
@@ -2228,6 +2250,7 @@ export const actions = {
       state.activeThread = null
       state.pinsOpen = false
       state.viewingAround[roomId] = res.hasNewer
+      state.hasOlder[roomId] = Boolean(res.hasOlder)
       setChannelMessages(roomId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       if (targetMsg?.deletedAt) {
         state.linkError = 'That message was deleted.'
@@ -2259,6 +2282,7 @@ export const actions = {
       state.ui.view = 'chat'
       state.ui.drawer = false
       state.viewingAround[dmId] = res.hasNewer
+      state.hasOlder[dmId] = Boolean(res.hasOlder)
       setChannelMessages(dmId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(dmId, res.changeSeq)
       gateway?.subscribe(dmId)
@@ -2290,6 +2314,7 @@ export const actions = {
       const targetId = res.targetId || messageId
       const targetMsg = (res.messages ?? []).find((m) => m.id === targetId)
       state.viewingAround[channelId] = res.hasNewer
+      state.hasOlder[channelId] = Boolean(res.hasOlder)
       setChannelMessages(channelId, res.messages ?? [], { isLiveTail: !res.hasNewer })
       state.linkError = targetMsg?.deletedAt ? 'That message was deleted.' : ''
       if (typeof res.changeSeq === 'number') gateway?.setChangeSeq(channelId, res.changeSeq)
@@ -2307,7 +2332,43 @@ export const actions = {
     try {
       const fresh = isDM ? await api.dmMessages(channelId) : await api.messages(channelId)
       setChannelMessages(channelId, fresh, { isLiveTail: true })
+      state.hasOlder[channelId] = fresh.length >= 50
     } catch { /* keep current list if offline */ }
+  },
+
+  trimLiveWindow(channelId: string, limit = LIVE_MESSAGE_LIMIT): number {
+    return trimChannelTail(channelId, limit)
+  },
+
+  async loadOlderMessages(channelId: string, isDM: boolean): Promise<number> {
+    if (!channelId || loadingOlderChannels.has(channelId)) return 0
+    if (state.hasOlder[channelId] === false) return 0
+    const list = state.messages[channelId]
+    if (!list?.length) return 0
+    const oldest = list.find((m) => !m.id.startsWith('local-'))
+    if (!oldest) return 0
+    loadingOlderChannels.add(channelId)
+    try {
+      const res = isDM
+        ? await api.dmMessagesAround(channelId, oldest.id)
+        : await api.roomMessagesAround(channelId, oldest.id)
+      const curList = state.messages[channelId]
+      if (!curList || !curList.some((m) => m.id === oldest.id)) return 0
+      const returned = res.messages ?? []
+      const anchorIdx = returned.findIndex((m) => m.id === oldest.id)
+      const candidates = anchorIdx > 0 ? returned.slice(0, anchorIdx) : []
+      const existingIds = new Set(curList.map((m) => m.id))
+      const older = candidates.filter((m) => !m.threadRootId && !existingIds.has(m.id))
+      state.hasOlder[channelId] = older.length > 0 && Boolean(res.hasOlder)
+      if (older.length > 0) {
+        curList.unshift(...older)
+      }
+      return older.length
+    } catch {
+      return 0
+    } finally {
+      loadingOlderChannels.delete(channelId)
+    }
   },
 
   async openDMWithPersona(personaId: string) {
@@ -2696,6 +2757,7 @@ export const actions = {
       state.highlightChannelId = n.roomId
       state.highlightMessageId = targetId
       state.viewingAround[n.roomId] = res.hasNewer
+      state.hasOlder[n.roomId] = Boolean(res.hasOlder)
       setChannelMessages(n.roomId, res.messages ?? [], { isLiveTail: !res.hasNewer })
 
       let switchedServer = false

@@ -55,6 +55,15 @@ describe('RoomView render cache and row isolation', () => {
     expect(spy).toHaveBeenCalledTimes(500)
     spy.mockClear()
 
+    // Scroll up first so live-window trimming does not shrink the 500-message test fixture.
+    const scrollerEl = w.find('.cm-msgs').element as HTMLElement
+    Object.defineProperty(scrollerEl, 'scrollHeight', { configurable: true, value: 40000 })
+    Object.defineProperty(scrollerEl, 'clientHeight', { configurable: true, value: 600 })
+    Object.defineProperty(scrollerEl, 'scrollTop', { configurable: true, writable: true, value: 10000 })
+    await w.find('.cm-msgs').trigger('scroll')
+    await flushPromises()
+    spy.mockClear()
+
     // Add 1 more message (501st) and shift off m-1 so 500 messages (m-2..m-501) remain.
     // With a clear-all cache at 500, inserting m-501 wiped out m-2..m-500, forcing ~499
     // markdown re-parses on the very next render. With single-oldest eviction, m-2..m-500
