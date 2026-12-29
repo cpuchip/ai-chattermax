@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from
 import { state, actions } from '../store'
 import { api, type SearchHit } from '../api'
 import { safeAvatarUrl } from '../lib/avatar'
+import { renderMarkdown } from '../lib/markdown'
 
 const brokenAvatars = reactive<Record<string, boolean>>({})
 
@@ -210,7 +211,7 @@ onUnmounted(() => {
             <span v-else class="cm-search-ava cm-search-ava-init">{{ hit.senderKind === 'persona' ? '◆' : initial(hit.sender) }}</span>
             <span class="cm-search-sender">{{ hit.sender }}</span>
           </div>
-          <div class="cm-search-snippet">{{ hit.body }}</div>
+          <div class="cm-search-snippet cm-md" v-html="renderMarkdown(hit.body)" />
         </button>
       </div>
     </div>

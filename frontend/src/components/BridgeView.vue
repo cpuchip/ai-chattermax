@@ -1,10 +1,27 @@
 <script setup lang="ts">
-// The Bridge: a room that draws the shared list. Every place in it has a job:
-// the boards hold the cards, the chairs show who is being waited for, the
-// characters show who owns what, and the big screen says how things stand.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { BRIDGE_FETCH_TIMEOUT_MS, crewOf, includesName, isCalm, loadBridge, sameName, UNREADABLE, waitersOf, type BridgeItem, type BridgeLevel, type BridgeList } from '../lib/bridge'
+// The Bridge: a room that draws the shared list alongside open cards and tasks
+// waiting for you on this server. Every place in it has a job: the boards hold
+// the cards, the chairs show who is being waited for, the characters show who
+// owns what, and the big screen says how things stand.
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { api, type CardView, type OpenBoard, type TaskView } from '../api'
+import {
+  BRIDGE_FETCH_TIMEOUT_MS,
+  crewOf,
+  includesName,
+  isCalm,
+  loadBridge,
+  mergeBridgeWithOpen,
+  sameName,
+  syncBridgeDoor,
+  UNREADABLE,
+  waitersOf,
+  type BridgeItem,
+  type BridgeLevel,
+  type BridgeList,
+} from '../lib/bridge'
 import { actions, state } from '../store'
+import BridgeAnswerPanel from './BridgeAnswerPanel.vue'
 import roomImg from '../assets/bridge/room.webp'
 import leftWork from '../assets/bridge/left-work.webp'
 import leftUp from '../assets/bridge/left-up.webp'
@@ -14,6 +31,14 @@ import rightUp from '../assets/bridge/right-up.webp'
 type Pt = [number, number]
 type PlaceId = 'roadblock' | 'needs_answer' | 'none' | 'waiting' | 'screen'
 interface Place { id: PlaceId; name: string; job: string; tag: Pt; quad: Pt[]; flat?: Pt }
+
+interface NotedAnswer {
+  card: CardView
+  choice: string
+  note: string
+  at: string
+  owner: string
+}
 
 // Positions in the picture (1600 x 1080), measured when the room was rendered.
 const PLACES: Place[] = [
@@ -26,7 +51,7 @@ const PLACES: Place[] = [
 const BOARDS = PLACES.filter((p) => p.quad && p.flat && p.id !== 'screen') as (Place & { id: BridgeLevel })[]
 const SCREEN = PLACES.find((p) => p.id === 'screen')!
 
-// Where a character stands, and how each picture sits on that spot.
+// Positions come from data (spot index), never hardcoded per figure name.
 const SPOTS: { side: 'left' | 'right'; at: Pt }[] = [
   { side: 'left', at: [603, 387.8] }, { side: 'right', at: [1248.8, 619.8] },
   { side: 'left', at: [491.2, 471.7] }, { side: 'right', at: [1270.6, 733] },
@@ -44,11 +69,41 @@ const CHAIRS: { tag: Pt; quad: Pt[] }[] = [
 ]
 const LEVEL_NAME: Record<BridgeLevel, string> = { roadblock: 'Roadblock', needs_answer: 'Needs an answer', none: 'No rush' }
 
-const list = ref<BridgeList | null>(null)
+const rawList = ref<BridgeList | null>(null)
+const serverOpen = ref<OpenBoard | null>(null)
 const placeId = ref<PlaceId | ''>('')
 const crewName = ref('')
 const waiterName = ref('')
 const itemId = ref('')
+const cardIndex = ref(0)
+const cardOpen = ref(false)
+const mobileShowRoom = ref(false)
+const replySentNote = ref('')
+const answerBusy = ref(false)
+const answerErr = ref('')
+const stopBusy = ref(false)
+const lastNoted = ref<NotedAnswer | null>(null)
+const notingPause = ref(false)
+const nowMs = ref(Date.now())
+const talkText = ref('')
+const talkErr = ref('')
+
+const loadedTasks = reactive<Record<string, TaskView>>({})
+const taskLoading = reactive<Record<string, boolean>>({})
+const taskErrors = reactive<Record<string, string>>({})
+
+const popPanelRef = ref<InstanceType<typeof BridgeAnswerPanel> | null>(null)
+let advanceTimer: ReturnType<typeof setTimeout> | undefined
+let undoTickTimer: ReturnType<typeof setInterval> | undefined
+
+const list = computed<BridgeList | null>(() =>
+  mergeBridgeWithOpen(rawList.value, serverOpen.value, state.currentServerId, state.me?.displayName ?? ''),
+)
+
+watch(list, (next) => {
+  syncBridgeDoor(state.currentServerId, next)
+  if (crewName.value || waiterName.value) camera()
+})
 
 const items = computed(() => list.value?.items ?? [])
 const at = (id: PlaceId) => {
@@ -74,14 +129,17 @@ const hint = computed(() => {
   return place.value ? place.value.job : footnote.value
 })
 const crew = computed(() => crewOf(items.value))
+const asksMe = (name: string) =>
+  items.value.some((i) => i.owner === name && includesName(i.waitingOn, list.value?.me ?? ''))
 const seated = computed(() => crew.value.slice(0, SPOTS.length).map((m, i) => {
   const spot = SPOTS[i]
   const pose = POSES[spot.side][m.handUp ? 'up' : 'work']
-  return { ...m, src: pose.src, at: spot.at, x: spot.at[0] + pose.off[0], y: spot.at[1] + pose.off[1] }
+  return { ...m, asksMe: asksMe(m.name), src: pose.src, at: spot.at, x: spot.at[0] + pose.off[0], y: spot.at[1] + pose.off[1] }
 }).sort((a, b) => a.at[1] - b.at[1]))
 
 const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 const when = (ts: string) => (ts ? new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
+const shortTime = (ts: string) => (ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')
 function age(ts: string) {
   const min = Math.max(0, Math.round((Date.now() - Date.parse(ts)) / 60000))
   if (min < 60) return count(min, 'minute')
@@ -109,28 +167,364 @@ const footnote = computed(() => {
   if (l.status === 'stale') return `This is the last list we had. It is ${age(l.asOf)} old.${more}`
   return `As of ${when(l.asOf)}${more && '.' + more}`
 })
-const site = (link: string) => new URL(link).host
 const waitsForMe = (i: BridgeItem) => includesName(i.waitingOn, list.value?.me ?? '')
-const canAnswerInChat = (i: BridgeItem) => Boolean(i.ownerSlug && i.ownerRoomId)
+const canAnswerInChat = (i: BridgeItem) => Boolean(i.ownerSlug && generalRoom.value)
 function answerInChat(i: BridgeItem) {
-  if (!canAnswerInChat(i)) return
+  if (!i.ownerSlug || !i.ownerRoomId) return
   actions.openDraftInChat(`@${i.ownerSlug}, about "${i.title}": `, i.ownerRoomId)
 }
+function seeInChat(i: BridgeItem) {
+  if (i.openItem) {
+    void actions.openOpenItem(i.openItem)
+    return
+  }
+  answerInChat(i)
+}
 const flag = (id: PlaceId) => (id === 'screen' ? '' : at(id).length ? String(at(id).length) : '')
+
+// --- Undo timer for lastNoted ---------------------------------------------
+const notedUndoSeconds = computed(() => {
+  const pendingUntil = lastNoted.value?.card.pendingUntil
+  if (!pendingUntil) return 0
+  const ms = Date.parse(pendingUntil) - nowMs.value
+  return ms > 0 ? Math.ceil(ms / 1000) : 0
+})
+const canUndoNoted = computed(() => {
+  const n = lastNoted.value
+  if (!n) return false
+  if (n.card.notifiedAt || n.card.state === 'withdrawn') return false
+  return n.card.state === 'open' || notedUndoSeconds.value > 0
+})
+
+function syncUndoTicker() {
+  const pendingUntil = lastNoted.value?.card.pendingUntil
+  const needsTick = Boolean(pendingUntil && Date.parse(pendingUntil) > Date.now())
+  if (needsTick && !undoTickTimer) {
+    undoTickTimer = setInterval(() => {
+      nowMs.value = Date.now()
+      if (!lastNoted.value?.card.pendingUntil || Date.parse(lastNoted.value.card.pendingUntil) <= nowMs.value) {
+        if (undoTickTimer) { clearInterval(undoTickTimer); undoTickTimer = undefined }
+        if (!canUndoNoted.value) lastNoted.value = null
+      }
+    }, 1000)
+  } else if (!needsTick && undoTickTimer) {
+    clearInterval(undoTickTimer)
+    undoTickTimer = undefined
+  }
+}
+
+watch(lastNoted, () => {
+  nowMs.value = Date.now()
+  syncUndoTicker()
+})
+
+// --- #General talking strip -----------------------------------------------
+const generalRoom = computed(() =>
+  state.rooms.find((r) => r.slug.toLowerCase() === 'general' || r.name.toLowerCase() === 'general')
+  ?? state.rooms[0]
+  ?? null,
+)
+const generalRecent = computed(() => {
+  const r = generalRoom.value
+  if (!r) return []
+  return (state.messages[r.id] ?? [])
+    .filter((m) => !m.deletedAt && !m.threadRootId)
+    .slice(-3)
+})
+function sendGeneral() {
+  talkErr.value = ''
+  const r = generalRoom.value
+  const text = talkText.value.trim()
+  if (!r || !text) return
+  const ok = actions.sendToRoom(r.id, text)
+  if (ok) {
+    talkText.value = ''
+  } else {
+    talkErr.value = state.sendError || 'Could not send right now.'
+  }
+}
+
+// --- Anchored in-room card state ------------------------------------------
+const groupCards = computed<BridgeItem[]>(() => {
+  if (crewName.value) {
+    const mine = shown.value.filter((i) => waitsForMe(i))
+    const rest = shown.value.filter((i) => !waitsForMe(i))
+    return [...mine, ...rest]
+  }
+  if (waiterName.value) return shown.value
+  return []
+})
+const popCards = computed<BridgeItem[]>(() => {
+  if (item.value) return [item.value]
+  return groupCards.value
+})
+function stepGroupCard(delta: number) {
+  const list = groupCards.value
+  if (list.length < 2) return
+  const curIdx = Math.max(0, list.findIndex((c) => c.id === itemId.value))
+  const nextIdx = (curIdx + delta + list.length) % list.length
+  cardIndex.value = nextIdx
+  itemId.value = list[nextIdx].id
+  replySentNote.value = ''
+  answerErr.value = ''
+}
+const activePopCard = computed<BridgeItem | null>(() => {
+  if (!popCards.value.length) return null
+  const idx = Math.max(0, Math.min(cardIndex.value, popCards.value.length - 1))
+  return popCards.value[idx]
+})
+const popCanReplyList = computed(() => {
+  const c = activePopCard.value
+  if (!c || c.card || c.taskId) return false
+  if (waiter.value && !waiter.value.me) return false
+  return waitsForMe(c) && canAnswerInChat(c)
+})
+const panelCanReplyList = computed(() => {
+  const c = item.value
+  if (!c || c.card || c.taskId) return false
+  return waitsForMe(c) && canAnswerInChat(c)
+})
+const activeCrewMember = computed(() => crew.value.find((m) => m.name === crewName.value) ?? null)
+
+const remainingWaitingForMe = computed(() =>
+  items.value.filter((i) => waitsForMe(i)).length,
+)
+const waitingForMeItems = computed(() =>
+  items.value.filter((i) => waitsForMe(i)),
+)
+const workingRoom = computed(() =>
+  state.rooms.find((r) => r.roomKind === 'working') ?? null,
+)
+async function toggleWorkingStop() {
+  const r = workingRoom.value
+  if (!r || stopBusy.value) return
+  stopBusy.value = true
+  try {
+    await actions.updateRoomWork(r.id, { workingPaused: !r.workingPaused })
+  } finally {
+    stopBusy.value = false
+  }
+}
+
+function displayTaskFor(i: BridgeItem | null | undefined): TaskView | null {
+  if (!i?.taskId) return null
+  const live = i.roomId ? state.tasks[i.roomId]?.find((t) => t.id === i.taskId) : undefined
+  return live ?? loadedTasks[i.taskId] ?? null
+}
+
+async function ensureTaskLoaded(i: BridgeItem | null | undefined) {
+  if (!i?.taskId) return
+  const tid = i.taskId
+  if (taskLoading[tid]) return
+  taskLoading[tid] = true
+  taskErrors[tid] = ''
+  try {
+    loadedTasks[tid] = await api.getTask(tid)
+  } catch (e) {
+    taskErrors[tid] = (e as Error).message || 'Could not load task.'
+  } finally {
+    taskLoading[tid] = false
+  }
+}
+
+watch([activePopCard, item], ([pCard, sCard]) => {
+  if (pCard?.taskId) void ensureTaskLoaded(pCard)
+  if (sCard?.taskId) void ensureTaskLoaded(sCard)
+})
+
+watch(() => state.tasks, () => {
+  if (serverOpen.value) void readOpen()
+}, { deep: true })
+
+function clearAdvanceTimer() {
+  if (advanceTimer) {
+    clearTimeout(advanceTimer)
+    advanceTimer = undefined
+  }
+}
+
+function stepPopCard(delta: number) {
+  if (popCards.value.length <= 1) return
+  clearAdvanceTimer()
+  notingPause.value = false
+  cardIndex.value = (cardIndex.value + delta + popCards.value.length) % popCards.value.length
+  replySentNote.value = ''
+  answerErr.value = ''
+}
+
+function applyCardLocally(updated: CardView) {
+  if (!serverOpen.value) return
+  const meId = state.me?.id ?? ''
+  const updateList = (arr: OpenBoard['waitsForYou']) =>
+    arr.map((o) => {
+      if (o.kind !== 'card' || o.id !== updated.id) return o
+      const stillWaitsOnMe =
+        updated.state === 'open' &&
+        (updated.waitingOnIds ?? []).includes(meId) &&
+        !(updated.answers ?? []).some((a) => a.byId === meId)
+      return {
+        ...o,
+        state: updated.state,
+        countsOnBadge: stillWaitsOnMe,
+        pendingUndo: Boolean(updated.pendingUntil),
+        card: updated,
+      }
+    })
+  const prevWaitingCount = serverOpen.value.waitsForYou.filter((o) => o.countsOnBadge).length
+  const waitsForYou = updateList(serverOpen.value.waitsForYou)
+  const waitingCount = waitsForYou.filter((o) => o.countsOnBadge).length
+  const nextBoard: OpenBoard = {
+    ...serverOpen.value,
+    waitingCount,
+    waitsForYou,
+  }
+  serverOpen.value = nextBoard
+  if (state.openScope === 'server') {
+    state.openBoard = nextBoard
+  }
+  const delta = waitingCount - prevWaitingCount
+  if (delta !== 0) {
+    state.openAllWaitingCount = Math.max(0, state.openAllWaitingCount + delta)
+  }
+}
+
+function advanceAfterNoted() {
+  clearAdvanceTimer()
+  notingPause.value = false
+  // The item that was just answered is done; clear it so popCards recomputes
+  // the remaining waiting items for this chair/crew/board.
+  itemId.value = ''
+  if (popCards.value.length > 0) {
+    cardIndex.value = 0
+    if (!cardOpen.value && (placeId.value || crewName.value || waiterName.value)) {
+      itemId.value = popCards.value[0].id
+    }
+  } else {
+    // After the last one, close the panel by itself; Undo stays reachable in the Bridge bar.
+    cardOpen.value = false
+    placeId.value = ''
+    crewName.value = ''
+    waiterName.value = ''
+    camera()
+  }
+}
+
+async function onAnswerCard(payload: { card: CardView; choice: string; note: string }) {
+  if (answerBusy.value) return
+  answerBusy.value = true
+  answerErr.value = ''
+  clearAdvanceTimer()
+  try {
+    const updated = await actions.answerCard(payload.card.id, payload.card.rev, payload.choice, payload.note)
+    applyCardLocally(updated)
+    const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
+    lastNoted.value = {
+      card: updated,
+      choice: myAns?.choice ?? payload.choice,
+      note: myAns?.note ?? payload.note,
+      at: myAns?.at || new Date().toISOString(),
+      owner: updated.owner,
+    }
+    notingPause.value = true
+    void readOpen()
+    advanceTimer = setTimeout(() => {
+      advanceAfterNoted()
+    }, 1500)
+  } catch (e) {
+    answerErr.value = (e as Error).message || 'Could not save answer.'
+    void readOpen()
+  } finally {
+    answerBusy.value = false
+  }
+}
+
+async function onUndoCard(card: CardView) {
+  if (answerBusy.value) return
+  answerBusy.value = true
+  answerErr.value = ''
+  clearAdvanceTimer()
+  notingPause.value = false
+  try {
+    const updated = await actions.undoCardAnswer(card.id, card.rev)
+    applyCardLocally(updated)
+    lastNoted.value = null
+    await readOpen()
+    // Re-open the restored card so the person can pick again.
+    const restoredId = `open-card-${updated.id}`
+    if (items.value.some((i) => i.id === restoredId)) {
+      await go({ item: restoredId, pop: true })
+    }
+  } catch (e) {
+    answerErr.value = (e as Error).message || 'Could not undo answer.'
+    void readOpen()
+  } finally {
+    answerBusy.value = false
+  }
+}
+
+function onLater() {
+  // "Later" sends nothing. Move to next item if there is one, otherwise close.
+  clearAdvanceTimer()
+  notingPause.value = false
+  if (popCards.value.length > 1) {
+    stepPopCard(1)
+  } else {
+    closeCard()
+  }
+}
+
+function onSendListReply(payload: { item: BridgeItem; text: string }) {
+  const c = payload.item
+  const r = generalRoom.value
+  const text = payload.text.trim()
+  if (!c || !r || !c.ownerSlug || !text) return
+  const body = `@${c.ownerSlug}, about "${c.title}": ${text}`
+  const ok = actions.sendToRoom(r.id, body)
+  if (ok) {
+    // Never say "answered" when only a chat message went out.
+    replySentNote.value = 'Sent, waiting for the list.'
+  } else {
+    replySentNote.value = state.sendError || 'Could not send right now.'
+  }
+}
+
+function onTaskJumpSource(i: BridgeItem, messageId: string) {
+  if (i.openItem) {
+    void actions.openOpenItem({ ...i.openItem, sourceMessageId: messageId })
+  }
+}
 
 // --- walking around -------------------------------------------------------
 const room = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
-const view = ref({ transform: '', scale: 1 })
+const panelAnswerRef = ref<InstanceType<typeof BridgeAnswerPanel> | null>(null)
+const panelAutoFocus = ref(false)
+const view = ref({ transform: '', scale: 1, tx: 0, ty: 0, w: 800, h: 540 })
+
+function isPhoneViewport(): boolean {
+  if (typeof window !== 'undefined') {
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia('(max-width: 700px)').matches
+    }
+    if (window.innerWidth > 0) return window.innerWidth <= 700
+  }
+  return false
+}
+
 function camera() {
   const w = room.value?.clientWidth || 800
   const h = room.value?.clientHeight || 540
   let [x0, y0, x1, y1] = [40, 0, 1530, 1060]
   const who = seated.value.find((m) => m.name === crewName.value)
-  if (who) [x0, y0, x1, y1] = [who.at[0] - 170, who.at[1] - 210, who.at[0] + 190, who.at[1] + 80]
-  else if (place.value) {
+  if (who) [x0, y0, x1, y1] = [who.at[0] - 200, who.at[1] - 220, who.at[0] + 220, who.at[1] + 120]
+  else if (waiterName.value) {
+    const idx = waiters.value.findIndex((x) => sameName(x.name, waiterName.value))
+    const ch = CHAIRS[Math.max(0, Math.min(idx, CHAIRS.length - 1))]
+    const xs = ch.quad.map((p) => p[0]), ys = ch.quad.map((p) => p[1])
+    ;[x0, y0, x1, y1] = [Math.min(...xs) - 180, Math.min(...ys) - 150, Math.max(...xs) + 180, Math.max(...ys) + 140]
+  } else if (place.value) {
     const xs = place.value.quad.map((p) => p[0]), ys = place.value.quad.map((p) => p[1])
-    const m = (Math.max(...xs) - Math.min(...xs)) * 0.12
+    const m = (Math.max(...xs) - Math.min(...xs)) * 0.14
     ;[x0, y0, x1, y1] = [Math.min(...xs) - m, Math.min(...ys) - m, Math.max(...xs) + m, Math.max(...ys) + m]
   }
   if (itemId.value) {
@@ -138,37 +532,117 @@ function camera() {
     ;[x0, y0, x1, y1] = [Math.min(x0, ...sxs) - 30, Math.min(y0, ...sys) - 30, Math.max(x1, ...sxs) + 30, Math.max(y1, ...sys) + 30]
   }
   const k = Math.min(w / (x1 - x0), h / (y1 - y0), 4)
-  view.value = { scale: k, transform: `translate(${w / 2 - (k * (x0 + x1)) / 2}px, ${h / 2 - (k * (y0 + y1)) / 2}px) scale(${k})` }
+  const tx = w / 2 - (k * (x0 + x1)) / 2
+  const ty = h / 2 - (k * (y0 + y1)) / 2
+  view.value = { scale: k, tx, ty, w, h, transform: `translate(${tx}px, ${ty}px) scale(${k})` }
 }
-/** Lays a flat box onto its board in the picture. */
+
+const popStyle = computed(() => {
+  const { scale: k, tx, ty, w, h } = view.value
+  if (w <= 700) return {}
+  let ax = 800, ay = 520
+  const who = seated.value.find((m) => m.name === crewName.value)
+  if (who) {
+    ax = who.at[0]
+    ay = who.at[1] - 70
+  } else if (waiterName.value) {
+    const idx = waiters.value.findIndex((x) => sameName(x.name, waiterName.value))
+    const ch = CHAIRS[Math.max(0, Math.min(idx, CHAIRS.length - 1))]
+    ax = ch.tag[0]
+    ay = ch.tag[1] - 80
+  } else if (place.value) {
+    ax = place.value.tag[0]
+    ay = place.value.tag[1] + 40
+  }
+  const sx = tx + ax * k
+  const sy = ty + ay * k
+  const popW = Math.min(390, Math.max(260, w - 28))
+  const left = sx + 28 + popW <= w - 14
+    ? Math.max(14, sx + 28)
+    : Math.max(14, Math.min(w - popW - 14, sx - popW - 28))
+  const top = Math.max(14, Math.min(h - 280, sy - 44))
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, width: `${Math.round(popW)}px` }
+})
+
 function onto(p: Place) {
   const [w, h] = p.flat!, [a, b, , d] = p.quad
   const m = [(b[0] - a[0]) / w, (b[1] - a[1]) / w, (d[0] - a[0]) / h, (d[1] - a[1]) / h, a[0], a[1]]
   return { width: w + 'px', height: h + 'px', transform: `matrix(${m.join()})` }
 }
-async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: string } = {}) {
+async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: string; pop?: boolean } = {}) {
+  clearAdvanceTimer()
+  notingPause.value = false
   placeId.value = to.place ?? ''
   crewName.value = to.crew ?? ''
   waiterName.value = to.waiter ?? ''
   itemId.value = to.item ?? ''
+  cardIndex.value = 0
+  replySentNote.value = ''
+  answerErr.value = ''
+  const phone = isPhoneViewport()
+  // On desktop (> 700px), clicking a chair, crew figure, or board opens in the
+  // right column so the room picture, screen, and raised hands stay visible.
+  // On phone (<= 700px), tapping inside "Show room" uses the bottom sheet.
+  cardOpen.value = Boolean(to.pop && phone && (to.place || to.crew || to.waiter || to.item))
+  if (!cardOpen.value && to.pop && !itemId.value && (to.waiter || to.crew) && popCards.value.length > 0) {
+    itemId.value = popCards.value[0].id
+  }
+  panelAutoFocus.value = Boolean(!cardOpen.value && to.pop && itemId.value)
   camera()
   await nextTick()
-  panel.value?.scrollTo?.(0, 0)
-  panel.value?.querySelector<HTMLElement>('h2')?.focus()
+  if (!cardOpen.value) {
+    panel.value?.scrollTo?.(0, 0)
+    if (!panelAutoFocus.value) {
+      panel.value?.querySelector<HTMLElement>('h2')?.focus()
+    }
+  }
 }
-const open = (i: BridgeItem) => go({ place: placeId.value || (crewName.value ? undefined : i.level), crew: crewName.value, waiter: waiterName.value, item: i.id })
+const open = (i: BridgeItem, fromRoom = false) =>
+  go({ place: placeId.value || (crewName.value ? undefined : i.level), crew: crewName.value, waiter: waiterName.value, item: i.id, pop: fromRoom })
+function closeCard() {
+  clearAdvanceTimer()
+  notingPause.value = false
+  cardOpen.value = false
+  go()
+}
 function back() {
+  if (cardOpen.value) {
+    closeCard()
+    return
+  }
   if (item.value) go({ place: placeId.value || undefined, crew: crewName.value, waiter: waiterName.value })
   else if (waiterName.value) go({ place: 'waiting' })
   else if (placeId.value || crewName.value) go()
 }
+function onRoomBackdropClick(e: MouseEvent) {
+  const t = e.target as HTMLElement | null
+  if (!t) return
+  if (t.closest('.cm-bridge-pop') || t.closest('.cm-bridge-undo-bar') || t.closest('polygon') || t.closest('.cm-bridge-flat') || t.closest('.cm-bridge-who') || t.closest('.cm-bridge-tag')) return
+  if (cardOpen.value || placeId.value || crewName.value || waiterName.value || itemId.value) closeCard()
+}
 
-// --- staying current ------------------------------------------------------
-// A room left open must not keep saying what was true an hour ago. So it reads
-// again every minute while someone can see it, and at once when they come back.
-const EVERY = 60_000
+// --- staying current (focus + every 30 s) ---------------------------------
+const EVERY = 30_000
 let reads = 0
+let openReads = 0
 let activeController: AbortController | null = null
+
+async function readOpen() {
+  const serverId = state.currentServerId
+  if (!serverId || !state.me) return
+  const mine = ++openReads
+  try {
+    const board = await api.meOpen(serverId)
+    if (mine !== openReads || state.currentServerId !== serverId) return
+    serverOpen.value = board
+    if (state.openScope === 'server') {
+      state.openBoard = board
+    }
+  } catch {
+    // Non-fatal: keep last known open board.
+  }
+}
+
 async function read() {
   const mine = ++reads
   const serverId = state.currentServerId
@@ -182,23 +656,33 @@ async function read() {
       done(UNREADABLE)
     }, BRIDGE_FETCH_TIMEOUT_MS)
   })
+  void readOpen()
   const next = await Promise.race([loadBridge(controller.signal).catch(() => UNREADABLE), tooSlow])
   clearTimeout(timer)
-  if (mine !== reads || state.currentServerId !== serverId) return // a newer read or server switch won
-  list.value = next
-  if (crewName.value) camera()
+  if (mine !== reads || state.currentServerId !== serverId) return
+  rawList.value = next
 }
-const readIfSeen = () => { if (document.visibilityState === 'visible') read() }
+const readIfSeen = () => { if (document.visibilityState === 'visible') void read() }
+const readOnFocus = () => { void read() }
 
 watch(() => state.currentServerId, () => {
-  list.value = null
+  rawList.value = null
+  serverOpen.value = null
   placeId.value = ''
   crewName.value = ''
   waiterName.value = ''
   itemId.value = ''
+  cardOpen.value = false
+  lastNoted.value = null
+  clearAdvanceTimer()
   camera()
-  read()
+  void read()
+  if (generalRoom.value) actions.ensureRoomSubscribed(generalRoom.value.id)
 })
+
+watch(generalRoom, (r) => {
+  if (r) actions.ensureRoomSubscribed(r.id)
+}, { immediate: true })
 
 let clock: ReturnType<typeof setInterval> | undefined
 let sizes: ResizeObserver | undefined
@@ -208,72 +692,334 @@ onMounted(() => {
     sizes = new ResizeObserver(camera)
     sizes.observe(room.value)
   }
-  read()
+  void read()
   clock = setInterval(readIfSeen, EVERY)
   document.addEventListener('visibilitychange', readIfSeen)
+  window.addEventListener('focus', readOnFocus)
 })
 onBeforeUnmount(() => {
   reads++
+  openReads++
   activeController?.abort()
   activeController = null
+  clearAdvanceTimer()
+  if (undoTickTimer) clearInterval(undoTickTimer)
   clearInterval(clock)
   document.removeEventListener('visibilitychange', readIfSeen)
+  window.removeEventListener('focus', readOnFocus)
   sizes?.disconnect()
 })
 </script>
 
 <template>
   <section class="cm-main cm-bridge" @keydown.esc="back">
-    <header class="cm-roomhead">
+    <header class="cm-roomhead cm-bridge-head">
       <span class="h">✦ Bridge</span>
       <span v-if="list?.sample" class="topic">Made-up cards and people</span>
+      <div class="cm-bridge-head-ctl">
+        <button
+          v-if="workingRoom"
+          type="button"
+          class="cm-btn xs cm-bridge-stop-btn"
+          :class="workingRoom.workingPaused ? 'alt' : 'danger'"
+          :disabled="stopBusy"
+          @click="toggleWorkingStop"
+        >{{ workingRoom.workingPaused ? 'Stopped' : 'Stop' }}</button>
+        <button
+          type="button"
+          class="cm-btn xs alt cm-bridge-mobile-toggle"
+          @click="mobileShowRoom = !mobileShowRoom"
+        >{{ mobileShowRoom ? 'Back to list' : 'Show room' }}</button>
+      </div>
     </header>
 
-    <div class="cm-bridge-grid">
-      <!-- The picture. Everything in it is in the panel too, which is what keyboards and screen readers use. -->
-      <div ref="room" class="cm-bridge-room" :class="[list?.status, { near: placeId || crewName }]" role="img" :aria-label="'The bridge. ' + headline">
-        <div class="cm-bridge-stage" :style="{ transform: view.transform, '--k': 1 / view.scale }">
-          <img class="cm-bridge-pic" :src="roomImg" width="1600" height="1080" alt="" />
-          <svg viewBox="0 0 1600 1080" aria-hidden="true">
-            <polygon v-for="p in PLACES" :key="p.id" :points="p.quad.map((q) => q.join()).join(' ')" @click="go({ place: p.id })" />
-            <polygon v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'c' + w.name" :points="CHAIRS[n].quad.map((q) => q.join()).join(' ')" @click="go({ place: 'waiting', waiter: w.name })" />
-          </svg>
-
-          <div class="cm-bridge-flat screen" :class="{ calm: list && isCalm(list) }" :style="onto(SCREEN)" @click="go({ place: 'screen' })">
-            <strong>{{ headline }}</strong><span>{{ footnote }}</span>
+    <div class="cm-bridge-grid" :class="{ 'mobile-room': mobileShowRoom }">
+      <div class="cm-bridge-room-col">
+        <!-- The picture. Everything in it is in the panel too, which is what keyboards and screen readers use. -->
+        <div
+          ref="room"
+          class="cm-bridge-room"
+          :class="[list?.status, { near: placeId || crewName, 'has-pop': cardOpen }]"
+          role="img"
+          :aria-label="'The bridge. ' + headline"
+          @click="onRoomBackdropClick"
+        >
+          <!-- Reachable Undo bar when viewing the room on phone (desktop shows it in the right column) -->
+          <div v-if="mobileShowRoom && !cardOpen && lastNoted && canUndoNoted" class="cm-bridge-undo-bar cm-bridge-noted" role="status" @click.stop>
+            <span>
+              <strong>Noted:</strong>
+              {{ lastNoted.choice || lastNoted.note }}
+              <template v-if="lastNoted.owner"> · {{ lastNoted.owner }} hears this</template>
+            </span>
+            <button
+              type="button"
+              class="cm-btn xs alt cm-bridge-noted-undo"
+              :disabled="answerBusy"
+              @click="onUndoCard(lastNoted.card)"
+            >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
           </div>
-          <div v-for="p in BOARDS" :key="p.id" class="cm-bridge-flat board" :class="[p.id, { some: at(p.id).length }]" :style="onto(p)" @click="go({ place: p.id })">
-            <button v-for="i in at(p.id).slice(0, at(p.id).length > 4 ? 3 : 4)" :key="i.id" type="button" tabindex="-1" class="cm-bridge-note" :class="i.level" @click.stop="go({ place: p.id, item: i.id })">{{ i.title }}</button>
-            <span v-if="at(p.id).length > 4" class="cm-bridge-more">+{{ at(p.id).length - 3 }} more</span>
+
+          <div class="cm-bridge-stage" :style="{ transform: view.transform, '--k': 1 / view.scale }">
+            <img class="cm-bridge-pic" :src="roomImg" width="1600" height="1080" alt="" />
+            <svg viewBox="0 0 1600 1080" aria-hidden="true">
+              <polygon v-for="p in PLACES" :key="p.id" :points="p.quad.map((q) => q.join()).join(' ')" @click.stop="go({ place: p.id, pop: true })" />
+              <polygon v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'c' + w.name" :data-chair="w.name" :points="CHAIRS[n].quad.map((q) => q.join()).join(' ')" @click.stop="go({ place: 'waiting', waiter: w.name, pop: true })" />
+            </svg>
+
+            <div class="cm-bridge-flat screen" :class="{ calm: list && isCalm(list) }" :style="onto(SCREEN)" @click.stop="go({ place: 'screen', pop: true })">
+              <strong>{{ headline }}</strong><span>{{ footnote }}</span>
+            </div>
+            <div v-for="p in BOARDS" :key="p.id" class="cm-bridge-flat board" :class="[p.id, { some: at(p.id).length }]" :style="onto(p)" @click.stop="go({ place: p.id, pop: true })">
+              <button v-for="i in at(p.id).slice(0, at(p.id).length > 4 ? 3 : 4)" :key="i.id" type="button" tabindex="-1" class="cm-bridge-note" :class="i.level" @click.stop="go({ place: p.id, item: i.id, pop: true })">{{ i.title }}</button>
+              <span v-if="at(p.id).length > 4" class="cm-bridge-more">+{{ at(p.id).length - 3 }} more</span>
+            </div>
+
+            <img v-for="m in seated" :key="m.name" class="cm-bridge-who" :src="m.src" alt="" :style="{ left: m.x + 'px', top: m.y + 'px' }" @click.stop="go({ crew: m.name, pop: true })" />
+            <span v-for="m in seated" :key="'n' + m.name" class="cm-bridge-name" :class="{ up: m.handUp }" :style="{ left: m.at[0] + 'px', top: m.at[1] + 'px' }">{{ m.asksMe ? `${m.name} asks you` : m.name }}</span>
+            <span v-if="crew.length > SPOTS.length" class="cm-bridge-name" :style="{ left: '820px', top: '930px' }">+{{ crew.length - SPOTS.length }} more</span>
+            <span v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'w' + w.name" class="cm-bridge-name" :class="{ up: w.count }" :style="{ left: CHAIRS[n].tag[0] + 'px', top: CHAIRS[n].tag[1] + 'px' }">{{ w.me ? (w.count ? `you · ${w.count}` : 'you') : w.name }}</span>
+            <button v-for="p in PLACES" :key="'t' + p.id" type="button" tabindex="-1" class="cm-bridge-tag" :class="[p.id, { some: flag(p.id) }]" :style="{ left: p.tag[0] + 'px', top: p.tag[1] + 'px' }" @click.stop="go({ place: p.id, pop: true })">
+              {{ p.name }}<b v-if="flag(p.id)">{{ flag(p.id) }}</b>
+            </button>
           </div>
 
-          <img v-for="m in seated" :key="m.name" class="cm-bridge-who" :src="m.src" alt="" :style="{ left: m.x + 'px', top: m.y + 'px' }" @click="go({ crew: m.name })" />
-          <span v-for="m in seated" :key="'n' + m.name" class="cm-bridge-name" :class="{ up: m.handUp }" :style="{ left: m.at[0] + 'px', top: m.at[1] + 'px' }">{{ m.name }}</span>
-          <span v-if="crew.length > SPOTS.length" class="cm-bridge-name" :style="{ left: '820px', top: '930px' }">+{{ crew.length - SPOTS.length }} more</span>
-          <span v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'w' + w.name" class="cm-bridge-name" :class="{ up: w.count }" :style="{ left: CHAIRS[n].tag[0] + 'px', top: CHAIRS[n].tag[1] + 'px' }">{{ w.me ? 'you' : w.name }}</span>
-          <button v-for="p in PLACES" :key="'t' + p.id" type="button" tabindex="-1" class="cm-bridge-tag" :class="[p.id, { some: flag(p.id) }]" :style="{ left: p.tag[0] + 'px', top: p.tag[1] + 'px' }" @click="go({ place: p.id })">
-            {{ p.name }}<b v-if="flag(p.id)">{{ flag(p.id) }}</b>
-          </button>
+          <!-- Anchored in-room card (desktop: at the clicked spot; phone: bottom sheet) -->
+          <div
+            v-if="cardOpen"
+            class="cm-bridge-pop"
+            :style="popStyle"
+            role="dialog"
+            :aria-label="title"
+            @click.stop
+            @keydown="(e) => popPanelRef?.onPanelKeydown(e)"
+          >
+            <div class="cm-bridge-pop-head">
+              <div class="cm-bridge-pop-who">
+                <strong>{{ title }}</strong>
+                <span v-if="activePopCard && !notingPause" class="cm-bridge-pop-badge" :class="activePopCard.level">{{ LEVEL_NAME[activePopCard.level] }}</span>
+                <span v-else-if="waiter?.me && !popCards.length" class="cm-bridge-pop-badge calm">All calm</span>
+              </div>
+              <div class="cm-bridge-pop-ctl">
+                <template v-if="popCards.length > 1 && !notingPause">
+                  <span class="cm-bridge-pop-idx">{{ cardIndex + 1 }} of {{ popCards.length }}</span>
+                  <button type="button" class="cm-bridge-pop-btn" aria-label="Previous card" @click="stepPopCard(-1)">‹</button>
+                  <button type="button" class="cm-bridge-pop-btn" aria-label="Next card" @click="stepPopCard(1)">›</button>
+                </template>
+                <button type="button" class="cm-bridge-pop-btn" aria-label="Close card" @click="closeCard">×</button>
+              </div>
+            </div>
+
+            <!-- "Noted" + Undo banner stays reachable above the next question -->
+            <div v-if="lastNoted && (notingPause || canUndoNoted)" class="cm-bridge-noted" role="status">
+              <div class="cm-bridge-noted-copy">
+                <strong>Noted:</strong>
+                <span>{{ lastNoted.choice || lastNoted.note }}</span>
+                <span v-if="lastNoted.choice && lastNoted.note"> "{{ lastNoted.note }}"</span>
+                <span class="cm-bridge-noted-meta">
+                  <template v-if="shortTime(lastNoted.at)"> · {{ shortTime(lastNoted.at) }}</template>
+                  <template v-if="lastNoted.owner"> · {{ lastNoted.owner }} hears this</template>
+                </span>
+              </div>
+              <div class="cm-bridge-noted-actions">
+                <button
+                  v-if="canUndoNoted"
+                  type="button"
+                  class="cm-btn xs alt cm-bridge-noted-undo"
+                  :disabled="answerBusy"
+                  @click="onUndoCard(lastNoted.card)"
+                >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+                <button
+                  v-if="notingPause && remainingWaitingForMe > 0"
+                  type="button"
+                  class="cm-btn xs cm-bridge-next-btn"
+                  @click="advanceAfterNoted"
+                >Next ({{ remainingWaitingForMe }} left)</button>
+              </div>
+            </div>
+
+            <!-- Case 1: Specific card (question card, task, or shared-list item) -->
+            <template v-if="activePopCard && !notingPause">
+              <BridgeAnswerPanel
+                ref="popPanelRef"
+                :item="activePopCard"
+                :me="state.me"
+                :general-room="generalRoom"
+                :can-reply-list="popCanReplyList"
+                :remaining-count="remainingWaitingForMe"
+                :busy="answerBusy"
+                :error="answerErr"
+                :task="displayTaskFor(activePopCard)"
+                :task-loading="Boolean(activePopCard.taskId && taskLoading[activePopCard.taskId])"
+                :task-error="activePopCard.taskId ? taskErrors[activePopCard.taskId] : ''"
+                :list-sent-note="replySentNote"
+                auto-focus
+                :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
+                @answer="onAnswerCard"
+                @undo="(p) => onUndoCard(p.card)"
+                @later="onLater"
+                @send-list="onSendListReply"
+                @close="closeCard"
+                @see-in-chat="seeInChat"
+                @jump-source="(mid) => activePopCard && onTaskJumpSource(activePopCard, mid)"
+              />
+              <p v-if="waiter && !waiter.me && !activePopCard.card" class="cm-bridge-pop-sub">Waiting for {{ waiter.name }}.</p>
+            </template>
+
+            <!-- Case 2: Your own chair with nothing waiting -->
+            <template v-else-if="waiter?.me && !notingPause">
+              <p class="cm-bridge-pop-calm">Nothing is waiting for you right now.</p>
+              <p class="cm-bridge-pop-sub">Click anyone at a desk to see what they're working on.</p>
+            </template>
+
+            <!-- Case 3: Big screen -->
+            <template v-else-if="placeId === 'screen' && !notingPause">
+              <p class="cm-bridge-pop-calm">{{ headline }}</p>
+              <p class="cm-bridge-pop-sub">{{ footnote }}</p>
+            </template>
+
+            <!-- Case 4: Board or captain's chairs list -->
+            <template v-else-if="!notingPause">
+              <p class="cm-bridge-pop-sub">{{ hint }}</p>
+              <div v-if="shown.length" class="cm-bridge-pop-list">
+                <button v-for="i in shown.slice(0, 5)" :key="i.id" type="button" class="cm-bridge-pop-item" :class="i.level" @click="open(i, true)">
+                  <strong>{{ i.title }}</strong>
+                  <span>{{ i.waitingOn ? `waiting for ${sameName(i.waitingOn, list?.me ?? '') ? 'you' : i.waitingOn}` : (i.owner || 'free to take') }}</span>
+                </button>
+              </div>
+              <p v-else class="cm-bridge-pop-calm">{{ list?.status !== 'ok' ? 'Nothing here that we can read.' : 'Nothing here right now.' }}</p>
+            </template>
+          </div>
         </div>
+
+        <!-- Talking strip (#General: same messages, same people, same rights) -->
+        <section v-if="generalRoom" class="cm-bridge-talk" :class="{ compact: cardOpen }" aria-label="Talk in General">
+          <div class="cm-bridge-talk-head">
+            <span>Talking in <strong>#{{ generalRoom.name }}</strong></span>
+            <button type="button" class="cm-link cm-bridge-open-chat" @click="actions.selectRoom(generalRoom.id)">Open #{{ generalRoom.name }}</button>
+          </div>
+          <div class="cm-bridge-talk-msgs">
+            <div v-for="m in generalRecent" :key="m.id" class="cm-bridge-talk-row">
+              <span class="cm-bridge-talk-who" :class="m.senderKind">{{ m.sender }}</span>
+              <span class="cm-bridge-talk-txt">{{ m.body }}</span>
+              <span class="cm-bridge-talk-time">{{ shortTime(m.ts) }}</span>
+            </div>
+            <p v-if="!generalRecent.length" class="cm-hint cm-bridge-talk-empty">No messages in #{{ generalRoom.name }} yet.</p>
+          </div>
+          <form class="cm-bridge-talk-form" @submit.prevent="sendGeneral">
+            <input
+              v-model="talkText"
+              type="text"
+              class="cm-bridge-talk-input"
+              :placeholder="`Message #${generalRoom.name}…`"
+              :aria-label="`Message #${generalRoom.name}`"
+            />
+            <button type="submit" class="cm-btn sm alt cm-bridge-talk-send" :disabled="!talkText.trim()">Send</button>
+          </form>
+          <p v-if="talkErr" class="cm-err-inline" role="alert">{{ talkErr }}</p>
+        </section>
       </div>
 
-      <div ref="panel" class="cm-bridge-panel">
+      <!-- Plain list beside the picture (and primary essentials view on phone <= 700px) -->
+      <div
+        ref="panel"
+        class="cm-bridge-panel"
+        @keydown="(e) => panelAnswerRef?.onPanelKeydown(e)"
+      >
+        <div v-if="!cardOpen && lastNoted && canUndoNoted && !notingPause" class="cm-bridge-noted cm-bridge-panel-noted" role="status">
+          <div class="cm-bridge-noted-copy">
+            <strong>Noted:</strong>
+            <span>{{ lastNoted.choice || lastNoted.note }}</span>
+            <span v-if="lastNoted.choice && lastNoted.note"> "{{ lastNoted.note }}"</span>
+            <span class="cm-bridge-noted-meta">
+              <template v-if="shortTime(lastNoted.at)"> · {{ shortTime(lastNoted.at) }}</template>
+              <template v-if="lastNoted.owner"> · {{ lastNoted.owner }} hears this</template>
+            </span>
+          </div>
+          <div class="cm-bridge-noted-actions">
+            <button
+              type="button"
+              class="cm-btn xs alt cm-bridge-noted-undo"
+              :disabled="answerBusy"
+              @click="onUndoCard(lastNoted.card)"
+            >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+          </div>
+        </div>
+
         <button v-if="placeId || crewName" type="button" class="cm-btn xs alt" @click="back">{{ itemId ? 'Back' : 'Step back' }}</button>
 
-        <template v-if="item">
-          <h2 tabindex="-1">{{ item.title }}</h2>
-          <p class="cm-bridge-level" :class="item.level">{{ LEVEL_NAME[item.level] }}</p>
-          <p v-if="item.level === 'roadblock'" class="cm-bridge-stop"><strong>What has stopped:</strong> {{ item.stopped || "The card doesn't say." }}</p>
-          <p v-if="item.text" class="cm-bridge-text">{{ item.text }}</p>
-          <p v-if="item.shortened" class="cm-hint">This text was shortened.</p>
-          <dl>
-            <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
-            <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ sameName(item.waitingOn, list?.me ?? '') ? 'You' : item.waitingOn }}<span v-if="item.waitingKnown === false && !sameName(item.waitingOn, list?.me ?? '')" class="cm-hint"> (not in this chat)</span></dd></template>
-            <template v-if="item.updatedAt"><dt>Last change</dt><dd>{{ when(item.updatedAt) }}</dd></template>
-          </dl>
-          <button v-if="waitsForMe(item) && canAnswerInChat(item)" type="button" class="cm-btn cm-bridge-answer" @click="answerInChat(item)">Answer in the chat</button>
-          <p v-else-if="waitsForMe(item)" class="cm-hint">{{ item.owner ? `No agent named ${item.owner} is in this chat.` : 'No agent has taken this card yet.' }}</p>
-          <a v-if="item.link" class="cm-bridge-agent-link" :href="item.link" target="_blank" rel="noopener noreferrer">For agents: the task on {{ site(item.link) }}</a>
+        <template v-if="item || (notingPause && lastNoted && (placeId || crewName || waiterName || itemId))">
+          <template v-if="notingPause && lastNoted">
+            <div class="cm-bridge-noted cm-bridge-panel-noted" role="status">
+              <div class="cm-bridge-noted-copy">
+                <strong>Noted:</strong>
+                <span>{{ lastNoted.choice || lastNoted.note }}</span>
+                <span v-if="lastNoted.choice && lastNoted.note"> "{{ lastNoted.note }}"</span>
+                <span class="cm-bridge-noted-meta">
+                  <template v-if="shortTime(lastNoted.at)"> · {{ shortTime(lastNoted.at) }}</template>
+                  <template v-if="lastNoted.owner"> · {{ lastNoted.owner }} hears this</template>
+                </span>
+              </div>
+              <div class="cm-bridge-noted-actions">
+                <button
+                  v-if="canUndoNoted"
+                  type="button"
+                  class="cm-btn xs alt cm-bridge-noted-undo"
+                  :disabled="answerBusy"
+                  @click="onUndoCard(lastNoted.card)"
+                >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+                <button
+                  v-if="remainingWaitingForMe > 0"
+                  type="button"
+                  class="cm-btn xs cm-bridge-next-btn"
+                  @click="advanceAfterNoted"
+                >Next ({{ remainingWaitingForMe }} left)</button>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="item">
+            <div class="cm-bridge-panel-item-head">
+              <h2 tabindex="-1">{{ item.title }}</h2>
+              <div v-if="groupCards.length > 1" class="cm-bridge-pop-ctl">
+                <span class="cm-bridge-pop-idx">{{ Math.max(1, groupCards.findIndex((c) => c.id === item?.id) + 1) }} of {{ groupCards.length }}</span>
+                <button type="button" class="cm-bridge-pop-btn" aria-label="Previous card" @click="stepGroupCard(-1)">‹</button>
+                <button type="button" class="cm-bridge-pop-btn" aria-label="Next card" @click="stepGroupCard(1)">›</button>
+              </div>
+            </div>
+            <p class="cm-bridge-level" :class="item.level">{{ LEVEL_NAME[item.level] }}</p>
+            <BridgeAnswerPanel
+              v-if="!cardOpen"
+              ref="panelAnswerRef"
+              :item="item"
+              :me="state.me"
+              :general-room="generalRoom"
+              :can-reply-list="panelCanReplyList"
+              :remaining-count="remainingWaitingForMe"
+              :busy="answerBusy"
+              :error="answerErr"
+              :task="displayTaskFor(item)"
+              :task-loading="Boolean(item.taskId && taskLoading[item.taskId])"
+              :task-error="item.taskId ? taskErrors[item.taskId] : ''"
+              :list-sent-note="replySentNote"
+              :show-title="false"
+              :auto-focus="panelAutoFocus"
+              :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
+              @answer="onAnswerCard"
+              @undo="(p) => onUndoCard(p.card)"
+              @later="onLater"
+              @send-list="onSendListReply"
+              @close="back"
+              @see-in-chat="seeInChat"
+              @jump-source="(mid) => item && onTaskJumpSource(item, mid)"
+            />
+            <dl>
+              <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
+              <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ sameName(item.waitingOn, list?.me ?? '') ? 'You' : item.waitingOn }}<span v-if="item.waitingKnown === false && !sameName(item.waitingOn, list?.me ?? '')" class="cm-hint"> (not in this chat)</span></dd></template>
+              <template v-if="item.updatedAt"><dt>Last change</dt><dd>{{ when(item.updatedAt) }}</dd></template>
+            </dl>
+            <p v-if="waitsForMe(item) && !item.card && !item.taskId && !(item.ownerSlug && item.ownerRoomId)" class="cm-hint">
+              {{ item.owner ? `No agent named ${item.owner} is in this chat.` : 'No agent has taken this card yet.' }}
+            </p>
+          </template>
         </template>
 
         <template v-else>
@@ -282,6 +1028,72 @@ onBeforeUnmount(() => {
           <p v-if="placeId === 'screen'"><strong>{{ headline }}.</strong> {{ footnote }}</p>
 
           <template v-if="!placeId && !crewName">
+            <!-- Phone essentials: answer what waits for you right here with one tap; stays in place during Noted -->
+            <div v-if="(waitingForMeItems.length || (notingPause && lastNoted)) && !cardOpen" class="cm-bridge-mobile-lead">
+              <h3 class="cm-bridge-mobile-lead-h">
+                {{ waitingForMeItems.length ? `Waiting for you (${waitingForMeItems.length})` : 'Waiting for you' }}
+              </h3>
+              <div class="cm-bridge-mobile-lead-card">
+                <div v-if="notingPause && lastNoted" class="cm-bridge-noted" role="status">
+                  <div class="cm-bridge-noted-copy">
+                    <strong>Noted:</strong>
+                    <span>{{ lastNoted.choice || lastNoted.note }}</span>
+                    <span v-if="lastNoted.choice && lastNoted.note"> "{{ lastNoted.note }}"</span>
+                    <span class="cm-bridge-noted-meta">
+                      <template v-if="shortTime(lastNoted.at)"> · {{ shortTime(lastNoted.at) }}</template>
+                      <template v-if="lastNoted.owner"> · {{ lastNoted.owner }} hears this</template>
+                    </span>
+                  </div>
+                  <div class="cm-bridge-noted-actions">
+                    <button
+                      v-if="canUndoNoted"
+                      type="button"
+                      class="cm-btn xs alt cm-bridge-noted-undo"
+                      :disabled="answerBusy"
+                      @click="onUndoCard(lastNoted.card)"
+                    >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+                    <button
+                      v-if="remainingWaitingForMe > 0"
+                      type="button"
+                      class="cm-btn xs cm-bridge-next-btn"
+                      @click="advanceAfterNoted"
+                    >Next ({{ remainingWaitingForMe }} left)</button>
+                  </div>
+                </div>
+                <BridgeAnswerPanel
+                  v-else-if="waitingForMeItems.length"
+                  :item="waitingForMeItems[0]"
+                  :me="state.me"
+                  :general-room="generalRoom"
+                  :can-reply-list="Boolean(!waitingForMeItems[0].card && !waitingForMeItems[0].taskId && canAnswerInChat(waitingForMeItems[0]))"
+                  :remaining-count="remainingWaitingForMe - 1"
+                  :busy="answerBusy"
+                  :error="answerErr"
+                  :task="displayTaskFor(waitingForMeItems[0])"
+                  :task-loading="Boolean(waitingForMeItems[0].taskId && taskLoading[waitingForMeItems[0].taskId])"
+                  :task-error="waitingForMeItems[0].taskId ? taskErrors[waitingForMeItems[0].taskId] : ''"
+                  :list-sent-note="replySentNote"
+                  :show-key-hints="false"
+                  @answer="onAnswerCard"
+                  @undo="(p) => onUndoCard(p.card)"
+                  @later="() => waitingForMeItems.length > 1 ? open(waitingForMeItems[1], false) : undefined"
+                  @send-list="onSendListReply"
+                  @see-in-chat="seeInChat"
+                  @jump-source="(mid) => onTaskJumpSource(waitingForMeItems[0], mid)"
+                />
+              </div>
+              <button
+                v-for="extra in (notingPause ? waitingForMeItems : waitingForMeItems.slice(1))"
+                :key="'lead-' + extra.id"
+                type="button"
+                class="cm-bridge-row"
+                :class="[extra.level, 'some']"
+                @click="open(extra)"
+              >
+                <strong>{{ extra.title }}</strong><span>{{ extra.owner || 'waiting for you' }}</span>
+              </button>
+            </div>
+
             <button v-for="p in PLACES.filter((q) => q.id !== 'screen')" :key="p.id" type="button" class="cm-bridge-row" :class="[p.id, { some: at(p.id).length }]" @click="go({ place: p.id })">
               <strong>{{ p.name }}</strong><span>{{ count(at(p.id).length, 'card') }}</span>
             </button>

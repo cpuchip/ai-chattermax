@@ -618,6 +618,8 @@ export const api = {
     req<RoomNotificationPref>('PUT', `/api/rooms/${roomId}/notifications`, { mode }),
   meOpen: (serverId?: string) =>
     req<OpenBoard>('GET', serverId ? `/api/me/open?server=${encodeURIComponent(serverId)}` : '/api/me/open'),
+  listRoomCards: (roomId: string, limit = 50) =>
+    req<{ cards: CardView[] }>('GET', `/api/rooms/${roomId}/cards?limit=${limit}`),
   answerCard: (cardId: string, rev: number, choice: string | null, note: string) =>
     req<CardView>('POST', `/api/cards/${cardId}/answer`, { rev, choice, note }),
   undoCardAnswer: (cardId: string, rev: number) =>

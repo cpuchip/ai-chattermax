@@ -1,25 +1,38 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CardView, User } from '../api'
+import { renderMarkdown } from '../lib/markdown'
 import { actions } from '../store'
 
 const props = defineProps<{
   card: CardView
   me: User | null
   compact?: boolean
+  directInput?: boolean
+  emitOnly?: boolean
+  pickedIndex?: number
+  showKeyHints?: boolean
+  externalBusy?: boolean
+  externalError?: string
 }>()
 
 const emit = defineEmits<{
   updated: [card?: CardView]
-  later: []
+  answer: [payload: { card: CardView; choice: string; note: string }]
+  undo: [payload: { card: CardView }]
+  later: [card?: CardView]
 }>()
 
 const noteOpen = ref(false)
 const noteText = ref('')
-const busy = ref(false)
-const err = ref('')
+const internalBusy = ref(false)
+const internalErr = ref('')
 const nowMs = ref(Date.now())
+const rootEl = ref<HTMLElement | null>(null)
 let tickTimer: ReturnType<typeof setInterval> | undefined
+
+const busy = computed(() => Boolean(props.externalBusy || internalBusy.value))
+const err = computed(() => props.externalError || internalErr.value)
 
 function syncTimer() {
   const needsTick = Boolean(props.card.pendingUntil && Date.parse(props.card.pendingUntil) > Date.now())
@@ -39,6 +52,10 @@ function syncTimer() {
 
 onMounted(syncTimer)
 watch(() => props.card.pendingUntil, () => { nowMs.value = Date.now(); syncTimer() })
+watch(() => props.card.id, () => {
+  noteText.value = ''
+  internalErr.value = ''
+})
 onBeforeUnmount(() => { if (tickTimer) clearInterval(tickTimer) })
 
 const isWaitingOnMe = computed(() => Boolean(props.me?.id && (props.card.waitingOnIds ?? []).includes(props.me.id)))
@@ -54,53 +71,105 @@ const undoSecondsLeft = computed(() => {
 const canAnswer = computed(() => isWaitingOnMe.value && !myAnswer.value && props.card.state === 'open')
 const canUndo = computed(() => Boolean(myAnswer.value && !props.card.notifiedAt && props.card.state !== 'withdrawn' && (props.card.state === 'open' || undoSecondsLeft.value > 0)))
 const waitingNames = computed(() => (props.card.waitingOn ?? []).map((w) => w.name).join(', '))
+const bodyHtml = computed(() => (props.card.text ? renderMarkdown(props.card.text) : ''))
+
+function formatAnswerTime(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
 
 async function submitAnswer(choice: string | null) {
   if (busy.value) return
-  if (choice === null && !noteText.value.trim()) {
-    err.value = 'Write a note first, or pick an option.'
+  const trimmedNote = noteText.value.trim()
+  if ((choice === null || choice === '') && !trimmedNote) {
+    internalErr.value = 'Write a note first, or pick an option.'
     return
   }
-  busy.value = true
-  err.value = ''
+  if (props.emitOnly) {
+    emit('answer', { card: props.card, choice: choice ?? '', note: trimmedNote })
+    noteText.value = ''
+    noteOpen.value = false
+    return
+  }
+  internalBusy.value = true
+  internalErr.value = ''
   try {
-    const updated = await actions.answerCard(props.card.id, props.card.rev, choice, noteText.value.trim())
+    const updated = await actions.answerCard(props.card.id, props.card.rev, choice, trimmedNote)
     noteText.value = ''
     noteOpen.value = false
     emit('updated', updated)
   } catch (e) {
-    err.value = (e as Error).message || 'Could not save answer.'
+    internalErr.value = (e as Error).message || 'Could not save answer.'
     emit('updated')
   } finally {
-    busy.value = false
+    internalBusy.value = false
   }
-}
-
-function deferLater() {
-  noteOpen.value = false
-  err.value = ''
-  emit('later')
 }
 
 async function undoAnswer() {
   if (busy.value) return
-  busy.value = true
-  err.value = ''
+  if (props.emitOnly) {
+    emit('undo', { card: props.card })
+    return
+  }
+  internalBusy.value = true
+  internalErr.value = ''
   try {
     const updated = await actions.undoCardAnswer(props.card.id, props.card.rev)
     emit('updated', updated)
   } catch (e) {
-    err.value = (e as Error).message || 'Could not undo answer.'
+    internalErr.value = (e as Error).message || 'Could not undo answer.'
     emit('updated')
   } finally {
-    busy.value = false
+    internalBusy.value = false
   }
 }
+
+function onLater() {
+  if (busy.value) return
+  noteOpen.value = false
+  internalErr.value = ''
+  // "Later" sends nothing to the server.
+  emit('later', props.card)
+}
+
+function focusFirstAction() {
+  const root = rootEl.value
+  if (!root) return
+  const firstChoice = root.querySelector<HTMLElement>('.cm-qcard-choice')
+  if (firstChoice) {
+    firstChoice.focus()
+    return
+  }
+  const wordsInput = root.querySelector<HTMLElement>('.cm-qcard-words-input')
+  wordsInput?.focus()
+}
+
+function focusChoice(index: number) {
+  const btns = rootEl.value?.querySelectorAll<HTMLElement>('.cm-qcard-choice')
+  btns?.[index]?.focus()
+}
+
+function submitPickedOrWords(pickedIdx: number) {
+  if (!canAnswer.value || busy.value) return
+  const choices = props.card.choices ?? []
+  if (pickedIdx >= 0 && pickedIdx < choices.length) {
+    void submitAnswer(choices[pickedIdx])
+    return
+  }
+  if (noteText.value.trim()) {
+    void submitAnswer('')
+  }
+}
+
+defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
 </script>
 
 <template>
-  <div class="cm-qcard" :class="{ roadblock: card.level === 'roadblock', compact }">
-    <div v-if="card.text" class="cm-qcard-body">{{ card.text }}</div>
+  <div ref="rootEl" class="cm-qcard" :class="{ roadblock: card.level === 'roadblock', compact }">
+    <div v-if="card.text" class="cm-qcard-body cm-md" v-html="bodyHtml" />
     <p v-if="card.stopped" class="cm-qcard-stopped">Stopped: {{ card.stopped }}</p>
     <div class="cm-qcard-meta">
       <span v-if="card.level === 'roadblock'" class="cm-qcard-lvl">Roadblock</span>
@@ -110,8 +179,13 @@ async function undoAnswer() {
 
     <div v-if="myAnswer" class="cm-qcard-answered" role="status">
       <div class="cm-qcard-ans-txt">
-        Your answer: <strong>{{ myAnswer.choice }}</strong>
-        <span v-if="myAnswer.note" class="cm-qcard-ans-note"> "{{ myAnswer.note }}"</span>
+        Your answer:
+        <strong v-if="myAnswer.choice">{{ myAnswer.choice }}</strong>
+        <span v-if="myAnswer.note" class="cm-qcard-ans-note">{{ myAnswer.choice ? ` "${myAnswer.note}"` : myAnswer.note }}</span>
+        <span class="cm-qcard-ans-meta">
+          <template v-if="formatAnswerTime(myAnswer.at)"> · {{ formatAnswerTime(myAnswer.at) }}</template>
+          <template v-if="card.owner"> · {{ card.owner }} hears this</template>
+        </span>
       </div>
       <button
         v-if="canUndo"
@@ -123,40 +197,74 @@ async function undoAnswer() {
     </div>
 
     <div v-else-if="canAnswer" class="cm-qcard-actions">
-      <div class="cm-qcard-btns">
+      <div v-if="(card.choices?.length ?? 0) > 0" class="cm-qcard-btns">
         <button
-          v-for="ch in card.choices"
+          v-for="(ch, idx) in card.choices"
           :key="ch"
           type="button"
           class="cm-btn xs cm-qcard-choice"
+          :class="{ picked: pickedIndex === idx }"
+          :aria-pressed="pickedIndex === idx ? 'true' : undefined"
           :disabled="busy"
           @click="submitAnswer(ch)"
-        >{{ ch }}</button>
+        >
+          <kbd v-if="showKeyHints && idx < 4" class="cm-qcard-kbd">{{ idx + 1 }}</kbd>
+          <span>{{ ch }}</span>
+        </button>
         <button
+          v-if="!directInput"
           type="button"
-          class="cm-qcard-quiet"
+          class="cm-qcard-quiet cm-qcard-later"
           :disabled="busy"
-          @click="deferLater"
+          @click="onLater"
         >Later</button>
         <button
+          v-if="!directInput"
           type="button"
           class="cm-qcard-quiet cm-qcard-note-toggle"
           :aria-expanded="noteOpen"
           @click="noteOpen = !noteOpen"
         >{{ noteOpen ? 'Hide note' : 'Add note' }}</button>
       </div>
-      <div v-if="noteOpen" class="cm-qcard-note-box">
+
+      <!-- Direct 1-line own-words input (Bridge / round room), usable alone or with a choice -->
+      <form v-if="directInput" class="cm-qcard-words-row" @submit.prevent="submitPickedOrWords(pickedIndex ?? -1)">
+        <input
+          v-model="noteText"
+          type="text"
+          class="cm-field cm-qcard-words-input"
+          maxlength="2000"
+          :placeholder="(card.choices?.length ?? 0) > 0 ? 'Or in your own words' : 'Answer in your own words'"
+          :aria-label="(card.choices?.length ?? 0) > 0 ? 'Or in your own words' : 'Answer in your own words'"
+          :disabled="busy"
+        />
+        <div class="cm-qcard-words-actions">
+          <button
+            type="submit"
+            class="cm-btn xs alt cm-qcard-words-send"
+            :disabled="busy || (!noteText.trim() && (pickedIndex === undefined || pickedIndex < 0))"
+          >Send</button>
+          <button
+            type="button"
+            class="cm-qcard-quiet cm-qcard-later"
+            :disabled="busy"
+            @click="onLater"
+          >Later</button>
+        </div>
+      </form>
+
+      <div v-else-if="noteOpen || !(card.choices?.length)" class="cm-qcard-note-box">
         <textarea
           v-model="noteText"
           class="cm-field cm-qcard-note-input"
           rows="2"
           maxlength="2000"
-          placeholder="Optional note in your own words"
+          placeholder="Or in your own words"
         />
-        <div style="display:flex;justify-content:flex-end;margin-top:6px">
+        <div class="cm-qcard-note-send-row">
           <button
             type="button"
-            class="cm-btn xs alt cm-qcard-note-send"
+            class="cm-btn xs alt cm-qcard-note-send cm-qcard-words-send"
             :disabled="busy || !noteText.trim()"
             @click="submitAnswer(null)"
           >Send note</button>
@@ -166,7 +274,7 @@ async function undoAnswer() {
 
     <div v-else-if="card.answers?.length" class="cm-qcard-other-answers">
       <div v-for="a in card.answers" :key="a.byId" class="cm-qcard-ans-txt">
-        <strong>{{ a.by }}</strong>: {{ a.choice }}<span v-if="a.note" class="cm-qcard-ans-note"> "{{ a.note }}"</span>
+        <strong>{{ a.by }}</strong>: {{ a.choice || a.note }}<span v-if="a.choice && a.note" class="cm-qcard-ans-note"> "{{ a.note }}"</span>
       </div>
     </div>
 

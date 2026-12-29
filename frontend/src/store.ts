@@ -101,6 +101,7 @@ interface State {
   registry: RegistryMember[]
   messages: Record<string, Message[]>
   tasks: Record<string, TaskView[]>
+  cards: Record<string, CardView[]>
   roomMembers: Record<string, RoomMembersResponse>
   roster: Record<string, Participant[]>
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
@@ -180,6 +181,7 @@ export const state = reactive<State>({
   registry: [],
   messages: {},
   tasks: {},
+  cards: {},
   roomMembers: {},
   roster: {},
   typing: {},
@@ -927,6 +929,18 @@ export function upsertTask(roomId: string, incoming: TaskView) {
   }
 }
 
+export function upsertCard(roomId: string, incoming: CardView) {
+  if (!roomId || !incoming?.id) return
+  const list = (state.cards[roomId] ||= [])
+  const idx = list.findIndex((c) => c.id === incoming.id)
+  if (idx >= 0) {
+    if ((list[idx].rev ?? 0) > (incoming.rev ?? 0)) return
+    list.splice(idx, 1, incoming)
+  } else {
+    list.push(incoming)
+  }
+}
+
 function applyUserAvatarToState(userId: string, avatarUrl: string) {
   if (!userId) return
   const val = safeAvatarUrl(avatarUrl) || undefined
@@ -1008,6 +1022,7 @@ function handleUnsubscribed(ch: string) {
   delete state.messages[ch]
   delete state.pins[ch]
   delete state.tasks[ch]
+  delete state.cards[ch]
   delete state.roster[ch]
   delete state.roomMembers[ch]
   delete state.roomNotifPrefs[ch]
@@ -1084,6 +1099,7 @@ function ensureGateway() {
           if (state.currentRoomId) {
             void actions.loadPins(state.currentRoomId)
             void actions.loadRoomTasks(state.currentRoomId)
+            void actions.loadRoomCards(state.currentRoomId)
           }
           if (state.activeThread) {
             void actions.refreshActiveThread()
@@ -1292,7 +1308,8 @@ function ensureGateway() {
       upsertTask(ch, task)
       scheduleRefreshMeOpen()
     },
-    onCardChanged: () => {
+    onCardChanged: (ch, card) => {
+      upsertCard(ch, card)
       scheduleRefreshMeOpen()
     },
     onMood: (ch, who) => {
@@ -1506,7 +1523,7 @@ export const actions = {
     pendingVerifications.clear()
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
-    state.messages = {}; state.tasks = {}; state.roomMembers = {}; state.roster = {}
+    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
@@ -1605,6 +1622,7 @@ export const actions = {
       void this.loadDndRoster(preserveRoomId)
       void this.loadPins(preserveRoomId)
       void this.loadRoomTasks(preserveRoomId)
+      void this.loadRoomCards(preserveRoomId)
       void this.loadRoomNotifPref(preserveRoomId)
       if (state.rooms.find((r) => r.id === preserveRoomId)?.visibility === 'private') {
         void this.loadRoomMembers(preserveRoomId)
@@ -1647,6 +1665,7 @@ export const actions = {
     this.loadDndRoster(id)
     void this.loadPins(id)
     void this.loadRoomTasks(id)
+    void this.loadRoomCards(id)
     void this.loadRoomNotifPref(id)
     if (state.rooms.find((r) => r.id === id)?.visibility === 'private') {
       void this.loadRoomMembers(id)
@@ -1711,6 +1730,27 @@ export const actions = {
       }
     } catch {
       if (state.me && !state.tasks[roomId]) state.tasks[roomId] = []
+    }
+  },
+
+  async loadRoomCards(roomId: string) {
+    if (!roomId || !state.me) return
+    try {
+      const res = await api.listRoomCards(roomId)
+      if (!state.me) return
+      const incoming = res.cards ?? []
+      const existing = state.cards[roomId] ?? []
+      const byId = new Map<string, CardView>()
+      for (const c of incoming) byId.set(c.id, c)
+      for (const prev of existing) {
+        const fetched = byId.get(prev.id)
+        if (fetched && (prev.rev ?? 0) > (fetched.rev ?? 0)) {
+          byId.set(prev.id, prev)
+        }
+      }
+      state.cards[roomId] = [...byId.values()]
+    } catch {
+      if (state.me && !state.cards[roomId]) state.cards[roomId] = []
     }
   },
 
@@ -2123,6 +2163,7 @@ export const actions = {
   },
   async answerCard(cardId: string, rev: number, choice: string | null, note = ''): Promise<CardView> {
     const updated = await api.answerCard(cardId, rev, choice, note)
+    if (updated.roomId) upsertCard(updated.roomId, updated)
     const now = new Date().toISOString()
     for (const n of state.notifications) {
       if (n.kind === 'decision_card' && n.cardId === cardId && !n.readAt) n.readAt = now
@@ -2137,6 +2178,7 @@ export const actions = {
   },
   async undoCardAnswer(cardId: string, rev: number): Promise<CardView> {
     const updated = await api.undoCardAnswer(cardId, rev)
+    if (updated.roomId) upsertCard(updated.roomId, updated)
     for (const n of state.notifications) {
       if (n.kind === 'decision_card' && n.cardId === cardId) n.readAt = undefined
     }
@@ -2154,6 +2196,8 @@ export const actions = {
     }
     if (item.sourceMessageId) {
       await this.jumpToMessage(item.roomId, false, item.sourceMessageId)
+    } else if (item.card?.id) {
+      state.openFocusCardId = item.card.id
     }
   },
   async openNotification(n: Notification) {
@@ -2801,6 +2845,46 @@ export const actions = {
       gateway.checkLiveness(channel ?? this.activeChannelId())
     }
     return this.waitForLiveness()
+  },
+
+  ensureRoomSubscribed(roomId: string) {
+    if (!roomId || !state.me) return
+    if (!state.rooms.some((r) => r.id === roomId)) return
+    gateway?.subscribe(roomId)
+  },
+
+  sendToRoom(roomId: string, body: string): boolean {
+    const text = body.trimEnd()
+    if (!roomId || !text.trim() || !state.me) return false
+    if (!state.rooms.some((r) => r.id === roomId)) return false
+    if (!state.connected) {
+      state.sendError = OFFLINE_SEND_NOTICE
+      return false
+    }
+    if (!text.startsWith('/')) {
+      const localId = `local-${Date.now()}-${++localMsgSeq}`
+      const existingList = state.messages[roomId] ?? []
+      const knownIds = new Set(existingList.filter((m) => !m.id.startsWith('local-')).map((m) => m.id))
+      const wm = getChannelWatermark(roomId)
+      ;(state.messages[roomId] ||= []).push({
+        id: localId, senderId: state.me.id,
+        sender: state.me.displayName, senderKind: 'human', body: text, ts: new Date().toISOString(),
+      })
+      registerPendingSend({
+        localId,
+        channel: roomId,
+        body: text,
+        attachments: [],
+        replyTarget: null,
+        knownIds,
+        minServerNum: wm.maxNum,
+        minServerTsMs: wm.maxTsMs,
+        sentAt: Date.now(),
+        notSent: false,
+      })
+    }
+    gateway?.send(roomId, text, undefined, undefined, { echo: true })
+    return true
   },
 
   send(body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { spoken?: boolean }) {

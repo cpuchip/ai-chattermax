@@ -1,0 +1,121 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import Sidebar from './Sidebar.vue'
+import { state, actions } from '../store'
+import { api } from '../api'
+import { resetBridgeDoor, waitingForMeCount, type BridgeList } from '../lib/bridge'
+
+describe('Bridge door in sidebar', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    resetBridgeDoor()
+    state.me = { id: 'u1', displayName: 'Alice' }
+    state.servers = [
+      { id: 's1', slug: 's1', name: 'Workshop', ownerUserId: 'u1' },
+      { id: 's2', slug: 's2', name: 'Other', ownerUserId: 'u1' },
+    ]
+    state.currentServerId = 's1'
+    state.rooms = [{ id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' }]
+    state.personas = []
+    state.dms = []
+    state.registry = []
+    state.connected = true
+    state.ui = { drawer: false, rosterOpen: false, view: 'chat' }
+    state.bridgeEnabled = true
+  })
+
+  it('counts only items waiting for the signed-in person on readable lists', () => {
+    const ok: BridgeList = {
+      asOf: '2026-12-28T09:00:00Z',
+      status: 'ok',
+      me: 'Alice',
+      sample: false,
+      hasMore: false,
+      items: [
+        { id: '1', title: 'One', level: 'needs_answer', stopped: '', text: '', shortened: false, owner: 'Mira', ownerSlug: 'mira', ownerRoomId: 'r1', waitingOn: 'Alice', waitingKnown: true, link: '', updatedAt: '' },
+        { id: '2', title: 'Two', level: 'roadblock', stopped: 'Needs choice', text: '', shortened: false, owner: 'Owen', ownerSlug: 'owen', ownerRoomId: 'r1', waitingOn: 'Bea, alice', waitingKnown: true, link: '', updatedAt: '' },
+        { id: '3', title: 'Three', level: 'needs_answer', stopped: '', text: '', shortened: false, owner: 'Nora', ownerSlug: 'nora', ownerRoomId: 'r1', waitingOn: 'Bea', waitingKnown: true, link: '', updatedAt: '' },
+      ],
+    }
+    expect(waitingForMeCount(ok)).toBe(2)
+    expect(waitingForMeCount({ ...ok, status: 'unknown' })).toBe(0)
+    expect(waitingForMeCount({ ...ok, me: '' })).toBe(0)
+    expect(waitingForMeCount(null)).toBe(0)
+  })
+
+  it('lights the door lamp and shows the count only when items wait for you', async () => {
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-28T09:05:00Z',
+      status: 'ok',
+      me: 'Alice',
+      has_more: false,
+      items: [
+        { id: '1', title: 'Lantern color', level: 'needs_answer', owner: 'Mira', waiting_on: 'Alice' },
+        { id: '2', title: 'Gate timing', level: 'roadblock', stopped: 'Waiting', owner: 'Owen', waiting_on: 'Alice' },
+      ],
+    } as never)
+
+    const w = mount(Sidebar)
+    await flushPromises()
+
+    const door = w.find('button.cm-bridge-door')
+    expect(door.exists()).toBe(true)
+    expect(door.classes()).toContain('waiting')
+    expect(door.find('.cm-door-lamp.lit').exists()).toBe(true)
+    expect(door.find('.cm-door-count').text()).toBe('2')
+    expect(door.text()).toContain('2 waiting for you')
+
+    const openSpy = vi.spyOn(actions, 'openBridge')
+    await door.trigger('click')
+    expect(openSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the door lamp off and hides the badge when calm or unreadable', async () => {
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-28T09:05:00Z',
+      status: 'ok',
+      me: 'Alice',
+      has_more: false,
+      items: [
+        { id: '3', title: 'Map refresh', level: 'none', owner: 'Nora', waiting_on: '' },
+      ],
+    } as never)
+
+    const w = mount(Sidebar)
+    await flushPromises()
+
+    const door = w.find('button.cm-bridge-door')
+    expect(door.exists()).toBe(true)
+    expect(door.classes()).not.toContain('waiting')
+    expect(door.find('.cm-door-lamp.lit').exists()).toBe(false)
+    expect(door.find('.cm-door-count').exists()).toBe(false)
+    expect(door.text()).toContain('All calm')
+  })
+
+  it('resets the door light immediately when switching servers', async () => {
+    vi.spyOn(api, 'bridgeConfig').mockImplementation(async (serverId: string) => {
+      if (serverId === 's1') {
+        return {
+          enabled: true,
+          as_of: '2026-12-28T09:05:00Z',
+          status: 'ok',
+          me: 'Alice',
+          has_more: false,
+          items: [{ id: '1', title: 'Lantern color', level: 'needs_answer', owner: 'Mira', waiting_on: 'Alice' }],
+        } as never
+      }
+      return { enabled: true, as_of: '', status: 'unknown', me: '', has_more: false, items: [] } as never
+    })
+
+    const w = mount(Sidebar)
+    await flushPromises()
+    expect(w.find('.cm-door-count').text()).toBe('1')
+
+    state.currentServerId = 's2'
+    await flushPromises()
+    expect(w.find('.cm-door-lamp.lit').exists()).toBe(false)
+    expect(w.find('.cm-door-count').exists()).toBe(false)
+  })
+})

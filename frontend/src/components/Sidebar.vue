@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { state, actions } from '../store'
 import { safeAvatarUrl } from '../lib/avatar'
+import { bridgeDoorState, refreshBridgeDoor, resetBridgeDoor } from '../lib/bridge'
 import BridgeModal from './BridgeModal.vue'
 
 const avatarErr = ref(false)
@@ -86,6 +87,44 @@ async function dmUser(id: string) {
   try { await actions.openDMWithUser(id); showDM.value = false }
   catch (e) { dmErr.value = (e as Error).message }
 }
+
+const doorWaiting = computed(() =>
+  state.bridgeEnabled && bridgeDoorState.serverId === state.currentServerId ? bridgeDoorState.waitingCount : 0,
+)
+const doorSub = computed(() => {
+  if (doorWaiting.value > 0) return `${doorWaiting.value} waiting for you`
+  if (bridgeDoorState.serverId === state.currentServerId && bridgeDoorState.readable && bridgeDoorState.calm) return 'All calm'
+  return 'Enter room'
+})
+const doorAriaLabel = computed(() =>
+  doorWaiting.value > 0 ? `Bridge, ${doorWaiting.value} waiting for you` : `Bridge, ${doorSub.value}`,
+)
+
+const DOOR_POLL_MS = 60_000
+let doorClock: ReturnType<typeof setInterval> | undefined
+const pollDoorIfSeen = () => {
+  if (document.visibilityState === 'visible' && state.bridgeEnabled && state.ui.view !== 'bridge') {
+    refreshBridgeDoor()
+  }
+}
+
+watch(
+  [() => state.bridgeEnabled, () => state.currentServerId],
+  ([enabled]) => {
+    resetBridgeDoor()
+    if (enabled) refreshBridgeDoor()
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  doorClock = setInterval(pollDoorIfSeen, DOOR_POLL_MS)
+  document.addEventListener('visibilitychange', pollDoorIfSeen)
+})
+onBeforeUnmount(() => {
+  clearInterval(doorClock)
+  document.removeEventListener('visibilitychange', pollDoorIfSeen)
+})
 </script>
 
 <template>
@@ -123,8 +162,27 @@ async function dmUser(id: string) {
           :aria-label="`${totalWaitingCount} waiting for you`"
         >{{ totalWaitingCount }}</span>
       </button>
-      <button v-if="state.bridgeEnabled" type="button" class="cm-pill" :class="{ active: state.ui.view === 'bridge' }" @click="actions.openBridge()">
-        <span class="ico">✦</span><span class="cm-pill-label">Bridge</span>
+      <button
+        v-if="state.bridgeEnabled"
+        type="button"
+        class="cm-bridge-door"
+        :class="{ active: state.ui.view === 'bridge', waiting: doorWaiting > 0 }"
+        :aria-label="doorAriaLabel"
+        @click="actions.openBridge()"
+      >
+        <svg class="cm-door-svg" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+          <circle cx="18" cy="5.5" r="3.2" class="cm-door-lamp" :class="{ lit: doorWaiting > 0 }" />
+          <circle v-if="doorWaiting > 0" cx="18" cy="5.5" r="6.8" class="cm-door-glow" />
+          <path class="cm-door-frame" d="M9 32 V16 C9 11.2 13 8.5 18 8.5 C23 8.5 27 11.2 27 16 V32 Z" />
+          <path class="cm-door-leaf" d="M11.5 31.2 V16.2 C11.5 13 14.3 11 18 11 C19.4 11 20.6 11.3 21.6 11.9 V29.6 Z" />
+          <circle class="cm-door-knob" cx="19.3" cy="21.5" r="1.2" />
+          <line class="cm-door-sill" x1="6.5" y1="32" x2="29.5" y2="32" />
+        </svg>
+        <span class="cm-door-copy">
+          <span class="cm-door-title">Bridge</span>
+          <span class="cm-door-sub">{{ doorSub }}</span>
+        </span>
+        <span v-if="doorWaiting > 0" class="cm-door-count">{{ doorWaiting }}</span>
       </button>
 
       <!-- channels -->

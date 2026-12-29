@@ -1,0 +1,707 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import BridgeView from './BridgeView.vue'
+import BridgeAnswerPanel from './BridgeAnswerPanel.vue'
+import RoomView from './RoomView.vue'
+import SearchModal from './SearchModal.vue'
+import { api, type CardView, type OpenBoard, type TaskView } from '../api'
+import { bridgeDoorState, resetBridgeDoor } from '../lib/bridge'
+import { actions, state } from '../store'
+
+function makeCard(overrides: Partial<CardView> = {}): CardView {
+  return {
+    id: 'card-principles',
+    serverId: 's1',
+    roomId: 'r-gen',
+    rev: 1,
+    kind: 'question',
+    title: 'Six design principles: do you both agree?',
+    text: 'Please review:\n\n- **Principle 1**: low friction\n- **Principle 2**: stay in the room\n\n<script>window.__xss = 1</script>',
+    choices: ['Yes, agree', 'Change one', 'Discuss first'],
+    owner: 'Cora',
+    waitingOnIds: ['u1', 'u2'],
+    waitingOn: [
+      { id: 'u1', name: 'Alice' },
+      { id: 'u2', name: 'Bob' },
+    ],
+    level: 'needs_answer',
+    state: 'open',
+    answers: [],
+    disclaimer: 'A tap decides about the work.',
+    createdAt: '2026-12-29T01:00:00Z',
+    updatedAt: '2026-12-29T01:00:00Z',
+    ...overrides,
+  }
+}
+
+function makeSecondCard(): CardView {
+  return makeCard({
+    id: 'card-lantern',
+    title: 'Lantern brightness for evening watch',
+    text: 'Keep warm gold or dim slightly?',
+    choices: ['Keep warm gold', 'Dim slightly'],
+    owner: 'Cora',
+    waitingOnIds: ['u1'],
+    waitingOn: [{ id: 'u1', name: 'Alice' }],
+  })
+}
+
+function makeOpenBoard(cards: CardView[] = [makeCard(), makeSecondCard()], extraTasks: OpenBoard['waitsForYou'] = []): OpenBoard {
+  const cardItems = cards.map((c) => ({
+    id: c.id,
+    kind: 'card' as const,
+    group: 'waits_for_you' as const,
+    serverId: 's1',
+    serverName: 'Ship',
+    roomId: c.roomId,
+    roomName: 'General',
+    roomVisibility: 'public',
+    roomKind: 'people',
+    roomStopped: false,
+    title: c.title,
+    needed: 'Waiting for your answer',
+    who: c.owner,
+    state: c.state,
+    waiterCount: c.waitingOn.length,
+    countsOnBadge: c.state === 'open' && c.waitingOnIds.includes('u1') && !c.answers.some((a) => a.byId === 'u1'),
+    pendingUndo: Boolean(c.pendingUntil),
+    sourceMessageId: 'm-' + c.id,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    card: c,
+  }))
+  const waitsForYou = [...cardItems, ...extraTasks]
+  const waitingCount = waitsForYou.filter((i) => i.countsOnBadge).length
+  return {
+    serverId: 's1',
+    waitingCount,
+    waitsForYou,
+    stuck: [],
+    working: [],
+    finishedWeek: [],
+    generatedAt: '2026-12-29T02:00:00Z',
+  }
+}
+
+function setupState() {
+  resetBridgeDoor()
+  state.me = { id: 'u1', displayName: 'Alice' }
+  state.servers = [{ id: 's1', slug: 'ship', name: 'Ship', ownerUserId: 'u1' }]
+  state.currentServerId = 's1'
+  state.bridgeEnabled = true
+  state.ui.view = 'bridge'
+  state.rooms = [{ id: 'r-gen', serverId: 's1', slug: 'general', name: 'General', visibility: 'public' }]
+  state.messages = { 'r-gen': [] }
+  state.tasks = {}
+  state.openScope = 'server'
+  state.openBoard = null
+  state.sendError = ''
+  vi.spyOn(actions, 'ensureRoomSubscribed').mockImplementation(() => {})
+}
+
+describe('Bridge inline answering (question cards, tasks, shared list)', () => {
+  const mounted: ReturnType<typeof mount>[] = []
+  const track = <T extends ReturnType<typeof mount>>(w: T): T => {
+    mounted.push(w)
+    return w
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    setupState()
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('answers a question card right on the Bridge, keeps view on Bridge, drops my count (not Bob), shows Noted + Undo, auto-advances after 1.5s, and Undo restores count', async () => {
+    vi.useFakeTimers()
+    const card1 = makeCard()
+    const card2 = makeSecondCard()
+    let currentBoard = makeOpenBoard([card1, card2])
+
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockImplementation(async () => currentBoard)
+
+    const answeredCard1: CardView = {
+      ...card1,
+      rev: 2,
+      state: 'open', // still waiting on Bob (u2)
+      waitingOnIds: ['u2'],
+      waitingOn: [{ id: 'u2', name: 'Bob' }],
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Yes, agree', at: '2026-12-29T02:05:00Z' }],
+      pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+    }
+
+    const ansSpy = vi.spyOn(api, 'answerCard').mockImplementation(async () => {
+      currentBoard = makeOpenBoard([answeredCard1, card2])
+      return answeredCard1
+    })
+    const undoSpy = vi.spyOn(api, 'undoCardAnswer').mockImplementation(async () => {
+      currentBoard = makeOpenBoard([card1, card2])
+      return card1
+    })
+
+    const w = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+
+    // Initial counts: 2 waiting for Alice, 1 waiting for Bob
+    state.openAllWaitingCount = 2
+    expect(bridgeDoorState.waitingCount).toBe(2)
+    expect(w.find('[data-chair="Alice"]').exists()).toBe(true)
+    expect(w.find('[data-chair="Bob"]').exists()).toBe(true)
+
+    // Click Alice's chair -> opens card 1
+    await w.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(50)
+
+    // Desktop (> 700px): opens in the right column without covering the room picture
+    expect(w.find('.cm-bridge-pop').exists()).toBe(false)
+    const panel = w.find('.cm-bridge-panel')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('Six design principles: do you both agree?')
+
+    // Markdown bold & list rendered, script stays text (zero <script> tags)
+    expect(panel.find('strong').exists()).toBe(true)
+    expect(panel.findAll('li').length).toBe(2)
+    expect(panel.find('script').exists()).toBe(false)
+    expect(panel.text()).toContain('<script>window.__xss = 1</script>')
+
+    // Click "Yes, agree"
+    const yesBtn = panel.findAll('.cm-qcard-choice').find((b) => b.text().includes('Yes, agree'))
+    expect(yesBtn?.exists()).toBe(true)
+    await yesBtn!.trigger('click')
+    await flushPromises()
+
+    // View stays on Bridge
+    expect(state.ui.view).toBe('bridge')
+    expect(ansSpy).toHaveBeenCalledWith('card-principles', 1, 'Yes, agree', '')
+
+    // Count drops immediately for Alice (2 -> 1) on Bridge AND Waits for me, NOT for Bob (still 1)
+    expect(bridgeDoorState.waitingCount).toBe(1)
+    expect(state.openAllWaitingCount).toBe(1)
+    expect(w.text()).toContain('you · 1')
+    expect(w.find('[data-chair="Bob"]').exists()).toBe(true)
+
+    // Short "Noted" confirmation with what I answered, who hears it, and Undo
+    expect(w.find('.cm-bridge-noted').exists()).toBe(true)
+    expect(w.find('.cm-bridge-noted').text()).toContain('Noted')
+    expect(w.find('.cm-bridge-noted').text()).toContain('Yes, agree')
+    expect(w.find('.cm-bridge-noted').text()).toContain('Cora')
+    expect(w.find('.cm-bridge-noted-undo').exists()).toBe(true)
+
+    // After ~1.5s, advances to next question in the right column while Undo stays reachable above it
+    vi.advanceTimersByTime(1600)
+    await flushPromises()
+    expect(w.find('.cm-bridge-pop').exists()).toBe(false)
+    expect(w.find('.cm-bridge-panel').text()).toContain('Lantern brightness for evening watch')
+    expect(w.find('.cm-bridge-noted-undo').exists()).toBe(true)
+
+    // Undo brings the number right back (1 -> 2) on both Bridge and Waits for me
+    await w.find('.cm-bridge-noted-undo').trigger('click')
+    await flushPromises()
+    expect(undoSpy).toHaveBeenCalledWith('card-principles', 2)
+    expect(bridgeDoorState.waitingCount).toBe(2)
+    expect(state.openAllWaitingCount).toBe(2)
+    expect(w.text()).toContain('you · 2')
+
+    w.unmount()
+  })
+
+  it('shows NO answer buttons to somebody the question is not waiting for (twin: right person sees them)', async () => {
+    const cardForBobOnly = makeCard({
+      waitingOnIds: ['u2'],
+      waitingOn: [{ id: 'u2', name: 'Bob' }],
+    })
+    const wOther = mount(BridgeAnswerPanel, {
+      props: {
+        item: {
+          id: 'open-card-1',
+          title: cardForBobOnly.title,
+          level: 'needs_answer',
+          stopped: '',
+          text: cardForBobOnly.text,
+          shortened: false,
+          owner: cardForBobOnly.owner,
+          ownerSlug: '',
+          ownerRoomId: 'r-gen',
+          waitingOn: 'Bob',
+          waitingKnown: true,
+          link: '',
+          updatedAt: cardForBobOnly.updatedAt,
+          card: cardForBobOnly,
+        },
+        me: { id: 'u1', displayName: 'Alice' },
+        generalRoom: state.rooms[0],
+        canReplyList: false,
+        remainingCount: 0,
+      },
+    })
+    expect(wOther.findAll('.cm-qcard-choice')).toHaveLength(0)
+    expect(wOther.find('.cm-qcard-words-input').exists()).toBe(false)
+
+    // Twin: Bob (u2) DOES see the choice buttons and own-words input
+    const wWaiter = mount(BridgeAnswerPanel, {
+      props: {
+        item: {
+          id: 'open-card-1',
+          title: cardForBobOnly.title,
+          level: 'needs_answer',
+          stopped: '',
+          text: cardForBobOnly.text,
+          shortened: false,
+          owner: cardForBobOnly.owner,
+          ownerSlug: '',
+          ownerRoomId: 'r-gen',
+          waitingOn: 'Bob',
+          waitingKnown: true,
+          link: '',
+          updatedAt: cardForBobOnly.updatedAt,
+          card: cardForBobOnly,
+        },
+        me: { id: 'u2', displayName: 'Bob' },
+        generalRoom: state.rooms[0],
+        canReplyList: false,
+        remainingCount: 0,
+      },
+    })
+    expect(wWaiter.findAll('.cm-qcard-choice')).toHaveLength(3)
+    expect(wWaiter.find('.cm-qcard-words-input').exists()).toBe(true)
+  })
+
+  it('Later sends nothing; empty choices never invent choices and allow own-words answer; pure panel makes zero network calls', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const ansSpy = vi.spyOn(api, 'answerCard')
+    const noChoiceCard = makeCard({ choices: [] })
+
+    const w = mount(BridgeAnswerPanel, {
+      props: {
+        item: {
+          id: 'open-card-free',
+          title: noChoiceCard.title,
+          level: 'needs_answer',
+          stopped: '',
+          text: noChoiceCard.text,
+          shortened: false,
+          owner: noChoiceCard.owner,
+          ownerSlug: '',
+          ownerRoomId: 'r-gen',
+          waitingOn: 'Alice',
+          waitingKnown: true,
+          link: '',
+          updatedAt: noChoiceCard.updatedAt,
+          card: noChoiceCard,
+        },
+        me: { id: 'u1', displayName: 'Alice' },
+        generalRoom: state.rooms[0],
+        canReplyList: false,
+        remainingCount: 0,
+      },
+    })
+
+    // Never invents choices
+    expect(w.findAll('.cm-qcard-choice')).toHaveLength(0)
+
+    // Clicking Later emits later and sends NOTHING
+    await w.find('.cm-qcard-later').trigger('click')
+    expect(w.emitted('later')).toBeTruthy()
+    expect(ansSpy).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    // Own words alone emits answer with choice='' and note='Ship it tomorrow'
+    await w.find('.cm-qcard-words-input').setValue('Ship it tomorrow')
+    await w.find('.cm-qcard-words-row').trigger('submit')
+    expect(w.emitted('answer')?.[0]).toEqual([{ card: noChoiceCard, choice: '', note: 'Ship it tomorrow' }])
+    expect(ansSpy).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('shared-list entry without a card says "goes to <owner> in #General" before tap and "sent, waiting for the list" after, NEVER "answered"', async () => {
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [
+        {
+          id: '91',
+          title: 'Trim the sail',
+          level: 'needs_answer',
+          text: '**Check** the lines',
+          owner: 'Cora',
+          owner_slug: 'cora',
+          owner_room_id: 'r-gen',
+          waiting_on: 'Alice',
+          waiting_known: true,
+          updated_at: '2026-12-29T01:55:00Z',
+        },
+      ],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([]))
+    const sendSpy = vi.spyOn(actions, 'sendToRoom').mockReturnValue(true)
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    await w.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+
+    expect(w.find('.cm-bridge-pop').exists()).toBe(false)
+    const panel = w.find('.cm-bridge-panel')
+    expect(panel.text().toLowerCase()).toContain('goes to cora in #general')
+    expect(panel.text().toLowerCase()).not.toContain('answered')
+
+    await panel.find('.cm-bridge-reply-input').setValue('Looks good to me')
+    await panel.find('.cm-bridge-reply-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(sendSpy).toHaveBeenCalledWith('r-gen', '@cora, about "Trim the sail": Looks good to me')
+    expect(panel.text().toLowerCase()).toContain('sent, waiting for the list')
+    expect(panel.text().toLowerCase()).not.toContain('answered')
+    w.unmount()
+  })
+
+  it('renders TaskCard on the Bridge for open tasks with same rights as in the room', async () => {
+    const taskView: TaskView = {
+      id: 't-1',
+      serverId: 's1',
+      roomId: 'r-gen',
+      rev: 1,
+      kind: 'task',
+      title: 'Check lantern lens',
+      state: 'waiting',
+      waitingFor: 'person_check',
+      waitingSummary: 'Waiting for your check',
+      goalVersion: 1,
+      goal: {
+        version: 1,
+        outcome: 'Lens is clean',
+        writtenBy: { kind: 'user', id: 'u1', name: 'Alice' },
+        createdAt: '2026-12-29T01:00:00Z',
+        criteria: [{ id: 'cr1', position: 1, name: 'clean', text: 'No smudges', personDecides: true, passed: false }],
+      },
+      handinVersion: 1,
+      handin: {
+        version: 1,
+        goalVersion: 1,
+        by: { kind: 'persona', id: 'p1', name: 'Cora' },
+        summary: 'Polished',
+        answers: [{ criterionId: 'cr1', criterionName: 'clean', answer: 'Checked', evidence: 'Photo' }],
+        createdAt: '2026-12-29T01:30:00Z',
+      },
+      checks: [],
+      back: [],
+      builders: [{ kind: 'persona', id: 'p1', name: 'Cora' }],
+      use: 'used_today',
+      createdBy: { kind: 'user', id: 'u1', name: 'Alice' },
+      createdAt: '2026-12-29T01:00:00Z',
+      updatedAt: '2026-12-29T01:30:00Z',
+    }
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(
+      makeOpenBoard([], [
+        {
+          id: 't-1',
+          kind: 'task',
+          group: 'waits_for_you',
+          serverId: 's1',
+          serverName: 'Ship',
+          roomId: 'r-gen',
+          roomName: 'General',
+          roomVisibility: 'public',
+          roomKind: 'people',
+          roomStopped: false,
+          title: 'Check lantern lens',
+          needed: 'Waiting for your check',
+          who: 'Cora',
+          state: 'waiting',
+          waitingFor: 'person_check',
+          waiterCount: 0,
+          countsOnBadge: true,
+          sourceMessageId: 'm-t1',
+          createdAt: '2026-12-29T01:00:00Z',
+          updatedAt: '2026-12-29T01:30:00Z',
+        },
+      ]),
+    )
+    vi.spyOn(api, 'getTask').mockResolvedValue(taskView)
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    await w.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+
+    expect(w.find('.cm-bridge-pop').exists()).toBe(false)
+    const panel = w.find('.cm-bridge-panel')
+    expect(panel.find('.cm-task-card').exists()).toBe(true)
+    expect(panel.text()).toContain('Pass')
+    expect(panel.text()).toContain('Hand back')
+    expect(panel.text()).toContain('See it in the chat')
+    w.unmount()
+  })
+
+  it('keyboard 1-4 picks, Enter sends, Esc closes ONLY while panel has focus, and opening press does not answer', async () => {
+    vi.useFakeTimers()
+    const card1 = makeCard()
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([card1]))
+    const ansSpy = vi.spyOn(api, 'answerCard').mockResolvedValue({
+      ...card1,
+      rev: 2,
+      state: 'answered',
+      waitingOnIds: [],
+      waitingOn: [],
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Change one', at: '2026-12-29T02:05:00Z' }],
+      pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+    })
+
+    const w = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+
+    // Open chair
+    await w.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(50)
+    await flushPromises()
+
+    expect(w.find('.cm-bridge-pop').exists()).toBe(false)
+    const panel = w.find('.cm-bridge-panel')
+    // Focus landed on first choice button, nothing answered yet
+    const choices = panel.findAll('.cm-qcard-choice')
+    expect(document.activeElement).toBe(choices[0].element)
+    expect(ansSpy).not.toHaveBeenCalled()
+
+    // Key '2' outside the panel does NOTHING
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }))
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+    expect(ansSpy).not.toHaveBeenCalled()
+
+    // Key '2' inside the focused panel picks choice 2 ("Change one"), Enter sends it
+    await panel.trigger('keydown', { key: '2' })
+    expect(choices[1].classes()).toContain('picked')
+    expect(ansSpy).not.toHaveBeenCalled()
+
+    await panel.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(ansSpy).toHaveBeenCalledWith('card-principles', 1, 'Change one', '')
+
+    w.unmount()
+  })
+
+  it('refreshes on window focus and every 30 s while open', async () => {
+    vi.useFakeTimers()
+    const bridgeSpy = vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    const openSpy = vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([]))
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+    expect(bridgeSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy).toHaveBeenCalledTimes(1)
+
+    // Window focus triggers refresh
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(bridgeSpy).toHaveBeenCalledTimes(2)
+    expect(openSpy).toHaveBeenCalledTimes(2)
+
+    // 30 s tick triggers refresh
+    vi.advanceTimersByTime(30_000)
+    await flushPromises()
+    expect(bridgeSpy).toHaveBeenCalledTimes(3)
+    expect(openSpy).toHaveBeenCalledTimes(3)
+
+    w.unmount()
+  })
+
+  it('opens phone essentials list first with one-tap Waiting for you, working Stop button, and Show room toggle', async () => {
+    const card1 = makeCard()
+    state.rooms = [
+      { id: 'r-gen', serverId: 's1', slug: 'general', name: 'General', visibility: 'public', roomKind: 'working', workingPaused: false },
+    ]
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([card1]))
+    const workSpy = vi.spyOn(actions, 'updateRoomWork').mockResolvedValue({
+      ...state.rooms[0],
+      workingPaused: true,
+    })
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    // Essentials list is active by default (mobile-room class NOT set)
+    expect(w.find('.cm-bridge-grid').classes()).not.toContain('mobile-room')
+    expect(w.find('.cm-bridge-mobile-lead').text()).toContain('Six design principles: do you both agree?')
+    expect(w.find('.cm-bridge-mobile-toggle').text()).toBe('Show room')
+
+    // Stop button triggers workingPaused: true
+    await w.find('.cm-bridge-stop-btn').trigger('click')
+    await flushPromises()
+    expect(workSpy).toHaveBeenCalledWith('r-gen', { workingPaused: true })
+
+    // Toggling Show room switches to room view and back to list
+    await w.find('.cm-bridge-mobile-toggle').trigger('click')
+    expect(w.find('.cm-bridge-grid').classes()).toContain('mobile-room')
+    expect(w.find('.cm-bridge-mobile-toggle').text()).toBe('Back to list')
+  })
+
+  it('keeps phone lead card in place as Noted during the 1.5s pause without jumping to the places list', async () => {
+    vi.useFakeTimers()
+    const card1 = makeCard({ id: 'card-a', title: 'First phone question' })
+    const card2 = makeCard({ id: 'card-b', title: 'Second phone question', choices: ['Option 1', 'Option 2'] })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    let currentCards = [card1, card2]
+    vi.spyOn(api, 'meOpen').mockImplementation(async () => makeOpenBoard(currentCards))
+    vi.spyOn(api, 'answerCard').mockImplementation(async () => {
+      const updated = {
+        ...card1,
+        rev: 2,
+        state: 'answered',
+        waitingOnIds: [],
+        waitingOn: [],
+        answers: [{ by: 'Alice', byId: 'u1', choice: 'Yes, agree', at: '2026-12-29T02:05:00Z' }],
+        pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+      }
+      currentCards = [updated, card2]
+      return updated
+    })
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    const leadBefore = w.find('.cm-bridge-mobile-lead-card')
+    expect(leadBefore.exists()).toBe(true)
+    expect(leadBefore.text()).toContain('First phone question')
+
+    // Tap first choice in the phone lead card
+    const yesBtn = leadBefore.findAll('.cm-qcard-choice').find((b) => b.text().includes('Yes, agree'))
+    expect(yesBtn?.exists()).toBe(true)
+    await yesBtn!.trigger('click')
+    await flushPromises()
+
+    // Lead container MUST stay mounted in the exact same spot with Noted + Undo + Next
+    const leadDuringPause = w.find('.cm-bridge-mobile-lead-card')
+    expect(leadDuringPause.exists()).toBe(true)
+    expect(leadDuringPause.find('.cm-bridge-noted').exists()).toBe(true)
+    expect(leadDuringPause.text()).toContain('Noted')
+    expect(leadDuringPause.text()).toContain('Yes, agree')
+    // No duplicate top noted banner while inside the lead card
+    expect(w.findAll('.cm-bridge-panel .cm-bridge-noted')).toHaveLength(1)
+
+    // After 1.5s, the next question enters the same spot
+    vi.advanceTimersByTime(1600)
+    await flushPromises()
+    expect(w.find('.cm-bridge-mobile-lead-card').text()).toContain('Second phone question')
+    w.unmount()
+  })
+
+  it('draws QuestionCard in the room feed (RoomView) using the same component', async () => {
+    const card = makeCard({ id: 'card-room-1', roomId: 'r-gen', title: 'Room question card' })
+    state.currentRoomId = 'r-gen'
+    state.currentDMId = ''
+    state.ui.view = 'chat'
+    state.messages = {
+      'r-gen': [
+        {
+          id: 'm-1',
+          roomId: 'r-gen',
+          senderId: 'p1',
+          sender: 'Cora',
+          senderKind: 'persona',
+          body: 'Posted a question below',
+          ts: '2026-12-29T01:40:00Z',
+        },
+      ],
+    }
+    state.cards = { 'r-gen': [card] }
+    state.tasks = { 'r-gen': [] }
+
+    const w = track(mount(RoomView))
+    await flushPromises()
+
+    const slot = w.find('[data-card-id="card-room-1"]')
+    expect(slot.exists()).toBe(true)
+    expect(slot.find('.cm-qcard').exists()).toBe(true)
+    expect(slot.text()).toContain('Room question card')
+    expect(slot.findAll('.cm-qcard-choice')).toHaveLength(3)
+    expect(slot.find('.cm-qcard-words-input').attributes('placeholder')).toBe('Or in your own words')
+    w.unmount()
+  })
+
+  it('renders bold and lists safely in SearchModal hits while keeping scripts as plain text', async () => {
+    state.ui.searchOpen = true
+    vi.spyOn(api, 'searchServer').mockResolvedValue({
+      hits: [
+        {
+          id: 'm1',
+          roomId: 'r-gen',
+          roomName: 'General',
+          roomVisibility: 'public',
+          senderId: 'u2',
+          sender: 'Cora',
+          senderKind: 'persona',
+          body: '- **Bold hit**\n- Second item\n\n<script>window.__bad = 1</script>',
+          ts: '2026-12-29T02:00:00Z',
+        },
+      ],
+    })
+    const w = track(mount(SearchModal))
+    await w.find('input.cm-search-input').setValue('Bold')
+    await w.find('form.cm-search-form').trigger('submit')
+    await flushPromises()
+    const snip = w.find('.cm-search-snippet')
+    expect(snip.find('strong').text()).toBe('Bold hit')
+    expect(snip.findAll('li').length).toBe(2)
+    expect(snip.find('script').exists()).toBe(false)
+    expect(snip.text()).toContain('<script>window.__bad = 1</script>')
+    state.ui.searchOpen = false
+  })
+})

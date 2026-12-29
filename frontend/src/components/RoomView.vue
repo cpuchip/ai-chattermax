@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
-import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
-import { api, type Attachment, type Message, type Notification, type RoomUsage, type TaskView } from '../api'
+import { state, actions, upsertCard, OFFLINE_SEND_NOTICE } from '../store'
+import { api, type Attachment, type CardView, type Message, type Notification, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import { formatSystemNoticeForPerson } from '../lib/cardWire'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
@@ -12,6 +12,7 @@ import AttachmentList from './AttachmentList.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
 import MakeTaskModal from './MakeTaskModal.vue'
+import QuestionCard from './QuestionCard.vue'
 import TaskCard from './TaskCard.vue'
 import VoiceBanner from './VoiceBanner.vue'
 import {
@@ -320,6 +321,26 @@ const room = computed(() => actions.currentRoom())
 const activeCh = computed(() => state.currentDMId || state.currentRoomId)
 const messages = computed(() => state.messages[activeCh.value] ?? [])
 const roomTasks = computed<TaskView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.tasks[state.currentRoomId] ?? [])))
+const roomCards = computed<CardView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.cards[state.currentRoomId] ?? [])))
+function onRoomCardUpdated(card?: CardView) {
+  if (!card) return
+  const rid = card.roomId || state.currentRoomId
+  if (rid) upsertCard(rid, card)
+}
+watch(
+  [() => state.openFocusCardId, roomCards],
+  ([cid]) => {
+    if (!cid || dm.value || state.ui.view !== 'chat') return
+    if (!roomCards.value.some((c) => c.id === cid)) return
+    state.openFocusCardId = ''
+    nextTick(() => {
+      const el = scroller.value?.querySelector(`[data-card-id="${CSS.escape(cid)}"]`) as HTMLElement | null
+      const reduced = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      el?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+    })
+  },
+  { immediate: true },
+)
 const messageNumById = computed(() => {
   const map = new Map<string, number>()
   for (const m of messages.value) {
@@ -331,47 +352,49 @@ const messageNumById = computed(() => {
 type FeedItem =
   | { kind: 'message'; key: string; message: Message; msgIndex: number; breakGroup: boolean; attachedTasks: TaskView[] }
   | { kind: 'task'; key: string; task: TaskView }
+  | { kind: 'card'; key: string; card: CardView }
 
 const feedItems = computed<FeedItem[]>(() => {
   const msgs = messages.value
-  if (dm.value || !roomTasks.value.length) {
+  if (dm.value || (!roomTasks.value.length && !roomCards.value.length)) {
     return msgs.map((m, idx) => ({ kind: 'message', key: m.id, message: m, msgIndex: idx, breakGroup: false, attachedTasks: [] }))
   }
   const msgIdSet = new Set(msgs.map((m) => m.id))
   const attached = new Map<string, TaskView[]>()
-  const unanchored: TaskView[] = []
+  const unanchored: Array<{ at: number; item: FeedItem }> = []
   for (const t of roomTasks.value) {
     if (t.sourceMessageId && msgIdSet.has(t.sourceMessageId)) {
       const arr = attached.get(t.sourceMessageId) ?? []
       arr.push(t)
       attached.set(t.sourceMessageId, arr)
     } else {
-      unanchored.push(t)
+      unanchored.push({ at: Date.parse(t.createdAt) || 0, item: { kind: 'task', key: `task-${t.id}`, task: t } })
     }
+  }
+  for (const c of roomCards.value) {
+    unanchored.push({ at: Date.parse(c.createdAt) || 0, item: { kind: 'card', key: `card-${c.id}`, card: c } })
   }
   for (const arr of attached.values()) {
     arr.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   }
-  unanchored.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  unanchored.sort((a, b) => a.at - b.at)
 
   const out: FeedItem[] = []
   let ui = 0
-  let prevWasTask = false
+  let prevWasCardOrTask = false
   for (let idx = 0; idx < msgs.length; idx++) {
     const m = msgs[idx]
     const mTime = Date.parse(m.ts)
-    while (ui < unanchored.length && Date.parse(unanchored[ui].createdAt) <= mTime) {
-      const t = unanchored[ui++]
-      out.push({ kind: 'task', key: `task-${t.id}`, task: t })
-      prevWasTask = true
+    while (ui < unanchored.length && unanchored[ui].at <= mTime) {
+      out.push(unanchored[ui++].item)
+      prevWasCardOrTask = true
     }
     const att = attached.get(m.id) ?? []
-    out.push({ kind: 'message', key: m.id, message: m, msgIndex: idx, breakGroup: prevWasTask, attachedTasks: att })
-    prevWasTask = att.length > 0
+    out.push({ kind: 'message', key: m.id, message: m, msgIndex: idx, breakGroup: prevWasCardOrTask, attachedTasks: att })
+    prevWasCardOrTask = att.length > 0
   }
   while (ui < unanchored.length) {
-    const t = unanchored[ui++]
-    out.push({ kind: 'task', key: `task-${t.id}`, task: t })
+    out.push(unanchored[ui++].item)
   }
   return out
 })
@@ -2989,7 +3012,7 @@ watch(
     </div>
 
     <div ref="scroller" class="cm-msgs" @scroll="onScroll" @error.capture="onEmojiImgError">
-      <p v-if="!messages.length && !roomTasks.length" class="cm-empty">No transmissions yet. Say hello.</p>
+      <p v-if="!messages.length && !roomTasks.length && !roomCards.length" class="cm-empty">No transmissions yet. Say hello.</p>
       <template v-for="item in feedItems" :key="item.key">
         <div v-if="item.kind === 'task'" class="cm-task-slot">
           <TaskCard
@@ -2999,6 +3022,18 @@ watch(
             :source-num="item.task.sourceMessageId ? messageNumById.get(item.task.sourceMessageId) : undefined"
             @jump-source="scrollToMsg"
           />
+        </div>
+        <div v-else-if="item.kind === 'card'" class="cm-card-slot" :data-card-id="item.card.id">
+          <div class="cm-room-qcard-box">
+            <div v-if="item.card.title" class="cm-room-qcard-title">{{ item.card.title }}</div>
+            <QuestionCard
+              class="cm-room-qcard"
+              :card="item.card"
+              :me="state.me"
+              direct-input
+              @updated="onRoomCardUpdated"
+            />
+          </div>
         </div>
         <template v-else>
           <div v-if="firstUnreadId === item.message.id" class="cm-unread-line" role="separator"><span>New messages</span></div>

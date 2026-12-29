@@ -1,6 +1,7 @@
 // The Bridge draws one list of cards and nothing else: nobody poses the room.
 // When the list can't be read, the status is 'unknown' and the room says so.
-import { api } from '../api'
+import { reactive } from 'vue'
+import { api, type CardView, type OpenBoard, type OpenItem } from '../api'
 import { state } from '../store'
 
 export type BridgeStatus = 'ok' | 'stale' | 'unknown'
@@ -20,6 +21,11 @@ export interface BridgeItem {
   waitingKnown: boolean | null
   link: string
   updatedAt: string
+  card?: CardView
+  openItem?: OpenItem
+  taskId?: string
+  roomId?: string
+  roomName?: string
 }
 
 export interface BridgeList {
@@ -72,12 +78,21 @@ export const waiterNames = (raw: string): string[] =>
 export const includesName = (rawList: string, target: string): boolean =>
   target.trim() !== '' && waiterNames(rawList).some((w) => sameName(w, target))
 
+function parseCardLike(raw: unknown): CardView | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const c = raw as Record<string, unknown>
+  if (typeof c.id !== 'string' || !c.id || typeof c.title !== 'string') return undefined
+  if (!Array.isArray(c.choices)) return undefined
+  return raw as CardView
+}
+
 function parseItem(raw: unknown): BridgeItem | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
   const level = r.level as BridgeLevel
   const hasId = typeof r.id === 'number' || (typeof r.id === 'string' && r.id !== '')
   if (!hasId || !str(r.title) || !LEVELS.includes(level)) return null
+  const card = parseCardLike(r.card) ?? parseCardLike(r.piece)
   return {
     id: String(r.id),
     title: str(r.title),
@@ -92,6 +107,112 @@ function parseItem(raw: unknown): BridgeItem | null {
     waitingKnown: typeof r.waiting_known === 'boolean' ? r.waiting_known : null,
     link: safeHttpsLink(r.link),
     updatedAt: date(r.updated_at),
+    ...(card ? { card } : {}),
+  }
+}
+
+function cardOpenWaiters(card: CardView): string {
+  if (card.state !== 'open') return ''
+  const answeredIds = new Set((card.answers ?? []).map((a) => a.byId))
+  return (card.waitingOn ?? [])
+    .filter((w) => !answeredIds.has(w.id))
+    .map((w) => w.name)
+    .filter(Boolean)
+    .join(', ')
+}
+
+function openItemToBridgeItem(o: OpenItem, meName: string): BridgeItem {
+  if (o.kind === 'card' && o.card) {
+    const c = o.card
+    const lvl: BridgeLevel = c.level === 'roadblock' || c.level === 'needs_answer' || c.level === 'none'
+      ? c.level
+      : 'needs_answer'
+    return {
+      id: `open-card-${c.id}`,
+      title: c.title || o.title,
+      level: lvl,
+      stopped: lvl === 'roadblock' ? (c.stopped || '') : '',
+      text: c.text || '',
+      shortened: false,
+      owner: c.owner || o.who || '',
+      ownerSlug: '',
+      ownerRoomId: o.roomId,
+      waitingOn: cardOpenWaiters(c),
+      waitingKnown: true,
+      link: '',
+      updatedAt: c.updatedAt || o.updatedAt,
+      card: c,
+      openItem: o,
+      roomId: o.roomId,
+      roomName: o.roomName,
+    }
+  }
+  const lvl: BridgeLevel = o.group === 'stuck' ? 'roadblock' : (o.group === 'waits_for_you' ? 'needs_answer' : 'none')
+  return {
+    id: `open-task-${o.id}`,
+    title: o.title,
+    level: lvl,
+    stopped: lvl === 'roadblock' ? (o.stuckReason || o.needed || '') : '',
+    text: o.needed || '',
+    shortened: false,
+    owner: o.promisedByName || o.who || '',
+    ownerSlug: '',
+    ownerRoomId: o.roomId,
+    waitingOn: o.group === 'waits_for_you' && o.countsOnBadge ? meName : '',
+    waitingKnown: true,
+    link: '',
+    updatedAt: o.updatedAt,
+    openItem: o,
+    taskId: o.id,
+    roomId: o.roomId,
+    roomName: o.roomName,
+  }
+}
+
+/** Merges server-scoped open cards and tasks from GET /api/me/open into the Bridge list. */
+export function mergeBridgeWithOpen(
+  list: BridgeList | null,
+  board: OpenBoard | null,
+  serverId: string,
+  meName: string,
+): BridgeList | null {
+  if (!board) return list
+  const scoped = (items: OpenItem[]) => items.filter((o) => !serverId || !o.serverId || o.serverId === serverId)
+  const openRows = [
+    ...scoped(board.waitsForYou ?? []),
+    ...scoped(board.stuck ?? []),
+    ...scoped(board.working ?? []),
+  ]
+  if (!openRows.length) return list
+
+  const base: BridgeList = list && list.status !== 'unknown'
+    ? list
+    : {
+        asOf: board.generatedAt || new Date().toISOString(),
+        status: list?.status === 'unknown' ? 'unknown' : 'ok',
+        me: list?.me || meName,
+        sample: false,
+        hasMore: list?.hasMore ?? false,
+        items: list?.items ?? [],
+      }
+
+  const effectiveMe = base.me || meName
+  const existingCardIds = new Set(base.items.map((i) => i.card?.id).filter(Boolean))
+  const seenOpen = new Set<string>()
+  const projected: BridgeItem[] = []
+  for (const o of openRows) {
+    const key = `${o.kind}:${o.id}`
+    if (seenOpen.has(key)) continue
+    seenOpen.add(key)
+    if (o.kind === 'card' && existingCardIds.has(o.id)) continue
+    // Drop cards that have already been answered by everyone and are no longer open.
+    if (o.kind === 'card' && o.card && o.card.state !== 'open') continue
+    projected.push(openItemToBridgeItem(o, effectiveMe))
+  }
+  return {
+    ...base,
+    me: effectiveMe,
+    items: [...projected, ...base.items],
   }
 }
 
@@ -142,6 +263,62 @@ export function crewOf(items: BridgeItem[]): CrewMember[] {
     crew.set(i.owner, m)
   }
   return [...crew.values()]
+}
+
+/** Counts cards waiting specifically for the signed-in person on a readable list. */
+export function waitingForMeCount(list: BridgeList | null): number {
+  if (!list || list.status === 'unknown' || !list.me.trim()) return 0
+  return list.items.filter((i) => includesName(i.waitingOn, list.me)).length
+}
+
+/** Shared summary for the Bridge door light in the menu. */
+export const bridgeDoorState = reactive({
+  serverId: '',
+  waitingCount: 0,
+  calm: false,
+  readable: false,
+})
+
+export function resetBridgeDoor() {
+  bridgeDoorState.serverId = ''
+  bridgeDoorState.waitingCount = 0
+  bridgeDoorState.calm = false
+  bridgeDoorState.readable = false
+}
+
+export function syncBridgeDoor(serverId: string, list: BridgeList | null) {
+  if (!serverId || state.currentServerId !== serverId || !list || list.status === 'unknown') {
+    bridgeDoorState.serverId = serverId
+    bridgeDoorState.waitingCount = 0
+    bridgeDoorState.calm = false
+    bridgeDoorState.readable = false
+    return
+  }
+  bridgeDoorState.serverId = serverId
+  bridgeDoorState.waitingCount = waitingForMeCount(list)
+  bridgeDoorState.calm = isCalm(list)
+  bridgeDoorState.readable = true
+}
+
+let doorReads = 0
+let doorController: AbortController | null = null
+
+export async function refreshBridgeDoor(): Promise<void> {
+  const serverId = state.currentServerId
+  if (!serverId || !state.bridgeEnabled) {
+    doorReads++
+    doorController?.abort()
+    doorController = null
+    resetBridgeDoor()
+    return
+  }
+  const mine = ++doorReads
+  doorController?.abort()
+  const controller = new AbortController()
+  doorController = controller
+  const next = await loadBridge(controller.signal).catch(() => UNREADABLE)
+  if (mine !== doorReads || state.currentServerId !== serverId || !state.bridgeEnabled) return
+  syncBridgeDoor(serverId, next)
 }
 
 /** Reads the signed, plain-text Bridge list from Chattermax for the active server. */

@@ -41,10 +41,11 @@ describe('Bridge per-server switch and top bar title', () => {
     ;(state as unknown as Record<string, unknown>).bridgeEnabled = true
     const w = mount(Shell)
     await flushPromises()
-    const btn = w.findAll('button.cm-pill').find((b) => b.text().includes('Bridge'))
-    expect(btn?.exists()).toBe(true)
+    const btn = w.find('button.cm-bridge-door')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toContain('Bridge')
 
-    await btn!.trigger('click')
+    await btn.trigger('click')
     await flushPromises()
     expect(state.ui.view).toBe('bridge')
     expect(w.findComponent({ name: 'BridgeView' }).exists()).toBe(true)
