@@ -24,6 +24,7 @@ const props = defineProps<{
 }>()
 
 const taRef = ref<HTMLTextAreaElement | null>(null)
+const talkBtnRef = ref<HTMLButtonElement | null>(null)
 const isComposing = ref(false)
 const sendErr = ref('')
 const lastSent = ref<{
@@ -40,8 +41,21 @@ const lastSent = ref<{
   restoredOnFailure?: boolean
 } | null>(null)
 
+const TOUCH_HOLD_DELAY_MS = 250
+const TOUCH_SLOP_PX = 10
+
 let voicePointerId: number | null = null
 let voiceKeyHeld = false
+let touchHoldActive = false
+let touchHoldPointerId: number | null = null
+let pendingTouch: {
+  pointerId: number
+  startX: number
+  startY: number
+  trusted: boolean
+  timer: ReturnType<typeof setTimeout>
+} | null = null
+let touchListenersAttached = false
 let unregisterVoice: (() => void) | null = null
 
 const cardKey = computed(() => props.item.id || '')
@@ -326,8 +340,138 @@ function startHold(eventTrusted: boolean) {
   })
 }
 
+function detachTouchWindowListeners() {
+  if (!touchListenersAttached || typeof window === 'undefined') return
+  touchListenersAttached = false
+  window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerup', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerCancel)
+  window.removeEventListener('touchmove', onActiveTouchMove)
+  window.removeEventListener('touchend', onWindowTouchEnd)
+  window.removeEventListener('touchcancel', onWindowTouchCancel)
+}
+
+function attachTouchWindowListeners() {
+  if (touchListenersAttached || typeof window === 'undefined') return
+  touchListenersAttached = true
+  window.addEventListener('pointermove', onWindowPointerMove)
+  window.addEventListener('pointerup', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerCancel)
+  window.addEventListener('touchmove', onActiveTouchMove, { passive: false })
+  window.addEventListener('touchend', onWindowTouchEnd)
+  window.addEventListener('touchcancel', onWindowTouchCancel)
+}
+
+function clearPendingTouch() {
+  if (pendingTouch) {
+    clearTimeout(pendingTouch.timer)
+    pendingTouch = null
+  }
+  if (!touchHoldActive) {
+    detachTouchWindowListeners()
+  }
+}
+
+function checkTouchSlop(x: number, y: number) {
+  if (!pendingTouch) return
+  if (Math.hypot(x - pendingTouch.startX, y - pendingTouch.startY) > TOUCH_SLOP_PX) {
+    clearPendingTouch()
+  }
+}
+
+function onActiveTouchMove(e: TouchEvent) {
+  if (touchHoldActive) {
+    if (e.cancelable) e.preventDefault()
+    return
+  }
+  if (pendingTouch && e.touches?.length) {
+    checkTouchSlop(e.touches[0].clientX, e.touches[0].clientY)
+  }
+}
+
+function onWindowPointerMove(e: PointerEvent) {
+  if (pendingTouch && e.pointerId === pendingTouch.pointerId) {
+    checkTouchSlop(e.clientX, e.clientY)
+  }
+}
+
+function finishActiveTouchHold(eventTrusted: boolean) {
+  if (!touchHoldActive) return
+  touchHoldActive = false
+  touchHoldPointerId = null
+  detachTouchWindowListeners()
+  endVoiceHold({ eventTrusted })
+}
+
+function onWindowPointerUp(e: PointerEvent) {
+  if (pendingTouch && e.pointerId === pendingTouch.pointerId) {
+    clearPendingTouch()
+    return
+  }
+  if (touchHoldActive && (touchHoldPointerId === null || e.pointerId === touchHoldPointerId)) {
+    finishActiveTouchHold(e.isTrusted)
+  }
+}
+
+function onWindowPointerCancel(e: PointerEvent) {
+  if (pendingTouch && e.pointerId === pendingTouch.pointerId) {
+    clearPendingTouch()
+    return
+  }
+  // Once touchHoldActive is true, let touchend/touchcancel govern the active
+  // touch lifecycle so a browser pointercancel quirk never cuts off speech
+  // while the finger is still down.
+}
+
+function onWindowTouchEnd(e: TouchEvent) {
+  if (pendingTouch) {
+    clearPendingTouch()
+    return
+  }
+  if (touchHoldActive) {
+    finishActiveTouchHold(e.isTrusted)
+  }
+}
+
+function onWindowTouchCancel() {
+  if (pendingTouch) {
+    clearPendingTouch()
+    return
+  }
+  if (touchHoldActive) {
+    touchHoldActive = false
+    touchHoldPointerId = null
+    detachTouchWindowListeners()
+    cancelVoiceHold(false)
+  }
+}
+
 function onPointerDown(e: PointerEvent) {
   if (!canTalk.value || e.button > 0) return
+  if (e.pointerType === 'touch') {
+    // Let a vertical finger swipe starting on this button scroll the Bridge list
+    // natively. Only activate hold-to-talk once the finger stays still for 250ms;
+    // from then on touchmove is prevented so wobbling/sliding keeps recording.
+    clearPendingTouch()
+    const pointerId = e.pointerId
+    const trusted = e.isTrusted
+    const timer = setTimeout(() => {
+      if (!pendingTouch || pendingTouch.pointerId !== pointerId) return
+      pendingTouch = null
+      touchHoldActive = true
+      touchHoldPointerId = pointerId
+      startHold(trusted)
+    }, TOUCH_HOLD_DELAY_MS)
+    pendingTouch = {
+      pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      trusted,
+      timer,
+    }
+    attachTouchWindowListeners()
+    return
+  }
   e.preventDefault()
   const btn = e.currentTarget as HTMLElement | null
   try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
@@ -335,7 +479,17 @@ function onPointerDown(e: PointerEvent) {
   startHold(e.isTrusted)
 }
 
+function onPointerMove(e: PointerEvent) {
+  if (e.pointerType === 'touch' && pendingTouch && e.pointerId === pendingTouch.pointerId) {
+    checkTouchSlop(e.clientX, e.clientY)
+  }
+}
+
 function onPointerUp(e: PointerEvent) {
+  if (e.pointerType === 'touch') {
+    onWindowPointerUp(e)
+    return
+  }
   if (voicePointerId !== null && e.pointerId !== voicePointerId) return
   const btn = e.currentTarget as HTMLElement | null
   try { if (voicePointerId !== null) btn?.releasePointerCapture?.(voicePointerId) } catch { /* ignore */ }
@@ -344,10 +498,23 @@ function onPointerUp(e: PointerEvent) {
 }
 
 function onPointerCancel(e: PointerEvent) {
+  if (e.pointerType === 'touch') {
+    onWindowPointerCancel(e)
+    return
+  }
   if (voicePointerId !== null && e.pointerId !== voicePointerId) return
   voicePointerId = null
   cancelVoiceHold(false)
 }
+
+watch(
+  talkBtnRef,
+  (el, prev) => {
+    if (prev) prev.removeEventListener('touchmove', onActiveTouchMove)
+    if (el) el.addEventListener('touchmove', onActiveTouchMove, { passive: false })
+  },
+  { immediate: true, flush: 'post' },
+)
 
 function onKeydown(e: KeyboardEvent) {
   if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
@@ -403,6 +570,13 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  if (talkBtnRef.value) {
+    talkBtnRef.value.removeEventListener('touchmove', onActiveTouchMove)
+  }
+  clearPendingTouch()
+  touchHoldActive = false
+  touchHoldPointerId = null
+  detachTouchWindowListeners()
   unregisterVoice?.()
   unregisterVoice = null
 })
@@ -413,13 +587,16 @@ onBeforeUnmount(() => {
     <p v-if="disabledReason" class="cm-hint cm-bridge-card-talk-disabled" role="status">{{ disabledReason }}</p>
     <button
       v-else-if="canTalk"
+      ref="talkBtnRef"
       type="button"
       class="cm-btn sm alt cm-bridge-card-talk-btn"
       :class="{ listening: voiceListeningHere, busy: voiceBusyHere }"
       :aria-pressed="voiceListeningHere"
       @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointercancel="onPointerCancel"
+      @contextmenu.prevent
       @keydown="onKeydown"
       @keyup="onKeyup"
       @blur="onBlur"

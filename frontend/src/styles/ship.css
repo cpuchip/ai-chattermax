@@ -3345,9 +3345,10 @@ input, textarea, select { font-family: inherit; }
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
-  touch-action: none;
+  touch-action: auto;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   text-align: center;
 }
 .cm-bridge-card-talk-btn.listening {
@@ -3380,8 +3381,9 @@ input, textarea, select { font-family: inherit; }
   gap: 8px;
   flex-wrap: wrap;
 }
-.cm-bridge-card-talk-send {
-  min-height: 40px;
+.cm-bridge-card-talk-send,
+.cm-bridge-card-talk-clear {
+  min-height: 44px;
 }
 .cm-bridge-card-talk-status {
   margin: 0;

@@ -654,4 +654,88 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
 
     w.unmount()
   })
+
+  it('lets a touch swipe starting on the Talk button scroll without opening mic or consent, while a 250ms still touch hold records through 5s and 30px of sliding', async () => {
+    const card = makeCard('c-touch', 'r-work', 'Touch scroll card')
+    const board = makeOpenBoard([{ card, roomName: 'workshop', visibility: 'private' }])
+    state.openBoard = board
+    vi.spyOn(api, 'meOpen').mockResolvedValue(board)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-29T18:05:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+
+    // First test with model NOT yet approved: a vertical swipe starting on the button must NOT trigger consent or mic.
+    localStorage.clear()
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Touch scroll card'))!.trigger('click')
+    await flushPromises()
+
+    const btnEl = w.find('.cm-bridge-card-talk-btn').element as HTMLButtonElement
+    const downSwipe = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent
+    Object.defineProperties(downSwipe, {
+      pointerType: { value: 'touch' },
+      pointerId: { value: 31 },
+      button: { value: 0 },
+      clientX: { value: 180 },
+      clientY: { value: 300 },
+    })
+    btnEl.dispatchEvent(downSwipe)
+    expect(downSwipe.defaultPrevented).toBe(false)
+    await vi.advanceTimersByTimeAsync(80)
+    const moveSwipe = new Event('pointermove', { bubbles: true, cancelable: true }) as PointerEvent
+    Object.defineProperties(moveSwipe, {
+      pointerType: { value: 'touch' },
+      pointerId: { value: 31 },
+      clientX: { value: 180 },
+      clientY: { value: 240 },
+    })
+    btnEl.dispatchEvent(moveSwipe)
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(activeTracks).toBe(0)
+    expect(voiceState.needsConsent).toBe(false)
+    expect(w.find('.cm-bridge-card-talk-input').exists()).toBe(false)
+
+    // Now approve model and hold still for 250ms -> mic opens only after 250ms, then sliding 30px for 5s keeps recording and prevents touchmove scroll!
+    saveVoiceModelApproved('voicehash123', true)
+    worker.nextText = 'Held five seconds while sliding'
+    const downHold = new Event('pointerdown', { bubbles: true, cancelable: true }) as PointerEvent
+    Object.defineProperties(downHold, {
+      pointerType: { value: 'touch' },
+      pointerId: { value: 32 },
+      button: { value: 0 },
+      clientX: { value: 180 },
+      clientY: { value: 300 },
+    })
+    btnEl.dispatchEvent(downHold)
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
+    expect(activeTracks).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(80)
+    await flushPromises()
+    expect(activeTracks).toBe(1)
+
+    // Slide 30px over 5 seconds: touchmove must be defaultPrevented and mic must stay active!
+    const slideEv = new Event('touchmove', { bubbles: true, cancelable: true })
+    Object.defineProperty(slideEv, 'touches', { value: [{ clientX: 180, clientY: 270 }] })
+    btnEl.dispatchEvent(slideEv)
+    expect(slideEv.defaultPrevented).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(activeTracks).toBe(1)
+
+    const upHold = new Event('pointerup', { bubbles: true, cancelable: true }) as PointerEvent
+    Object.defineProperties(upHold, { pointerType: { value: 'touch' }, pointerId: { value: 32 } })
+    window.dispatchEvent(upHold)
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(activeTracks).toBe(0)
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Held five seconds while sliding')
+
+    w.unmount()
+  })
 })

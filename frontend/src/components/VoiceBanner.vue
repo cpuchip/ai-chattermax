@@ -160,8 +160,9 @@ const downloadLabel = computed(() => {
   background: transparent;
   color: inherit;
   border-radius: 8px;
-  padding: 5px 10px;
-  font-size: 12px;
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 13px;
   cursor: pointer;
 }
 .cm-voice-act.primary {
