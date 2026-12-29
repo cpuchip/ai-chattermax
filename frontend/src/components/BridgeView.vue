@@ -280,11 +280,79 @@ function stepGroupCard(delta: number) {
   replySentNote.value = ''
   answerErr.value = ''
   answerConflict.value = null
+  clearPinnedEdit()
 }
+type BridgeEditSurface = 'lead' | 'pop' | 'panel'
+const pinnedEdit = ref<{
+  surface: BridgeEditSurface
+  item: BridgeItem
+  hasFocus: boolean
+  hasWords: boolean
+} | null>(null)
+
+function clearPinnedEdit() {
+  pinnedEdit.value = null
+}
+
+function onEditFocusIn(surface: BridgeEditSurface, current: BridgeItem | null, e: FocusEvent) {
+  const el = e.target as HTMLElement | null
+  if (!current || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
+  const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
+  const cur = pinnedEdit.value
+  if (cur && cur.surface === surface && cur.item.id === current.id) {
+    cur.hasFocus = true
+    if (val.length > 0) cur.hasWords = true
+  } else {
+    pinnedEdit.value = { surface, item: current, hasFocus: true, hasWords: val.length > 0 }
+  }
+}
+
+function onEditInput(surface: BridgeEditSurface, current: BridgeItem | null, e: Event) {
+  const el = e.target as HTMLElement | null
+  if (!current || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
+  const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
+  const cur = pinnedEdit.value
+  if (cur && cur.surface === surface && cur.item.id === current.id) {
+    cur.hasWords = val.length > 0
+    if (!cur.hasFocus && !cur.hasWords) pinnedEdit.value = null
+  } else if (val.length > 0) {
+    pinnedEdit.value = { surface, item: current, hasFocus: document.activeElement === el, hasWords: true }
+  }
+}
+
+function onEditFocusOut(surface: BridgeEditSurface, e: FocusEvent) {
+  const cur = pinnedEdit.value
+  if (!cur || cur.surface !== surface) return
+  const el = e.target as HTMLElement | null
+  if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
+  const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
+  cur.hasFocus = false
+  cur.hasWords = val.length > 0
+  if (!cur.hasWords) pinnedEdit.value = null
+}
+
 const activePopCard = computed<BridgeItem | null>(() => {
+  const pin = pinnedEdit.value
+  if (pin && pin.surface === 'pop' && (pin.hasFocus || pin.hasWords)) {
+    return popCards.value.find((c) => c.id === pin.item.id) ?? pin.item
+  }
   if (!popCards.value.length) return null
   const idx = Math.max(0, Math.min(cardIndex.value, popCards.value.length - 1))
   return popCards.value[idx]
+})
+const popPinnedAnsweredElsewhere = computed(() => {
+  const pin = pinnedEdit.value
+  return Boolean(pin && pin.surface === 'pop' && (pin.hasFocus || pin.hasWords) && !popCards.value.some((c) => c.id === pin.item.id))
+})
+const activePanelItem = computed<BridgeItem | null>(() => {
+  if (item.value) return item.value
+  const pin = pinnedEdit.value
+  if (pin && pin.surface === 'panel' && (pin.hasFocus || pin.hasWords)) return pin.item
+  return null
+})
+const panelPinnedAnsweredElsewhere = computed(() => {
+  const pin = pinnedEdit.value
+  return Boolean(pin && pin.surface === 'panel' && (pin.hasFocus || pin.hasWords) && !items.value.some((c) => c.id === pin.item.id))
 })
 const popCanReplyList = computed(() => {
   const c = activePopCard.value
@@ -293,7 +361,7 @@ const popCanReplyList = computed(() => {
   return waitsForMe(c) && canAnswerInChat(c)
 })
 const panelCanReplyList = computed(() => {
-  const c = item.value
+  const c = activePanelItem.value
   if (!c || c.card || c.taskId) return false
   return waitsForMe(c) && canAnswerInChat(c)
 })
@@ -305,6 +373,23 @@ const remainingWaitingForMe = computed(() =>
 const waitingForMeItems = computed(() =>
   items.value.filter((i) => waitsForMe(i)),
 )
+const activeLeadItem = computed<BridgeItem | null>(() => {
+  const pin = pinnedEdit.value
+  if (pin && pin.surface === 'lead' && (pin.hasFocus || pin.hasWords)) {
+    return waitingForMeItems.value.find((i) => i.id === pin.item.id) ?? pin.item
+  }
+  return waitingForMeItems.value[0] ?? null
+})
+const leadPinnedAnsweredElsewhere = computed(() => {
+  const pin = pinnedEdit.value
+  return Boolean(pin && pin.surface === 'lead' && (pin.hasFocus || pin.hasWords) && !waitingForMeItems.value.some((i) => i.id === pin.item.id))
+})
+const extraLeadItems = computed(() => {
+  if (notingPause.value) return waitingForMeItems.value
+  const lead = activeLeadItem.value
+  if (!lead) return waitingForMeItems.value
+  return waitingForMeItems.value.filter((i) => i.id !== lead.id)
+})
 const workingRooms = computed(() =>
   state.rooms.filter((r) => r.roomKind === 'working'),
 )
@@ -431,6 +516,7 @@ function stepPopCard(delta: number) {
   replySentNote.value = ''
   answerErr.value = ''
   answerConflict.value = null
+  clearPinnedEdit()
 }
 
 function applyCardLocally(updated: CardView) {
@@ -501,9 +587,13 @@ const answerConflict = ref<{
 
 function formatOtherDeviceAnswer(card: CardView): string {
   const ans = (card.answers ?? []).find((a) => a.byId === state.me?.id)
-  if (!ans) return 'another choice'
-  if (ans.choice && ans.note) return `${ans.choice} ("${ans.note}")`
-  return ans.choice || ans.note || 'another choice'
+  if (!ans) return 'Your answer was taken back on another device.'
+  const choice = ans.choice && ans.note
+    ? `${ans.choice} ("${ans.note}")`
+    : (ans.choice || ans.note || '')
+  return choice
+    ? `You already answered this on another device: ${choice}`
+    : 'You already answered this on another device.'
 }
 
 function conflictCardFromError(e: unknown): CardView | null {
@@ -522,6 +612,7 @@ async function onAnswerCard(payload: { card: CardView; choice: string; note: str
     const existing = (payload.card.answers ?? []).find((a) => a.byId === state.me?.id)
     const updated = await actions.answerCard(payload.card.id, payload.card.rev, payload.choice, payload.note, existing?.at ?? '')
     payload.done?.()
+    clearPinnedEdit()
     applyCardLocally(updated)
     const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
     lastNoted.value = {
@@ -539,6 +630,7 @@ async function onAnswerCard(payload: { card: CardView; choice: string; note: str
   } catch (e) {
     const freshCard = conflictCardFromError(e)
     if (freshCard) {
+      clearPinnedEdit()
       applyCardLocally(freshCard)
       answerConflict.value = {
         freshCard,
@@ -618,6 +710,7 @@ async function onUndoCard(card: CardView) {
   } catch (e) {
     const freshCard = conflictCardFromError(e)
     if (freshCard) {
+      clearPinnedEdit()
       applyCardLocally(freshCard)
       answerConflict.value = {
         freshCard,
@@ -755,6 +848,7 @@ async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: 
   replySentNote.value = ''
   answerErr.value = ''
   answerConflict.value = null
+  clearPinnedEdit()
   const phone = isPhoneViewport()
   // On desktop (> 700px), clicking a chair, crew figure, or board opens in the
   // right column so the room picture, screen, and raised hands stay visible.
@@ -1051,7 +1145,8 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
-              <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+              <div v-if="answerConflict.freshCard.title" class="cm-qcard-conflict-title"><strong>{{ answerConflict.freshCard.title }}</strong></div>
+              <div class="cm-qcard-conflict-txt">{{ answerConflict.label }}</div>
               <div class="cm-qcard-conflict-actions">
                 <button
                   v-if="answerConflict.kind === 'answer'"
@@ -1070,9 +1165,21 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- Case 1: Specific card (question card, task, or shared-list item) -->
-            <template v-if="activePopCard && !notingPause && !answerConflict">
+            <div
+              v-if="activePopCard && !notingPause && !answerConflict"
+              @focusin="onEditFocusIn('pop', activePopCard, $event)"
+              @input="onEditInput('pop', activePopCard, $event)"
+              @focusout="onEditFocusOut('pop', $event)"
+            >
+              <div v-if="popPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
+                <div class="cm-qcard-conflict-txt">This question was answered on another device. Your typed words are still below.</div>
+                <div class="cm-qcard-conflict-actions">
+                  <button type="button" class="cm-btn xs alt" @click="clearPinnedEdit">Move on</button>
+                </div>
+              </div>
               <BridgeAnswerPanel
                 ref="popPanelRef"
+                :key="activePopCard.id"
                 :item="activePopCard"
                 :me="state.me"
                 :general-room="generalRoom"
@@ -1095,7 +1202,7 @@ onBeforeUnmount(() => {
                 @jump-source="(mid) => activePopCard && onTaskJumpSource(activePopCard, mid)"
               />
               <p v-if="waiter && !waiter.me && !activePopCard.card" class="cm-bridge-pop-sub">Waiting for {{ waiter.name }}.</p>
-            </template>
+            </div>
 
             <!-- Case 2: Your own chair with nothing waiting -->
             <template v-else-if="waiter?.me && !notingPause && !answerConflict">
@@ -1179,10 +1286,11 @@ onBeforeUnmount(() => {
 
         <button v-if="placeId || crewName" type="button" class="cm-btn xs alt" @click="back">{{ itemId ? 'Back' : 'Step back' }}</button>
 
-        <template v-if="item || ((answerConflict || (notingPause && lastNoted)) && (placeId || crewName || waiterName || itemId))">
+        <template v-if="activePanelItem || ((answerConflict || (notingPause && lastNoted)) && (placeId || crewName || waiterName || itemId))">
           <template v-if="answerConflict">
             <div class="cm-qcard-conflict" role="alert">
-              <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+              <div v-if="answerConflict.freshCard.title" class="cm-qcard-conflict-title"><strong>{{ answerConflict.freshCard.title }}</strong></div>
+              <div class="cm-qcard-conflict-txt">{{ answerConflict.label }}</div>
               <div class="cm-qcard-conflict-actions">
                 <button
                   v-if="answerConflict.kind === 'answer'"
@@ -1228,48 +1336,61 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </template>
-          <template v-else-if="item">
+          <template v-else-if="activePanelItem">
             <div class="cm-bridge-panel-item-head">
-              <h2 tabindex="-1">{{ item.title }}</h2>
+              <h2 tabindex="-1">{{ activePanelItem.title }}</h2>
               <div v-if="groupCards.length > 1" class="cm-bridge-pop-ctl">
-                <span class="cm-bridge-pop-idx">{{ Math.max(1, groupCards.findIndex((c) => c.id === item?.id) + 1) }} of {{ groupCards.length }}</span>
+                <span class="cm-bridge-pop-idx">{{ Math.max(1, groupCards.findIndex((c) => c.id === activePanelItem?.id) + 1) }} of {{ groupCards.length }}</span>
                 <button type="button" class="cm-bridge-pop-btn" aria-label="Previous card" @click="stepGroupCard(-1)">‹</button>
                 <button type="button" class="cm-bridge-pop-btn" aria-label="Next card" @click="stepGroupCard(1)">›</button>
               </div>
             </div>
-            <p class="cm-bridge-level" :class="item.level">{{ LEVEL_NAME[item.level] }}</p>
-            <BridgeAnswerPanel
+            <p class="cm-bridge-level" :class="activePanelItem.level">{{ LEVEL_NAME[activePanelItem.level] }}</p>
+            <div
               v-if="!cardOpen"
-              ref="panelAnswerRef"
-              :item="item"
-              :me="state.me"
-              :general-room="generalRoom"
-              :can-reply-list="panelCanReplyList"
-              :remaining-count="remainingWaitingForMe"
-              :busy="answerBusy"
-              :error="answerErr"
-              :task="displayTaskFor(item)"
-              :task-loading="Boolean(item.taskId && taskLoading[item.taskId])"
-              :task-error="item.taskId ? taskErrors[item.taskId] : ''"
-              :list-sent-note="replySentNote"
-              :show-title="false"
-              :auto-focus="panelAutoFocus"
-              :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
-              @answer="onAnswerCard"
-              @undo="(p) => onUndoCard(p.card)"
-              @later="onLater"
-              @send-list="onSendListReply"
-              @close="back"
-              @see-in-chat="seeInChat"
-              @jump-source="(mid) => item && onTaskJumpSource(item, mid)"
-            />
+              @focusin="onEditFocusIn('panel', activePanelItem, $event)"
+              @input="onEditInput('panel', activePanelItem, $event)"
+              @focusout="onEditFocusOut('panel', $event)"
+            >
+              <div v-if="panelPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
+                <div class="cm-qcard-conflict-txt">This question was answered on another device. Your typed words are still below.</div>
+                <div class="cm-qcard-conflict-actions">
+                  <button type="button" class="cm-btn xs alt" @click="clearPinnedEdit">Move on</button>
+                </div>
+              </div>
+              <BridgeAnswerPanel
+                ref="panelAnswerRef"
+                :key="activePanelItem.id"
+                :item="activePanelItem"
+                :me="state.me"
+                :general-room="generalRoom"
+                :can-reply-list="panelCanReplyList"
+                :remaining-count="remainingWaitingForMe"
+                :busy="answerBusy"
+                :error="answerErr"
+                :task="displayTaskFor(activePanelItem)"
+                :task-loading="Boolean(activePanelItem.taskId && taskLoading[activePanelItem.taskId])"
+                :task-error="activePanelItem.taskId ? taskErrors[activePanelItem.taskId] : ''"
+                :list-sent-note="replySentNote"
+                :show-title="false"
+                :auto-focus="panelAutoFocus"
+                :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
+                @answer="onAnswerCard"
+                @undo="(p) => onUndoCard(p.card)"
+                @later="onLater"
+                @send-list="onSendListReply"
+                @close="back"
+                @see-in-chat="seeInChat"
+                @jump-source="(mid) => activePanelItem && onTaskJumpSource(activePanelItem, mid)"
+              />
+            </div>
             <dl>
-              <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
-              <template v-if="item.waitingOn"><dt>Waiting for</dt><dd>{{ sameName(item.waitingOn, list?.me ?? '') ? 'You' : item.waitingOn }}<span v-if="item.waitingKnown === false && !sameName(item.waitingOn, list?.me ?? '')" class="cm-hint"> (not in this chat)</span></dd></template>
-              <template v-if="item.updatedAt"><dt>Last change</dt><dd>{{ when(item.updatedAt) }}</dd></template>
+              <dt>Whose it is</dt><dd>{{ activePanelItem.owner || 'Nobody has taken it yet' }}</dd>
+              <template v-if="activePanelItem.waitingOn"><dt>Waiting for</dt><dd>{{ sameName(activePanelItem.waitingOn, list?.me ?? '') ? 'You' : activePanelItem.waitingOn }}<span v-if="activePanelItem.waitingKnown === false && !sameName(activePanelItem.waitingOn, list?.me ?? '')" class="cm-hint"> (not in this chat)</span></dd></template>
+              <template v-if="activePanelItem.updatedAt"><dt>Last change</dt><dd>{{ when(activePanelItem.updatedAt) }}</dd></template>
             </dl>
-            <p v-if="waitsForMe(item) && !item.card && !item.taskId && !(item.ownerSlug && item.ownerRoomId)" class="cm-hint">
-              {{ item.owner ? `No agent named ${item.owner} is in this chat.` : 'No agent has taken this card yet.' }}
+            <p v-if="waitsForMe(activePanelItem) && !activePanelItem.card && !activePanelItem.taskId && !(activePanelItem.ownerSlug && activePanelItem.ownerRoomId)" class="cm-hint">
+              {{ activePanelItem.owner ? `No agent named ${activePanelItem.owner} is in this chat.` : 'No agent has taken this card yet.' }}
             </p>
           </template>
         </template>
@@ -1280,14 +1401,20 @@ onBeforeUnmount(() => {
           <p v-if="placeId === 'screen'"><strong>{{ headline }}.</strong> {{ footnote }}</p>
 
           <template v-if="!placeId && !crewName">
-            <!-- Phone essentials: answer what waits for you right here with one tap; stays in place during Noted or 409 conflict -->
-            <div v-if="(waitingForMeItems.length || (notingPause && lastNoted) || answerConflict) && !cardOpen" class="cm-bridge-mobile-lead">
+            <!-- Phone essentials: answer what waits for you right here with one tap; stays in place during Noted, 409 conflict, or active typing -->
+            <div v-if="(activeLeadItem || (notingPause && lastNoted) || answerConflict) && !cardOpen" class="cm-bridge-mobile-lead">
               <h3 class="cm-bridge-mobile-lead-h">
                 {{ waitingForMeItems.length ? `Waiting for you (${waitingForMeItems.length})` : 'Waiting for you' }}
               </h3>
-              <div class="cm-bridge-mobile-lead-card">
+              <div
+                class="cm-bridge-mobile-lead-card"
+                @focusin="onEditFocusIn('lead', activeLeadItem, $event)"
+                @input="onEditInput('lead', activeLeadItem, $event)"
+                @focusout="onEditFocusOut('lead', $event)"
+              >
                 <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
-                  <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+                  <div v-if="answerConflict.freshCard.title" class="cm-qcard-conflict-title"><strong>{{ answerConflict.freshCard.title }}</strong></div>
+                  <div class="cm-qcard-conflict-txt">{{ answerConflict.label }}</div>
                   <div class="cm-qcard-conflict-actions">
                     <button
                       v-if="answerConflict.kind === 'answer'"
@@ -1330,30 +1457,38 @@ onBeforeUnmount(() => {
                     >Next ({{ remainingWaitingForMe }} left)</button>
                   </div>
                 </div>
-                <BridgeAnswerPanel
-                  v-else-if="waitingForMeItems.length"
-                  :item="waitingForMeItems[0]"
-                  :me="state.me"
-                  :general-room="generalRoom"
-                  :can-reply-list="Boolean(!waitingForMeItems[0].card && !waitingForMeItems[0].taskId && canAnswerInChat(waitingForMeItems[0]))"
-                  :remaining-count="remainingWaitingForMe - 1"
-                  :busy="answerBusy"
-                  :error="answerErr"
-                  :task="displayTaskFor(waitingForMeItems[0])"
-                  :task-loading="Boolean(waitingForMeItems[0].taskId && taskLoading[waitingForMeItems[0].taskId])"
-                  :task-error="waitingForMeItems[0].taskId ? taskErrors[waitingForMeItems[0].taskId] : ''"
-                  :list-sent-note="replySentNote"
-                  :show-key-hints="false"
-                  @answer="onAnswerCard"
-                  @undo="(p) => onUndoCard(p.card)"
-                  @later="() => waitingForMeItems.length > 1 ? open(waitingForMeItems[1], false) : undefined"
-                  @send-list="onSendListReply"
-                  @see-in-chat="seeInChat"
-                  @jump-source="(mid) => onTaskJumpSource(waitingForMeItems[0], mid)"
-                />
+                <template v-else-if="activeLeadItem">
+                  <div v-if="leadPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
+                    <div class="cm-qcard-conflict-txt">This question was answered on another device. Your typed words are still below.</div>
+                    <div class="cm-qcard-conflict-actions">
+                      <button type="button" class="cm-btn xs alt" @click="clearPinnedEdit">Move on</button>
+                    </div>
+                  </div>
+                  <BridgeAnswerPanel
+                    :key="activeLeadItem.id"
+                    :item="activeLeadItem"
+                    :me="state.me"
+                    :general-room="generalRoom"
+                    :can-reply-list="Boolean(!activeLeadItem.card && !activeLeadItem.taskId && canAnswerInChat(activeLeadItem))"
+                    :remaining-count="Math.max(0, remainingWaitingForMe - 1)"
+                    :busy="answerBusy"
+                    :error="answerErr"
+                    :task="displayTaskFor(activeLeadItem)"
+                    :task-loading="Boolean(activeLeadItem.taskId && taskLoading[activeLeadItem.taskId])"
+                    :task-error="activeLeadItem.taskId ? taskErrors[activeLeadItem.taskId] : ''"
+                    :list-sent-note="replySentNote"
+                    :show-key-hints="false"
+                    @answer="onAnswerCard"
+                    @undo="(p) => onUndoCard(p.card)"
+                    @later="() => { clearPinnedEdit(); if (extraLeadItems.length > 0) open(extraLeadItems[0], false) }"
+                    @send-list="onSendListReply"
+                    @see-in-chat="seeInChat"
+                    @jump-source="(mid) => activeLeadItem && onTaskJumpSource(activeLeadItem, mid)"
+                  />
+                </template>
               </div>
               <button
-                v-for="extra in (notingPause ? waitingForMeItems : waitingForMeItems.slice(1))"
+                v-for="extra in extraLeadItems"
                 :key="'lead-' + extra.id"
                 type="button"
                 class="cm-bridge-row"

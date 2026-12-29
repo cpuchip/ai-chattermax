@@ -41,8 +41,9 @@ var (
 	ErrCardBadInput    = errors.New("invalid card input")
 	ErrCardAnswering   = errors.New("somebody is answering right now, try again in a minute")
 	ErrCardLocked      = errors.New("this card has already been answered and cannot be changed")
-	ErrCardStaleRev      = errors.New("this card changed since you opened it")
-	ErrCardAnswerChanged = errors.New("You already answered this on another device")
+	ErrCardStaleRev           = errors.New("this card changed since you opened it")
+	ErrCardAnswerChanged      = errors.New("You already answered this on another device")
+	ErrCardUndoReloadRequired = errors.New("Reload the page to take this back")
 	ErrCardUndoExpired   = errors.New("the minute to take back your answer has passed")
 	ErrCardNoAnswer    = errors.New("you have not answered this card")
 	ErrCardRateLimited = errors.New("card limit reached")
@@ -1253,12 +1254,18 @@ func (s *Store) UndoCardAnswer(ctx context.Context, userID, cardID string) (Card
 // window. When checkRev is true, rev must match the card's current rev. Every
 // 409 conflict error returns the current human CardView alongside the error.
 func (s *Store) UndoCardAnswerWithRev(ctx context.Context, userID, cardID string, rev int, checkRev bool) (CardView, error) {
-	return s.UndoCardAnswerWithCheck(ctx, userID, cardID, rev, checkRev, nil)
+	return s.undoCardAnswer(ctx, userID, cardID, rev, checkRev, nil, false)
 }
 
-// UndoCardAnswerWithCheck removes the caller's tap while verifying rev and,
-// when provided, that the caller saw the current answer timestamp.
+// UndoCardAnswerWithCheck removes the caller's tap while verifying rev and that
+// the caller supplied and matched the current answer timestamp. An omitted
+// seenAnswerAt when an answer exists is refused with ErrCardUndoReloadRequired
+// so an old tab cannot silently wipe another device's answer.
 func (s *Store) UndoCardAnswerWithCheck(ctx context.Context, userID, cardID string, rev int, checkRev bool, seenAnswerAt *string) (CardView, error) {
+	return s.undoCardAnswer(ctx, userID, cardID, rev, checkRev, seenAnswerAt, true)
+}
+
+func (s *Store) undoCardAnswer(ctx context.Context, userID, cardID string, rev int, checkRev bool, seenAnswerAt *string, requireSeen bool) (CardView, error) {
 	if !isValidUUID(cardID) {
 		return CardView{}, ErrCardNotFound
 	}
@@ -1331,7 +1338,7 @@ func (s *Store) UndoCardAnswerWithCheck(ctx context.Context, userID, cardID stri
 		}
 		return hv, ErrCardUndoExpired
 	}
-	if seenAnswerAt != nil {
+	if requireSeen || seenAnswerAt != nil {
 		var existingAns *CardAnswer
 		for i := range answers {
 			if answers[i].ByID == userID {
@@ -1345,6 +1352,13 @@ func (s *Store) UndoCardAnswerWithCheck(ctx context.Context, userID, cardID stri
 				return CardView{}, berr
 			}
 			return hv, ErrCardNoAnswer
+		}
+		if seenAnswerAt == nil {
+			hv, berr := currentView()
+			if berr != nil {
+				return CardView{}, berr
+			}
+			return hv, ErrCardUndoReloadRequired
 		}
 		if !matchesSeenAnswerAt(*seenAnswerAt, existingAns) {
 			hv, berr := currentView()

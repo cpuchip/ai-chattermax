@@ -257,6 +257,14 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 			"card":  card,
 		})
 		return
+	case errors.Is(err, store.ErrCardUndoReloadRequired):
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": store.ErrCardUndoReloadRequired.Error(),
+			"code":  "answer_changed",
+			"card":  card,
+		})
+		return
 	case errors.Is(err, store.ErrCardStaleRev):
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusConflict, map[string]any{

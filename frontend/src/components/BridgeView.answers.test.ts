@@ -1165,4 +1165,113 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     expect(ansSpy2).toHaveBeenLastCalledWith('card-phone-409', 1, 'Change one', '', '2026-12-29T06:01:00Z')
     w2.unmount()
   })
+
+  it('holds the shown card by id while typing so a list change never sends typed words to a different card, and names the card / taken-back state clearly', async () => {
+    const typeInto = (el: HTMLInputElement, more: string) => {
+      el.value += more
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const makePair = () => ({
+      A: makeCard({ id: 'card-a', title: 'Question A', waitingOnIds: ['u1'], waitingOn: [{ id: 'u1', name: 'Alice' }] }),
+      B: makeCard({ id: 'card-b', title: 'Question B', waitingOnIds: ['u1'], waitingOn: [{ id: 'u1', name: 'Alice' }] }),
+    })
+
+    for (const how of ['A answered on another device', 'new question B arrives in front'] as const) {
+      for (const where of ['lead', 'chair-popover', 'right-panel'] as const) {
+        vi.restoreAllMocks()
+        localStorage.clear()
+        setupState()
+        const { A, B } = makePair()
+        const first = how.startsWith('A') ? [A, B] : [A]
+        const then = how.startsWith('A') ? [B] : [B, A]
+        vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+          enabled: true,
+          as_of: '2026-12-29T06:00:00Z',
+          status: 'ok',
+          has_more: false,
+          me: 'Alice',
+          items: [],
+        })
+        const openSpy = vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard(first))
+        const sentSpy = vi.spyOn(api, 'answerCard').mockRejectedValue(new Error('stop here'))
+        Object.defineProperty(window, 'matchMedia', {
+          configurable: true,
+          value: () => ({ matches: where === 'chair-popover', addEventListener() {}, removeEventListener() {} }),
+        })
+
+        const w = track(mount(BridgeView, { attachTo: document.body }))
+        await flushPromises()
+        let box = '.cm-bridge-mobile-lead-card'
+        if (where !== 'lead') {
+          const vm = w.vm as unknown as { $: { setupState: Record<string, (x: unknown) => Promise<void>> } }
+          await vm.$.setupState.go({ waiter: 'Alice', pop: true })
+          await flushPromises()
+          box = where === 'chair-popover' ? '.cm-bridge-pop' : '.cm-bridge-panel'
+        }
+        const inputWrap = w.find(`${box} .cm-qcard-words-input`)
+        expect(inputWrap.exists(), `${where}/${how}: input should exist`).toBe(true)
+        const input = inputWrap.element as HTMLInputElement
+        input.focus()
+        typeInto(input, 'No, because of ')
+        await flushPromises()
+
+        // List changes live (either A answered elsewhere or B arrives in front).
+        openSpy.mockResolvedValue(makeOpenBoard(then))
+        state.openBoard = makeOpenBoard(then)
+        await flushPromises()
+
+        expect(input.isConnected, `${where}/${how}: input must stay connected`).toBe(true)
+        expect(document.activeElement, `${where}/${how}: input must keep focus`).toBe(input)
+        expect(input.value, `${where}/${how}: typed words must stay in the same box`).toBe('No, because of ')
+        if (how.startsWith('A')) {
+          expect(w.find(box).text(), `${where}/${how}: must say card was answered elsewhere`).toContain('answered on another device')
+        }
+
+        // User finishes typing and presses Enter: MUST submit to card-a, NEVER card-b!
+        typeInto(input, 'the cost')
+        await flushPromises()
+        const form = input.closest('form')
+        expect(form).not.toBeNull()
+        form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        await flushPromises()
+
+        const calls = sentSpy.mock.calls.map((c) => [c[0], c[3]])
+        expect(calls, `${where}/${how}: words must go to card-a, never card-b`).toEqual([['card-a', 'No, because of the cost']])
+        w.unmount()
+      }
+    }
+
+    // Wording checks: Bridge 409 banner names the card, and taken-back answer says taken back (never "another choice").
+    vi.restoreAllMocks()
+    localStorage.clear()
+    setupState()
+    const card = makeCard({ id: 'card-wording', title: 'Watch lantern color?' })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([card]))
+      .mockResolvedValue(makeOpenBoard([]))
+    const takenBackErr = Object.assign(new Error('answer changed'), {
+      status: 409,
+      data: { code: 'answer_changed', card: { ...card, answers: [] } },
+    })
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(takenBackErr)
+
+    const wWording = track(mount(BridgeView))
+    await flushPromises()
+    const btn = wWording.findAll('.cm-bridge-mobile-lead-card .cm-qcard-choice')[0]
+    await btn.trigger('click')
+    await flushPromises()
+    const bannerText = wWording.find('.cm-bridge-mobile-lead-card .cm-qcard-conflict').text()
+    expect(bannerText).toContain('Watch lantern color?')
+    expect(bannerText).toContain('taken back on another device')
+    expect(bannerText).not.toContain('another choice')
+    wWording.unmount()
+  })
 })

@@ -181,8 +181,8 @@ func TestCardAnswerLiveSyncAcrossDevices(t *testing.T) {
 		t.Fatalf("unexpected live synced answer: %+v", ans0)
 	}
 
-	// Phone undoes the answer -> Computer MUST receive live card.changed with empty answers.
-	ureq, _ := http.NewRequest("DELETE", ts.URL+"/api/cards/"+created.ID+"/answer?rev="+fmt.Sprint(created.Rev), nil)
+	// Phone undoes the answer (with seenAnswerAt) -> Computer MUST receive live card.changed with empty answers.
+	ureq, _ := http.NewRequest("DELETE", ts.URL+"/api/cards/"+created.ID+"/answer?rev="+fmt.Sprint(created.Rev)+"&seenAnswerAt="+fmt.Sprint(ans0["at"]), nil)
 	ureq.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
 	uresp, err := http.DefaultClient.Do(ureq)
 	if err != nil {
@@ -391,6 +391,135 @@ func TestCardStaleAnswerAndUndoRefused409(t *testing.T) {
 	}
 	if ansList, _ := undoOK["answers"].([]any); len(ansList) != 0 {
 		t.Fatalf("expected empty answers after fresh undo, got %+v", ansList)
+	}
+}
+
+func TestOldPageUndoWithoutSeenAnswerAtRefused409(t *testing.T) {
+	ctx := context.Background()
+	st := openCardSyncTestStore(t)
+	suf := fmt.Sprintf("%d", time.Now().UnixNano())
+	alice, err := st.UpsertUserBySubject(ctx, "old-undo-alice-"+suf, "Alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, "old-undo-sv-"+suf, "Conflict Server", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rm, err := st.CreateRoom(ctx, sv.ID, "old-undo-rm-"+suf, "general", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := st.CreatePersona(ctx, sv.ID, alice.ID, "old-undo-helper-"+suf, "Helper", "", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantPersonaRoom(ctx, helper.ID, rm.ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	helperKey, err := st.MintPersonaKey(ctx, helper.ID, "old-undo-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceTok, err := st.CreateSession(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetCardUserResolver(authSvc.UserFromRequest)
+
+	regMux := http.NewServeMux()
+	api.Register(regMux)
+	root := http.NewServeMux()
+	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)
+	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)
+	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)
+	root.Handle("/", authSvc.Required(regMux))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	cardBody, _ := json.Marshal(map[string]any{
+		"roomId":       rm.ID,
+		"kind":         "question",
+		"title":        "Deploy window?",
+		"text":         "Pick a time",
+		"choices":      []string{"Morning", "Evening"},
+		"waitingOnIds": []string{alice.ID},
+	})
+	creq, _ := http.NewRequest("POST", ts.URL+"/api/persona/cards", bytes.NewReader(cardBody))
+	creq.Header.Set("Content-Type", "application/json")
+	creq.Header.Set("Authorization", "Bearer "+helperKey)
+	cresp, err := http.DefaultClient.Do(creq)
+	if err != nil || cresp.StatusCode != 201 {
+		t.Fatalf("create card: err=%v status=%v", err, cresp.StatusCode)
+	}
+	var created store.CardView
+	_ = json.NewDecoder(cresp.Body).Decode(&created)
+	cresp.Body.Close()
+
+	postAnswer := func(payload map[string]any) (int, map[string]any) {
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest("POST", ts.URL+"/api/cards/"+created.ID+"/answer", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	deleteUndo := func(query string) (int, map[string]any) {
+		req, _ := http.NewRequest("DELETE", ts.URL+"/api/cards/"+created.ID+"/answer"+query, nil)
+		req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Phone answers Morning, then another device changes it to Evening.
+	code, firstBody := postAnswer(map[string]any{"rev": created.Rev, "choice": "Morning", "note": "phone note"})
+	if code != 200 {
+		t.Fatalf("first answer = %d, want 200", code)
+	}
+	firstAt := fmt.Sprint(firstBody["answers"].([]any)[0].(map[string]any)["at"])
+	code, _ = postAnswer(map[string]any{"rev": created.Rev, "choice": "Evening", "note": "deliberate change", "seenAnswerAt": firstAt})
+	if code != 200 {
+		t.Fatalf("change to Evening = %d, want 200", code)
+	}
+
+	// Old page (without seenAnswerAt) presses Undo -> MUST be 409, nothing deleted, own reload sentence!
+	code, u := deleteUndo("?rev=" + fmt.Sprint(created.Rev))
+	if code != 409 {
+		t.Fatalf("old page undo without seenAnswerAt = %d, want 409 (body=%v)", code, u)
+	}
+	if got := fmt.Sprint(u["error"]); got != "Reload the page to take this back" {
+		t.Fatalf("old page undo error = %q, want %q", got, "Reload the page to take this back")
+	}
+	cardAfterUndo, _ := u["card"].(map[string]any)
+	ansAfterUndo, _ := cardAfterUndo["answers"].([]any)
+	if len(ansAfterUndo) != 1 || ansAfterUndo[0].(map[string]any)["choice"] != "Evening" {
+		t.Fatalf("Evening answer must remain intact after old-page undo 409, got %+v", ansAfterUndo)
+	}
+
+	// Old page then tries to answer as if first (without seenAnswerAt) -> MUST also be 409!
+	code, u2 := postAnswer(map[string]any{"rev": created.Rev, "choice": "Morning", "note": ""})
+	if code != 409 || u2["code"] != "answer_changed" {
+		t.Fatalf("old page follow-up answer = (%d, %v), want (409, code=answer_changed)", code, u2)
+	}
+	cardAfterAns, _ := u2["card"].(map[string]any)
+	ansAfterAns, _ := cardAfterAns["answers"].([]any)
+	if len(ansAfterAns) != 1 || ansAfterAns[0].(map[string]any)["choice"] != "Evening" {
+		t.Fatalf("Evening answer must still remain intact, got %+v", ansAfterAns)
 	}
 }
 

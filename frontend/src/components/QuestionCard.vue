@@ -135,11 +135,15 @@ function formatAnswerTime(iso?: string): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-function formatOtherDeviceChoice(card: CardView): string {
+function formatConflictMessage(card: CardView): string {
   const ans = (card.answers ?? []).find((a) => a.byId === props.me?.id)
-  if (!ans) return 'another choice'
-  if (ans.choice && ans.note) return `${ans.choice} ("${ans.note}")`
-  return ans.choice || ans.note || 'another choice'
+  if (!ans) return 'Your answer was taken back on another device.'
+  const choice = ans.choice && ans.note
+    ? `${ans.choice} ("${ans.note}")`
+    : (ans.choice || ans.note || '')
+  return choice
+    ? `You already answered this on another device: ${choice}`
+    : 'You already answered this on another device.'
 }
 
 function extractAnswerConflict(e: unknown): CardView | null {
@@ -192,7 +196,7 @@ async function submitAnswer(choice: string | null) {
         freshCard,
         choice,
         note: trimmedNote,
-        label: formatOtherDeviceChoice(freshCard),
+        label: formatConflictMessage(freshCard),
         kind: 'answer',
       }
       emit('updated', freshCard)
@@ -231,7 +235,7 @@ async function confirmChangeAnswer() {
       conflict.value = {
         ...cur,
         freshCard: newerCard,
-        label: formatOtherDeviceChoice(newerCard),
+        label: formatConflictMessage(newerCard),
       }
       emit('updated', newerCard)
     } else {
@@ -264,7 +268,7 @@ async function undoAnswer() {
         freshCard,
         choice: null,
         note: '',
-        label: formatOtherDeviceChoice(freshCard),
+        label: formatConflictMessage(freshCard),
         kind: 'undo',
       }
       emit('updated', freshCard)
@@ -434,7 +438,7 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
     </div>
 
     <div v-if="conflict" class="cm-qcard-conflict" role="alert">
-      <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ conflict.label }}</div>
+      <div class="cm-qcard-conflict-txt">{{ conflict.label }}</div>
       <div class="cm-qcard-conflict-actions">
         <button
           v-if="conflict.kind === 'answer'"
