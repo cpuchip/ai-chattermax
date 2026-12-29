@@ -371,9 +371,55 @@ func TestMessageAboutCardServerRules(t *testing.T) {
 		AboutCardID: privCard.ID,
 		Echo:        true,
 	}, &alice, nil)
-	afterAns, ok := nextMessage(humanClient)
-	if !ok || afterAns.Message.AboutCard == nil || afterAns.Message.AboutCard.ID != privCard.ID {
+	if afterAns, ok := nextMessage(humanClient); !ok || afterAns.Message.AboutCard == nil || afterAns.Message.AboutCard.ID != privCard.ID {
 		t.Fatalf("expected spoken message about already-answered card to still land with aboutCard, got ok=%v msg=%+v", ok, afterAns)
+	}
+
+	// 7. Outsider human (not a member of privRoom) trying to link privCard gets the exact same uniform error as a missing card.
+	outsider, err := st.UpsertUserBySubject(ctx, "out-"+suf, "Bob", "out-"+suf+"@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsiderClient := &Client{
+		send: make(chan []byte, 64),
+		who:  Participant{ID: outsider.ID, Name: outsider.DisplayName, Kind: "human"},
+		subs: make(map[string]bool),
+		hub:  hub,
+	}
+	hub.register(outsiderClient)
+	drain(outsiderClient)
+	h.handleMessage(outsiderClient, clientFrame{
+		Type:        "message",
+		Channel:     pubRoom.ID,
+		Body:        "Trying to peek at private card",
+		AboutCardID: privCard.ID,
+		Echo:        true,
+	}, &outsider, nil)
+	outsiderErr, ok := nextError(outsiderClient)
+	if !ok || outsiderErr != missingCardErr {
+		t.Fatalf("outsider error must match missing card error: got ok=%v %q want %q", ok, outsiderErr, missingCardErr)
+	}
+
+	// 8. Persona with read-only grant in privRoom is refused when sending aboutCardId.
+	if _, err := st.UpdatePersonaRoomGrant(ctx, cora.ID, privRoom.ID, alice.ID, store.PersonaGrantPatch{
+		WriteMode: strPtr("read"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	drain(personaClient)
+	drain(humanClient)
+	h.handleMessage(personaClient, clientFrame{
+		Type:        "message",
+		Channel:     privRoom.ID,
+		Body:        "Read-only persona trying to speak about card",
+		AboutCardID: privCard.ID,
+		Echo:        true,
+	}, nil, &cora)
+	if errMsg, ok := nextError(personaClient); !ok || errMsg == "" {
+		t.Fatalf("expected error refusing aboutCardId from read-only persona")
+	}
+	if _, got := nextMessage(humanClient); got {
+		t.Fatalf("read-only persona aboutCardId message must not broadcast")
 	}
 }
 
