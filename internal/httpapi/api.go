@@ -1117,7 +1117,7 @@ func (a *API) openDM(w http.ResponseWriter, r *http.Request) {
 	switch in.Kind {
 	case "user_persona":
 		p, err := a.store.GetPersona(r.Context(), in.PersonaID)
-		if err != nil {
+		if err != nil || p.Status != "active" {
 			writeErr(w, 404, "persona not found")
 			return
 		}

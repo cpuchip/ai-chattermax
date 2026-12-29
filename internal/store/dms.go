@@ -37,7 +37,7 @@ func (s *Store) OpenDMWithPersona(ctx context.Context, userID, personaID string)
 	var dmEnabled bool
 	var displayName string
 	if err := s.pool.QueryRow(ctx,
-		`SELECT server_id, dm_enabled, display_name FROM personas WHERE id = $1`, personaID,
+		`SELECT server_id, dm_enabled, display_name FROM personas WHERE id = $1 AND status = 'active'`, personaID,
 	).Scan(&serverID, &dmEnabled, &displayName); err != nil {
 		return DMSummary{}, fmt.Errorf("load persona: %w", err)
 	}
