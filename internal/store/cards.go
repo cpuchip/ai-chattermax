@@ -264,7 +264,7 @@ func validateCardSuggestAndAgainst(suggest, against string, choices []string) (s
 	suggest = strings.TrimSpace(suggest)
 	against = strings.TrimSpace(against)
 	if against != "" {
-		if strings.ContainsAny(against, "\r\n") {
+		if strings.ContainsAny(against, "\r\n\u0085\u2028\u2029") {
 			return "", "", errBadInput("against must be a single line of at most 160 characters; put longer reasons in the question text")
 		}
 		if utf8.RuneCountInString(against) > CardMaxAgainstRunes {
@@ -442,11 +442,7 @@ func resolveWaiters(ctx context.Context, q cardQueryer, roomID string, ids []str
 	return waiters, gone, nil
 }
 
-func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []CardAnswer, forPersona bool, now time.Time) (CardView, error) {
-	waiters, gone, err := resolveWaiters(ctx, q, c.roomID, c.waitingOnIDs)
-	if err != nil {
-		return CardView{}, err
-	}
+func newCardView(c rawCard, waiters, gone []CardWaiter, answers []CardAnswer, forPersona bool, now time.Time) CardView {
 	ownerID := ""
 	if c.ownerPersonaID != nil {
 		ownerID = *c.ownerPersonaID
@@ -454,6 +450,9 @@ func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []Card
 	wakeMsgID := ""
 	if c.wakeMessageID != nil {
 		wakeMsgID = *c.wakeMessageID
+	}
+	if answers == nil {
+		answers = []CardAnswer{}
 	}
 	v := CardView{
 		ID:             c.id,
@@ -486,6 +485,17 @@ func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []Card
 	if len(gone) > 0 {
 		v.WaitingStatus = "member_left"
 	}
+	if c.pieceID != nil && *c.pieceID != "" {
+		ver := 0
+		if c.pieceVersion != nil {
+			ver = *c.pieceVersion
+		}
+		title := ""
+		if c.pieceTitle != nil {
+			title = *c.pieceTitle
+		}
+		v.Piece = &CardPieceRef{ID: *c.pieceID, Version: ver, Title: title}
+	}
 
 	if forPersona {
 		// Agents never see partial or pending answers
@@ -500,13 +510,21 @@ func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []Card
 				v.State = "open"
 			}
 		}
-		return v, nil
+		return v
 	}
 
 	v.Answers = answers
 	v.PendingUntil = c.pendingUntil
 	v.NotifiedAt = c.notifiedAt
-	return v, nil
+	return v
+}
+
+func buildCardView(ctx context.Context, q cardQueryer, c rawCard, answers []CardAnswer, forPersona bool, now time.Time) (CardView, error) {
+	waiters, gone, err := resolveWaiters(ctx, q, c.roomID, c.waitingOnIDs)
+	if err != nil {
+		return CardView{}, err
+	}
+	return newCardView(c, waiters, gone, answers, forPersona, now), nil
 }
 
 // CreateCard creates a new question card in roomID authored by persona p.

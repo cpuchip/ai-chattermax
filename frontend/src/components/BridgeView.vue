@@ -82,6 +82,7 @@ const replySentNote = ref('')
 const answerBusy = ref(false)
 const answerErr = ref('')
 const stopBusy = ref(false)
+const stopErr = ref('')
 const lastNoted = ref<NotedAnswer | null>(null)
 const notingPause = ref(false)
 const nowMs = ref(Date.now())
@@ -292,15 +293,63 @@ const remainingWaitingForMe = computed(() =>
 const waitingForMeItems = computed(() =>
   items.value.filter((i) => waitsForMe(i)),
 )
-const workingRoom = computed(() =>
-  state.rooms.find((r) => r.roomKind === 'working') ?? null,
+const workingRooms = computed(() =>
+  state.rooms.filter((r) => r.roomKind === 'working'),
 )
-async function toggleWorkingStop() {
-  const r = workingRoom.value
-  if (!r || stopBusy.value) return
+const stoppedWorkingRooms = computed(() =>
+  workingRooms.value.filter((r) => Boolean(r.workingPaused)),
+)
+const anyUnpausedWorkingRoom = computed(() =>
+  workingRooms.value.some((r) => !r.workingPaused),
+)
+const bridgeStoppedSummary = computed(() => {
+  const n = stoppedWorkingRooms.value.length
+  if (n === 0) return ''
+  if (n === 1) return `Agents stopped in #${stoppedWorkingRooms.value[0].name}`
+  return `Agents stopped in ${n} rooms`
+})
+
+async function stopAllWorkingRooms() {
+  const targets = workingRooms.value.filter((r) => !r.workingPaused)
+  if (!targets.length || stopBusy.value) return
   stopBusy.value = true
+  stopErr.value = ''
+  const failed: string[] = []
   try {
-    await actions.updateRoomWork(r.id, { workingPaused: !r.workingPaused })
+    for (const r of targets) {
+      try {
+        await actions.updateRoomWork(r.id, { workingPaused: true })
+      } catch (e) {
+        const msg = (e as Error).message || 'failed'
+        failed.push(`#${r.name} (${msg})`)
+      }
+    }
+    if (failed.length) {
+      stopErr.value = `Could not stop ${failed.join(', ')}.`
+    }
+  } finally {
+    stopBusy.value = false
+  }
+}
+
+async function resumeWorkingRooms() {
+  const targets = stoppedWorkingRooms.value
+  if (!targets.length || stopBusy.value) return
+  stopBusy.value = true
+  stopErr.value = ''
+  const failed: string[] = []
+  try {
+    for (const r of targets) {
+      try {
+        await actions.updateRoomWork(r.id, { workingPaused: false })
+      } catch (e) {
+        const msg = (e as Error).message || 'failed'
+        failed.push(`#${r.name} (${msg})`)
+      }
+    }
+    if (failed.length) {
+      stopErr.value = `Could not resume ${failed.join(', ')}.`
+    }
   } finally {
     stopBusy.value = false
   }
@@ -409,13 +458,14 @@ function advanceAfterNoted() {
   }
 }
 
-async function onAnswerCard(payload: { card: CardView; choice: string; note: string }) {
+async function onAnswerCard(payload: { card: CardView; choice: string; note: string; done?: () => void }) {
   if (answerBusy.value) return
   answerBusy.value = true
   answerErr.value = ''
   clearAdvanceTimer()
   try {
     const updated = await actions.answerCard(payload.card.id, payload.card.rev, payload.choice, payload.note)
+    payload.done?.()
     applyCardLocally(updated)
     const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
     lastNoted.value = {
@@ -473,7 +523,7 @@ function onLater() {
   }
 }
 
-function onSendListReply(payload: { item: BridgeItem; text: string }) {
+function onSendListReply(payload: { item: BridgeItem; text: string; done?: () => void }) {
   const c = payload.item
   const r = generalRoom.value
   const text = payload.text.trim()
@@ -481,6 +531,7 @@ function onSendListReply(payload: { item: BridgeItem; text: string }) {
   const body = `@${c.ownerSlug}, about "${c.title}": ${text}`
   const ok = actions.sendToRoom(r.id, body)
   if (ok) {
+    payload.done?.()
     // Never say "answered" when only a chat message went out.
     replySentNote.value = 'Sent, waiting for the list.'
   } else {
@@ -718,13 +769,12 @@ onBeforeUnmount(() => {
       <span v-if="list?.sample" class="topic">Made-up cards and people</span>
       <div class="cm-bridge-head-ctl">
         <button
-          v-if="workingRoom"
+          v-if="workingRooms.length && (anyUnpausedWorkingRoom || stopErr)"
           type="button"
-          class="cm-btn xs cm-bridge-stop-btn"
-          :class="workingRoom.workingPaused ? 'alt' : 'danger'"
-          :disabled="stopBusy"
-          @click="toggleWorkingStop"
-        >{{ workingRoom.workingPaused ? 'Stopped' : 'Stop' }}</button>
+          class="cm-btn xs danger cm-bridge-stop-btn"
+          :disabled="stopBusy || !anyUnpausedWorkingRoom"
+          @click="stopAllWorkingRooms"
+        >Stop</button>
         <button
           type="button"
           class="cm-btn xs alt cm-bridge-mobile-toggle"
@@ -732,6 +782,18 @@ onBeforeUnmount(() => {
         >{{ mobileShowRoom ? 'Back to list' : 'Show room' }}</button>
       </div>
     </header>
+
+    <div v-if="stoppedWorkingRooms.length || stopErr" class="cm-bridge-stopped-strip" role="status">
+      <span v-if="bridgeStoppedSummary" class="cm-bridge-stopped-msg">{{ bridgeStoppedSummary }}</span>
+      <span v-if="stopErr" class="cm-err-inline" role="alert">{{ stopErr }}</span>
+      <button
+        v-if="stoppedWorkingRooms.length"
+        type="button"
+        class="cm-btn xs alt cm-bridge-resume-btn"
+        :disabled="stopBusy"
+        @click="resumeWorkingRooms"
+      >Resume agents</button>
+    </div>
 
     <div class="cm-bridge-grid" :class="{ 'mobile-room': mobileShowRoom }">
       <div class="cm-bridge-room-col">

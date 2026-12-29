@@ -3258,6 +3258,24 @@ input, textarea, select { font-family: inherit; }
 .cm-bridge-panel-noted {
   margin-bottom: 10px;
 }
+.cm-bridge-stopped-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: rgba(127, 29, 29, 0.28);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.45);
+  font-size: 13px;
+}
+.cm-stop-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .cm-bridge-panel-item-head {
   display: flex;
   align-items: flex-start;
@@ -4229,6 +4247,8 @@ input, textarea, select { font-family: inherit; }
   font-size: 13px;
   line-height: 1.38;
   color: var(--ship-text-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .cm-qcard-suggest-tag {
   font-size: 11px;

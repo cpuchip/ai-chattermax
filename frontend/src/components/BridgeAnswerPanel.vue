@@ -31,10 +31,10 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  answer: [payload: { card: CardView; choice: string; note: string }]
+  answer: [payload: { card: CardView; choice: string; note: string; done?: () => void }]
   undo: [payload: { card: CardView }]
   later: [item: BridgeItem]
-  'send-list': [payload: { item: BridgeItem; text: string }]
+  'send-list': [payload: { item: BridgeItem; text: string; done?: () => void }]
   next: []
   close: []
   'see-in-chat': [item: BridgeItem]
@@ -138,8 +138,13 @@ function onPanelKeydown(e: KeyboardEvent) {
 function onSubmitListReply() {
   const txt = listReplyText.value.trim()
   if (!txt || !props.canReplyList || props.busy) return
-  emit('send-list', { item: props.item, text: txt })
-  listReplyText.value = ''
+  emit('send-list', {
+    item: props.item,
+    text: txt,
+    done: () => {
+      listReplyText.value = ''
+    },
+  })
 }
 
 defineExpose({ focusFirst, onPanelKeydown })

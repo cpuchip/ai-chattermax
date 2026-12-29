@@ -2702,14 +2702,13 @@ watch(
             🔒 Members<span v-if="privateMemberTotal" class="cm-pins-cnt">{{ privateMemberTotal }}</span>
           </button>
           <button
-            v-if="state.me && (isWorkingRoom || isWorkingStopped)"
+            v-if="state.me && (isWorkingRoom || isWorkingStopped) && stopActionNextPaused"
             type="button"
-            class="cm-btn xs cm-work-stop-btn"
-            :class="stopActionNextPaused ? 'danger' : ''"
+            class="cm-btn xs danger cm-work-stop-btn"
             :disabled="workBusy"
-            @click="setRoomWork({ workingPaused: stopActionNextPaused })"
+            @click="setRoomWork({ workingPaused: true })"
           >
-            {{ stopActionLabel }}
+            {{ isWorkingStopped ? 'Stop too' : 'Stop agents' }}
           </button>
           <button type="button" class="cm-btn xs alt cm-work-usage-btn" :aria-expanded="workPanelOpen" @click="toggleWorkPanel">
             {{ workPanelOpen ? 'Close' : (isRoomAdmin ? 'Room settings' : 'Room usage') }}
@@ -2847,7 +2846,20 @@ watch(
       </div>
     </div>
 
-    <div v-if="!dm && isWorkingStopped && (stopsOpen || !myStop)" class="cm-stop-bar" role="status">
+    <div v-if="!dm && isWorkingStopped" class="cm-stop-bar" role="status">
+      <div class="cm-stop-bar-row">
+        <span class="cm-stop-note">
+          <template v-if="myStop">You stopped agents here.</template>
+          <template v-else>You can still write here, and ask an agent by name.</template>
+        </span>
+        <button
+          v-if="state.me && (myStop || canLiftOrphanStop)"
+          type="button"
+          class="cm-btn xs alt cm-work-resume-btn"
+          :disabled="workBusy"
+          @click="setRoomWork({ workingPaused: false })"
+        >{{ myStop ? 'Lift my stop' : 'Resume agents' }}</button>
+      </div>
       <div v-if="stopsOpen" class="cm-stops-pop">
         <div v-if="roomStops.length === 1" class="cm-stop-detail">
           Stopped by <strong>{{ roomStops[0].name }}</strong> ({{ fmtUntil(roomStops[0].stoppedAt) }}). Only {{ roomStops[0].name }} can lift it.
@@ -2860,7 +2872,6 @@ watch(
         </template>
         <div v-else class="cm-stop-detail">Stopped until an owner or admin resumes agents.</div>
       </div>
-      <div v-if="!myStop" class="cm-stop-note">You can still write here, and ask an agent by name.</div>
     </div>
 
     <div v-if="workPanelOpen && !dm && room" class="cm-work-drawer" role="region" :aria-label="isRoomAdmin ? 'Room settings' : 'Room usage'">

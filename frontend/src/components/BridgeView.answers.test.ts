@@ -322,7 +322,7 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     // Own words alone emits answer with choice='' and note='Ship it tomorrow'
     await w.find('.cm-qcard-words-input').setValue('Ship it tomorrow')
     await w.find('.cm-qcard-words-row').trigger('submit')
-    expect(w.emitted('answer')?.[0]).toEqual([{ card: noChoiceCard, choice: '', note: 'Ship it tomorrow' }])
+    expect(w.emitted('answer')?.[0]).toEqual([{ card: noChoiceCard, choice: '', note: 'Ship it tomorrow', done: expect.any(Function) }])
     expect(ansSpy).not.toHaveBeenCalled()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
@@ -703,5 +703,184 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     expect(snip.find('script').exists()).toBe(false)
     expect(snip.text()).toContain('<script>window.__bad = 1</script>')
     state.ui.searchOpen = false
+  })
+
+  it('keeps typed own-words on 503, 409, and cut line (card + list reply) and clears only after server yes', async () => {
+    const card = makeCard({ id: 'card-keep', title: 'Keep typed words test' })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [
+        {
+          id: 'list-keep',
+          title: 'Shared list item',
+          level: 'needs_answer',
+          stopped: '',
+          text: 'Need a quick note.',
+          shortened: false,
+          owner: 'Cora',
+          owner_slug: 'cora',
+          owner_room_id: 'r-gen',
+          waiting_on: 'Alice',
+          waiting_known: true,
+          link: '',
+          updated_at: '2026-12-29T02:00:00Z',
+        },
+      ],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([card]))
+
+    const ansSpy = vi.spyOn(api, 'answerCard')
+      .mockRejectedValueOnce(new Error('503 service unavailable'))
+      .mockRejectedValueOnce(new Error('409 question changed'))
+      .mockResolvedValueOnce({
+        ...card,
+        rev: 2,
+        state: 'answered',
+        waitingOnIds: [],
+        waitingOn: [],
+        answers: [{ by: 'Alice', byId: 'u1', choice: '', note: 'Hold until morning', at: '2026-12-29T02:05:00Z' }],
+      })
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    const input = w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input')
+    await input.setValue('Hold until morning')
+
+    // 1. 503 failure keeps typed words
+    await w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-row').trigger('submit')
+    await flushPromises()
+    expect((w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').element as HTMLInputElement).value).toBe('Hold until morning')
+
+    // 2. 409 conflict keeps typed words
+    await w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-row').trigger('submit')
+    await flushPromises()
+    expect((w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').element as HTMLInputElement).value).toBe('Hold until morning')
+
+    // 3. Server yes clears and marks Noted
+    await w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-row').trigger('submit')
+    await flushPromises()
+    expect(ansSpy).toHaveBeenCalledTimes(3)
+    expect(w.find('.cm-bridge-noted').text()).toContain('Hold until morning')
+
+    // 4. Shared-list reply keeps typed words when line is cut (sendToRoom returns false), clears on true
+    const sendSpy = vi.spyOn(actions, 'sendToRoom')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true)
+    const listRow = w.findAll('.cm-bridge-row').find((r) => r.text().includes('Shared list item'))
+    expect(listRow?.exists()).toBe(true)
+    await listRow!.trigger('click')
+    await flushPromises()
+
+    const listInput = w.find('.cm-bridge-reply-input')
+    await listInput.setValue('Check the dock log')
+    await w.find('.cm-bridge-reply-form').trigger('submit')
+    await flushPromises()
+    expect((w.find('.cm-bridge-reply-input').element as HTMLInputElement).value).toBe('Check the dock log')
+
+    await w.find('.cm-bridge-reply-form').trigger('submit')
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledTimes(2)
+    expect((w.find('.cm-bridge-reply-input').element as HTMLInputElement).value).toBe('')
+    w.unmount()
+  })
+
+  it('Bridge Stop stops all working rooms, reports count, names failures, and stays stopped on rapid double-taps (120-1500ms)', async () => {
+    vi.useFakeTimers()
+    state.rooms = [
+      { id: 'r-gen', serverId: 's1', slug: 'general', name: 'General', visibility: 'public', roomKind: 'working', workingPaused: false },
+      { id: 'r-work', serverId: 's1', slug: 'workshop', name: 'Workshop', visibility: 'public', roomKind: 'working', workingPaused: false },
+    ]
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T02:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([]))
+
+    // First attempt: Workshop returns 503 -> names Workshop, keeps Stop button
+    const workSpy = vi.spyOn(actions, 'updateRoomWork').mockImplementation(async (roomId, patch) => {
+      if (roomId === 'r-work' && patch.workingPaused && workSpy.mock.calls.length <= 2) {
+        throw new Error('503 busy')
+      }
+      const r = state.rooms.find((x) => x.id === roomId)
+      if (r && patch.workingPaused !== undefined) r.workingPaused = patch.workingPaused
+      return r!
+    })
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    await w.find('.cm-bridge-stop-btn').trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-bridge-stopped-strip').text()).toContain('Agents stopped in #General')
+    expect(w.find('.cm-bridge-stopped-strip').text()).toContain('#Workshop')
+    expect(w.find('.cm-bridge-stop-btn').exists()).toBe(true)
+
+    // Retry stops remaining Workshop; now both stopped, Stop button cannot unpause even across 120/350/700/1500ms taps
+    await w.find('.cm-bridge-stop-btn').trigger('click')
+    await flushPromises()
+    expect(state.rooms.every((r) => r.workingPaused)).toBe(true)
+    expect(w.find('.cm-bridge-stopped-strip').text()).toContain('Agents stopped in 2 rooms')
+
+    for (const ms of [120, 350, 700, 1500]) {
+      vi.advanceTimersByTime(ms)
+      if (w.find('.cm-bridge-stop-btn').exists()) {
+        await w.find('.cm-bridge-stop-btn').trigger('click')
+        await flushPromises()
+      }
+      expect(state.rooms.every((r) => r.workingPaused)).toBe(true)
+    }
+
+    // Resume lives in the separate strip below header
+    const resumeBtn = w.find('.cm-bridge-stopped-strip .cm-bridge-resume-btn')
+    expect(resumeBtn.exists()).toBe(true)
+    await resumeBtn.trigger('click')
+    await flushPromises()
+    expect(state.rooms.every((r) => !r.workingPaused)).toBe(true)
+    w.unmount()
+  })
+
+  it('RoomView Stop is one-way and puts Resume in the separate stop bar below the header', async () => {
+    state.currentRoomId = 'r-gen'
+    state.currentDMId = ''
+    state.ui.view = 'chat'
+    state.rooms = [
+      { id: 'r-gen', serverId: 's1', slug: 'general', name: 'General', visibility: 'public', roomKind: 'working', workingPaused: false },
+    ]
+    state.messages = { 'r-gen': [] }
+    state.cards = { 'r-gen': [] }
+    state.tasks = { 'r-gen': [] }
+
+    const workSpy = vi.spyOn(actions, 'updateRoomWork').mockImplementation(async (roomId, patch) => {
+      const r = state.rooms.find((x) => x.id === roomId)!
+      if (patch.workingPaused !== undefined) r.workingPaused = patch.workingPaused
+      return r
+    })
+
+    const w = track(mount(RoomView))
+    await flushPromises()
+
+    expect(w.find('.cm-work-stop-btn').exists()).toBe(true)
+    await w.find('.cm-work-stop-btn').trigger('click')
+    await flushPromises()
+
+    expect(workSpy).toHaveBeenCalledWith('r-gen', { workingPaused: true })
+    expect(state.rooms[0].workingPaused).toBe(true)
+    // Header Stop button is gone so a second tap in the same spot never unpauses
+    expect(w.find('.cm-work-stop-btn').exists()).toBe(false)
+    // Resume is in the separate stop bar below the header
+    expect(w.find('.cm-stop-bar .cm-work-resume-btn').exists()).toBe(true)
+    await w.find('.cm-stop-bar .cm-work-resume-btn').trigger('click')
+    await flushPromises()
+    expect(state.rooms[0].workingPaused).toBe(false)
+    w.unmount()
   })
 })

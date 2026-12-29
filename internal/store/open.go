@@ -582,65 +582,19 @@ func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, 
 			}
 		}
 
-		// Build CardView with the exact same persona privacy rule as buildCardView.
-		ownerID := ""
-		if c.ownerPersonaID != nil {
-			ownerID = *c.ownerPersonaID
-		}
-		wakeMsgID := ""
-		if c.wakeMessageID != nil {
-			wakeMsgID = *c.wakeMessageID
-		}
-		cv := CardView{
-			ID:             c.id,
-			ServerID:       c.serverID,
-			RoomID:         c.roomID,
-			Rev:            c.rev,
-			Kind:           c.kind,
-			Title:          c.title,
-			Text:           c.body,
-			Choices:        c.choices,
-			ChoicePieces:   c.choicePieces,
-			Owner:          c.ownerPersonaName,
-			OwnerPersonaID: ownerID,
-			WaitingOnIDs:   c.waitingOnIDs,
-			WaitingOn:      waiters,
-			Level:          c.level,
-			Stopped:        c.stopped,
-			State:          c.state,
-			Answers:        []CardAnswer{},
-			Sample:         false,
-			Disclaimer:     CardDisclaimer,
-			CreatedAt:      c.createdAt,
-			UpdatedAt:      c.updatedAt,
-		}
-		if len(gone) > 0 {
-			cv.WaitingGone = gone
-			cv.WaitingStatus = "member_left"
-		}
-		if c.pieceID != nil && *c.pieceID != "" {
-			ver := 0
-			if c.pieceVersion != nil {
-				ver = *c.pieceVersion
-			}
-			title := ""
-			if c.pieceTitle != nil {
-				title = *c.pieceTitle
-			}
-			cv.Piece = &CardPieceRef{ID: *c.pieceID, Version: ver, Title: title}
-		}
-		hideAnswers := forPersona && c.notifiedAt == nil
-		if hideAnswers {
+		// Build CardView via the single shared constructor in cards.go so new fields
+		// (suggest, against, etc.) can never drift between rooms and /open.
+		cv := newCardView(c, waiters, gone, answers, forPersona, now)
+		if forPersona && c.notifiedAt == nil {
+			cv.Answers = []CardAnswer{}
+			cv.PendingUntil = nil
+			cv.NotifiedAt = nil
+			cv.WakeStatus = ""
+			cv.WakeMessageID = ""
 			cv.UpdatedAt = c.personaUpdatedAt
 			if c.state == "answered" {
 				cv.State = "open"
 			}
-		} else {
-			cv.Answers = answers
-			cv.PendingUntil = c.pendingUntil
-			cv.NotifiedAt = c.notifiedAt
-			cv.WakeStatus = c.wakeStatus
-			cv.WakeMessageID = wakeMsgID
 		}
 
 		isWaitingOnMe := false

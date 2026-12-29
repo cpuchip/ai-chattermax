@@ -18,7 +18,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   updated: [card?: CardView]
-  answer: [payload: { card: CardView; choice: string; note: string }]
+  answer: [payload: { card: CardView; choice: string; note: string; done?: () => void }]
   undo: [payload: { card: CardView }]
   later: [card?: CardView]
 }>()
@@ -88,9 +88,16 @@ async function submitAnswer(choice: string | null) {
     return
   }
   if (props.emitOnly) {
-    emit('answer', { card: props.card, choice: choice ?? '', note: trimmedNote })
-    noteText.value = ''
-    noteOpen.value = false
+    // Keep typed words intact until the parent confirms the server accepted the answer.
+    emit('answer', {
+      card: props.card,
+      choice: choice ?? '',
+      note: trimmedNote,
+      done: () => {
+        noteText.value = ''
+        noteOpen.value = false
+      },
+    })
     return
   }
   internalBusy.value = true

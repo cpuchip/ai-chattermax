@@ -13,6 +13,7 @@ import (
 	"time"
 
 	static "github.com/cpuchip/ai-chattermax"
+	"github.com/cpuchip/ai-chattermax/internal/auth"
 	"github.com/cpuchip/ai-chattermax/internal/db"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
@@ -122,16 +123,18 @@ func TestCardSuggestAndAgainstValidationAndRevBump(t *testing.T) {
 		t.Fatalf("against > 160 chars: got %d (%s), want 400", rec.Code, rec.Body.String())
 	}
 
-	// 4. Multi-line against -> 400
-	rec = doJSON(api.PersonaCreateCardHandler, "POST", "https://chat.example.test/api/persona/cards", "", pHdr, map[string]any{
-		"roomId":       room.ID,
-		"title":        "Ship tonight?",
-		"choices":      []string{"Yes", "Wait"},
-		"waitingOnIds": []string{alice.ID},
-		"against":      "Line one\nLine two",
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("multiline against: got %d (%s), want 400", rec.Code, rec.Body.String())
+	// 4. Multi-line against -> 400 (LF, CRLF, and Unicode line/paragraph separators)
+	for _, bad := range []string{"Line one\nLine two", "Line one\rLine two", "Line one\u2028Line two", "Line one\u2029Line two", "Line one\u0085Line two"} {
+		rec = doJSON(api.PersonaCreateCardHandler, "POST", "https://chat.example.test/api/persona/cards", "", pHdr, map[string]any{
+			"roomId":       room.ID,
+			"title":        "Ship tonight?",
+			"choices":      []string{"Yes", "Wait"},
+			"waitingOnIds": []string{alice.ID},
+			"against":      bad,
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("multiline against (%q): got %d (%s), want 400", bad, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 5. Against without suggest -> 201 OK
@@ -196,5 +199,57 @@ func TestCardSuggestAndAgainstValidationAndRevBump(t *testing.T) {
 	})
 	if staleAns.Code != http.StatusConflict {
 		t.Fatalf("stale rev after against edit: got %d (%s), want 409", staleAns.Code, staleAns.Body.String())
+	}
+
+	// 8. Both GET /api/me/open and GET /api/persona/open carry suggest & against
+	aliceTok, err := st.CreateSession(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	meOpenReq := httptest.NewRequest("GET", "https://chat.example.test/api/me/open?server="+sv.ID, nil)
+	meOpenReq.Host = "chat.example.test"
+	meOpenReq.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+	meOpenRec := httptest.NewRecorder()
+	authSvc.Required(http.HandlerFunc(api.getMeOpen)).ServeHTTP(meOpenRec, meOpenReq)
+	if meOpenRec.Code != http.StatusOK {
+		t.Fatalf("me/open: got %d (%s), want 200", meOpenRec.Code, meOpenRec.Body.String())
+	}
+	var meBoard store.OpenBoard
+	if err := json.Unmarshal(meOpenRec.Body.Bytes(), &meBoard); err != nil {
+		t.Fatal(err)
+	}
+	var foundMeCard *store.CardView
+	for _, it := range meBoard.WaitsForYou {
+		if it.Kind == "card" && it.ID == c2.ID && it.Card != nil {
+			foundMeCard = it.Card
+			break
+		}
+	}
+	if foundMeCard == nil || foundMeCard.Suggest != "Use new" || foundMeCard.Against != updatedAgainst {
+		t.Fatalf("me/open missing suggest/against on c2: %+v", foundMeCard)
+	}
+
+	pOpenReq := httptest.NewRequest("GET", "https://chat.example.test/api/persona/open?server="+sv.ID, nil)
+	pOpenReq.Host = "chat.example.test"
+	pOpenReq.Header.Set("Authorization", "Bearer "+pKey)
+	pOpenRec := httptest.NewRecorder()
+	api.PersonaOpenHandler(pOpenRec, pOpenReq)
+	if pOpenRec.Code != http.StatusOK {
+		t.Fatalf("persona/open: got %d (%s), want 200", pOpenRec.Code, pOpenRec.Body.String())
+	}
+	var pBoard store.OpenBoard
+	if err := json.Unmarshal(pOpenRec.Body.Bytes(), &pBoard); err != nil {
+		t.Fatal(err)
+	}
+	var foundPCard *store.CardView
+	for _, it := range append(pBoard.WaitsForYou, pBoard.Working...) {
+		if it.Kind == "card" && it.ID == c2.ID && it.Card != nil {
+			foundPCard = it.Card
+			break
+		}
+	}
+	if foundPCard == nil || foundPCard.Suggest != "Use new" || foundPCard.Against != updatedAgainst {
+		t.Fatalf("persona/open missing suggest/against on c2: %+v", foundPCard)
 	}
 }
