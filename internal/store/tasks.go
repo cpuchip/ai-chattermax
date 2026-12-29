@@ -378,7 +378,7 @@ func validateTaskFaceTx(ctx context.Context, q cardQueryer, roomID, attachmentID
 		if err := q.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM message_attachments
-				WHERE id = $1 AND room_id = $2 AND kind = 'image' AND removed_at IS NULL
+				WHERE id = $1 AND room_id = $2 AND kind = 'image' AND message_id IS NOT NULL AND removed_at IS NULL
 			)`, att, roomID).Scan(&ok); err != nil {
 			return nil, "", err
 		}
