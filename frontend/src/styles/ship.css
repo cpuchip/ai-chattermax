@@ -3099,6 +3099,11 @@ input, textarea, select { font-family: inherit; }
   gap: 6px;
   flex-shrink: 0;
 }
+.cm-bridge-noted-err {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  font-size: 13px;
+}
 .cm-bridge-undo-bar {
   position: absolute;
   top: 12px;

@@ -20,7 +20,7 @@ import {
   type BridgeLevel,
   type BridgeList,
 } from '../lib/bridge'
-import { pruneCardDraftsByPrefix } from '../lib/drafts'
+import { clearCardDraft, pruneCardDraftsByPrefix } from '../lib/drafts'
 import { actions, state } from '../store'
 import BridgeAnswerPanel from './BridgeAnswerPanel.vue'
 import roomImg from '../assets/bridge/room.webp'
@@ -80,9 +80,10 @@ const itemId = ref('')
 const cardIndex = ref(0)
 const cardOpen = ref(false)
 const mobileShowRoom = ref(false)
-const replySentNote = ref('')
+const replySentNote = ref<{ itemId: string; message: string } | null>(null)
 const answerBusy = ref(false)
 const answerErr = ref<{ itemId: string; message: string } | null>(null)
+const undoErr = ref<{ cardId: string; message: string } | null>(null)
 const pendingAttempt = ref<{
   cardId: string
   choice: string
@@ -96,6 +97,19 @@ const notingPause = ref(false)
 const nowMs = ref(Date.now())
 const talkText = ref('')
 const talkErr = ref('')
+
+function setReplySentNote(targetItemId: string, message: string) {
+  replySentNote.value = message ? { itemId: targetItemId, message } : null
+}
+
+function clearReplySentNote() {
+  replySentNote.value = null
+}
+
+function replySentNoteFor(i: BridgeItem | null | undefined): string {
+  if (!i || !replySentNote.value) return ''
+  return replySentNote.value.itemId === i.id ? replySentNote.value.message : ''
+}
 
 function setAnswerErr(targetItemId: string, message: string) {
   answerErr.value = message ? { itemId: targetItemId, message } : null
@@ -113,6 +127,13 @@ function answerErrFor(i: BridgeItem | null | undefined): string {
   }
   return ''
 }
+
+const undoErrForNoted = computed(() => {
+  const n = lastNoted.value
+  const e = undoErr.value
+  if (!n || !e || e.cardId !== n.card.id) return ''
+  return e.message
+})
 
 const overviewAnswerErr = computed(() => {
   if (!answerErr.value) return ''
@@ -250,7 +271,7 @@ function syncUndoTicker() {
       nowMs.value = Date.now()
       if (!lastNoted.value?.card.pendingUntil || Date.parse(lastNoted.value.card.pendingUntil) <= nowMs.value) {
         if (undoTickTimer) { clearInterval(undoTickTimer); undoTickTimer = undefined }
-        if (!canUndoNoted.value) lastNoted.value = null
+        if (!canUndoNoted.value && !undoErrForNoted.value) lastNoted.value = null
       }
     }, 1000)
   } else if (!needsTick && undoTickTimer) {
@@ -311,7 +332,7 @@ function stepGroupCard(delta: number) {
   const nextIdx = (curIdx + delta + list.length) % list.length
   cardIndex.value = nextIdx
   itemId.value = list[nextIdx].id
-  replySentNote.value = ''
+  clearReplySentNote()
   clearAnswerErr()
   answerConflict.value = null
   clearPinnedEdit()
@@ -580,10 +601,33 @@ function stepPopCard(delta: number) {
   clearAdvanceTimer()
   notingPause.value = false
   cardIndex.value = (cardIndex.value + delta + popCards.value.length) % popCards.value.length
-  replySentNote.value = ''
+  clearReplySentNote()
   clearAnswerErr()
   answerConflict.value = null
   clearPinnedEdit()
+}
+
+function cardFreshnessMs(c: CardView): number {
+  let maxMs = Date.parse(c.updatedAt || '') || 0
+  if (c.notifiedAt) {
+    const t = Date.parse(c.notifiedAt)
+    if (t > maxMs) maxMs = t
+  }
+  for (const a of c.answers ?? []) {
+    const t = Date.parse(a.at || '')
+    if (t > maxMs) maxMs = t
+  }
+  return maxMs
+}
+
+function isFresherCard(candidate: CardView, current: CardView): boolean {
+  const cRev = candidate.rev ?? 0
+  const curRev = current.rev ?? 0
+  if (cRev !== curRev) return cRev > curRev
+  const cUpd = Date.parse(candidate.updatedAt || '') || 0
+  const curUpd = Date.parse(current.updatedAt || '') || 0
+  if (cUpd !== curUpd) return cUpd > curUpd
+  return cardFreshnessMs(candidate) > cardFreshnessMs(current)
 }
 
 function findLiveCard(cardId: string): CardView | null {
@@ -591,7 +635,7 @@ function findLiveCard(cardId: string): CardView | null {
   let best: CardView | null = null
   const consider = (c?: CardView | null) => {
     if (!c || c.id !== cardId) return
-    if (!best || (c.rev ?? 0) >= (best.rev ?? 0)) best = c
+    if (!best || isFresherCard(c, best)) best = c
   }
   const board = serverOpen.value
   if (board) {
@@ -629,10 +673,57 @@ function syncNotedWithFreshCard(fresh: CardView | null) {
     && (myAns.note ?? '') === (noted.note ?? '')
     && (!noted.at || !myAns.at || myAns.at === noted.at),
   )
-  if (!sameAnswer || fresh.state === 'withdrawn' || fresh.notifiedAt) {
+  if (!sameAnswer || fresh.state === 'withdrawn') {
     clearAdvanceTimer()
     notingPause.value = false
+    undoErr.value = null
     lastNoted.value = null
+    return
+  }
+  if (fresh.notifiedAt) {
+    if (undoErr.value?.cardId === noted.card.id) {
+      lastNoted.value = { ...noted, card: fresh }
+    } else {
+      clearAdvanceTimer()
+      notingPause.value = false
+      lastNoted.value = null
+    }
+  }
+}
+
+function isCardCurrentlyShown(cardId: string): boolean {
+  if (!cardId) return false
+  const pin = pinnedEdit.value
+  if (pin && (pin.hasFocus || pin.hasWords) && pin.item.card?.id !== cardId) {
+    return false
+  }
+  if (cardOpen.value) {
+    return activePopCard.value?.card?.id === cardId
+  }
+  if (activePanelItem.value) {
+    return activePanelItem.value.card?.id === cardId
+  }
+  return activeLeadItem.value?.card?.id === cardId
+}
+
+function settleLateAnswerQuietly(
+  updated: CardView,
+  att: { cardId: string; choice: string; note: string; done?: () => void },
+) {
+  pendingAttempt.value = null
+  if (state.me?.id) clearCardDraft(state.me.id, updated.id)
+  if (answerErr.value?.itemId === `open-card-${updated.id}`) {
+    clearAnswerErr()
+  }
+  undoErr.value = null
+  applyCardLocally(updated)
+  const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
+  lastNoted.value = {
+    card: updated,
+    choice: myAns?.choice ?? att.choice,
+    note: myAns?.note ?? att.note,
+    at: myAns?.at || new Date().toISOString(),
+    owner: updated.owner,
   }
 }
 
@@ -641,6 +732,7 @@ function completeAsNoted(updated: CardView, fallbackChoice: string, fallbackNote
   done?.()
   clearPinnedEdit()
   clearAnswerErr()
+  undoErr.value = null
   answerConflict.value = null
   applyCardLocally(updated)
   const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
@@ -664,7 +756,11 @@ function reconcilePendingAttempt() {
   const fresh = findLiveCard(att.cardId)
   if (!fresh) return
   if (matchesMySavedAnswer(fresh, att.choice, att.note)) {
-    completeAsNoted(fresh, att.choice, att.note, att.done)
+    if (isCardCurrentlyShown(att.cardId)) {
+      completeAsNoted(fresh, att.choice, att.note, att.done)
+    } else {
+      settleLateAnswerQuietly(fresh, att)
+    }
   }
 }
 
@@ -747,6 +843,12 @@ const answerConflict = ref<{
   kind: 'answer' | 'undo'
   done?: () => void
 } | null>(null)
+
+watch([items, activePanelItem, notingPause, answerConflict], () => {
+  if (itemId.value && !item.value && !activePanelItem.value && !notingPause.value && !answerConflict.value) {
+    itemId.value = ''
+  }
+})
 
 function formatOtherDeviceAnswer(card: CardView): string {
   const ans = (card.answers ?? []).find((a) => a.byId === state.me?.id)
@@ -855,6 +957,7 @@ async function onUndoCard(card: CardView) {
   if (answerBusy.value) return
   answerBusy.value = true
   clearAnswerErr()
+  undoErr.value = null
   answerConflict.value = null
   clearAdvanceTimer()
   notingPause.value = false
@@ -878,6 +981,7 @@ async function onUndoCard(card: CardView) {
       if (lastNoted.value?.card.id === card.id) {
         clearAdvanceTimer()
         notingPause.value = false
+        undoErr.value = null
         lastNoted.value = null
       }
       answerConflict.value = {
@@ -889,7 +993,12 @@ async function onUndoCard(card: CardView) {
       }
       void readOpen()
     } else {
-      setAnswerErr(`open-card-${card.id}`, (e as Error).message || 'Could not undo answer.')
+      const msg = (e as Error).message || 'Could not undo answer.'
+      if (lastNoted.value?.card.id === card.id) {
+        undoErr.value = { cardId: card.id, message: msg }
+      } else {
+        setAnswerErr(`open-card-${card.id}`, msg)
+      }
       void readOpen()
     }
   } finally {
@@ -902,7 +1011,6 @@ function onLater() {
   clearAdvanceTimer()
   notingPause.value = false
   clearAnswerErr()
-  pendingAttempt.value = null
   if (popCards.value.length > 1) {
     stepPopCard(1)
   } else {
@@ -921,9 +1029,9 @@ function onSendListReply(payload: { item: BridgeItem; text: string; done?: () =>
     payload.done?.()
     clearPinnedEdit()
     // Never say "answered" when only a chat message went out.
-    replySentNote.value = 'Sent, waiting for the list.'
+    setReplySentNote(c.id, 'Sent, waiting for the list.')
   } else {
-    replySentNote.value = state.sendError || 'Could not send right now.'
+    setReplySentNote(c.id, state.sendError || 'Could not send right now.')
   }
 }
 
@@ -1016,10 +1124,9 @@ async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: 
   waiterName.value = to.waiter ?? ''
   itemId.value = to.item ?? ''
   cardIndex.value = 0
-  replySentNote.value = ''
+  clearReplySentNote()
   clearAnswerErr()
   answerConflict.value = null
-  pendingAttempt.value = null
   clearPinnedEdit()
   const phone = isPhoneViewport()
   // On desktop (> 700px), clicking a chair, crew figure, or board opens in the
@@ -1125,6 +1232,10 @@ watch(() => state.currentServerId, () => {
   itemId.value = ''
   cardOpen.value = false
   lastNoted.value = null
+  undoErr.value = null
+  pendingAttempt.value = null
+  clearReplySentNote()
+  clearAnswerErr()
   clearAdvanceTimer()
   camera()
   void read()
@@ -1230,18 +1341,20 @@ onBeforeUnmount(() => {
           @click="onRoomBackdropClick"
         >
           <!-- Reachable Undo bar when viewing the room on phone (desktop shows it in the right column) -->
-          <div v-if="mobileShowRoom && !cardOpen && lastNoted && canUndoNoted" class="cm-bridge-undo-bar cm-bridge-noted" role="status" @click.stop>
+          <div v-if="mobileShowRoom && !cardOpen && lastNoted && (canUndoNoted || undoErrForNoted)" class="cm-bridge-undo-bar cm-bridge-noted" role="status" @click.stop>
             <span>
               <strong>Noted:</strong>
               {{ lastNoted.choice || lastNoted.note }}
               <template v-if="lastNoted.owner"> · {{ lastNoted.owner }} hears this</template>
             </span>
             <button
+              v-if="canUndoNoted"
               type="button"
               class="cm-btn xs alt cm-bridge-noted-undo"
               :disabled="answerBusy"
               @click="onUndoCard(lastNoted.card)"
             >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+            <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
           </div>
 
           <div class="cm-bridge-stage" :style="{ transform: view.transform, '--k': 1 / view.scale }">
@@ -1295,7 +1408,7 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- "Noted" + Undo banner stays reachable above the next question -->
-            <div v-if="lastNoted && (notingPause || canUndoNoted)" class="cm-bridge-noted" role="status">
+            <div v-if="lastNoted && (notingPause || canUndoNoted || undoErrForNoted)" class="cm-bridge-noted" role="status">
               <div class="cm-bridge-noted-copy">
                 <strong>Noted:</strong>
                 <span>{{ lastNoted.choice || lastNoted.note }}</span>
@@ -1320,6 +1433,7 @@ onBeforeUnmount(() => {
                   @click="advanceAfterNoted"
                 >Next ({{ remainingWaitingForMe }} left)</button>
               </div>
+              <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
             </div>
 
             <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
@@ -1368,7 +1482,7 @@ onBeforeUnmount(() => {
                 :task="displayTaskFor(activePopCard)"
                 :task-loading="Boolean(activePopCard.taskId && taskLoading[activePopCard.taskId])"
                 :task-error="activePopCard.taskId ? taskErrors[activePopCard.taskId] : ''"
-                :list-sent-note="replySentNote"
+                :list-sent-note="replySentNoteFor(activePopCard)"
                 auto-focus
                 :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
                 @answer="onAnswerCard"
@@ -1442,7 +1556,7 @@ onBeforeUnmount(() => {
         class="cm-bridge-panel"
         @keydown="(e) => panelAnswerRef?.onPanelKeydown(e)"
       >
-        <div v-if="!cardOpen && lastNoted && canUndoNoted && !notingPause" class="cm-bridge-noted cm-bridge-panel-noted" role="status">
+        <div v-if="!cardOpen && lastNoted && (canUndoNoted || undoErrForNoted) && !notingPause" class="cm-bridge-noted cm-bridge-panel-noted" role="status">
           <div class="cm-bridge-noted-copy">
             <strong>Noted:</strong>
             <span>{{ lastNoted.choice || lastNoted.note }}</span>
@@ -1454,12 +1568,14 @@ onBeforeUnmount(() => {
           </div>
           <div class="cm-bridge-noted-actions">
             <button
+              v-if="canUndoNoted"
               type="button"
               class="cm-btn xs alt cm-bridge-noted-undo"
               :disabled="answerBusy"
               @click="onUndoCard(lastNoted.card)"
             >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
           </div>
+          <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
         </div>
 
         <div
@@ -1491,7 +1607,7 @@ onBeforeUnmount(() => {
           role="alert"
         >{{ overviewAnswerErr }}</p>
 
-        <button v-if="placeId || crewName || waiterName || itemId" type="button" class="cm-btn xs alt" @click="back">{{ itemId ? 'Back' : 'Step back' }}</button>
+        <button v-if="placeId || crewName || waiterName || activePanelItem || ((answerConflict || (notingPause && lastNoted)) && itemId)" type="button" class="cm-btn xs alt" @click="back">{{ activePanelItem || itemId ? 'Back' : 'Step back' }}</button>
 
         <template v-if="activePanelItem || ((answerConflict || (notingPause && lastNoted)) && (placeId || crewName || waiterName || itemId))">
           <template v-if="answerConflict">
@@ -1541,6 +1657,7 @@ onBeforeUnmount(() => {
                   @click="advanceAfterNoted"
                 >Next ({{ remainingWaitingForMe }} left)</button>
               </div>
+              <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
             </div>
           </template>
           <template v-else-if="activePanelItem">
@@ -1578,7 +1695,7 @@ onBeforeUnmount(() => {
                 :task="displayTaskFor(activePanelItem)"
                 :task-loading="Boolean(activePanelItem.taskId && taskLoading[activePanelItem.taskId])"
                 :task-error="activePanelItem.taskId ? taskErrors[activePanelItem.taskId] : ''"
-                :list-sent-note="replySentNote"
+                :list-sent-note="replySentNoteFor(activePanelItem)"
                 :show-title="false"
                 :auto-focus="panelAutoFocus"
                 :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
@@ -1663,6 +1780,7 @@ onBeforeUnmount(() => {
                       @click="advanceAfterNoted"
                     >Next ({{ remainingWaitingForMe }} left)</button>
                   </div>
+                  <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
                 </div>
                 <template v-else-if="activeLeadItem">
                   <div v-if="leadPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
@@ -1683,7 +1801,7 @@ onBeforeUnmount(() => {
                     :task="displayTaskFor(activeLeadItem)"
                     :task-loading="Boolean(activeLeadItem.taskId && taskLoading[activeLeadItem.taskId])"
                     :task-error="activeLeadItem.taskId ? taskErrors[activeLeadItem.taskId] : ''"
-                    :list-sent-note="replySentNote"
+                    :list-sent-note="replySentNoteFor(activeLeadItem)"
                     :show-key-hints="false"
                     @answer="onAnswerCard"
                     @undo="(p) => onUndoCard(p.card)"
