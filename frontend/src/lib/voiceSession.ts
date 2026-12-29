@@ -32,7 +32,37 @@ import {
   type VoiceEnvironment,
   type VoicePhase,
   type VoicePressTarget,
+  type VoiceReleaseInfo,
 } from './voiceRecorder'
+
+export interface VoiceComposerAdapter {
+  /** Appends spoken words to the live visible composer field (preserving cursor), or queues until compositionend. Returns true if visible DOM field now holds the spoken words. */
+  insertSpoken: (spokenText: string) => boolean
+  /** Reads the live visible DOM textarea value and IME composition state. */
+  getVisibleState: () => { value: string; composing: boolean } | null
+  /** Clears the visible composer field after auto-send. */
+  clearAfterSend: () => void
+}
+
+const composerAdapters = new Map<string, VoiceComposerAdapter>()
+
+function composerKey(channelId: string, threadRootId?: string): string {
+  return threadRootId ? `${channelId}|${threadRootId}` : channelId
+}
+
+export function registerVoiceComposer(
+  channelId: string,
+  adapter: VoiceComposerAdapter,
+  threadRootId?: string,
+): () => void {
+  const key = composerKey(channelId, threadRootId)
+  composerAdapters.set(key, adapter)
+  return () => {
+    if (composerAdapters.get(key) === adapter) {
+      composerAdapters.delete(key)
+    }
+  }
+}
 
 export interface VoiceSessionState {
   phase: VoicePhase
@@ -40,6 +70,8 @@ export interface VoiceSessionState {
   warnSecondsLeft: number
   needsConsent: boolean
   downloadingModel: boolean
+  downloadLoadedMB: number
+  downloadTotalMB: number
   consentError: string
   errorText: string
   canRetry: boolean
@@ -62,6 +94,8 @@ export const voiceState = reactive<VoiceSessionState>({
   warnSecondsLeft: 0,
   needsConsent: false,
   downloadingModel: false,
+  downloadLoadedMB: 0,
+  downloadTotalMB: 0,
   consentError: '',
   errorText: '',
   canRetry: false,
@@ -319,6 +353,14 @@ function ensureController(): VoiceController {
         }
         syncBeforeUnload()
       },
+      onDownloadProgress(loadedBytes, totalBytes) {
+        if (loadedBytes > 0) {
+          voiceState.downloadLoadedMB = Math.round((loadedBytes / (1024 * 1024)) * 10) / 10
+        }
+        if (totalBytes > 0) {
+          voiceState.downloadTotalMB = Math.max(1, Math.round(totalBytes / (1024 * 1024)))
+        }
+      },
       onWarnSoon(secondsLeft) {
         voiceState.warnSecondsLeft = secondsLeft
       },
@@ -337,19 +379,32 @@ function ensureController(): VoiceController {
           return
         }
 
-        // Clear any prior retry error once real words land.
+        // Clear any prior retry error once no failed recordings remain.
         if (!controller?.hasRetryAudio) {
           voiceState.errorText = ''
           voiceState.canRetry = false
         }
 
-        const existingDraftNow = ev.target.threadRootId
-          ? (state.threadDrafts[ev.target.threadRootId] ?? '').trim()
-          : (state.drafts[ev.target.channelId] ?? '').trim()
+        const key = composerKey(ev.target.channelId, ev.target.threadRootId)
+        const adapter = composerAdapters.get(key)
+        const visBefore = adapter?.getVisibleState() ?? null
+        const existingDraftNow = (
+          visBefore
+            ? visBefore.value
+            : ev.target.threadRootId
+              ? (state.threadDrafts[ev.target.threadRootId] ?? '')
+              : (state.drafts[ev.target.channelId] ?? '')
+        ).trim()
+        const wasComposingBefore = Boolean(visBefore?.composing)
         const hadPendingAttsNow = !ev.target.threadRootId && (state.pendingAttachments[ev.target.channelId]?.length ?? 0) > 0
         const hadReplyTargetNow = !ev.target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === ev.target.channelId)
 
-        actions.appendSpokenDraft(ev.target.channelId, text, ev.target.threadRootId)
+        let appliedToVisibleField = false
+        if (adapter) {
+          appliedToVisibleField = adapter.insertSpoken(text)
+        } else {
+          actions.appendSpokenDraft(ev.target.channelId, text, ev.target.threadRootId)
+        }
 
         // Compute name correction suggestions ("Did you mean ...?").
         const suggestions = findVoiceNameSuggestions(text, collectRoomCandidates(ev.target.channelId))
@@ -362,15 +417,18 @@ function ensureController(): VoiceController {
         }
 
         // Auto-send countdown only starts when NOT interrupted, NOT superseded
-        // by a newer press, no recording is active, and no draft/attachment/reply existed.
+        // by a newer press, no recording is active, no draft/attachment/reply existed,
+        // NOT mid-IME composition, and the words are visible in the live field.
         if (
           !ev.interrupted &&
           !ev.superseded &&
           !controller?.isRecording &&
           !ev.target.hadExistingDraft &&
           !existingDraftNow &&
+          !wasComposingBefore &&
           !hadPendingAttsNow &&
-          !hadReplyTargetNow
+          !hadReplyTargetNow &&
+          appliedToVisibleField
         ) {
           maybeStartCountdown(ev.target, text, suggestions.length > 0)
         }
@@ -400,6 +458,14 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       ? (state.threadDrafts[target.threadRootId] ?? '')
       : (state.drafts[target.channelId] ?? '')
 
+  const checkVisibleFieldMatches = (): boolean => {
+    const adapter = composerAdapters.get(targetKey)
+    if (!adapter) return false
+    const vis = adapter.getVisibleState()
+    if (!vis || vis.composing) return false
+    return vis.value.trim() === expectedSpoken
+  }
+
   const getCtx = (): AutoSendCheckContext => {
     const activeKey = currentActiveThreadRoot()
       ? `${currentActiveChannel()}|${currentActiveThreadRoot()}`
@@ -421,6 +487,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       hadExistingDraft: target.hadExistingDraft,
       userActivated: target.userActivated,
       draftMatchesSpoken: currentDraft.trim() === expectedSpoken,
+      visibleFieldMatchesSpoken: checkVisibleFieldMatches(),
       hasPendingAttachments,
       hasReplyTarget,
     }
@@ -431,29 +498,36 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
     voiceState.countdownRemainingMs = 0
     if (!isManual) {
       // Re-check every invariant right at send time (another tab may have turned
-      // auto-send off, or typed text / attachment / reply may have appeared).
+      // auto-send off, or typed text / attachment / reply may have appeared,
+      // or the visible field no longer shows the exact spoken words).
       if (!syncAutoSendFromStorage()) return
       if (!target.threadRootId) {
         if ((state.pendingAttachments[target.channelId]?.length ?? 0) > 0) return
         if (state.replyTarget && state.replyTarget.channel === target.channelId) return
       }
       if (getCurrentDraft().trim() !== expectedSpoken) return
+      if (!checkVisibleFieldMatches()) return
     }
+    const adapter = composerAdapters.get(targetKey)
     if (target.threadRootId) {
       const body = state.threadDrafts[target.threadRootId] ?? ''
       if (!body.trim()) return
       actions.sendThreadReply(target.channelId, target.threadRootId, body, { spoken: true })
       delete state.threadDrafts[target.threadRootId]
       actions.persistThreadDraft(target.threadRootId)
+      adapter?.clearAfterSend()
       state.composerSyncSeq += 1
     } else {
       const body = state.drafts[target.channelId] ?? ''
       if (!body.trim()) return
-      const atts = (state.pendingAttachments[target.channelId] ?? []).map((a) => a.id)
+      const atts = (state.pendingAttachments[target.channelId]?.length ?? 0) > 0
+        ? (state.pendingAttachments[target.channelId] ?? []).map((a) => a.id)
+        : []
       actions.send(body, atts.length ? atts : undefined, undefined, { spoken: true })
       delete state.drafts[target.channelId]
       delete state.pendingAttachments[target.channelId]
       actions.persistChannelDraft(target.channelId)
+      adapter?.clearAfterSend()
       state.composerSyncSeq += 1
     }
   }
@@ -557,30 +631,31 @@ export function beginVoiceHold(opts: {
   voiceState.needsConsent = false
   voiceState.targetChannelId = opts.channelId
   voiceState.targetThreadRootId = opts.threadRootId || ''
-  const navUA =
-    typeof navigator !== 'undefined' && 'userActivation' in navigator
-      ? (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
-      : undefined
-  const navActivation = navUA ? Boolean(navUA.isActive) : true
-  const userActivated =
+  // Record press trust now; navigator.userActivation.isActive is checked at release
+  // (touch gestures activate on pointerup, not pointerdown).
+  const pressTrusted =
     opts.eventTrusted !== undefined
-      ? Boolean(opts.eventTrusted) && navActivation
+      ? Boolean(opts.eventTrusted)
       : opts.userActivated !== undefined
-        ? opts.userActivated && navActivation
-        : navActivation
+        ? Boolean(opts.userActivated)
+        : true
 
   const hasPendingAtts = !opts.threadRootId && (state.pendingAttachments[opts.channelId]?.length ?? 0) > 0
   const hasReplyTarget = !opts.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === opts.channelId)
+  const key = composerKey(opts.channelId, opts.threadRootId)
+  const liveVis = composerAdapters.get(key)?.getVisibleState()
+  const existingText = liveVis ? liveVis.value : opts.existingDraftText
   ensureController().startHold({
     channelId: opts.channelId,
     threadRootId: opts.threadRootId,
-    hadExistingDraft: Boolean(opts.existingDraftText.trim()) || hasPendingAtts || hasReplyTarget,
-    userActivated,
+    hadExistingDraft: Boolean(existingText.trim()) || Boolean(liveVis?.composing) || hasPendingAtts || hasReplyTarget,
+    userActivated: pressTrusted,
+    pressTrusted,
   })
 }
 
-export function endVoiceHold() {
-  controller?.releaseHold()
+export function endVoiceHold(releaseInfo?: VoiceReleaseInfo) {
+  controller?.releaseHold(releaseInfo)
 }
 
 export function cancelVoiceHold(discardAudio = false) {
@@ -590,6 +665,8 @@ export function cancelVoiceHold(discardAudio = false) {
 export async function approveAndDownloadVoiceModel(): Promise<boolean> {
   if (!state.voiceEnabled || !state.voiceHash || voiceState.downloadingModel) return false
   voiceState.downloadingModel = true
+  voiceState.downloadLoadedMB = 0
+  voiceState.downloadTotalMB = state.voiceDownloadMB || 70
   voiceState.consentError = ''
   try {
     await ensureController().warmModel()
@@ -601,6 +678,8 @@ export async function approveAndDownloadVoiceModel(): Promise<boolean> {
     return false
   } finally {
     voiceState.downloadingModel = false
+    voiceState.downloadLoadedMB = 0
+    voiceState.downloadTotalMB = 0
   }
 }
 
@@ -633,6 +712,8 @@ export function clearVoiceSessionOnLogout() {
   voiceState.warnSecondsLeft = 0
   voiceState.needsConsent = false
   voiceState.downloadingModel = false
+  voiceState.downloadLoadedMB = 0
+  voiceState.downloadTotalMB = 0
   voiceState.consentError = ''
   voiceState.errorText = ''
   voiceState.canRetry = false
@@ -662,6 +743,8 @@ export function resetVoiceSessionForTest(env?: VoiceEnvironment | null) {
   voiceState.warnSecondsLeft = 0
   voiceState.needsConsent = false
   voiceState.downloadingModel = false
+  voiceState.downloadLoadedMB = 0
+  voiceState.downloadTotalMB = 0
   voiceState.consentError = ''
   voiceState.errorText = ''
   voiceState.canRetry = false

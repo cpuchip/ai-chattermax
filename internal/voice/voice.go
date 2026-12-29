@@ -77,9 +77,36 @@ async function pruneOldVoiceCaches() {
 async function ensureLoaded() {
   if (recognizer) return recognizer
   if (!loadPromise) {
+    const progressByFile = new Map()
+    let lastProgressAt = 0
+    const onProgress = (info) => {
+      if (!info || typeof info !== 'object') return
+      const key = String(info.file || info.name || '')
+      if (key && typeof info.loaded === 'number') {
+        const prev = progressByFile.get(key) || { loaded: 0, total: 0 }
+        const total = typeof info.total === 'number' && info.total > 0 ? info.total : prev.total
+        progressByFile.set(key, { loaded: Math.max(prev.loaded, info.loaded), total })
+      }
+      const now = performance.now()
+      if (info.status === 'progress' && now - lastProgressAt < 120) return
+      lastProgressAt = now
+      let loadedBytes = 0
+      let totalBytes = 0
+      for (const v of progressByFile.values()) {
+        loadedBytes += v.loaded
+        totalBytes += v.total
+      }
+      self.postMessage({
+        type: 'progress',
+        loadedBytes,
+        totalBytes,
+        status: String(info.status || 'progress'),
+      })
+    }
     loadPromise = pipeline('automatic-speech-recognition', 'm', {
       device: 'wasm',
       dtype: 'q8',
+      progress_callback: onProgress,
     }).then((pipe) => {
       recognizer = pipe
       void pruneOldVoiceCaches()
@@ -279,15 +306,16 @@ func (h *Handler) ServeAsset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 
 	switch rel {
 	case "worker.js":
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", WorkerCSP)
 		_, _ = io.WriteString(w, workerJS)
 		return
 	case "capture-worklet.js":
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", WorkletCSP)
 		_, _ = io.WriteString(w, captureWorkletJS)
@@ -299,6 +327,7 @@ func (h *Handler) ServeAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("Content-Type", asset.contentType)
 	if asset.gzipPath != "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		w.Header().Set("Content-Encoding", "gzip")

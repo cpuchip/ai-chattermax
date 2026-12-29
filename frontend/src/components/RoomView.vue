@@ -22,6 +22,7 @@ import {
   clearSuggestions,
   stopCountdown,
   isVoiceHolding,
+  registerVoiceComposer,
 } from '../lib/voiceSession'
 import { insertAtCursor } from '../lib/emoji'
 import { applyAnimatedEmojiToHTML, getAnimatedEmoji, parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
@@ -130,6 +131,19 @@ watch(
     )
     if (activelyTyping) return
     text.value = storeVal
+    nextTick(resizeComposer)
+  },
+)
+watch(
+  () => state.composerSyncSeq,
+  () => {
+    const id = activeChannelId.value
+    if (!id || isComposing.value) return
+    const storeVal = state.drafts[id] ?? ''
+    if (text.value !== storeVal) text.value = storeVal
+    if (taRef.value && taRef.value.value !== storeVal) {
+      taRef.value.value = storeVal
+    }
     nextTick(resizeComposer)
   },
 )
@@ -1831,13 +1845,71 @@ const voiceBusyHere = computed(() =>
 let voicePointerId: number | null = null
 let voiceKeyHeld = false
 let voiceShortcutHeld = false
+let pendingVoiceWhileComposing: string[] = []
+let unregisterVoiceComposer: (() => void) | null = null
+
+function applyVoiceToVisibleComposer(spokenText: string): boolean {
+  const ch = activeChannelId.value
+  if (!ch) return false
+  const clean = spokenText.trim()
+  if (!clean) return false
+  if (isComposing.value) {
+    pendingVoiceWhileComposing.push(clean)
+    return false
+  }
+  const el = taRef.value
+  const cur = el ? el.value : text.value
+  const focused = Boolean(el && document.activeElement === el)
+  const selStart = el?.selectionStart ?? cur.length
+  const selEnd = el?.selectionEnd ?? cur.length
+  const nextVal = cur.trim() ? `${cur.trimEnd()} ${clean}` : clean
+  text.value = nextVal
+  if (el && el.value !== nextVal) {
+    el.value = nextVal
+  }
+  if (focused && el) {
+    const caretStart = cur.length > 0 ? selStart : nextVal.length
+    const caretEnd = cur.length > 0 ? selEnd : nextVal.length
+    try { el.setSelectionRange?.(caretStart, caretEnd) } catch { /* ignore */ }
+  }
+  state.drafts[ch] = nextVal
+  state.spokenDrafts[ch] = { rawText: clean, spoken: true }
+  actions.persistChannelDraft(ch)
+  nextTick(resizeComposer)
+  return Boolean(el && el.value.trim() === nextVal.trim())
+}
+
+watch(
+  activeChannelId,
+  (ch) => {
+    unregisterVoiceComposer?.()
+    unregisterVoiceComposer = null
+    pendingVoiceWhileComposing = []
+    if (!ch) return
+    unregisterVoiceComposer = registerVoiceComposer(ch, {
+      insertSpoken: (spoken) => applyVoiceToVisibleComposer(spoken),
+      getVisibleState: () => {
+        const el = taRef.value
+        if (!el) return null
+        return { value: el.value, composing: isComposing.value }
+      },
+      clearAfterSend: () => {
+        text.value = ''
+        if (taRef.value) taRef.value.value = ''
+        nextTick(resizeComposer)
+      },
+    })
+  },
+  { immediate: true },
+)
 
 function startRoomVoiceHold(eventTrusted: boolean) {
   const ch = activeChannelId.value
   if (!ch || !state.voiceEnabled) return
+  const liveText = taRef.value ? taRef.value.value : text.value
   beginVoiceHold({
     channelId: ch,
-    existingDraftText: text.value,
+    existingDraftText: liveText,
     eventTrusted,
   })
 }
@@ -1856,7 +1928,7 @@ function onVoicePointerUp(e: PointerEvent) {
   const btn = e.currentTarget as HTMLElement | null
   try { if (voicePointerId !== null) btn?.releasePointerCapture?.(voicePointerId) } catch { /* ignore */ }
   voicePointerId = null
-  endVoiceHold()
+  endVoiceHold({ eventTrusted: e.isTrusted })
 }
 
 function onVoicePointerCancel(e: PointerEvent) {
@@ -1877,14 +1949,14 @@ function onVoiceBtnKeyup(e: KeyboardEvent) {
   if ((e.key === ' ' || e.key === 'Enter') && voiceKeyHeld) {
     e.preventDefault()
     voiceKeyHeld = false
-    endVoiceHold()
+    endVoiceHold({ eventTrusted: e.isTrusted })
   }
 }
 
 function onVoiceBtnBlur() {
   if (voiceKeyHeld) {
     voiceKeyHeld = false
-    endVoiceHold()
+    cancelVoiceHold(false)
   }
 }
 
@@ -1901,12 +1973,12 @@ function onVoiceShortcutKeydown(e: KeyboardEvent) {
 function onVoiceShortcutKeyup(e: KeyboardEvent) {
   if (voiceKeyHeld && (e.key === ' ' || e.key === 'Enter')) {
     voiceKeyHeld = false
-    if (isVoiceHolding()) endVoiceHold()
+    if (isVoiceHolding()) endVoiceHold({ eventTrusted: e.isTrusted })
   }
   if (!voiceShortcutHeld) return
   if (e.code === 'KeyV' || e.key === 'Alt') {
     voiceShortcutHeld = false
-    if (isVoiceHolding()) endVoiceHold()
+    if (isVoiceHolding()) endVoiceHold({ eventTrusted: e.isTrusted })
   }
 }
 
@@ -1919,6 +1991,7 @@ function onVoiceWindowBlur() {
 function onCompositionStart() {
   isComposing.value = true
   completedWhileComposing = null
+  stopCountdown('composing')
 }
 
 function onCompositionEnd(e: CompositionEvent) {
@@ -1934,10 +2007,18 @@ function onCompositionEnd(e: CompositionEvent) {
       text.value = value
       updateToken()
       resizeComposer()
+      if (pendingVoiceWhileComposing.length) {
+        const queued = pendingVoiceWhileComposing.splice(0)
+        for (const chunk of queued) applyVoiceToVisibleComposer(chunk)
+      }
       return
     }
   }
   text.value = el.value
+  if (pendingVoiceWhileComposing.length) {
+    const queued = pendingVoiceWhileComposing.splice(0)
+    for (const chunk of queued) applyVoiceToVisibleComposer(chunk)
+  }
   updateToken()
   resizeComposer()
 }
@@ -2266,6 +2347,9 @@ onMounted(() => {
 onUnmounted(() => {
   stopAttention?.()
   stopAttention = null
+  unregisterVoiceComposer?.()
+  unregisterVoiceComposer = null
+  pendingVoiceWhileComposing = []
   window.removeEventListener('keydown', onVoiceShortcutKeydown)
   window.removeEventListener('keyup', onVoiceShortcutKeyup)
   window.removeEventListener('blur', onVoiceWindowBlur)

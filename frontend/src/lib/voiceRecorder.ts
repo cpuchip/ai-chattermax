@@ -15,10 +15,29 @@ export const VOICE_WARN_MS = 25_000
 export const VOICE_MAX_HOLD_MS = 30_000
 export const VOICE_SILENCE_TIMEOUT_MS = 3_000
 export const VOICE_LOAD_TIMEOUT_MS = 30_000
+export const VOICE_LOAD_MAX_TOTAL_MS = 10 * 60 * 1000
+export const VOICE_TRANSCRIBE_BASE_TIMEOUT_MS = 30_000
+export const VOICE_TRANSCRIBE_PER_SEC_MS = 4_000
 export const VOICE_IDLE_TERMINATE_MS = 5 * 60 * 1000
 export const VOICE_TARGET_SAMPLE_RATE = 16_000
+export const VOICE_MAX_RETRY_QUEUE = 8
 export const VOICE_NO_SOUND_MESSAGE = 'No sound is coming from this microphone.'
 export const VOICE_WAIT_FOR_TONE_MESSAGE = 'Wait for the tone, then talk.'
+
+export function computeTranscribeTimeoutMs(
+  sampleCount: number,
+  baseMs = VOICE_TRANSCRIBE_BASE_TIMEOUT_MS,
+  perSecMs = VOICE_TRANSCRIBE_PER_SEC_MS,
+): number {
+  const durSec = Math.max(0, sampleCount / VOICE_TARGET_SAMPLE_RATE)
+  return Math.round(baseMs + Math.ceil(durSec) * perSecMs)
+}
+
+export function readBrowserUserActivation(): boolean {
+  if (typeof navigator === 'undefined' || !('userActivation' in navigator)) return true
+  const ua = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
+  return ua ? Boolean(ua.isActive) : true
+}
 
 export type VoicePhase =
   | 'idle'
@@ -35,6 +54,12 @@ export interface VoicePressTarget {
   threadRootId?: string
   hadExistingDraft: boolean
   userActivated: boolean
+  pressTrusted?: boolean
+}
+
+export interface VoiceReleaseInfo {
+  eventTrusted?: boolean
+  userActivated?: boolean
 }
 
 export interface VoiceTranscriptEvent {
@@ -82,6 +107,9 @@ export interface VoiceEnvironment {
   maxHoldMs?: number
   silenceTimeoutMs?: number
   loadTimeoutMs?: number
+  maxLoadTotalMs?: number
+  transcribeBaseTimeoutMs?: number
+  transcribePerSecMs?: number
   idleTerminateMs?: number
 }
 
@@ -369,16 +397,30 @@ export interface VoiceControllerHooks {
   onTranscript: (ev: VoiceTranscriptEvent) => void
   onError: (ev: VoiceErrorEvent) => void
   onNotice?: (message: string) => void
+  onDownloadProgress?: (loadedBytes: number, totalBytes: number) => void
+}
+
+interface PendingWorkerReq {
+  kind: 'load' | 'transcribe'
+  inactivityMs: number
+  resolve: (data: any) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout> | null
+  totalTimer: ReturnType<typeof setTimeout> | null
+  resetInactivity: () => void
+}
+
+interface RetryQueueItem {
+  audio: Float32Array
+  target: VoicePressTarget
+  interrupted: boolean
 }
 
 export class VoiceController {
   private worker: VoiceWorkerLike | null = null
   private workerReadyPromise: Promise<void> | null = null
   private workerReqSeq = 0
-  private pendingWorkerReqs = new Map<
-    number,
-    { resolve: (data: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> | null }
-  >()
+  private pendingWorkerReqs = new Map<number, PendingWorkerReq>()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
 
   private phase: VoicePhase = 'idle'
@@ -403,9 +445,7 @@ export class VoiceController {
   private maxTimer: ReturnType<typeof setTimeout> | null = null
   private silenceTimer: ReturnType<typeof setTimeout> | null = null
 
-  private retryAudio: Float32Array | null = null
-  private retryTarget: VoicePressTarget | null = null
-  private retryInterrupted = false
+  private retryQueue: RetryQueueItem[] = []
   private destroyed = false
 
   private readonly trailingMs: number
@@ -413,6 +453,9 @@ export class VoiceController {
   private readonly maxHoldMs: number
   private readonly silenceTimeoutMs: number
   private readonly loadTimeoutMs: number
+  private readonly maxLoadTotalMs: number
+  private readonly transcribeBaseTimeoutMs: number
+  private readonly transcribePerSecMs: number
   private readonly idleTerminateMs: number
 
   constructor(
@@ -425,6 +468,9 @@ export class VoiceController {
     this.maxHoldMs = env.maxHoldMs ?? VOICE_MAX_HOLD_MS
     this.silenceTimeoutMs = env.silenceTimeoutMs ?? VOICE_SILENCE_TIMEOUT_MS
     this.loadTimeoutMs = env.loadTimeoutMs ?? VOICE_LOAD_TIMEOUT_MS
+    this.maxLoadTotalMs = env.maxLoadTotalMs ?? VOICE_LOAD_MAX_TOTAL_MS
+    this.transcribeBaseTimeoutMs = env.transcribeBaseTimeoutMs ?? VOICE_TRANSCRIBE_BASE_TIMEOUT_MS
+    this.transcribePerSecMs = env.transcribePerSecMs ?? VOICE_TRANSCRIBE_PER_SEC_MS
     this.idleTerminateMs = env.idleTerminateMs ?? VOICE_IDLE_TERMINATE_MS
   }
 
@@ -445,7 +491,11 @@ export class VoiceController {
   }
 
   get hasRetryAudio(): boolean {
-    return this.retryAudio !== null && this.retryTarget !== null
+    return this.retryQueue.length > 0
+  }
+
+  get retryCount(): number {
+    return this.retryQueue.length
   }
 
   private syncPhase() {
@@ -520,6 +570,7 @@ export class VoiceController {
     this.workerReadyPromise = null
     for (const [, pending] of this.pendingWorkerReqs) {
       if (pending.timer !== null) clearTimeout(pending.timer)
+      if (pending.totalTimer !== null) clearTimeout(pending.totalTimer)
       pending.reject(new Error('Voice worker terminated'))
     }
     this.pendingWorkerReqs.clear()
@@ -535,10 +586,19 @@ export class VoiceController {
     this.worker = w
     w.onmessage = (ev: MessageEvent) => {
       const data = ev.data || {}
+      if (data.type === 'progress') {
+        // Every download progress message resets the 30 s inactivity clock on pending loads.
+        for (const req of this.pendingWorkerReqs.values()) {
+          if (req.kind === 'load') req.resetInactivity()
+        }
+        this.hooks.onDownloadProgress?.(Number(data.loadedBytes) || 0, Number(data.totalBytes) || 0)
+        return
+      }
       const req = this.pendingWorkerReqs.get(data.id)
       if (!req) return
       this.pendingWorkerReqs.delete(data.id)
       if (req.timer !== null) clearTimeout(req.timer)
+      if (req.totalTimer !== null) clearTimeout(req.totalTimer)
       if (data.ok) req.resolve(data)
       else req.reject(new Error(data.error || 'Voice worker error'))
     }
@@ -546,13 +606,20 @@ export class VoiceController {
       const err = new Error(ev.message || 'Voice worker failed to load')
       for (const [, pending] of this.pendingWorkerReqs) {
         if (pending.timer !== null) clearTimeout(pending.timer)
+        if (pending.totalTimer !== null) clearTimeout(pending.totalTimer)
         pending.reject(err)
       }
       this.pendingWorkerReqs.clear()
       this.workerReadyPromise = null
       this.worker = null
     }
-    this.workerReadyPromise = this.callWorker({ type: 'load' }).then(() => {
+    this.workerReadyPromise = this.callWorker(
+      { type: 'load' },
+      undefined,
+      'load',
+      this.loadTimeoutMs,
+      this.maxLoadTotalMs,
+    ).then(() => {
       this.scheduleIdleTerminate()
     }).catch((err) => {
       this.terminateWorker()
@@ -561,24 +628,48 @@ export class VoiceController {
     return this.workerReadyPromise
   }
 
-  private callWorker(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<any> {
+  private callWorker(
+    payload: Record<string, unknown>,
+    transfer: Transferable[] | undefined,
+    kind: 'load' | 'transcribe',
+    inactivityMs: number,
+    maxTotalMs = 0,
+  ): Promise<any> {
     if (!this.worker) return Promise.reject(new Error('Voice worker not started'))
     const id = ++this.workerReqSeq
     const activeWorker = this.worker
     return new Promise((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | null = null
-      if (this.loadTimeoutMs > 0) {
-        timer = setTimeout(() => {
-          const req = this.pendingWorkerReqs.get(id)
-          if (!req) return
-          this.pendingWorkerReqs.delete(id)
-          if (this.worker === activeWorker) {
-            this.terminateWorker()
-          }
-          reject(new Error('Voice model timed out.'))
-        }, this.loadTimeoutMs)
+      const failTimeout = () => {
+        const req = this.pendingWorkerReqs.get(id)
+        if (!req) return
+        this.pendingWorkerReqs.delete(id)
+        if (req.timer !== null) clearTimeout(req.timer)
+        if (req.totalTimer !== null) clearTimeout(req.totalTimer)
+        if (this.worker === activeWorker) {
+          this.terminateWorker()
+        }
+        reject(new Error('Voice model timed out.'))
       }
-      this.pendingWorkerReqs.set(id, { resolve, reject, timer })
+
+      const entry: PendingWorkerReq = {
+        kind,
+        inactivityMs,
+        resolve,
+        reject,
+        timer: null,
+        totalTimer: null,
+        resetInactivity: () => {
+          if (entry.timer !== null) clearTimeout(entry.timer)
+          if (entry.inactivityMs > 0) {
+            entry.timer = setTimeout(failTimeout, entry.inactivityMs)
+          }
+        },
+      }
+      entry.resetInactivity()
+      if (maxTotalMs > 0) {
+        entry.totalTimer = setTimeout(failTimeout, maxTotalMs)
+      }
+      this.pendingWorkerReqs.set(id, entry)
       if (transfer && transfer.length) {
         activeWorker.postMessage({ ...payload, id }, transfer)
       } else {
@@ -606,7 +697,10 @@ export class VoiceController {
 
     const pressId = ++this.pressSeq
     this.activePressId = pressId
-    this.activeTarget = { ...target }
+    this.activeTarget = {
+      ...target,
+      pressTrusted: target.pressTrusted ?? target.userActivated,
+    }
     const abortCtrl = new AbortController()
     this.activeAbort = abortCtrl
     this.holding = true
@@ -741,12 +835,25 @@ export class VoiceController {
   /**
    * Normal release (pointerup / keyup): keep microphone open 330 ms to catch the
    * end of the last word, then close tracks and transcribe.
+   * User activation for auto-send requires BOTH pressTrusted (from press) AND
+   * releaseTrusted + navigator.userActivation.isActive read at release (touch
+   * gestures activate on pointerup, not pointerdown).
    */
-  releaseHold() {
+  releaseHold(releaseInfo?: VoiceReleaseInfo) {
     if (!this.holding) return
     const pressId = this.activePressId
     this.holding = false
     this.clearHoldTimers()
+
+    if (this.activeTarget) {
+      const pressOk = Boolean(this.activeTarget.pressTrusted)
+      const releaseTrusted = releaseInfo?.eventTrusted ?? true
+      const releaseActive = releaseInfo?.userActivated ?? readBrowserUserActivation()
+      this.activeTarget = {
+        ...this.activeTarget,
+        userActivated: pressOk && Boolean(releaseTrusted) && Boolean(releaseActive),
+      }
+    }
 
     // Released before the ready tone (permission prompt still open, hung audio resume,
     // or only zeros so far): abort immediately so tracks close at 0 ms.
@@ -829,13 +936,19 @@ export class VoiceController {
       return
     }
 
+    // Any interrupted end (30 s cap, blur, tab hidden, pointercancel) has no
+    // hand at the end: never allow auto-send.
+    const finalTarget: VoicePressTarget = interrupted
+      ? { ...target, userActivated: false }
+      : target
+
     const releaseAt = this.env.now()
     this.transcribingCount += 1
     this.setRecordingPhase('idle')
 
-    this.transcribeChain = this.transcribeChain.then(() =>
-      this.transcribeCaptured(pressId, audio, target, interrupted, pressToToneMs, releaseAt),
-    )
+    this.transcribeChain = this.transcribeChain.then(async () => {
+      await this.transcribeCaptured(pressId, audio, finalTarget, interrupted, pressToToneMs, releaseAt)
+    })
   }
 
   private async transcribeCaptured(
@@ -846,18 +959,26 @@ export class VoiceController {
     pressToToneMs: number | null,
     releaseAt: number,
     isRetry = false,
-  ) {
+  ): Promise<boolean> {
     try {
       await this.ensureWorkerLoaded()
-      if (this.destroyed) return
+      if (this.destroyed) return false
       const copy = audio.slice()
-      const res = await this.callWorker({ type: 'transcribe', audio: copy }, [copy.buffer])
-      if (this.destroyed) return
+      const transcribeTimeoutMs = computeTranscribeTimeoutMs(
+        copy.length,
+        this.transcribeBaseTimeoutMs,
+        this.transcribePerSecMs,
+      )
+      const res = await this.callWorker(
+        { type: 'transcribe', audio: copy },
+        [copy.buffer],
+        'transcribe',
+        transcribeTimeoutMs,
+      )
+      if (this.destroyed) return false
       const text = typeof res?.text === 'string' ? res.text.trim() : ''
       const releaseToWordsMs = Math.max(0, Math.round(this.env.now() - releaseAt))
-      if (isRetry || text.length > 0) {
-        this.retryAudio = null
-        this.retryTarget = null
+      if (this.retryQueue.length === 0) {
         this.errorDetail = ''
       }
       const superseded = !isRetry && (pressId !== this.pressSeq || this.recordingPhase !== 'idle')
@@ -870,52 +991,73 @@ export class VoiceController {
         pressToToneMs,
         releaseToWordsMs,
       })
+      return true
     } catch {
-      if (this.destroyed) return
-      this.retryAudio = audio
-      this.retryTarget = target
-      this.retryInterrupted = interrupted
-      this.errorDetail = 'Could not transcribe right now. Your recording is still in memory.'
+      if (this.destroyed) return false
+      if (isRetry) {
+        this.retryQueue.unshift({ audio, target, interrupted })
+      } else {
+        this.retryQueue.push({ audio, target, interrupted })
+        if (this.retryQueue.length > VOICE_MAX_RETRY_QUEUE) {
+          this.retryQueue.shift()
+        }
+      }
+      this.errorDetail = this.retryQueue.length > 1
+        ? `Could not transcribe right now. ${this.retryQueue.length} recordings are still in memory.`
+        : 'Could not transcribe right now. Your recording is still in memory.'
       this.hooks.onError({
         target,
         message: this.errorDetail,
         canRetry: true,
       })
+      return false
     } finally {
-      if (this.destroyed) return
-      this.transcribingCount = Math.max(0, this.transcribingCount - 1)
-      this.syncPhase()
-      if (this.recordingPhase === 'idle' && this.transcribingCount === 0) {
-        this.scheduleIdleTerminate()
+      if (!this.destroyed) {
+        this.transcribingCount = Math.max(0, this.transcribingCount - 1)
+        this.syncPhase()
+        if (this.recordingPhase === 'idle' && this.transcribingCount === 0) {
+          this.scheduleIdleTerminate()
+        }
       }
     }
   }
 
   async retryTranscription() {
-    if (!this.retryAudio || !this.retryTarget || this.transcribingCount > 0) return
-    const audio = this.retryAudio
-    const target = this.retryTarget
-    const interrupted = this.retryInterrupted
-    this.transcribingCount += 1
-    this.syncPhase()
-    const run = this.transcribeChain.then(() =>
-      this.transcribeCaptured(this.pressSeq, audio, target, interrupted, null, this.env.now(), true),
-    )
+    if (this.retryQueue.length === 0 || this.transcribingCount > 0) return
+    const run = this.transcribeChain.then(async () => {
+      while (this.retryQueue.length > 0 && !this.destroyed) {
+        const item = this.retryQueue.shift()!
+        this.transcribingCount += 1
+        this.syncPhase()
+        const ok = await this.transcribeCaptured(
+          this.pressSeq,
+          item.audio,
+          item.target,
+          item.interrupted,
+          null,
+          this.env.now(),
+          true,
+        )
+        if (!ok) break
+      }
+      if (!this.destroyed && this.retryQueue.length === 0) {
+        this.errorDetail = ''
+        this.syncPhase()
+      }
+    })
     this.transcribeChain = run
     await run
   }
 
   dismissError() {
-    this.retryAudio = null
-    this.retryTarget = null
+    this.retryQueue = []
     this.errorDetail = ''
     this.syncPhase()
   }
 
   destroy() {
     this.destroyed = true
-    this.retryAudio = null
-    this.retryTarget = null
+    this.retryQueue = []
     this.errorDetail = ''
     this.interruptHold(true)
     this.terminateWorker()

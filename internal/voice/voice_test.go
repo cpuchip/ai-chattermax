@@ -99,7 +99,7 @@ func TestVoiceHandlerHeadersAllowlistAndGzip(t *testing.T) {
 		t.Fatalf("expected immutable Cache-Control, got %q", rec.Header().Get("Cache-Control"))
 	}
 
-	// Wrong hash and unknown file are rejected with 404.
+	// Wrong hash and unknown file are rejected with 404 and never carry immutable caching.
 	for _, bad := range []string{
 		"/api/voice/000000000000/worker.js",
 		"/api/voice/" + h.Hash() + "/not-in-allowlist.txt",
@@ -108,6 +108,9 @@ func TestVoiceHandlerHeadersAllowlistAndGzip(t *testing.T) {
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, bad, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s: got %d want 404", bad, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); strings.Contains(cc, "immutable") || strings.Contains(cc, "31536000") {
+			t.Fatalf("%s: 404 must not carry immutable cache-control, got %q", bad, cc)
 		}
 	}
 

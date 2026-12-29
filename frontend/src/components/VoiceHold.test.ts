@@ -167,57 +167,70 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
 
   it('auto-send switch starts off in SettingsView; when on, sends 12 words once, waits on 13 words, and stops on Escape', async () => {
     await approveAndDownloadVoiceModel()
+    state.messages['room-1'] = []
+    const rv = mount(RoomView, { attachTo: document.body })
     const settings = mount(SettingsView)
-    const cb = settings.find('input[type="checkbox"]')
-    expect((cb.element as HTMLInputElement).checked).toBe(false)
+    try {
+      const cb = settings.find('input[type="checkbox"]')
+      expect((cb.element as HTMLInputElement).checked).toBe(false)
 
-    // Turn on via SettingsView
-    await cb.setValue(true)
-    expect(state.voiceAutoSend).toBe(true)
+      // Turn on via SettingsView
+      await cb.setValue(true)
+      expect(state.voiceAutoSend).toBe(true)
 
-    // 13 words -> waits, no countdown
-    worker.nextText = 'one two three four five six seven eight nine ten eleven twelve thirteen'
-    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-    await vi.advanceTimersByTimeAsync(20)
-    endVoiceHold()
-    await vi.advanceTimersByTimeAsync(400)
-    expect(voiceState.countdownActive).toBe(false)
-    vi.advanceTimersByTime(5000)
-    expect(sendSpy).not.toHaveBeenCalled()
+      // 13 words -> waits, no countdown
+      worker.nextText = 'one two three four five six seven eight nine ten eleven twelve thirteen'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(voiceState.countdownActive).toBe(false)
+      vi.advanceTimersByTime(5000)
+      expect(sendSpy).not.toHaveBeenCalled()
 
-    // Clear draft, speak 12 words -> counts down and sends once with spoken: true!
-    state.drafts['room-1'] = ''
-    worker.nextText = 'one two three four five six seven eight nine ten eleven twelve'
-    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-    await vi.advanceTimersByTimeAsync(20)
-    endVoiceHold()
-    await vi.advanceTimersByTimeAsync(400)
-    expect(voiceState.countdownActive).toBe(true)
+      // Clear draft, speak 12 words -> visible textarea shows them, counts down, and sends once with spoken: true!
+      const ta = rv.find('textarea').element as HTMLTextAreaElement
+      ta.value = ''
+      await rv.find('textarea').trigger('input')
+      state.drafts['room-1'] = ''
+      worker.nextText = 'one two three four five six seven eight nine ten eleven twelve'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(ta.value).toBe('one two three four five six seven eight nine ten eleven twelve')
+      expect(voiceState.countdownActive).toBe(true)
 
-    vi.advanceTimersByTime(4200)
-    expect(sendSpy).toHaveBeenCalledTimes(1)
-    expect(sendSpy).toHaveBeenCalledWith(
-      'one two three four five six seven eight nine ten eleven twelve',
-      undefined,
-      undefined,
-      { spoken: true },
-    )
+      vi.advanceTimersByTime(4200)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+      expect(sendSpy).toHaveBeenCalledWith(
+        'one two three four five six seven eight nine ten eleven twelve',
+        undefined,
+        undefined,
+        { spoken: true },
+      )
+      expect(ta.value).toBe('')
 
-    // Speak again, press Escape at second 1 -> stopped for good, words stay in field!
-    state.drafts['room-1'] = ''
-    worker.nextText = 'short test line'
-    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-    await vi.advanceTimersByTimeAsync(20)
-    endVoiceHold()
-    await vi.advanceTimersByTimeAsync(400)
-    expect(voiceState.countdownActive).toBe(true)
+      // Speak again, press Escape at second 1 -> stopped for good, words stay in field!
+      state.drafts['room-1'] = ''
+      worker.nextText = 'short test line'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(voiceState.countdownActive).toBe(true)
 
-    vi.advanceTimersByTime(1000)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    expect(voiceState.countdownActive).toBe(false)
-    vi.advanceTimersByTime(5000)
-    expect(sendSpy).toHaveBeenCalledTimes(1)
-    expect(state.drafts['room-1']).toBe('short test line')
+      vi.advanceTimersByTime(1000)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(voiceState.countdownActive).toBe(false)
+      vi.advanceTimersByTime(5000)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+      expect(state.drafts['room-1']).toBe('short test line')
+      expect(ta.value).toBe('short test line')
+    } finally {
+      settings.unmount()
+      rv.unmount()
+    }
   })
 
   it('never auto-sends slash commands or unactivated presses', async () => {
@@ -247,83 +260,103 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
   it('stops countdown on B key, pointer touch, blur, or offline and never sends when reconnected', async () => {
     await approveAndDownloadVoiceModel()
     actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+    const rv = mount(RoomView, { attachTo: document.body })
+    const ta = rv.find('textarea').element as HTMLTextAreaElement
+    try {
+      for (const trigger of [
+        () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true })),
+        () => window.dispatchEvent(new Event('pointerdown', { bubbles: true })),
+        () => window.dispatchEvent(new Event('blur')),
+        () => { state.connected = false },
+      ]) {
+        state.connected = true
+        window.dispatchEvent(new Event('focus'))
+        ta.value = ''
+        await rv.find('textarea').trigger('input')
+        state.drafts['room-1'] = ''
+        worker.nextText = 'short check line'
+        beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+        await vi.advanceTimersByTimeAsync(20)
+        endVoiceHold()
+        await vi.advanceTimersByTimeAsync(400)
+        expect(voiceState.countdownActive).toBe(true)
 
-    for (const trigger of [
-      () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true })),
-      () => window.dispatchEvent(new Event('pointerdown', { bubbles: true })),
-      () => window.dispatchEvent(new Event('blur')),
-      () => { state.connected = false },
-    ]) {
-      state.connected = true
-      window.dispatchEvent(new Event('focus'))
-      state.drafts['room-1'] = ''
-      worker.nextText = 'short check line'
-      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-      await vi.advanceTimersByTimeAsync(20)
-      endVoiceHold()
-      await vi.advanceTimersByTimeAsync(400)
-      expect(voiceState.countdownActive).toBe(true)
+        await vi.advanceTimersByTimeAsync(1500)
+        trigger()
+        await nextTick()
+        expect(voiceState.countdownActive).toBe(false)
 
-      await vi.advanceTimersByTimeAsync(1500)
-      trigger()
-      await nextTick()
-      expect(voiceState.countdownActive).toBe(false)
-
-      // Restoring focus/connection never resumes countdown.
-      state.connected = true
-      window.dispatchEvent(new Event('focus'))
-      await vi.advanceTimersByTimeAsync(5000)
-      expect(sendSpy).not.toHaveBeenCalled()
-      expect(state.drafts['room-1']).toBe('short check line')
+        // Restoring focus/connection never resumes countdown.
+        state.connected = true
+        window.dispatchEvent(new Event('focus'))
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(sendSpy).not.toHaveBeenCalled()
+        expect(state.drafts['room-1']).toBe('short check line')
+      }
+    } finally {
+      rv.unmount()
     }
   })
 
   it('blocks room auto-send if a thread opens while transcribing, clears attachments on auto-send, and cancels ThreadPanel hold on unmount', async () => {
     await approveAndDownloadVoiceModel()
     actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+    const rv = mount(RoomView, { attachTo: document.body })
+    const ta = rv.find('textarea').element as HTMLTextAreaElement
+    try {
+      // 1. Opening a thread while a room utterance is transcribing prevents room auto-send.
+      ta.value = ''
+      await rv.find('textarea').trigger('input')
+      state.drafts['room-1'] = ''
+      worker.nextText = 'short room check'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold()
+      // Open a thread during the trailing/transcribing phase!
+      state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
+      await vi.advanceTimersByTimeAsync(450)
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sendSpy).not.toHaveBeenCalled()
+      expect(state.drafts['room-1']).toBe('short room check')
+      state.activeThread = null
 
-    // 1. Opening a thread while a room utterance is transcribing prevents room auto-send.
-    state.drafts['room-1'] = ''
-    worker.nextText = 'short room check'
-    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-    await vi.advanceTimersByTimeAsync(20)
-    endVoiceHold()
-    // Open a thread during the trailing/transcribing phase!
-    state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
-    await vi.advanceTimersByTimeAsync(450)
-    expect(voiceState.countdownActive).toBe(false)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(sendSpy).not.toHaveBeenCalled()
-    expect(state.drafts['room-1']).toBe('short room check')
-    state.activeThread = null
+      // 2. Staged pending attachment counts as existing composer content (no auto-send),
+      // and any pending attachment added during countdown stops countdown immediately!
+      ta.value = ''
+      await rv.find('textarea').trigger('input')
+      state.drafts['room-1'] = ''
+      state.pendingAttachments['room-1'] = [{ id: 'att-1', kind: 'image', name: 'pic.png' }]
+      worker.nextText = 'picture caption'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold()
+      await vi.advanceTimersByTimeAsync(450)
+      expect(voiceState.countdownActive).toBe(false)
+      expect(sendSpy).not.toHaveBeenCalled()
 
-    // 2. Staged pending attachment counts as existing composer content (no auto-send),
-    // and any pending attachment added during countdown is cleared cleanly on auto-send.
-    state.drafts['room-1'] = ''
-    state.pendingAttachments['room-1'] = [{ id: 'att-1', kind: 'image', name: 'pic.png' }]
-    worker.nextText = 'picture caption'
-    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-    await vi.advanceTimersByTimeAsync(20)
-    endVoiceHold()
-    await vi.advanceTimersByTimeAsync(450)
-    expect(voiceState.countdownActive).toBe(false)
-    expect(sendSpy).not.toHaveBeenCalled()
-
-    // SMALL 10: Attachment added (or file dragged in) during countdown stops countdown immediately!
-    state.drafts['room-1'] = ''
-    delete state.pendingAttachments['room-1']
-    worker.nextText = 'send with late attachment'
-    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
-    await vi.advanceTimersByTimeAsync(20)
-    endVoiceHold()
-    await vi.advanceTimersByTimeAsync(450)
-    expect(voiceState.countdownActive).toBe(true)
-    state.pendingAttachments['room-1'] = [{ id: 'att-2', kind: 'image', name: 'late.png' }]
-    await nextTick()
-    expect(voiceState.countdownActive).toBe(false)
-    await vi.advanceTimersByTimeAsync(4500)
-    expect(sendSpy).not.toHaveBeenCalled()
-    delete state.pendingAttachments['room-1']
+      // Attachment added (or file dragged in) during countdown stops countdown immediately!
+      ta.value = ''
+      await rv.find('textarea').trigger('input')
+      state.drafts['room-1'] = ''
+      delete state.pendingAttachments['room-1']
+      worker.nextText = 'send with late attachment'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold()
+      await vi.advanceTimersByTimeAsync(450)
+      expect(voiceState.countdownActive).toBe(true)
+      state.pendingAttachments['room-1'] = [{ id: 'att-2', kind: 'image', name: 'late.png' }]
+      await nextTick()
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).not.toHaveBeenCalled()
+      delete state.pendingAttachments['room-1']
+    } finally {
+      rv.unmount()
+    }
 
     // 3. ThreadPanel cancels active hold on unmount and resets state cleanly.
     state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
@@ -640,6 +673,96 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
       expect(deletedCaches).toContain('transformers-cache')
     } finally {
       ;(globalThis as any).caches = origCaches
+    }
+  })
+
+  it('shows spoken words in the focused composer, preserves typing and IME composition, and requires the visible field to match for auto-send', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+
+    const rv = mount(RoomView, { attachTo: document.body })
+    const ta = rv.find('textarea').element as HTMLTextAreaElement
+    try {
+      // 1. Cursor focused in empty field -> spoken words MUST appear in the visible textarea AND show during countdown!
+      ta.focus()
+      expect(document.activeElement).toBe(ta)
+      worker.nextText = 'check the log'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold({ eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(400)
+      await nextTick()
+      expect(ta.value).toBe('check the log')
+      expect(voiceState.countdownActive).toBe(true)
+
+      // During the 4 s countdown, visible textarea holds the exact spoken words; then auto-sends once and clears!
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(ta.value).toBe('check the log')
+      await vi.advanceTimersByTimeAsync(2500)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+      expect(ta.value).toBe('')
+
+      // 2. Typing while spoken words are being transcribed: append to live text, keep cursor, lose no letters, never auto-send!
+      worker.transcribeDelayMs = 200
+      worker.nextText = 'spoken tail'
+      ta.focus()
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold({ eventTrusted: true, userActivated: true })
+      // User starts typing before transcription returns!
+      ta.value = 'typed first'
+      ta.setSelectionRange(5, 5)
+      await rv.find('textarea').trigger('input')
+      await vi.advanceTimersByTimeAsync(600)
+      await nextTick()
+      expect(ta.value).toBe('typed first spoken tail')
+      expect(ta.selectionStart).toBe(5)
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+
+      // 3. IME composition open when spoken words arrive -> waits for compositionend, keeps both, never auto-sends!
+      ta.value = ''
+      await rv.find('textarea').trigger('input')
+      state.drafts['room-1'] = ''
+      worker.transcribeDelayMs = 150
+      worker.nextText = 'spoken after ime'
+      ta.focus()
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold({ eventTrusted: true, userActivated: true })
+      await rv.find('textarea').trigger('compositionstart')
+      ta.value = 'komp'
+      await rv.find('textarea').trigger('input')
+      await vi.advanceTimersByTimeAsync(550)
+      await nextTick()
+      // Still composing -> spoken words queued, NOT disrupting IME composition, NO auto-send!
+      expect(ta.value).toBe('komp')
+      expect(voiceState.countdownActive).toBe(false)
+      ta.value = 'composed'
+      await rv.find('textarea').trigger('compositionend')
+      await nextTick()
+      expect(ta.value).toBe('composed spoken after ime')
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+
+      // 4. Auto-send NEVER fires if the visible field is not mounted (even when state.drafts has the spoken text).
+      rv.unmount()
+      state.drafts['room-1'] = ''
+      worker.transcribeDelayMs = 0
+      worker.nextText = 'orphan spoken text'
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      await vi.advanceTimersByTimeAsync(20)
+      endVoiceHold({ eventTrusted: true, userActivated: true })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(state.drafts['room-1']).toBe('orphan spoken text')
+      expect(voiceState.countdownActive).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      rv.unmount()
     }
   })
 })

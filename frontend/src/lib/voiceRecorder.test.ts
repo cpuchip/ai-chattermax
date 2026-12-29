@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   VoiceController,
   VOICE_WAIT_FOR_TONE_MESSAGE,
+  computeTranscribeTimeoutMs,
   defaultOpenAudioCapture,
   pruneOldVoiceCaches,
   resampleLinear,
@@ -406,22 +407,25 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
     expect(h7.notices).toContain(VOICE_WAIT_FOR_TONE_MESSAGE)
     expect(h7.getActiveTracks()).toBe(0)
 
-    // 8: hung worker load times out after 30 s and preserves recording for Retry
+    // 8: hung transcribe times out at 30 s + 4 s/sec of audio and preserves recording for Retry
     const h8 = makeHarness()
     h8.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
-    await vi.advanceTimersByTimeAsync(5)
-    // Make the worker never reply to load
+    await vi.advanceTimersByTimeAsync(15)
+    // Worker loaded; now hang transcribe!
     const hungWorker = h8.getWorkers()[0]
     hungWorker.postMessage = () => {}
     h8.emitFirstSound()
     h8.ctrl.releaseHold()
     await vi.advanceTimersByTimeAsync(330)
-    await vi.advanceTimersByTimeAsync(30_050)
+    // 1600 samples = 0.1 s -> ceil = 1 s -> 30 s + 4 s = 34 s timeout.
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(h8.errors).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(3_100)
     expect(h8.errors).toHaveLength(1)
     expect(h8.errors[0].canRetry).toBe(true)
     expect(h8.ctrl.hasRetryAudio).toBe(true)
 
-    // 9: 30 s hold cap marks transcript as interrupted so auto-send never fires while still holding
+    // 9: 30 s hold cap marks transcript as interrupted and clears userActivated so auto-send never fires while still holding
     const h9 = makeHarness()
     h9.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
     await vi.advanceTimersByTimeAsync(15)
@@ -430,6 +434,123 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
     await vi.advanceTimersByTimeAsync(50)
     expect(h9.transcripts).toHaveLength(1)
     expect(h9.transcripts[0].interrupted).toBe(true)
+    expect(h9.transcripts[0].target.userActivated).toBe(false)
+  })
+
+  it('download timeout resets on progress events (30 s without progress, not 30 s total), transcribe scales with audio length, and multiple failures retry in order', async () => {
+    // 1. Progress messages keep a slow download alive past 30 s total, while 30 s of silence times out.
+    const progressEvents: Array<[number, number]> = []
+    let workerRef: FakeWorker | null = null
+    const envSlow: VoiceEnvironment = {
+      createWorker: () => {
+        const w = new FakeWorker()
+        w.postMessage = (msg: any) => { w.messages.push(msg) } // manual control
+        workerRef = w
+        return w
+      },
+      openAudioCapture: async (_u, onFirstSound) => {
+        setTimeout(onFirstSound, 5)
+        return { stop: () => new Float32Array(1600), abort: () => {} }
+      },
+      playReadyTone: () => {},
+      now: () => Date.now(),
+      loadTimeoutMs: 30_000,
+    }
+    const slowCtrl = new VoiceController(
+      () => '/api/voice/abc123def456',
+      {
+        onPhaseChange: () => {},
+        onWarnSoon: () => {},
+        onTranscript: () => {},
+        onError: () => {},
+        onDownloadProgress: (loaded, total) => progressEvents.push([loaded, total]),
+      },
+      envSlow,
+    )
+    const warmPromise = slowCtrl.warmModel()
+    // Emit progress at 20 s and 40 s -> past 30 s total, still alive!
+    await vi.advanceTimersByTimeAsync(20_000)
+    workerRef!.onmessage?.({ data: { type: 'progress', loadedBytes: 25 * 1024 * 1024, totalBytes: 70 * 1024 * 1024 } } as MessageEvent)
+    await vi.advanceTimersByTimeAsync(20_000)
+    workerRef!.onmessage?.({ data: { type: 'progress', loadedBytes: 50 * 1024 * 1024, totalBytes: 70 * 1024 * 1024 } } as MessageEvent)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(workerRef!.terminated).toBe(false)
+    expect(progressEvents.length).toBe(2)
+    // Now finish cleanly at 55 s!
+    const loadId = (workerRef!.messages[0] as any).id
+    workerRef!.onmessage?.({ data: { id: loadId, ok: true, type: 'loaded', ms: 55_000 } } as MessageEvent)
+    await warmPromise
+    slowCtrl.destroy()
+
+    // 2. Transcribe timeout formula: 30 s + 4 s per second of audio.
+    expect(computeTranscribeTimeoutMs(16_000 * 30)).toBe(150_000)
+    expect(computeTranscribeTimeoutMs(16_000 * 5)).toBe(50_000)
+
+    // 3. Two failures in a row keep BOTH recordings in order; Try again transcribes both in order.
+    const h = makeHarness()
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(15)
+    const w = h.getWorkers()[0]
+    w.failNextTranscribe = true
+    h.emitFirstSound()
+    h.ctrl.releaseHold()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(h.ctrl.retryCount).toBe(1)
+
+    // Second recording also fails -> queued behind first, NOT replacing it!
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(15)
+    w.failNextTranscribe = true
+    h.emitFirstSound()
+    h.ctrl.releaseHold()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(h.ctrl.retryCount).toBe(2)
+
+    // Retry drains both in FIFO order.
+    let call = 0
+    const origPost = w.postMessage.bind(w)
+    w.postMessage = (msg: any) => {
+      if (msg.type === 'transcribe') {
+        call += 1
+        w.nextText = call === 1 ? 'first failed recording' : 'second failed recording'
+      }
+      origPost(msg)
+    }
+    const p = h.ctrl.retryTranscription()
+    await vi.advanceTimersByTimeAsync(200)
+    await p
+    expect(h.ctrl.retryCount).toBe(0)
+    expect(h.transcripts.map((t) => t.text)).toEqual(['first failed recording', 'second failed recording'])
+  })
+
+  it('checks press isTrusted at press and userActivation.isActive at release (touch finger support)', async () => {
+    const h = makeHarness()
+    // Real touch press: isTrusted=true on press, userActivation.isActive becomes true only at release!
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: false, pressTrusted: true })
+    await vi.advanceTimersByTimeAsync(15)
+    h.emitFirstSound()
+    h.ctrl.releaseHold({ eventTrusted: true, userActivated: true })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(h.transcripts).toHaveLength(1)
+    expect(h.transcripts[0].target.userActivated).toBe(true)
+
+    // Scripted press (pressTrusted=false) STILL fails even if release has userActivated=true!
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: false, pressTrusted: false })
+    await vi.advanceTimersByTimeAsync(15)
+    h.emitFirstSound()
+    h.ctrl.releaseHold({ eventTrusted: true, userActivated: true })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(h.transcripts).toHaveLength(2)
+    expect(h.transcripts[1].target.userActivated).toBe(false)
+
+    // Real press + release with isActive=false -> blocked!
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: false, pressTrusted: true })
+    await vi.advanceTimersByTimeAsync(15)
+    h.emitFirstSound()
+    h.ctrl.releaseHold({ eventTrusted: true, userActivated: false })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(h.transcripts).toHaveLength(3)
+    expect(h.transcripts[2].target.userActivated).toBe(false)
   })
 
   it('closes mic tracks at 0 ms via AbortSignal when AudioContext.resume() hangs, and caps 30 s from press', async () => {

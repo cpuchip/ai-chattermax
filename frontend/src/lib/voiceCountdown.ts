@@ -16,6 +16,7 @@ export type AutoSendBlockReason =
   | 'offline'
   | 'existing_draft'
   | 'draft_changed'
+  | 'visible_field_mismatch'
   | 'attachments_present'
   | 'reply_target'
   | 'slash_command'
@@ -34,6 +35,7 @@ export interface AutoSendCheckContext {
   hadExistingDraft: boolean
   userActivated: boolean
   draftMatchesSpoken?: boolean
+  visibleFieldMatchesSpoken?: boolean
   hasPendingAttachments?: boolean
   hasReplyTarget?: boolean
 }
@@ -62,6 +64,7 @@ export function evaluateAutoSendEligibility(
   if (!ctx.connected) return { allowed: false, reason: 'offline' }
   if (ctx.hadExistingDraft) return { allowed: false, reason: 'existing_draft' }
   if (ctx.draftMatchesSpoken === false) return { allowed: false, reason: 'draft_changed' }
+  if (ctx.visibleFieldMatchesSpoken === false) return { allowed: false, reason: 'visible_field_mismatch' }
   if (ctx.hasPendingAttachments) return { allowed: false, reason: 'attachments_present' }
   if (ctx.hasReplyTarget) return { allowed: false, reason: 'reply_target' }
   if (!ctx.userActivated) return { allowed: false, reason: 'no_user_activation' }

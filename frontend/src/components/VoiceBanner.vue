@@ -49,6 +49,15 @@ const showCountdown = computed(() =>
   voiceState.countdownThreadRootId === (props.threadRootId || ''),
 )
 const countdownSec = computed(() => Math.max(1, Math.ceil(voiceState.countdownRemainingMs / 1000)))
+const downloadLabel = computed(() => {
+  if (!voiceState.downloadingModel) return 'Download and enable'
+  if (voiceState.downloadLoadedMB > 0) {
+    const total = voiceState.downloadTotalMB || state.voiceDownloadMB || 70
+    const shown = Math.min(total, Math.round(voiceState.downloadLoadedMB))
+    return `Downloading… ${shown} / ${total} MB`
+  }
+  return 'Downloading…'
+})
 </script>
 
 <template>
@@ -63,7 +72,7 @@ const countdownSec = computed(() => Math.max(1, Math.ceil(voiceState.countdownRe
     </div>
     <div class="cm-voice-card-acts">
       <button type="button" class="cm-voice-act primary" :disabled="voiceState.downloadingModel" @click="approveAndDownloadVoiceModel">
-        {{ voiceState.downloadingModel ? 'Downloading…' : 'Download and enable' }}
+        {{ downloadLabel }}
       </button>
       <button type="button" class="cm-voice-act" :disabled="voiceState.downloadingModel" @click="dismissVoiceConsent">
         Cancel

@@ -103,11 +103,11 @@ func TestQuietBellPeopleVsWorkingDefaults(t *testing.T) {
 	}
 
 	// Persist twin mention messages in working room: human vs agent.
-	humanMsg, err := st.insertRoomMessage(ctx, workRoom.ID, &alice.ID, nil, nil, nil, nil, "Ping @Bob from Alice")
+	humanMsg, err := st.insertRoomMessage(ctx, workRoom.ID, &alice.ID, nil, nil, nil, nil, "Ping @Bob from Alice", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agentMsg, err := st.insertRoomMessage(ctx, workRoom.ID, nil, &cora.ID, nil, nil, nil, "Ping @Bob from Cora")
+	agentMsg, err := st.insertRoomMessage(ctx, workRoom.ID, nil, &cora.ID, nil, nil, nil, "Ping @Bob from Cora", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestQuietBellExplicitSilentAndCalled(t *testing.T) {
 	if err != nil || !q {
 		t.Fatalf("silent room human mention: quiet=%v err=%v, want true", q, err)
 	}
-	msg, err := st.insertRoomMessage(ctx, room.ID, &alice.ID, nil, nil, nil, nil, "Quiet @Bob")
+	msg, err := st.insertRoomMessage(ctx, room.ID, &alice.ID, nil, nil, nil, nil, "Quiet @Bob", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestQuietBellRemovedFromPrivateRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, err := st.insertRoomMessage(ctx, priv.ID, &alice.ID, nil, nil, nil, nil, "Hey @Bob")
+	msg, err := st.insertRoomMessage(ctx, priv.ID, &alice.ID, nil, nil, nil, nil, "Hey @Bob", false)
 	if err != nil {
 		t.Fatal(err)
 	}

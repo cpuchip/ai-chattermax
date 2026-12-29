@@ -14,6 +14,7 @@ import {
   cancelVoiceHold,
   clearSuggestions,
   stopCountdown,
+  registerVoiceComposer,
 } from '../lib/voiceSession'
 
 const brokenAvatars = reactive<Record<string, boolean>>({})
@@ -415,6 +416,67 @@ const threadVoiceListening = computed(() =>
 )
 let threadVoicePointerId: number | null = null
 let threadVoiceKeyHeld = false
+const isThreadComposing = ref(false)
+let pendingThreadVoiceWhileComposing: string[] = []
+let unregisterThreadVoiceComposer: (() => void) | null = null
+
+function applyThreadVoiceToVisibleComposer(spokenText: string): boolean {
+  const curActive = active.value
+  if (!curActive) return false
+  const clean = spokenText.trim()
+  if (!clean) return false
+  if (isThreadComposing.value) {
+    pendingThreadVoiceWhileComposing.push(clean)
+    return false
+  }
+  const el = inputRef.value
+  const cur = el ? el.value : draft.value
+  const focused = Boolean(el && document.activeElement === el)
+  const selStart = el?.selectionStart ?? cur.length
+  const selEnd = el?.selectionEnd ?? cur.length
+  const nextVal = cur.trim() ? `${cur.trimEnd()} ${clean}` : clean
+  draft.value = nextVal
+  if (el && el.value !== nextVal) {
+    el.value = nextVal
+  }
+  if (focused && el) {
+    const caretStart = cur.length > 0 ? selStart : nextVal.length
+    const caretEnd = cur.length > 0 ? selEnd : nextVal.length
+    try { el.setSelectionRange?.(caretStart, caretEnd) } catch { /* ignore */ }
+  }
+  state.threadDrafts[curActive.rootId] = nextVal
+  state.spokenDrafts[`thread:${curActive.rootId}`] = { rawText: clean, spoken: true }
+  actions.persistThreadDraft(curActive.rootId)
+  return Boolean(el && el.value.trim() === nextVal.trim())
+}
+
+watch(
+  () => (active.value ? `${active.value.roomId}|${active.value.rootId}` : ''),
+  () => {
+    unregisterThreadVoiceComposer?.()
+    unregisterThreadVoiceComposer = null
+    pendingThreadVoiceWhileComposing = []
+    const curActive = active.value
+    if (!curActive) return
+    unregisterThreadVoiceComposer = registerVoiceComposer(
+      curActive.roomId,
+      {
+        insertSpoken: (spoken) => applyThreadVoiceToVisibleComposer(spoken),
+        getVisibleState: () => {
+          const el = inputRef.value
+          if (!el) return null
+          return { value: el.value, composing: isThreadComposing.value }
+        },
+        clearAfterSend: () => {
+          draft.value = ''
+          if (inputRef.value) inputRef.value.value = ''
+        },
+      },
+      curActive.rootId,
+    )
+  },
+  { immediate: true },
+)
 
 function onThreadVoiceDown(e: PointerEvent) {
   if (!active.value || !state.voiceEnabled || e.button > 0) return
@@ -422,10 +484,11 @@ function onThreadVoiceDown(e: PointerEvent) {
   const btn = e.currentTarget as HTMLElement | null
   try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
   threadVoicePointerId = e.pointerId
+  const liveText = inputRef.value ? inputRef.value.value : draft.value
   beginVoiceHold({
     channelId: active.value.roomId,
     threadRootId: active.value.rootId,
-    existingDraftText: draft.value,
+    existingDraftText: liveText,
     eventTrusted: e.isTrusted,
   })
 }
@@ -435,7 +498,7 @@ function onThreadVoiceUp(e: PointerEvent) {
   const btn = e.currentTarget as HTMLElement | null
   try { if (threadVoicePointerId !== null) btn?.releasePointerCapture?.(threadVoicePointerId) } catch { /* ignore */ }
   threadVoicePointerId = null
-  endVoiceHold()
+  endVoiceHold({ eventTrusted: e.isTrusted })
 }
 
 function onThreadVoiceCancel(e: PointerEvent) {
@@ -449,10 +512,11 @@ function onThreadVoiceKeydown(e: KeyboardEvent) {
   if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     e.preventDefault()
     threadVoiceKeyHeld = true
+    const liveText = inputRef.value ? inputRef.value.value : draft.value
     beginVoiceHold({
       channelId: active.value.roomId,
       threadRootId: active.value.rootId,
-      existingDraftText: draft.value,
+      existingDraftText: liveText,
       eventTrusted: e.isTrusted,
     })
   }
@@ -462,21 +526,37 @@ function onThreadVoiceKeyup(e: KeyboardEvent) {
   if ((e.key === ' ' || e.key === 'Enter') && threadVoiceKeyHeld) {
     e.preventDefault()
     threadVoiceKeyHeld = false
-    endVoiceHold()
+    endVoiceHold({ eventTrusted: e.isTrusted })
   }
 }
 
 function onThreadVoiceBtnBlur() {
   if (threadVoiceKeyHeld) {
     threadVoiceKeyHeld = false
-    endVoiceHold()
+    cancelVoiceHold(false)
   }
 }
 
 function onThreadVoiceWindowKeyup(e: KeyboardEvent) {
   if (threadVoiceKeyHeld && (e.key === ' ' || e.key === 'Enter')) {
     threadVoiceKeyHeld = false
-    endVoiceHold()
+    endVoiceHold({ eventTrusted: e.isTrusted })
+  }
+}
+
+function onThreadCompositionStart() {
+  isThreadComposing.value = true
+  stopCountdown('composing')
+}
+
+function onThreadCompositionEnd(e: CompositionEvent) {
+  isThreadComposing.value = false
+  const el = e.target as HTMLTextAreaElement | null
+  if (!el) return
+  draft.value = el.value
+  if (pendingThreadVoiceWhileComposing.length) {
+    const queued = pendingThreadVoiceWhileComposing.splice(0)
+    for (const chunk of queued) applyThreadVoiceToVisibleComposer(chunk)
   }
 }
 
@@ -546,6 +626,9 @@ onMounted(() => {
   )
 })
 onUnmounted(() => {
+  unregisterThreadVoiceComposer?.()
+  unregisterThreadVoiceComposer = null
+  pendingThreadVoiceWhileComposing = []
   stopThreadAttention?.()
   stopThreadAttention = null
   cancelThreadCallRead()
@@ -705,6 +788,8 @@ onUnmounted(() => {
         placeholder="Reply in thread…"
         :readonly="checkingReply"
         @input="onThreadDraftInput"
+        @compositionstart="onThreadCompositionStart"
+        @compositionend="onThreadCompositionEnd"
         @keydown="onKeydown"
       />
       <div v-if="replyError" class="cm-thread-edit-err" role="alert">{{ replyError }}</div>

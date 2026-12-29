@@ -154,7 +154,7 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 	}
 
 	// 3. Deleted source message twin:
-	srcMsg, err := st.insertRoomMessage(ctx, pubRoom.ID, &alice.ID, nil, nil, nil, nil, "Origin message")
+	srcMsg, err := st.insertRoomMessage(ctx, pubRoom.ID, &alice.ID, nil, nil, nil, nil, "Origin message", false)
 	if err != nil {
 		t.Fatal(err)
 	}
