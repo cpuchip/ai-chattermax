@@ -598,6 +598,10 @@ func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "not signed in")
 		return
 	}
+	if caller.persona != nil && caller.persona.Paused {
+		writeErr(w, http.StatusForbidden, "this agent is paused")
+		return
+	}
 	id := r.PathValue("id")
 	att, err := fh.db.GetAttachment(r.Context(), id)
 	if err != nil {

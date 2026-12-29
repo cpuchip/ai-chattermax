@@ -497,3 +497,58 @@ func TestUploadWaitsForSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestPausedPersonaCannotRemoveFile(t *testing.T) {
+	db := newFakeFileDB()
+	fs, err := filestore.NewDisk(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("NewDisk: %v", err)
+	}
+	fh := NewFileHandlers(db, fs, func(*http.Request) (store.User, bool) { return store.User{}, false }, FileLimits{})
+	mux := http.NewServeMux()
+	fh.Register(mux)
+
+	// Upload while active.
+	body, ct := multipartUpload(t, "files", "note.txt", []byte("hello"))
+	upReq := httptest.NewRequest(http.MethodPost, "/api/rooms/r1/files", body)
+	upReq.Header.Set("Content-Type", ct)
+	upReq.Header.Set("Authorization", "Bearer key_active")
+	upRec := httptest.NewRecorder()
+	mux.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload while active: got %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		Attachments []store.Attachment `json:"attachments"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	if len(upResp.Attachments) != 1 {
+		t.Fatalf("expected 1 attachment, got %d", len(upResp.Attachments))
+	}
+	attID := upResp.Attachments[0].ID
+
+	// Pause the persona -> DELETE must be refused with 403 and leave file intact.
+	p := db.personas["key_active"]
+	p.Paused = true
+	db.personas["key_active"] = p
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/files/"+attID, nil)
+	delReq.Header.Set("Authorization", "Bearer key_active")
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusForbidden {
+		t.Fatalf("DELETE while paused: got %d (%s), want 403", delRec.Code, delRec.Body.String())
+	}
+	if db.atts[attID].RemovedAt != nil {
+		t.Fatalf("attachment was marked removed while persona was paused")
+	}
+
+	// Unpause -> DELETE succeeds.
+	p.Paused = false
+	db.personas["key_active"] = p
+	delRec2 := httptest.NewRecorder()
+	mux.ServeHTTP(delRec2, delReq)
+	if delRec2.Code != http.StatusOK {
+		t.Fatalf("DELETE after unpause: got %d (%s), want 200", delRec2.Code, delRec2.Body.String())
+	}
+}
