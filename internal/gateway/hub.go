@@ -298,6 +298,9 @@ func (h *Hub) UpdatePersonaPaused(p store.Persona) {
 	for _, rid := range p.RoomIDs {
 		chans[rid] = true
 	}
+	if p.Paused {
+		delete(h.statuses, p.ID)
+	}
 	for c := range h.clients {
 		if c.who.Kind == "persona" && c.who.ID == p.ID {
 			c.who.Paused = p.Paused
@@ -314,11 +317,15 @@ func (h *Hub) UpdatePersonaPaused(p store.Persona) {
 	}
 	var observers []*Client
 	seenObs := make(map[*Client]bool)
+	clearByChan := make(map[string][]*Client)
 	for ch := range chans {
 		for c := range h.subs[ch] {
 			if !targetSet[c] && !seenObs[c] {
 				seenObs[c] = true
 				observers = append(observers, c)
+			}
+			if p.Paused && !targetSet[c] {
+				clearByChan[ch] = append(clearByChan[ch], c)
 			}
 		}
 	}
@@ -336,6 +343,16 @@ func (h *Hub) UpdatePersonaPaused(p store.Persona) {
 	}
 	for _, c := range observers {
 		c.enqueue(payload)
+	}
+	if p.Paused {
+		for ch, list := range clearByChan {
+			stClear := marshal(statusFrame{Type: "status", Channel: ch, WhoID: p.ID, State: ""})
+			tyStop := marshal(typingFrame{Type: "typing", Channel: ch, Who: p.DisplayName, WhoID: p.ID, WhoKind: "persona", Stop: true})
+			for _, c := range list {
+				c.enqueue(stClear)
+				c.enqueue(tyStop)
+			}
+		}
 	}
 }
 

@@ -217,6 +217,9 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			}
 		case "typing":
 			if f.Channel != "" {
+				if persona != nil && h.isPersonaPaused(context.Background(), persona.ID) {
+					continue
+				}
 				if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
 					if persona != nil && kind == "room" {
 						if err := h.store.CheckPersonaCanWriteRoom(context.Background(), f.Channel, persona.ID); err != nil {
@@ -229,7 +232,13 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 				}
 			}
 		case "status":
-			if persona != nil && ValidPersonaStatus(f.State) && c.allowStatus(f.State, h.hub.now()) {
+			if persona != nil && ValidPersonaStatus(f.State) {
+				if h.isPersonaPaused(context.Background(), persona.ID) {
+					continue
+				}
+				if !c.allowStatus(f.State, h.hub.now()) {
+					continue
+				}
 				noteCh := ""
 				note := ""
 				if f.Channel != "" && f.Note != "" {
@@ -262,6 +271,19 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			}
 		}
 	}
+}
+
+func (h *Handler) isPersonaPaused(ctx context.Context, personaID string) bool {
+	if personaID == "" {
+		return false
+	}
+	latest, err := h.store.GetPersona(ctx, personaID)
+	if err != nil {
+		// Fail closed on pause check errors so a paused agent never leaks typing/status.
+		log.Printf("gateway pause check %s: %v", personaID, err)
+		return true
+	}
+	return latest.Paused
 }
 
 func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, persona *store.Persona, afterChangeSeq *int64, threaded bool) {

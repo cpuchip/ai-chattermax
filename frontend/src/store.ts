@@ -1330,6 +1330,28 @@ function ensureGateway() {
       for (const m of state.registry) {
         applyPause(m.personas?.find((x) => x.id === personaId))
       }
+      if (paused) {
+        const displayName =
+          state.personas.find((x) => x.id === personaId)?.displayName
+          ?? state.registry.flatMap((m) => m.personas ?? []).find((x) => x.id === personaId)?.displayName
+        for (const ch of Object.keys(state.typingPersonas)) {
+          if (state.typingPersonas[ch]) delete state.typingPersonas[ch][personaId]
+        }
+        if (displayName) {
+          for (const ch of Object.keys(state.typing)) {
+            if (state.typing[ch]) delete state.typing[ch][displayName]
+          }
+        }
+        for (const ch of Object.keys(state.roster)) {
+          const entry = state.roster[ch]?.find((x) => x.id === personaId)
+          if (entry) {
+            entry.status = undefined
+            entry.statusNote = undefined
+            entry.statusSince = undefined
+            entry.statusExpiresAt = undefined
+          }
+        }
+      }
     },
     onPersonaGrant: (personaId, roomId, grant) => {
       const apply = (p?: { roomGrants?: Record<string, typeof grant> }) => {

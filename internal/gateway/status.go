@@ -163,7 +163,7 @@ func (h *Hub) rosterFor(channel, viewerKind string) []Participant {
 		if !seen[c.who.ID] {
 			seen[c.who.ID] = true
 			p := c.who
-			if p.Kind == "persona" {
+			if p.Kind == "persona" && !p.Paused {
 				st, note, since := h.personaStatusLocked(p.ID, channel, now)
 				p.Status = st
 				p.StatusSince = since
