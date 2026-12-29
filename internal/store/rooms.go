@@ -13,6 +13,46 @@ import (
 // ErrRoomWorkInvalid indicates a bad working-room update request.
 var ErrRoomWorkInvalid = errors.New("invalid working-room update")
 
+// Room membership and role management errors.
+var (
+	ErrRoomNotFound        = errors.New("room not found")
+	ErrRoomNotPrivate      = errors.New("only locked rooms have a member list you can edit")
+	ErrRoomForbidden       = errors.New("forbidden")
+	ErrNotServerMember       = errors.New("that person is not a member of this server")
+	ErrPersonaNotInServer    = errors.New("that agent is not active in this server")
+	ErrPersonaOwnerNotInRoom = errors.New("agent owner is not in this room")
+	ErrMemberNotFound        = errors.New("member not found")
+	ErrLastRoomManager       = errors.New("cannot remove the last owner or admin from a locked room")
+	ErrCannotRemoveOwner     = errors.New("only the server owner can leave a locked room")
+	ErrInvalidRole           = errors.New("role must be admin, moderator, or member")
+	ErrCannotChangeOwnRole   = errors.New("you cannot change your own role")
+	ErrCannotTouchOwner      = errors.New("the server owner's role cannot be changed")
+)
+
+// PersonaOwnerNotInRoomError wraps ErrPersonaOwnerNotInRoom with the owner's
+// display name so callers can surface a concrete refusal reason.
+type PersonaOwnerNotInRoomError struct {
+	OwnerName string
+}
+
+func (e *PersonaOwnerNotInRoomError) Error() string {
+	name := strings.TrimSpace(e.OwnerName)
+	if name == "" {
+		name = "Their owner"
+	}
+	return name + " isn't in this room, so their agents can't join yet."
+}
+
+func (e *PersonaOwnerNotInRoomError) Unwrap() error { return ErrPersonaOwnerNotInRoom }
+
+// RemovePrivateRoomMemberResult captures side effects of removing a person from
+// a locked room (any pruned active stop, plus all persona IDs owned by that
+// person whose room grants were revoked in the same transaction).
+type RemovePrivateRoomMemberResult struct {
+	DepartedStop      *DepartedStop
+	RemovedPersonaIDs []string
+}
+
 // RoomWorkPatch carries only the fields explicitly supplied by the caller.
 type RoomWorkPatch struct {
 	ActorUserID   string
@@ -348,6 +388,359 @@ func (s *Store) AddRoomMember(ctx context.Context, roomID, userID, role string) 
 		INSERT INTO room_members (room_id, user_id, role) VALUES ($1, $2, $3)
 		ON CONFLICT (room_id, user_id) DO NOTHING`, roomID, userID, role)
 	return err
+}
+
+// AddPrivateRoomMember lets a server member into a locked (private) room.
+// The actor must be a server owner or admin who is already in that room.
+func (s *Store) AddPrivateRoomMember(ctx context.Context, roomID, actorUserID, targetUserID string) (Room, error) {
+	if !IsValidUUID(roomID) || !IsValidUUID(actorUserID) || !IsValidUUID(targetUserID) {
+		return Room{}, ErrRoomNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Room{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var r Room
+	err = tx.QueryRow(ctx, `
+		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+		FROM rooms WHERE id = $1::uuid
+		FOR UPDATE`, roomID,
+	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Room{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return Room{}, err
+	}
+
+	var actorRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, r.ServerID, actorUserID).Scan(&actorRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Room{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return Room{}, err
+	}
+	if r.Visibility != "private" {
+		return Room{}, ErrRoomNotPrivate
+	}
+
+	var actorInRoom bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, r.ID, actorUserID).Scan(&actorInRoom); err != nil {
+		return Room{}, err
+	}
+	if !actorInRoom {
+		return Room{}, ErrRoomNotFound
+	}
+	if actorRole != "owner" && actorRole != "admin" {
+		return Room{}, ErrRoomForbidden
+	}
+
+	var targetInServer bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM server_members WHERE server_id = $1 AND user_id = $2)`, r.ServerID, targetUserID).Scan(&targetInServer); err != nil {
+		return Room{}, err
+	}
+	if !targetInServer {
+		return Room{}, ErrNotServerMember
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO room_members (room_id, user_id, role)
+		VALUES ($1, $2, 'member')
+		ON CONFLICT (room_id, user_id) DO NOTHING`, r.ID, targetUserID); err != nil {
+		return Room{}, err
+	}
+	r.Stops, err = loadRoomStopsTx(ctx, tx, r.ID)
+	if err != nil {
+		return Room{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Room{}, err
+	}
+	return r, nil
+}
+
+// RemovePrivateRoomMember removes a person from a locked (private) room, along
+// with all grants in that room for agents they own, in the same transaction.
+// The actor must be a server owner or admin who is in that room themselves.
+// A non-owner admin cannot remove the server owner, and the last server
+// owner/admin in the locked room cannot be removed. If the removed user held
+// an active room stop, that stop is pruned immediately while keeping the room
+// stopped (consistent with PruneDepartedRoomStops).
+func (s *Store) RemovePrivateRoomMember(ctx context.Context, roomID, actorUserID, targetUserID string) (RemovePrivateRoomMemberResult, error) {
+	if !IsValidUUID(roomID) || !IsValidUUID(actorUserID) || !IsValidUUID(targetUserID) {
+		return RemovePrivateRoomMemberResult{}, ErrRoomNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var r Room
+	err = tx.QueryRow(ctx, `
+		SELECT id, server_id, slug, name, visibility, COALESCE(topic,''), room_kind, working_until, working_paused, working_paused_orphan, work_rev, created_at
+		FROM rooms WHERE id = $1::uuid
+		FOR UPDATE`, roomID,
+	).Scan(&r.ID, &r.ServerID, &r.Slug, &r.Name, &r.Visibility, &r.Topic, &r.RoomKind, &r.WorkingUntil, &r.WorkingPaused, &r.WorkingPausedOrphan, &r.WorkRev, &r.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RemovePrivateRoomMemberResult{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+
+	var actorRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, r.ServerID, actorUserID).Scan(&actorRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RemovePrivateRoomMemberResult{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	if r.Visibility != "private" {
+		return RemovePrivateRoomMemberResult{}, ErrRoomNotPrivate
+	}
+
+	var actorInRoom bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, r.ID, actorUserID).Scan(&actorInRoom); err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	if !actorInRoom {
+		return RemovePrivateRoomMemberResult{}, ErrRoomNotFound
+	}
+	if actorRole != "owner" && actorRole != "admin" {
+		return RemovePrivateRoomMemberResult{}, ErrRoomForbidden
+	}
+
+	var targetInRoom bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, r.ID, targetUserID).Scan(&targetInRoom); err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	if !targetInRoom {
+		return RemovePrivateRoomMemberResult{}, ErrMemberNotFound
+	}
+
+	var targetRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, r.ServerID, targetUserID).Scan(&targetRole)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	if targetRole == "owner" && actorUserID != targetUserID {
+		return RemovePrivateRoomMemberResult{}, ErrCannotRemoveOwner
+	}
+	if targetRole == "owner" || targetRole == "admin" {
+		var remainingManagers int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM room_members rm
+			JOIN server_members sm ON sm.server_id = $1 AND sm.user_id = rm.user_id
+			WHERE rm.room_id = $2
+			  AND rm.user_id <> $3
+			  AND sm.role IN ('owner', 'admin')`, r.ServerID, r.ID, targetUserID).Scan(&remainingManagers); err != nil {
+			return RemovePrivateRoomMemberResult{}, err
+		}
+		if remainingManagers == 0 {
+			return RemovePrivateRoomMemberResult{}, ErrLastRoomManager
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, r.ID, targetUserID); err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+
+	// Revoke all grants in this locked room for agents owned by the removed person
+	// in the same transaction so they cannot read on through their own agent.
+	pRows, err := tx.Query(ctx, `
+		DELETE FROM persona_room_grants g
+		USING personas p
+		WHERE g.room_id = $1
+		  AND g.persona_id = p.id
+		  AND p.owner_user_id = $2
+		RETURNING g.persona_id::text`, r.ID, targetUserID)
+	if err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	var removedPersonaIDs []string
+	for pRows.Next() {
+		var pid string
+		if err := pRows.Scan(&pid); err != nil {
+			pRows.Close()
+			return RemovePrivateRoomMemberResult{}, err
+		}
+		removedPersonaIDs = append(removedPersonaIDs, pid)
+	}
+	if err := pRows.Err(); err != nil {
+		pRows.Close()
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	pRows.Close()
+
+	// If the removed user held an active stop in this room, lift their personal
+	// stop immediately while keeping the room stopped (orphan if no holder left).
+	var departed *DepartedStop
+	var stoppedName string
+	err = tx.QueryRow(ctx, `
+		DELETE FROM room_stops rs
+		USING users u
+		WHERE rs.room_id = $1 AND rs.user_id = $2 AND u.id = rs.user_id
+		RETURNING COALESCE(u.display_name, '')`, r.ID, targetUserID).Scan(&stoppedName)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	if err == nil {
+		stops, serr := loadRoomStopsTx(ctx, tx, r.ID)
+		if serr != nil {
+			return RemovePrivateRoomMemberResult{}, serr
+		}
+		r.Stops = stops
+		nextOrphan := r.WorkingPausedOrphan || len(stops) == 0
+		if uerr := tx.QueryRow(ctx, `
+			UPDATE rooms
+			SET working_paused = true, working_paused_orphan = $2, work_rev = work_rev + 1
+			WHERE id = $1
+			RETURNING working_paused_orphan, work_rev`, r.ID, nextOrphan,
+		).Scan(&r.WorkingPausedOrphan, &r.WorkRev); uerr != nil {
+			return RemovePrivateRoomMemberResult{}, uerr
+		}
+		r.WorkingPaused = true
+		departed = &DepartedStop{Room: r, UserID: targetUserID, Name: stoppedName}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return RemovePrivateRoomMemberResult{}, err
+	}
+	return RemovePrivateRoomMemberResult{
+		DepartedStop:      departed,
+		RemovedPersonaIDs: removedPersonaIDs,
+	}, nil
+}
+
+// AddPrivateRoomPersona lets an active server persona into a locked room.
+// The actor must be a server owner or admin who is already in that room, and
+// the persona's owner must also currently be in that locked room.
+func (s *Store) AddPrivateRoomPersona(ctx context.Context, roomID, actorUserID, personaID string) error {
+	if !IsValidUUID(roomID) || !IsValidUUID(actorUserID) || !IsValidUUID(personaID) {
+		return ErrRoomNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var serverID, visibility string
+	err = tx.QueryRow(ctx, `SELECT server_id::text, visibility FROM rooms WHERE id = $1::uuid FOR UPDATE`, roomID).Scan(&serverID, &visibility)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRoomNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var actorRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, serverID, actorUserID).Scan(&actorRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRoomNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if visibility != "private" {
+		return ErrRoomNotPrivate
+	}
+	var actorInRoom bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, roomID, actorUserID).Scan(&actorInRoom); err != nil {
+		return err
+	}
+	if !actorInRoom {
+		return ErrRoomNotFound
+	}
+	if actorRole != "owner" && actorRole != "admin" {
+		return ErrRoomForbidden
+	}
+
+	var ownerUserID, ownerName string
+	err = tx.QueryRow(ctx, `
+		SELECT p.owner_user_id::text, COALESCE(u.display_name, '')
+		FROM personas p
+		LEFT JOIN users u ON u.id = p.owner_user_id
+		WHERE p.id = $1::uuid AND p.server_id = $2::uuid AND p.status = 'active'`, personaID, serverID).Scan(&ownerUserID, &ownerName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPersonaNotInServer
+	}
+	if err != nil {
+		return err
+	}
+
+	var ownerInRoom bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, roomID, ownerUserID).Scan(&ownerInRoom); err != nil {
+		return err
+	}
+	if !ownerInRoom {
+		return &PersonaOwnerNotInRoomError{OwnerName: ownerName}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO persona_room_grants (persona_id, room_id, granted_by)
+		VALUES ($1::uuid, $2::uuid, $3::uuid)
+		ON CONFLICT (persona_id, room_id) DO NOTHING`, personaID, roomID, actorUserID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// RemovePrivateRoomPersona removes a persona's grant from a locked room.
+// The actor must be a server owner or admin who is in that room themselves.
+func (s *Store) RemovePrivateRoomPersona(ctx context.Context, roomID, actorUserID, personaID string) error {
+	if !IsValidUUID(roomID) || !IsValidUUID(actorUserID) || !IsValidUUID(personaID) {
+		return ErrRoomNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var serverID, visibility string
+	err = tx.QueryRow(ctx, `SELECT server_id::text, visibility FROM rooms WHERE id = $1::uuid FOR UPDATE`, roomID).Scan(&serverID, &visibility)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRoomNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var actorRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, serverID, actorUserID).Scan(&actorRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRoomNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if visibility != "private" {
+		return ErrRoomNotPrivate
+	}
+	var actorInRoom bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2)`, roomID, actorUserID).Scan(&actorInRoom); err != nil {
+		return err
+	}
+	if !actorInRoom {
+		return ErrRoomNotFound
+	}
+	if actorRole != "owner" && actorRole != "admin" {
+		return ErrRoomForbidden
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM persona_room_grants WHERE persona_id = $1::uuid AND room_id = $2::uuid`, personaID, roomID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrMemberNotFound
+	}
+	return tx.Commit(ctx)
 }
 
 // UserCanAccessRoom reports whether a user may read/post in a room: a server

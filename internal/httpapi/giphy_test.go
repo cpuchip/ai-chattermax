@@ -172,9 +172,13 @@ func TestServerGiphyAPI(t *testing.T) {
 		t.Fatalf("overlong key expected 400, got %d", rr.Code)
 	}
 
-	// Owner sets key + pg -> member sees enabled=true, key, rating=pg.
-	if rr := doReq("PATCH", path, ownerTok, "https://chat.example.test", `{"apiKey":"fake-test-key-123","rating":"pg"}`); rr.Code != http.StatusOK {
-		t.Fatalf("owner PATCH expected 200, got %d: %s", rr.Code, rr.Body.String())
+	// Owner sets key + pg -> PATCH response omits apiKey; GET keeps apiKey for client-side GIPHY search.
+	rrPatch := doReq("PATCH", path, ownerTok, "https://chat.example.test", `{"apiKey":"fake-test-key-123","rating":"pg"}`)
+	if rrPatch.Code != http.StatusOK {
+		t.Fatalf("owner PATCH expected 200, got %d: %s", rrPatch.Code, rrPatch.Body.String())
+	}
+	if strings.Contains(rrPatch.Body.String(), "fake-test-key-123") || strings.Contains(rrPatch.Body.String(), "apiKey") {
+		t.Fatalf("PATCH response must not echo apiKey: %s", rrPatch.Body.String())
 	}
 	rr = doReq("GET", path, memberTok, "", "")
 	if err := json.Unmarshal(rr.Body.Bytes(), &cfg); err != nil {
@@ -184,14 +188,19 @@ func TestServerGiphyAPI(t *testing.T) {
 		t.Fatalf("unexpected cfg after set: %+v", cfg)
 	}
 
-	// Disallowed rating ("r") clamps to "g".
-	if rr := doReq("PATCH", path, ownerTok, "https://chat.example.test", `{"apiKey":"fake-test-key-123","rating":"r"}`); rr.Code != http.StatusOK {
-		t.Fatalf("owner PATCH r expected 200, got %d", rr.Code)
+	// Rating-only update (omitting apiKey) keeps stored key intact and clamps disallowed rating ("r") to "g".
+	rrRating := doReq("PATCH", path, ownerTok, "https://chat.example.test", `{"rating":"r"}`)
+	if rrRating.Code != http.StatusOK {
+		t.Fatalf("owner PATCH r expected 200, got %d", rrRating.Code)
+	}
+	if strings.Contains(rrRating.Body.String(), "fake-test-key-123") || strings.Contains(rrRating.Body.String(), "apiKey") {
+		t.Fatalf("rating-only PATCH response must not echo apiKey: %s", rrRating.Body.String())
 	}
 	rr = doReq("GET", path, memberTok, "", "")
+	cfg = giphy.Config{}
 	_ = json.Unmarshal(rr.Body.Bytes(), &cfg)
-	if cfg.Rating != "g" {
-		t.Fatalf("expected rating clamped to g, got %q", cfg.Rating)
+	if !cfg.Enabled || cfg.APIKey != "fake-test-key-123" || cfg.Rating != "g" {
+		t.Fatalf("expected stored key preserved and rating clamped to g, got %+v", cfg)
 	}
 
 	// Clearing key disables GIFs.

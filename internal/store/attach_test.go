@@ -235,8 +235,15 @@ func TestAttachCancelAndAccessLossBeforeClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create server: %v", err)
 	}
-	if err := s.AddServerMember(ctx, sv.ID, dax.ID, "member"); err != nil {
+	if err := s.AddServerMember(ctx, sv.ID, dax.ID, "admin"); err != nil {
 		t.Fatalf("add dax to server: %v", err)
+	}
+	member, err := s.UpsertUserBySubject(ctx, "dev:attach-member-"+t.Name(), "Erin", "erin@example.test", "")
+	if err != nil {
+		t.Fatalf("upsert member: %v", err)
+	}
+	if err := s.AddServerMember(ctx, sv.ID, member.ID, "member"); err != nil {
+		t.Fatalf("add member to server: %v", err)
 	}
 	privRoom, err := s.CreateRoom(ctx, sv.ID, "vault", "vault", "private", "", cora.ID)
 	if err != nil {
@@ -244,6 +251,33 @@ func TestAttachCancelAndAccessLossBeforeClaim(t *testing.T) {
 	}
 	if err := s.AddRoomMember(ctx, privRoom.ID, dax.ID, "member"); err != nil {
 		t.Fatalf("add dax to private room: %v", err)
+	}
+	if err := s.AddRoomMember(ctx, privRoom.ID, member.ID, "member"); err != nil {
+		t.Fatalf("add member to private room: %v", err)
+	}
+
+	// Plain server member in a private room may NOT attach an agent into that private room.
+	rPlain, err := s.CreateAttachRequest(ctx, CreateAttachInput{
+		AgentKind:   "claude",
+		DeviceName:  "Erin-PC",
+		RequesterIP: "198.51.100.11",
+	})
+	if err != nil {
+		t.Fatalf("start plain req: %v", err)
+	}
+	lPlain, err := s.LookupAttachRequest(ctx, rPlain.ShortCode, member.ID)
+	if err != nil {
+		t.Fatalf("lookup plain req: %v", err)
+	}
+	if _, err := s.ApproveAttachRequest(ctx, ApproveAttachInput{
+		RequestID:    lPlain.ID,
+		UserID:       member.ID,
+		ServerID:     sv.ID,
+		PersonaName:  "Plain Bot",
+		RoomIDs:      []string{privRoom.ID},
+		TappedNumber: rPlain.VerifyNumber,
+	}); !errors.Is(err, ErrAttachForbidden) {
+		t.Fatalf("plain member approving attach into private room expected ErrAttachForbidden, got %v", err)
 	}
 
 	// Case A: approved then cancelled at keyboard -> 0 personas/keys created.

@@ -91,6 +91,8 @@ type Persona struct {
 	// to take a turn on a room message (REM-3).
 	RespondPolicy string    `json:"respondPolicy"`
 	RoomIDs       []string  `json:"roomIds,omitempty"`
+	OwnerName     string    `json:"ownerName,omitempty"`
+	OwnerInRoom   *bool     `json:"ownerInRoom,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 

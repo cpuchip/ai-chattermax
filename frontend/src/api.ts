@@ -6,7 +6,7 @@ export interface ServerInvite { id: string; serverId: string; createdBy: string;
 export interface CreatedInvite { id: string; serverId: string; url: string; token: string; expiresAt: string; createdAt: string }
 export interface RoomStop { userId: string; name: string; stoppedAt: string }
 export interface Room { id: string; serverId: string; slug: string; name: string; visibility: string; topic?: string; roomKind?: 'people' | 'working'; workingUntil?: string; workingPaused?: boolean; workingPausedOrphan?: boolean; workRev?: number; stops?: RoomStop[] }
-export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[] }
+export interface Persona { id: string; serverId: string; ownerUserId: string; slug: string; displayName: string; hostKind: string; hostRef?: string; status: string; dmEnabled: boolean; paused?: boolean; respondPolicy: string; avatarUrl?: string; roomIds?: string[]; ownerName?: string; ownerInRoom?: boolean }
 export interface TurnCounts {
   serverRepliesHour: number
   serverRepliesDay: number
@@ -204,6 +204,8 @@ export interface AroundMessagesResponse {
   changeSeq: number
 }
 export interface Participant { id: string; name: string; kind: string; avatar?: string; mood?: string; paused?: boolean; status?: string; statusNote?: string; statusSince?: string; statusExpiresAt?: number }
+export interface ServerMember { userId: string; displayName: string; avatarUrl?: string; role: string }
+export interface RoomMembersResponse { roomId: string; visibility: string; canManage: boolean; members: ServerMember[]; personas: Persona[] }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
 export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string }
 
@@ -441,8 +443,12 @@ export const api = {
   server: (id: string) => req<Server>('GET', `/api/servers/${id}`),
   bridgeConfig: (serverId: string, signal?: AbortSignal) => req<BridgeConfig>('GET', `/api/servers/${serverId}/bridge`, undefined, signal),
   giphyConfig: (serverId: string) => req<GiphyConfig>('GET', `/api/servers/${serverId}/giphy`),
-  updateGiphyConfig: (serverId: string, apiKey: string, rating: 'g' | 'pg') =>
-    req<GiphyConfig>('PATCH', `/api/servers/${serverId}/giphy`, { apiKey, rating }),
+  updateGiphyConfig: (serverId: string, rating: 'g' | 'pg', apiKey?: string) =>
+    req<{ enabled: boolean; rating: 'g' | 'pg' }>(
+      'PATCH',
+      `/api/servers/${serverId}/giphy`,
+      apiKey === undefined ? { rating } : { apiKey, rating },
+    ),
   listInvites: (serverId: string) => req<ServerInvite[]>('GET', `/api/servers/${serverId}/invites`),
   createInvite: (serverId: string) => req<CreatedInvite>('POST', `/api/servers/${serverId}/invites`, {}),
   revokeInvite: (serverId: string, inviteId: string) =>
@@ -484,6 +490,17 @@ export const api = {
     return res.json()
   },
   deleteMyAvatar: () => req<User>('DELETE', '/api/me/avatar'),
+  updateServerMemberRole: (serverId: string, userId: string, role: 'admin' | 'moderator' | 'member') =>
+    req<ServerMember>('PATCH', `/api/servers/${serverId}/members/${userId}/role`, { role }),
+  roomMembers: (roomId: string) => req<RoomMembersResponse>('GET', `/api/rooms/${roomId}/members`),
+  addRoomMember: (roomId: string, userId: string) =>
+    req<RoomMembersResponse>('POST', `/api/rooms/${roomId}/members`, { userId }),
+  removeRoomMember: (roomId: string, userId: string) =>
+    req<void>('DELETE', `/api/rooms/${roomId}/members/${userId}`),
+  addRoomPersona: (roomId: string, personaId: string) =>
+    req<RoomMembersResponse>('POST', `/api/rooms/${roomId}/personas`, { personaId }),
+  removeRoomPersona: (roomId: string, personaId: string) =>
+    req<void>('DELETE', `/api/rooms/${roomId}/personas/${personaId}`),
   updateRoomWork: (
     roomId: string,
     patch: { roomKind?: 'people' | 'working'; durationHours?: number; extendHours?: number; workingPaused?: boolean },

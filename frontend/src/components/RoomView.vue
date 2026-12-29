@@ -745,6 +745,168 @@ async function setRoomWork(patch: { roomKind?: 'people' | 'working'; durationHou
     workBusy.value = false
   }
 }
+
+// Locked-room membership panel: view who is in a locked room, and (for server
+// owners/admins who are in the room) let server members or personas in/out.
+const isPrivateRoom = computed(() => !dm.value && room.value?.visibility === 'private')
+const roomMemberData = computed(() => (isPrivateRoom.value && state.currentRoomId ? state.roomMembers[state.currentRoomId] : undefined))
+const privateMembers = computed(() => roomMemberData.value?.members ?? [])
+const privatePersonas = computed(() => roomMemberData.value?.personas ?? [])
+const canManagePrivateMembers = computed(() => Boolean(isPrivateRoom.value && (roomMemberData.value?.canManage ?? isRoomAdmin.value)))
+const privateMemberTotal = computed(() => privateMembers.value.length + privatePersonas.value.length)
+const availablePeopleToAdd = computed(() => {
+  const inRoom = new Set(privateMembers.value.map((m) => m.userId))
+  return state.registry.filter((m) => !inRoom.has(m.userId))
+})
+const availablePersonasToAdd = computed(() => {
+  const inRoom = new Set(privatePersonas.value.map((p) => p.id))
+  return state.personas.filter((p) => p.status === 'active' && !inRoom.has(p.id))
+})
+const addMemberUserId = ref('')
+const addPersonaId = ref('')
+const membersBusy = ref(false)
+const membersErr = ref('')
+const membersMsg = ref('')
+const pendingRemove = ref<{
+  kind: 'member' | 'persona'
+  id: string
+  name: string
+  isSelf: boolean
+  prompt: string
+  confirmLabel: string
+} | null>(null)
+
+watch(() => [state.currentRoomId, state.ui.membersPanelOpen], () => {
+  pendingRemove.value = null
+  membersErr.value = ''
+  membersMsg.value = ''
+})
+
+watch(availablePeopleToAdd, (list) => {
+  if (addMemberUserId.value && !list.some((m) => m.userId === addMemberUserId.value)) {
+    addMemberUserId.value = ''
+  }
+})
+watch(availablePersonasToAdd, (list) => {
+  if (addPersonaId.value && !list.some((p) => p.id === addPersonaId.value)) {
+    addPersonaId.value = ''
+  }
+})
+
+function canRemovePrivateMember(m: { userId: string; role: string }): boolean {
+  if (!canManagePrivateMembers.value) return false
+  if (m.role === 'owner' && m.userId !== state.me?.id) return false
+  if (m.role === 'owner' || m.role === 'admin') {
+    const otherManagers = privateMembers.value.filter(
+      (x) => x.userId !== m.userId && (x.role === 'owner' || x.role === 'admin'),
+    )
+    if (otherManagers.length === 0) return false
+  }
+  return true
+}
+
+function askRemoveRoomMember(m: { userId: string; displayName: string }) {
+  if (membersBusy.value) return
+  membersErr.value = ''
+  membersMsg.value = ''
+  const isSelf = m.userId === state.me?.id
+  const ownedCount = privatePersonas.value.filter((p) => p.ownerUserId === m.userId).length
+  let prompt: string
+  if (isSelf) {
+    if (ownedCount === 1) prompt = 'Leave this room? Your 1 agent here will also leave.'
+    else if (ownedCount > 1) prompt = `Leave this room? Your ${ownedCount} agents here will also leave.`
+    else prompt = 'Leave this room?'
+  } else if (ownedCount === 1) {
+    prompt = `Take ${m.displayName} and their 1 agent out? They can't read here any more.`
+  } else if (ownedCount > 1) {
+    prompt = `Take ${m.displayName} and their ${ownedCount} agents out? They can't read here any more.`
+  } else {
+    prompt = `Take ${m.displayName} out? They can't read here any more.`
+  }
+  pendingRemove.value = {
+    kind: 'member',
+    id: m.userId,
+    name: m.displayName,
+    isSelf,
+    prompt,
+    confirmLabel: isSelf ? 'Leave' : 'Take out',
+  }
+}
+
+function askRemoveRoomPersona(p: { id: string; displayName: string }) {
+  if (membersBusy.value) return
+  membersErr.value = ''
+  membersMsg.value = ''
+  pendingRemove.value = {
+    kind: 'persona',
+    id: p.id,
+    name: p.displayName,
+    isSelf: false,
+    prompt: `Take ${p.displayName} out of this room?`,
+    confirmLabel: 'Take out',
+  }
+}
+
+function cancelPendingRemove() {
+  pendingRemove.value = null
+}
+
+async function confirmPendingRemove() {
+  const req = pendingRemove.value
+  if (!req || !state.currentRoomId || membersBusy.value) return
+  membersBusy.value = true
+  membersErr.value = ''
+  membersMsg.value = ''
+  try {
+    if (req.kind === 'member') {
+      await actions.removeRoomMember(state.currentRoomId, req.id)
+      membersMsg.value = req.isSelf ? 'You left this room.' : `${req.name} removed from this room.`
+    } else {
+      await actions.removeRoomPersona(state.currentRoomId, req.id)
+      membersMsg.value = `${req.name} removed from this room.`
+    }
+    pendingRemove.value = null
+  } catch (e) {
+    membersErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    membersBusy.value = false
+  }
+}
+
+async function addSelectedRoomMember() {
+  if (!state.currentRoomId || !addMemberUserId.value || membersBusy.value) return
+  membersBusy.value = true
+  membersErr.value = ''
+  membersMsg.value = ''
+  try {
+    const name = availablePeopleToAdd.value.find((m) => m.userId === addMemberUserId.value)?.displayName || 'Member'
+    await actions.addRoomMember(state.currentRoomId, addMemberUserId.value)
+    addMemberUserId.value = ''
+    membersMsg.value = `${name} added to this room.`
+  } catch (e) {
+    membersErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    membersBusy.value = false
+  }
+}
+
+async function addSelectedRoomPersona() {
+  if (!state.currentRoomId || !addPersonaId.value || membersBusy.value) return
+  membersBusy.value = true
+  membersErr.value = ''
+  membersMsg.value = ''
+  try {
+    const name = availablePersonasToAdd.value.find((p) => p.id === addPersonaId.value)?.displayName || 'Agent'
+    await actions.addRoomPersona(state.currentRoomId, addPersonaId.value)
+    addPersonaId.value = ''
+    membersMsg.value = `${name} added to this room.`
+  } catch (e) {
+    membersErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    membersBusy.value = false
+  }
+}
+
 const canRemoveAtt = (senderId: string) => isMine(senderId) || isServerOwner.value
 const tapToLoadGifs = ref(getTapToLoadGifs())
 const resolvedGifs = ref<Record<string, ResolvedGif>>({})
@@ -1003,6 +1165,11 @@ function onDocKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && state.roomNotifOpen) {
     e.preventDefault()
     actions.closeRoomNotifOpen()
+    return
+  }
+  if (e.key === 'Escape' && state.ui.membersPanelOpen) {
+    e.preventDefault()
+    actions.closeMembersPanel()
     return
   }
   if (e.key === 'Escape' && state.pinsOpen) {
@@ -1652,7 +1819,11 @@ const acItems = computed(() => {
   for (const sp of state.cast[ch] ?? []) {
     if (!seen.has(sp.displayName)) { seen.add(sp.displayName); people.push({ name: sp.displayName, kind: 'cast', hint: '▹ ' + (sp.personaName ?? 'cast') }) }
   }
-  for (const m of state.registry) {
+  // In a locked room, only suggest people who are actually in that room.
+  const humanPool = isPrivateRoom.value && roomMemberData.value
+    ? roomMemberData.value.members
+    : state.registry
+  for (const m of humanPool) {
     if (meId && m.userId === meId) continue
     if (!seen.has(m.displayName)) { seen.add(m.displayName); people.push({ name: m.displayName, kind: 'human', hint: '' }) }
   }
@@ -2026,6 +2197,8 @@ watch(activeCh, async (ch, prevCh) => {
   workPanelOpen.value = false
   roomUsage.value = null
   workErr.value = ''
+  membersErr.value = ''
+  membersMsg.value = ''
   menuFor.value = ''
   pickerFor.value = ''
   closeFullReactionPicker()
@@ -2161,7 +2334,7 @@ watch(
            @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
-    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !state.dndCampaign[state.currentRoomId] && !isWorkingRoom && !isWorkingStopped && !workPanelOpen, 'is-working-mobile': !dm && (isWorkingRoom || isWorkingStopped) }">
+    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !state.dndCampaign[state.currentRoomId] && !isWorkingRoom && !isWorkingStopped && !workPanelOpen && !isPrivateRoom && !state.ui.membersPanelOpen, 'is-working-mobile': !dm && (isWorkingRoom || isWorkingStopped), 'is-private-mobile': isPrivateRoom && !isWorkingRoom && !isWorkingStopped }">
       <template v-if="dm">
         <span class="h">{{ dm.otherKind === 'persona' ? '◆' : '@' }} {{ dm.otherName }}</span>
         <span class="topic">direct message</span>
@@ -2169,6 +2342,7 @@ watch(
       </template>
       <template v-else>
         <span class="h">{{ room?.visibility === 'private' ? '🔒' : '#' }} {{ room?.name }}</span>
+        <span v-if="isPrivateRoom" class="cm-lockchip">Locked room</span>
         <button
           v-if="isWorkingStopped"
           type="button"
@@ -2183,6 +2357,17 @@ watch(
         <span v-if="state.dndCampaign[state.currentRoomId]" class="cm-campchip" title="This room plays a D&D campaign (/campaign)">🎲 {{ state.dndCampaign[state.currentRoomId] }}</span>
         <span v-if="room?.topic" class="topic">{{ room.topic }}</span>
         <span class="cm-roomhead-acts">
+          <button
+            v-if="isPrivateRoom"
+            type="button"
+            class="cm-btn xs alt cm-members-btn"
+            :class="{ active: state.ui.membersPanelOpen }"
+            :aria-expanded="Boolean(state.ui.membersPanelOpen)"
+            aria-label="Room members"
+            @click="actions.toggleMembersPanel()"
+          >
+            🔒 Members<span v-if="privateMemberTotal" class="cm-pins-cnt">{{ privateMemberTotal }}</span>
+          </button>
           <button
             v-if="state.me && (isWorkingRoom || isWorkingStopped)"
             type="button"
@@ -2249,6 +2434,76 @@ watch(
         </div>
         <p class="cm-notif-summary">{{ roomNotifSummary }}</p>
         <p v-if="notifError" class="cm-err" role="alert">{{ notifError }}</p>
+      </div>
+    </div>
+
+    <div v-if="state.ui.membersPanelOpen && isPrivateRoom" class="cm-members-panel" role="region" aria-label="Locked room members">
+      <div class="cm-pins-head">
+        <span>🔒 Who is in #{{ room?.name }}</span>
+        <button type="button" class="cm-notice-dismiss" aria-label="Close members" @click="actions.closeMembersPanel()">✕</button>
+      </div>
+      <p v-if="membersErr" class="cm-err" style="text-align:left;margin:6px 0" role="alert">{{ membersErr }}</p>
+      <p v-if="membersMsg" class="cm-hint" style="margin:6px 0">{{ membersMsg }}</p>
+
+      <div v-if="pendingRemove" class="cm-members-confirm" role="alertdialog" aria-label="Confirm removal">
+        <p class="cm-members-confirm-txt">{{ pendingRemove.prompt }}</p>
+        <div class="cm-members-confirm-acts">
+          <button type="button" class="cm-btn sm alt cm-members-cancel" :disabled="membersBusy" @click="cancelPendingRemove">Cancel</button>
+          <button type="button" class="cm-btn sm danger cm-members-confirm-go" :disabled="membersBusy" @click="confirmPendingRemove">{{ pendingRemove.confirmLabel }}</button>
+        </div>
+      </div>
+
+      <div class="cm-members-sec">
+        <div class="cm-members-sub">People ({{ privateMembers.length }})</div>
+        <div v-for="m in privateMembers" :key="m.userId" class="cm-members-row">
+          <span class="cm-members-name">{{ m.displayName }}</span>
+          <span class="pmeta">{{ m.role }}</span>
+          <button
+            v-if="canRemovePrivateMember(m)"
+            type="button"
+            class="cm-btn sm danger cm-members-rm"
+            :disabled="membersBusy"
+            @click="askRemoveRoomMember(m)"
+          >{{ m.userId === state.me?.id ? 'Leave' : 'Remove' }}</button>
+        </div>
+        <div v-if="canManagePrivateMembers" class="cm-members-add">
+          <div v-if="availablePeopleToAdd.length" key="add-person-form" class="cm-members-add-row">
+            <select v-model="addMemberUserId" class="cm-field cm-members-sel" aria-label="Choose a server member to add">
+              <option value="">Choose...</option>
+              <option v-for="m in availablePeopleToAdd" :key="m.userId" :value="m.userId">{{ m.displayName }} ({{ m.role }})</option>
+            </select>
+            <button type="button" class="cm-btn sm cm-members-add-btn" :disabled="membersBusy || !addMemberUserId" @click="addSelectedRoomMember">Add person</button>
+          </div>
+          <p v-else key="add-person-empty" class="cm-hint" style="margin:4px 0">Everyone in this server is already in this room.</p>
+        </div>
+      </div>
+
+      <div class="cm-members-sec">
+        <div class="cm-members-sub">Agents ({{ privatePersonas.length }})</div>
+        <p v-if="!privatePersonas.length" class="cm-hint" style="margin:4px 0">No agents in this room yet.</p>
+        <div v-for="p in privatePersonas" :key="p.id" class="cm-members-row">
+          <span class="cm-members-name">
+            ◆ {{ p.displayName }}
+            <span v-if="p.ownerInRoom === false" class="cm-owner-out-badge">{{ p.ownerName ? `${p.ownerName} · ` : '' }}owner not in this room</span>
+          </span>
+          <button
+            v-if="canManagePrivateMembers"
+            type="button"
+            class="cm-btn sm danger cm-members-rm"
+            :disabled="membersBusy"
+            @click="askRemoveRoomPersona(p)"
+          >Remove</button>
+        </div>
+        <div v-if="canManagePrivateMembers" class="cm-members-add">
+          <div v-if="availablePersonasToAdd.length" key="add-persona-form" class="cm-members-add-row">
+            <select v-model="addPersonaId" class="cm-field cm-members-sel" aria-label="Choose an agent to add">
+              <option value="">Choose...</option>
+              <option v-for="p in availablePersonasToAdd" :key="p.id" :value="p.id">{{ p.displayName }}</option>
+            </select>
+            <button type="button" class="cm-btn sm cm-members-add-btn" :disabled="membersBusy || !addPersonaId" @click="addSelectedRoomPersona">Add agent</button>
+          </div>
+          <p v-else-if="state.personas.length" key="add-persona-empty" class="cm-hint" style="margin:4px 0">All active agents in this server are already in this room.</p>
+        </div>
       </div>
     </div>
 

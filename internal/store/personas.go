@@ -384,8 +384,14 @@ func (s *Store) PersonaCanAccessRoom(ctx context.Context, personaID, roomID stri
 func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id, p.server_id, p.owner_user_id, p.slug, p.display_name, COALESCE(p.avatar_url,''),
-		       p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused, p.respond_policy, p.created_at
-		FROM persona_room_grants g JOIN personas p ON p.id = g.persona_id
+		       p.host_kind, COALESCE(p.host_ref,''), p.status, p.dm_enabled, p.paused, p.respond_policy, p.created_at,
+		       COALESCE(u.display_name, ''),
+		       (r.visibility = 'public'
+		        OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = p.owner_user_id))
+		FROM persona_room_grants g
+		JOIN personas p ON p.id = g.persona_id
+		JOIN rooms r ON r.id = g.room_id
+		LEFT JOIN users u ON u.id = p.owner_user_id
 		WHERE g.room_id = $1 AND p.status = 'active'
 		ORDER BY p.display_name`, roomID)
 	if err != nil {
@@ -395,10 +401,13 @@ func (s *Store) PersonasForRoom(ctx context.Context, roomID string) ([]Persona, 
 	var out []Persona
 	for rows.Next() {
 		var p Persona
-		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt); err != nil {
+		var ownerInRoom bool
+		if err := rows.Scan(&p.ID, &p.ServerID, &p.OwnerUserID, &p.Slug, &p.DisplayName, &p.AvatarURL, &p.HostKind, &p.HostRef, &p.Status, &p.DMEnabled, &p.Paused, &p.RespondPolicy, &p.CreatedAt, &p.OwnerName, &ownerInRoom); err != nil {
 			return nil, err
 		}
 		p.AvatarURL = SanitizeAvatarURL(p.AvatarURL)
+		v := ownerInRoom
+		p.OwnerInRoom = &v
 		out = append(out, p)
 	}
 	return out, rows.Err()

@@ -213,7 +213,8 @@ func (s *Store) MembersForRoom(ctx context.Context, roomID string) ([]Member, er
 		JOIN users u          ON u.id = m.user_id
 		WHERE r.id = $1
 		  AND (r.visibility = 'public'
-		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = u.id))`, roomID)
+		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = u.id))
+		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'moderator' THEN 2 ELSE 3 END, u.display_name`, roomID)
 	if err != nil {
 		return nil, err
 	}

@@ -14,6 +14,7 @@ import {
   type InitiativeRound,
   type PictureNote,
   type RoomPin,
+  type RoomMembersResponse,
   type SearchHit,
   type SubPersona,
   type TaskCheckInput,
@@ -93,6 +94,7 @@ interface State {
   registry: RegistryMember[]
   messages: Record<string, Message[]>
   tasks: Record<string, TaskView[]>
+  roomMembers: Record<string, RoomMembersResponse>
   roster: Record<string, Participant[]>
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
   typingPersonas: Record<string, Record<string, number>> // channel → personaId → expiry ms
@@ -138,7 +140,7 @@ interface State {
   giphy: GiphyConfig
   attachInitialCode: string
   error: string
-  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' }
+  ui: { drawer: boolean; rosterOpen: boolean; workPanelOpen?: boolean; membersPanelOpen?: boolean; searchOpen?: boolean; switcherOpen?: boolean; view: 'chat' | 'settings' | 'alerts' | 'bridge' | 'attach' | 'waits' }
 }
 
 export const state = reactive<State>({
@@ -165,6 +167,7 @@ export const state = reactive<State>({
   registry: [],
   messages: {},
   tasks: {},
+  roomMembers: {},
   roster: {},
   typing: {},
   typingPersonas: {},
@@ -210,7 +213,7 @@ export const state = reactive<State>({
   giphy: { enabled: false, apiKey: '', rating: 'g' },
   attachInitialCode: '',
   error: '',
-  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, searchOpen: false, switcherOpen: false, view: 'chat' },
+  ui: { drawer: false, rosterOpen: false, workPanelOpen: false, membersPanelOpen: false, searchOpen: false, switcherOpen: false, view: 'chat' },
 })
 
 let gateway: Gateway | null = null
@@ -1146,6 +1149,59 @@ function ensureGateway() {
       }
       scheduleRefreshMeOpen()
     },
+    onRoomAdded: (room) => {
+      if (!state.me || room.serverId !== state.currentServerId) return
+      if (!state.rooms.some((r) => r.id === room.id)) {
+        state.rooms.push(room)
+      }
+      void actions.refreshServerState(state.currentServerId)
+    },
+    onUnsubscribed: (ch) => {
+      const existed = state.rooms.some((r) => r.id === ch)
+      if (existed) {
+        state.rooms = state.rooms.filter((r) => r.id !== ch)
+      }
+      delete state.messages[ch]
+      delete state.pins[ch]
+      delete state.tasks[ch]
+      delete state.roster[ch]
+      delete state.roomMembers[ch]
+      delete state.typing[ch]
+      delete state.typingPersonas[ch]
+      delete state.channelNotice[ch]
+      delete state.unsentThreadNotice[ch]
+      delete state.viewingAround[ch]
+      if (state.replyTarget?.channel === ch) state.replyTarget = null
+      if (state.activeThread?.roomId === ch) {
+        const rootId = state.activeThread.rootId
+        state.activeThread = null
+        delete state.threadRoots[rootId]
+        delete state.threadMessages[rootId]
+      }
+      if (state.activePicture?.roomId === ch) state.activePicture = null
+      state.notifications = state.notifications.filter((n) => n.roomId !== ch)
+      if (state.currentRoomId === ch) {
+        state.ui.membersPanelOpen = false
+        state.pinsOpen = false
+        if (state.rooms.length) {
+          actions.selectRoom(state.rooms[0].id)
+        } else {
+          state.currentRoomId = ''
+        }
+      }
+    },
+    onRoomMembersChanged: (ch) => {
+      if (state.currentRoomId === ch || state.roomMembers[ch]) {
+        void actions.loadRoomMembers(ch)
+      }
+      if (state.currentServerId) {
+        void actions.refreshPersonas()
+      }
+    },
+    onServerRolesChanged: (serverId) => {
+      if (state.currentServerId !== serverId) return
+      void actions.refreshServerRoles(serverId)
+    },
     onPersonaPaused: (personaId, paused) => {
       const p = state.personas.find((x) => x.id === personaId)
       if (p) p.paused = paused
@@ -1358,7 +1414,7 @@ export const actions = {
     pendingVerifications.clear()
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
-    state.messages = {}; state.tasks = {}; state.roster = {}
+    state.messages = {}; state.tasks = {}; state.roomMembers = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
@@ -1458,6 +1514,9 @@ export const actions = {
       void this.loadPins(preserveRoomId)
       void this.loadRoomTasks(preserveRoomId)
       void this.loadRoomNotifPref(preserveRoomId)
+      if (state.rooms.find((r) => r.id === preserveRoomId)?.visibility === 'private') {
+        void this.loadRoomMembers(preserveRoomId)
+      }
     } else if (state.rooms.length && !state.rooms.some((r) => r.id === state.currentRoomId)) {
       this.selectRoom(state.rooms[0].id)
     } else if (!state.rooms.length) {
@@ -1492,10 +1551,14 @@ export const actions = {
     state.ui.view = 'chat'
     state.ui.drawer = false
     state.ui.workPanelOpen = false
+    state.ui.membersPanelOpen = false
     this.loadDndRoster(id)
     void this.loadPins(id)
     void this.loadRoomTasks(id)
     void this.loadRoomNotifPref(id)
+    if (state.rooms.find((r) => r.id === id)?.visibility === 'private') {
+      void this.loadRoomMembers(id)
+    }
   },
 
   async refreshServerState(serverId: string) {
@@ -2653,6 +2716,84 @@ export const actions = {
     const r = await api.createRoom(state.currentServerId, name, visibility)
     state.rooms.push(r)
     this.selectRoom(r.id)
+  },
+
+  async loadRoomMembers(roomId: string) {
+    if (!roomId || !state.me) return
+    try {
+      const res = await api.roomMembers(roomId)
+      if (!state.me) return
+      state.roomMembers[roomId] = res
+    } catch {
+      delete state.roomMembers[roomId]
+    }
+  },
+
+  toggleMembersPanel() {
+    state.ui.membersPanelOpen = !state.ui.membersPanelOpen
+    if (state.ui.membersPanelOpen && state.currentRoomId) {
+      state.pinsOpen = false
+      state.ui.workPanelOpen = false
+      void this.loadRoomMembers(state.currentRoomId)
+      if (state.currentServerId) void this.refreshPersonas()
+    }
+  },
+
+  closeMembersPanel() {
+    state.ui.membersPanelOpen = false
+  },
+
+  async addRoomMember(roomId: string, userId: string) {
+    const res = await api.addRoomMember(roomId, userId)
+    state.roomMembers[roomId] = res
+    return res
+  },
+
+  async removeRoomMember(roomId: string, userId: string) {
+    await api.removeRoomMember(roomId, userId)
+    if (state.me && userId === state.me.id) {
+      state.rooms = state.rooms.filter((r) => r.id !== roomId)
+      delete state.roomMembers[roomId]
+      state.ui.membersPanelOpen = false
+      if (state.currentRoomId === roomId) {
+        if (state.rooms.length) this.selectRoom(state.rooms[0].id)
+        else state.currentRoomId = ''
+      }
+      return
+    }
+    await this.loadRoomMembers(roomId)
+  },
+
+  async addRoomPersona(roomId: string, personaId: string) {
+    const res = await api.addRoomPersona(roomId, personaId)
+    state.roomMembers[roomId] = res
+    await this.refreshPersonas()
+    return res
+  },
+
+  async removeRoomPersona(roomId: string, personaId: string) {
+    await api.removeRoomPersona(roomId, personaId)
+    await this.loadRoomMembers(roomId)
+    await this.refreshPersonas()
+  },
+
+  async updateServerMemberRole(serverId: string, userId: string, role: 'admin' | 'moderator' | 'member') {
+    const updated = await api.updateServerMemberRole(serverId, userId, role)
+    const m = state.registry.find((x) => x.userId === userId)
+    if (m) m.role = updated.role
+    if (state.currentRoomId && state.roomMembers[state.currentRoomId]) {
+      void this.loadRoomMembers(state.currentRoomId)
+    }
+    return updated
+  },
+
+  async refreshServerRoles(serverId: string) {
+    if (!serverId || !state.me) return
+    try { state.registry = await api.registry(serverId) } catch { /* ignore */ }
+    try { state.currentServerToken = (await api.server(serverId)).joinToken ?? '' } catch { state.currentServerToken = '' }
+    if (state.currentRoomId && state.roomMembers[state.currentRoomId]) {
+      void this.loadRoomMembers(state.currentRoomId)
+    }
   },
 
   async updateRoomWork(

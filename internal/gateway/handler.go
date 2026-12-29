@@ -250,8 +250,22 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.rosterFor(channel, c.who.Kind)}))
 		return
 	}
+	// Re-check room/channel access AFTER entering h.subs[channel] so a removal
+	// that committed and ran Unsubscribe*Channel right before h.hub.subscribe
+	// can never leave a stale subscriber behind.
+	if _, stillOK := h.channelKind(c, channel, human, persona); !stillOK {
+		h.hub.unsubscribe(c, channel)
+		c.enqueue(marshal(unsubscribedFrame{Type: "unsubscribed", Channel: channel}))
+		return
+	}
+	if !h.hub.isClientSubscribed(c, channel) {
+		return
+	}
 	// History + roster snapshot to the new subscriber, then announce to others.
 	h.sendHistory(c, channel, kind, "", 0, afterChangeSeq, historyOnJoin, threaded)
+	if !h.hub.isClientSubscribed(c, channel) {
+		return
+	}
 	c.enqueue(marshal(presenceFrame{Type: "presence", Channel: channel, Roster: h.hub.rosterFor(channel, c.who.Kind)}))
 	// Active initiative round (DH-1/D8) — the panel survives reloads.
 	if kind == "room" {
@@ -262,6 +276,9 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		if cast, err := h.store.RoomCast(context.Background(), channel); err == nil && len(cast) > 0 {
 			c.enqueue(marshal(castFrame{Type: "cast", Channel: channel, Cast: cast}))
 		}
+	}
+	if !h.hub.isClientSubscribed(c, channel) {
+		return
 	}
 	who := h.hub.snapshotWho(c)
 	h.hub.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "join", Who: &who}), c)

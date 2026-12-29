@@ -86,5 +86,13 @@ func (a *API) updateServerGiphy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, cfg)
+	// Never echo apiKey back in the Settings PATCH response; browser search
+	// reads the key from GET /api/servers/{id}/giphy per GIPHY's client-side rule.
+	writeJSON(w, http.StatusOK, struct {
+		Enabled bool   `json:"enabled"`
+		Rating  string `json:"rating"`
+	}{
+		Enabled: cfg.Enabled,
+		Rating:  cfg.Rating,
+	})
 }

@@ -15,7 +15,8 @@ import (
 // frame types: "ready", "message", "message.edited", "message.deleted",
 // "history", "presence", "typing", "reaction", "mood", "status", "cast",
 // "program", "initiative", "notification", "policy", "notice", "unsubscribed",
-// "room.updated", "persona.paused", "card.changed", "task.changed", "pins.changed",
+// "room.updated", "room.added", "room.members", "server.roles", "persona.paused",
+// "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
 // "attachment.removed", "emoji.changed", "user.avatar", "error".
 //
@@ -270,6 +271,21 @@ type roomUpdatedFrame struct {
 	WorkingPausedOrphan bool             `json:"workingPausedOrphan"`
 	WorkRev             int64            `json:"workRev"`
 	Stops               []store.RoomStop `json:"stops"`
+}
+
+type roomAddedFrame struct {
+	Type string     `json:"type"` // "room.added"
+	Room store.Room `json:"room"`
+}
+
+type roomMembersChangedFrame struct {
+	Type    string `json:"type"` // "room.members"
+	Channel string `json:"channel"`
+}
+
+type serverRolesChangedFrame struct {
+	Type     string `json:"type"` // "server.roles"
+	ServerID string `json:"serverId"`
 }
 
 type personaPausedFrame struct {

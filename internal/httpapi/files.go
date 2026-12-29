@@ -595,6 +595,11 @@ func (fh *FileHandlers) remove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not look up file")
 		return
 	}
+	allowed, err := fh.canAccessRoom(r.Context(), caller, att.RoomID)
+	if err != nil || !allowed {
+		writeErr(w, http.StatusForbidden, "no access to this channel")
+		return
+	}
 	uid, pid := caller.ids()
 	can, err := fh.db.CanRemoveAttachment(r.Context(), uid, pid, att)
 	if err != nil || !can {

@@ -486,12 +486,18 @@ func TestPersonaAccessSyncOnOpenConnections(t *testing.T) {
 			t.Fatalf("grant on accessible public room = %d, want 200", respPub.StatusCode)
 		}
 
-		// Once added to privRoom, member CAN grant into privRoom (200).
+		// Even after being added to privRoom, a plain member cannot grant a persona
+		// into a locked room (403); only a server owner or admin in that room may (200).
 		_ = env.st.AddRoomMember(ctx, privRoom.ID, member.ID, "member")
-		respPrivOK := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/personas/%s/grants", pM.ID), memberCookie, map[string]string{"roomId": privRoom.ID})
+		respPrivDenied := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/personas/%s/grants", pM.ID), memberCookie, map[string]string{"roomId": privRoom.ID})
+		respPrivDenied.Body.Close()
+		if respPrivDenied.StatusCode != http.StatusForbidden {
+			t.Fatalf("plain member grant on private room = %d, want 403", respPrivDenied.StatusCode)
+		}
+		respPrivOK := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/personas/%s/grants", pM.ID), ownerCookie, map[string]string{"roomId": privRoom.ID})
 		respPrivOK.Body.Close()
 		if respPrivOK.StatusCode != http.StatusOK {
-			t.Fatalf("grant after room membership = %d, want 200", respPrivOK.StatusCode)
+			t.Fatalf("owner in private room grant = %d, want 200", respPrivOK.StatusCode)
 		}
 	})
 }

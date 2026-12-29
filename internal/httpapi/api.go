@@ -23,11 +23,16 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
-// AccessSyncer propagates persona access and room working-state changes to live gateway connections.
+// AccessSyncer propagates persona access, locked-room membership, server roles,
+// and room working-state changes to live gateway connections.
 type AccessSyncer interface {
 	DisconnectPersonaKey(personaID, keyID string)
 	DisconnectPersona(personaID string)
 	UnsubscribePersonaChannel(personaID, channel string)
+	UnsubscribeUserChannel(userID, channel string)
+	SendRoomAdded(userID string, room store.Room)
+	BroadcastRoomMembersChanged(roomID string)
+	BroadcastServerRolesChanged(serverID string, userIDs []string)
 	UpdatePersonaPolicy(personaID, policy string)
 	UpdatePersonaPaused(personaID string, paused bool)
 	BroadcastRoomUpdated(room store.Room)
@@ -94,6 +99,12 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/me/avatar", a.uploadMyAvatar)
 	mux.HandleFunc("DELETE /api/me/avatar", a.deleteMyAvatar)
 	mux.HandleFunc("GET /api/avatars/{key}", a.serveAvatar)
+	mux.HandleFunc("PATCH /api/servers/{id}/members/{userId}/role", a.updateServerMemberRole)
+	mux.HandleFunc("GET /api/rooms/{id}/members", a.listRoomMembers)
+	mux.HandleFunc("POST /api/rooms/{id}/members", a.addRoomMember)
+	mux.HandleFunc("DELETE /api/rooms/{id}/members/{userId}", a.removeRoomMember)
+	mux.HandleFunc("POST /api/rooms/{id}/personas", a.addRoomPersona)
+	mux.HandleFunc("DELETE /api/rooms/{id}/personas/{personaId}", a.removeRoomPersona)
 	mux.HandleFunc("GET /api/servers/{id}/registry", a.registry)
 	mux.HandleFunc("GET /api/servers/{id}/personas", a.listPersonas)
 	mux.HandleFunc("POST /api/servers/{id}/personas", a.createPersona)
@@ -1172,7 +1183,10 @@ func (a *API) mintKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
-	u, _ := auth.UserFrom(r.Context())
+	u, ok := a.requireHumanMutation(w, r, "grant a persona into a room")
+	if !ok {
+		return
+	}
 	personaID := r.PathValue("id")
 	p, err := a.store.GetPersona(r.Context(), personaID)
 	if err != nil {
@@ -1199,6 +1213,21 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 	canAccess, err := a.store.UserCanAccessRoom(r.Context(), in.RoomID, u.ID)
 	if err != nil || !canAccess {
 		writeErr(w, 403, "no access to this room")
+		return
+	}
+	if room.Visibility == "private" {
+		if role != "owner" && role != "admin" {
+			writeErr(w, 403, "only server owners and admins can add agents to a locked room")
+			return
+		}
+		if err := a.store.AddPrivateRoomPersona(r.Context(), in.RoomID, u.ID, personaID); err != nil {
+			a.writeRoomMemberErr(w, err)
+			return
+		}
+		if a.syncer != nil {
+			a.syncer.BroadcastRoomMembersChanged(in.RoomID)
+		}
+		writeJSON(w, 200, map[string]string{"personaId": personaID, "roomId": in.RoomID})
 		return
 	}
 	if err := a.store.GrantPersonaRoom(r.Context(), personaID, in.RoomID, u.ID); err != nil {
@@ -1356,7 +1385,8 @@ func (a *API) revokePersonaKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // listPersonaGrants returns the rooms a persona is granted into, masking details
-// for private rooms the caller does not belong to.
+// for private rooms the caller does not belong to so an agent's owner can still
+// see and revoke their own agent's grant without learning the hidden room name.
 func (a *API) listPersonaGrants(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
@@ -1371,13 +1401,44 @@ func (a *API) listPersonaGrants(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, orEmpty(rooms))
 }
 
-// revokePersonaGrant removes a persona's grant to a room.
+// revokePersonaGrant removes a persona's grant to a room. In a locked room,
+// the persona's own owner may always withdraw their own agent (even if they
+// are outside the room); anybody else must be a server owner or admin inside
+// that locked room.
 func (a *API) revokePersonaGrant(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.requireHumanMutation(w, r, "remove a persona from a room")
+	if !ok {
+		return
+	}
 	p, ok := a.canManagePersona(w, r, r.PathValue("id"))
 	if !ok {
 		return
 	}
 	roomID := r.PathValue("roomId")
+	room, err := a.store.GetRoom(r.Context(), roomID)
+	if err != nil {
+		writeErr(w, 404, "room not found")
+		return
+	}
+	if room.Visibility == "private" {
+		if p.OwnerUserID == u.ID {
+			if err := a.store.RevokePersonaRoom(r.Context(), p.ID, roomID); err != nil {
+				writeErr(w, 500, "could not revoke grant")
+				return
+			}
+		} else {
+			if err := a.store.RemovePrivateRoomPersona(r.Context(), roomID, u.ID, p.ID); err != nil {
+				a.writeRoomMemberErr(w, err)
+				return
+			}
+		}
+		if a.syncer != nil {
+			a.syncer.UnsubscribePersonaChannel(p.ID, roomID)
+			a.syncer.BroadcastRoomMembersChanged(roomID)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if err := a.store.RevokePersonaRoom(r.Context(), p.ID, roomID); err != nil {
 		writeErr(w, 500, "could not revoke grant")
 		return

@@ -299,6 +299,87 @@ func (h *Hub) DisconnectPersona(personaID string) {
 	})
 }
 
+// UnsubscribeUserChannel removes a human user's live connections from one
+// channel while keeping their sockets and other subscriptions open, sends an
+// "unsubscribed" frame immediately, and broadcasts a presence leave to the
+// remaining subscribers.
+func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
+	if userID == "" || channel == "" {
+		return
+	}
+	h.mu.Lock()
+	var leftWho *Participant
+	var targets []*Client
+	if set := h.subs[channel]; set != nil {
+		for c := range set {
+			if c.who.Kind == "human" && c.who.ID == userID {
+				delete(set, c)
+				delete(c.subs, channel)
+				targets = append(targets, c)
+				if leftWho == nil {
+					w := c.who
+					leftWho = &w
+				}
+			}
+		}
+		if len(set) == 0 {
+			delete(h.subs, channel)
+		}
+	}
+	// Also notify any open socket of userID even if not currently subscribed to
+	// channel, so their sidebar drops the locked room immediately.
+	targetSet := make(map[*Client]bool, len(targets))
+	for _, c := range targets {
+		targetSet[c] = true
+	}
+	for c := range h.clients {
+		if c.who.Kind == "human" && c.who.ID == userID && !targetSet[c] {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.Unlock()
+
+	if len(targets) > 0 {
+		payload := marshal(unsubscribedFrame{Type: "unsubscribed", Channel: channel})
+		for _, c := range targets {
+			c.enqueue(payload)
+		}
+	}
+	if leftWho != nil {
+		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
+	}
+}
+
+// SendRoomAdded notifies a human user's open connections that they were added
+// to a locked room so it appears in their sidebar immediately.
+func (h *Hub) SendRoomAdded(userID string, room store.Room) {
+	if userID == "" || room.ID == "" {
+		return
+	}
+	h.sendToUser(userID, marshal(roomAddedFrame{Type: "room.added", Room: room}))
+}
+
+// BroadcastRoomMembersChanged notifies subscribers of roomID that its member or
+// persona list changed so open panels refresh live.
+func (h *Hub) BroadcastRoomMembersChanged(roomID string) {
+	if roomID == "" {
+		return
+	}
+	h.broadcast(roomID, marshal(roomMembersChangedFrame{Type: "room.members", Channel: roomID}), nil)
+}
+
+// BroadcastServerRolesChanged notifies connected members of serverID that a
+// member's server role changed so open pages refresh roles immediately.
+func (h *Hub) BroadcastServerRolesChanged(serverID string, userIDs []string) {
+	if serverID == "" || len(userIDs) == 0 {
+		return
+	}
+	payload := marshal(serverRolesChangedFrame{Type: "server.roles", ServerID: serverID})
+	for _, uid := range userIDs {
+		h.sendToUser(uid, payload)
+	}
+}
+
 // UnsubscribePersonaChannel removes a persona's live connections from one channel
 // while keeping their sockets and other channel subscriptions open, and sends an
 // "unsubscribed" frame so the client drops local subscription state immediately.
@@ -681,6 +762,27 @@ func (h *Hub) subscribe(c *Client, channel string) bool {
 	}
 	h.subs[channel][c] = true
 	return true
+}
+
+// unsubscribe removes one client from a single channel without disconnecting it.
+func (h *Hub) unsubscribe(c *Client, channel string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(c.subs, channel)
+	if set := h.subs[channel]; set != nil {
+		delete(set, c)
+		if len(set) == 0 {
+			delete(h.subs, channel)
+		}
+	}
+}
+
+// isClientSubscribed reports whether this specific client socket is currently
+// subscribed to channel.
+func (h *Hub) isClientSubscribed(c *Client, channel string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return c.subs[channel]
 }
 
 // PersonaLiveStatus reports whether personaID has at least one live gateway

@@ -24,11 +24,15 @@ const roomIsSilent = computed(() => (state.currentRoomId && !state.currentDMId ?
 const activeLabel = computed(() => {
   if (state.ui.view === 'waits') return 'Waits for me'
   if (bridgeOpen.value) return 'Bridge'
-  return dm.value ? dm.value.otherName : (room.value ? '#' + room.value.name : (actions.currentServer()?.name ?? 'AI Chattermax'))
+  if (dm.value) return dm.value.otherName
+  if (room.value) return (room.value.visibility === 'private' ? '🔒 ' : '#') + room.value.name
+  return actions.currentServer()?.name ?? 'AI Chattermax'
 })
+const isPrivateRoom = computed(() => !dm.value && room.value?.visibility === 'private')
 const channelMenuOpen = ref(false)
 const canOpenChannelMenu = computed(() => state.ui.view === 'chat' && (!!state.currentRoomId || !!state.currentDMId))
 const toggleChannelMenu = () => { if (canOpenChannelMenu.value) channelMenuOpen.value = !channelMenuOpen.value }
+const openMembersFromMenu = () => { channelMenuOpen.value = false; actions.toggleMembersPanel() }
 const openPinsFromMenu = () => { channelMenuOpen.value = false; actions.togglePinsPanel() }
 const openNotifFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoomNotifOpen() }
 const openRosterFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoster() }
@@ -99,7 +103,7 @@ onUnmounted(() => {
           <span>{{ state.connected ? 'LINK OK' : (state.restarting ? (state.restartNote || 'Back in a minute') + ' · RECONNECTING' : 'LINK LOST · RECONNECTING') }}</span>
           <template v-if="state.ui.view === 'waits'"> · Waits for me</template>
           <template v-else-if="bridgeOpen"> · Bridge</template>
-          <template v-else-if="room"> · #{{ room.name }}</template>
+          <template v-else-if="room"> · {{ room.visibility === 'private' ? '🔒 ' : '#' }}{{ room.name }}</template>
         </span>
         <svg class="ship-corner-vine" viewBox="0 0 56 40" aria-hidden="true">
           <path d="M8 10 C22 8 36 12 48 26" fill="none" stroke="#d4a853" stroke-width="1.6" stroke-linecap="round" />
@@ -144,6 +148,15 @@ onUnmounted(() => {
 
     <div v-if="channelMenuOpen && canOpenChannelMenu" class="cm-ch-menu-backdrop" @click.self="channelMenuOpen = false">
       <div class="cm-ch-menu" role="menu" aria-label="Channel menu">
+        <button
+          v-if="isPrivateRoom"
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="openMembersFromMenu"
+        >
+          🔒 Room members
+        </button>
         <button
           v-if="state.currentRoomId && !state.currentDMId"
           type="button"

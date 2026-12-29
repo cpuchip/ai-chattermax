@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { CardView, GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
+import type { CardView, GifSendItem, InitiativeRound, Message, Notification, Participant, PictureNote, Room, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
 
 export interface ServerNotice {
   code: string
@@ -34,6 +34,10 @@ export interface GatewayHandlers {
   onCustomEmojiChanged?: (serverId: string) => void
   onUserAvatar?: (userId: string, avatarUrl: string) => void
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number) => void
+  onRoomAdded?: (room: Room) => void
+  onUnsubscribed?: (channel: string) => void
+  onRoomMembersChanged?: (channel: string) => void
+  onServerRolesChanged?: (serverId: string) => void
   onPersonaPaused?: (personaId: string, paused: boolean) => void
   onTaskChanged?: (channel: string, task: TaskView) => void
   onCardChanged?: (channel: string, card: CardView) => void
@@ -351,6 +355,29 @@ export class Gateway {
           const stops = Array.isArray(f.stops) ? (f.stops as RoomStop[]) : undefined
           const rev = typeof f.workRev === 'number' ? f.workRev : undefined
           this.handlers.onRoomUpdated?.(f.channel, kind, typeof f.workingUntil === 'string' ? f.workingUntil : undefined, Boolean(f.workingPaused), stops, Boolean(f.workingPausedOrphan), rev)
+        }
+        break
+      case 'room.added':
+        if (f.room && typeof f.room.id === 'string') {
+          this.handlers.onRoomAdded?.(f.room as Room)
+        }
+        break
+      case 'unsubscribed':
+        if (typeof f.channel === 'string' && f.channel) {
+          this.subs.delete(f.channel)
+          this.changeSeqs.delete(f.channel)
+          this.changeSyncPages.delete(f.channel)
+          this.handlers.onUnsubscribed?.(f.channel)
+        }
+        break
+      case 'room.members':
+        if (typeof f.channel === 'string' && f.channel) {
+          this.handlers.onRoomMembersChanged?.(f.channel)
+        }
+        break
+      case 'server.roles':
+        if (typeof f.serverId === 'string' && f.serverId) {
+          this.handlers.onServerRolesChanged?.(f.serverId)
         }
         break
       case 'persona.paused':

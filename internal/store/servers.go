@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/cpuchip/ai-chattermax/internal/giphy"
+	"github.com/jackc/pgx/v5"
 )
 
 // CreateServer creates a server and adds the owner as a member with role=owner,
@@ -121,7 +123,7 @@ func (s *Store) ListServerMembers(ctx context.Context, serverID string) ([]Membe
 		SELECT u.id, u.display_name, COALESCE(u.avatar_url,''), m.role
 		FROM server_members m JOIN users u ON u.id = m.user_id
 		WHERE m.server_id = $1
-		ORDER BY m.role, u.display_name`, serverID)
+		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'moderator' THEN 2 ELSE 3 END, u.display_name`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +138,129 @@ func (s *Store) ListServerMembers(ctx context.Context, serverID string) ([]Membe
 		out = append(out, mb)
 	}
 	return out, rows.Err()
+}
+
+// UpdateServerMemberRole changes a server member's role to admin, moderator, or
+// member. Only the server owner may call it; nobody may change their own role,
+// and nobody may alter the server owner's role or assign the owner role.
+func (s *Store) UpdateServerMemberRole(ctx context.Context, serverID, actorUserID, targetUserID, newRole string) (Member, error) {
+	switch newRole {
+	case "admin", "moderator", "member":
+	default:
+		return Member{}, ErrInvalidRole
+	}
+	if !IsValidUUID(serverID) || !IsValidUUID(actorUserID) || !IsValidUUID(targetUserID) {
+		return Member{}, ErrMemberNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Member{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var ownerUserID string
+	err = tx.QueryRow(ctx, `SELECT owner_user_id::text FROM servers WHERE id = $1::uuid FOR UPDATE`, serverID).Scan(&ownerUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Member{}, ErrMemberNotFound
+	}
+	if err != nil {
+		return Member{}, err
+	}
+
+	var actorRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1::uuid AND user_id = $2::uuid`, serverID, actorUserID).Scan(&actorRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Member{}, ErrRoomForbidden
+	}
+	if err != nil {
+		return Member{}, err
+	}
+	if actorRole != "owner" || ownerUserID != actorUserID {
+		return Member{}, ErrRoomForbidden
+	}
+
+	if actorUserID == targetUserID {
+		return Member{}, ErrCannotChangeOwnRole
+	}
+
+	var targetRole string
+	err = tx.QueryRow(ctx, `
+		SELECT role FROM server_members
+		WHERE server_id = $1::uuid AND user_id = $2::uuid
+		FOR UPDATE`, serverID, targetUserID).Scan(&targetRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Member{}, ErrMemberNotFound
+	}
+	if err != nil {
+		return Member{}, err
+	}
+	if targetRole == "owner" || targetUserID == ownerUserID {
+		return Member{}, ErrCannotTouchOwner
+	}
+
+	if targetRole == "admin" && newRole != "admin" {
+		rows, err := tx.Query(ctx, `
+			SELECT r.id::text
+			FROM rooms r
+			JOIN room_members rm ON rm.room_id = r.id
+			WHERE r.server_id = $1::uuid
+			  AND r.visibility = 'private'
+			  AND rm.user_id = $2::uuid
+			ORDER BY r.id
+			FOR UPDATE OF r`, serverID, targetUserID)
+		if err != nil {
+			return Member{}, err
+		}
+		var privateRoomIDs []string
+		for rows.Next() {
+			var rid string
+			if err := rows.Scan(&rid); err != nil {
+				rows.Close()
+				return Member{}, err
+			}
+			privateRoomIDs = append(privateRoomIDs, rid)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return Member{}, err
+		}
+		rows.Close()
+		for _, rid := range privateRoomIDs {
+			var otherManagers int
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM room_members rm
+				JOIN server_members sm ON sm.server_id = $1::uuid AND sm.user_id = rm.user_id
+				WHERE rm.room_id = $2::uuid
+				  AND rm.user_id <> $3::uuid
+				  AND sm.role IN ('owner', 'admin')`, serverID, rid, targetUserID).Scan(&otherManagers); err != nil {
+				return Member{}, err
+			}
+			if otherManagers == 0 {
+				return Member{}, ErrLastRoomManager
+			}
+		}
+	}
+
+	var updated Member
+	err = tx.QueryRow(ctx, `
+		UPDATE server_members m
+		SET role = $3
+		FROM users u
+		WHERE m.server_id = $1::uuid AND m.user_id = $2::uuid AND m.role <> 'owner' AND u.id = m.user_id
+		RETURNING u.id::text, u.display_name, COALESCE(u.avatar_url,''), m.role`,
+		serverID, targetUserID, newRole,
+	).Scan(&updated.UserID, &updated.DisplayName, &updated.AvatarURL, &updated.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Member{}, ErrCannotTouchOwner
+	}
+	if err != nil {
+		return Member{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Member{}, err
+	}
+	return updated, nil
 }
 
 // GetServerGiphy reads a server's GIPHY settings from servers.settings jsonb.

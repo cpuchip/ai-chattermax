@@ -151,28 +151,80 @@ describe('GifEmbed', () => {
 })
 
 describe('GiphySettings', () => {
-  beforeEach(() => localStorage.clear())
+  beforeEach(() => {
+    localStorage.clear()
+    vi.restoreAllMocks()
+  })
 
-  it('explains search words and IP go to GIPHY, toggles tap-to-load, and restricts key form to owners', async () => {
-    const spy = vi.spyOn(api, 'updateGiphyConfig').mockResolvedValue({ enabled: true, apiKey: 'fake-k', rating: 'pg' })
+  it('explains search words and IP go to GIPHY, masks key as "A key is set" with Change and Turn off, and restricts form to owners', async () => {
+    const spy = vi.spyOn(api, 'updateGiphyConfig')
+      .mockResolvedValueOnce({ enabled: true, rating: 'pg' })
+      .mockResolvedValueOnce({ enabled: true, rating: 'g' })
+      .mockResolvedValueOnce({ enabled: true, rating: 'g' })
+      .mockResolvedValueOnce({ enabled: false, rating: 'g' })
+
     const memberView = mount(GiphySettings, {
-      props: { serverId: 's1', isOwner: false, initialKey: '', initialRating: 'g' },
+      props: { serverId: 's1', isOwner: false, enabled: true, initialRating: 'g' },
     })
     expect(memberView.text().toLowerCase()).toContain('search words')
     expect(memberView.text().toLowerCase()).toContain('ip address')
     expect(memberView.text()).toContain('GIPHY')
     expect(memberView.find('input.cm-giphy-key').exists()).toBe(false)
+    expect(memberView.find('input.cm-giphy-key-masked').exists()).toBe(false)
 
     await memberView.find('input.cm-giphy-tap').setValue(true)
     expect(getTapToLoadGifs()).toBe(true)
 
     const ownerView = mount(GiphySettings, {
-      props: { serverId: 's1', isOwner: true, initialKey: '', initialRating: 'g' },
+      props: { serverId: 's1', isOwner: true, enabled: false, initialRating: 'g' },
     })
+    expect(ownerView.find('input.cm-giphy-key').attributes('type')).toBe('password')
     await ownerView.find('input.cm-giphy-key').setValue('fake-k')
     await ownerView.find('select.cm-giphy-rating').setValue('pg')
     await ownerView.find('button.cm-giphy-save').trigger('click')
     await flushPromises()
-    expect(spy).toHaveBeenCalledWith('s1', 'fake-k', 'pg')
+    expect(spy).toHaveBeenNthCalledWith(1, 's1', 'pg', 'fake-k')
+
+    // After save: shows "A key is set" + masked dots + Change + Turn off, never the raw key.
+    expect(ownerView.text()).toContain('A key is set')
+    expect(ownerView.find('input.cm-giphy-key-masked').exists()).toBe(true)
+    expect(ownerView.html()).not.toContain('fake-k')
+    expect(ownerView.find('button.cm-giphy-change').exists()).toBe(true)
+    expect(ownerView.find('button.cm-giphy-off').exists()).toBe(true)
+
+    // Rating-only save omits apiKey so stored key stays intact.
+    await ownerView.find('select.cm-giphy-rating').setValue('g')
+    await ownerView.find('button.cm-giphy-save').trigger('click')
+    await flushPromises()
+    expect(spy).toHaveBeenNthCalledWith(2, 's1', 'g', undefined)
+
+    // Change opens empty password input with Cancel, and rotates key cleanly.
+    await ownerView.find('button.cm-giphy-change').trigger('click')
+    expect(ownerView.find('input.cm-giphy-key').exists()).toBe(true)
+    await ownerView.find('button.cm-giphy-cancel').trigger('click')
+    expect(ownerView.find('input.cm-giphy-key-masked').exists()).toBe(true)
+
+    await ownerView.find('button.cm-giphy-change').trigger('click')
+    await ownerView.find('input.cm-giphy-key').setValue('rotated-k')
+    await ownerView.find('button.cm-giphy-save').trigger('click')
+    await flushPromises()
+    expect(spy).toHaveBeenNthCalledWith(3, 's1', 'g', 'rotated-k')
+    expect(ownerView.html()).not.toContain('rotated-k')
+
+    // Turn off clears key.
+    await ownerView.find('button.cm-giphy-off').trigger('click')
+    await flushPromises()
+    expect(spy).toHaveBeenNthCalledWith(4, 's1', 'g', '')
+    expect(ownerView.find('input.cm-giphy-key').exists()).toBe(true)
+
+    // Switching servers resets edit state and draft key.
+    await ownerView.setProps({ serverId: 's1', enabled: true, initialRating: 'g' })
+    await ownerView.find('button.cm-giphy-change').trigger('click')
+    await ownerView.find('input.cm-giphy-key').setValue('draft-server1')
+    await ownerView.setProps({ serverId: 's2', enabled: true, initialRating: 'pg' })
+    await flushPromises()
+    expect(ownerView.find('input.cm-giphy-key').exists()).toBe(false)
+    expect(ownerView.find('input.cm-giphy-key-masked').exists()).toBe(true)
+    expect(ownerView.html()).not.toContain('draft-server1')
   })
 })

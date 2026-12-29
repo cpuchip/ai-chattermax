@@ -406,13 +406,15 @@ func (s *Store) LookupAttachRequest(ctx context.Context, rawShortCode, userID st
 }
 
 func checkUserRoomsAccessTx(ctx context.Context, tx pgx.Tx, userID, serverID string, roomIDs []string) error {
-	var isMember bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM server_members WHERE server_id = $1 AND user_id = $2)`, serverID, userID).Scan(&isMember); err != nil {
-		return err
-	}
-	if !isMember {
+	var role string
+	err := tx.QueryRow(ctx, `SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2`, serverID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAttachForbidden
 	}
+	if err != nil {
+		return err
+	}
+	isAdmin := role == "owner" || role == "admin"
 	for _, rid := range roomIDs {
 		var ok bool
 		err := tx.QueryRow(ctx, `
@@ -420,8 +422,8 @@ func checkUserRoomsAccessTx(ctx context.Context, tx pgx.Tx, userID, serverID str
 				SELECT 1 FROM rooms r
 				WHERE r.id = $1 AND r.server_id = $2
 				  AND (r.visibility = 'public'
-				       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $3))
-			)`, rid, serverID, userID).Scan(&ok)
+				       OR ($4 AND EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $3)))
+			)`, rid, serverID, userID, isAdmin).Scan(&ok)
 		if err != nil {
 			return err
 		}

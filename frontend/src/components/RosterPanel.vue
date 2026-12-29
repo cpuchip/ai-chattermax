@@ -15,6 +15,14 @@ onUnmounted(() => { if (tickTimer) clearInterval(tickTimer) })
 
 const roster = computed(() => state.roster[state.currentRoomId] ?? [])
 const humans = computed(() => roster.value.filter((p) => p.kind === 'human'))
+const currentRoom = computed(() => actions.currentRoom())
+const isPrivateRoom = computed(() => !state.currentDMId && currentRoom.value?.visibility === 'private')
+const onlineHumanIds = computed(() => new Set(humans.value.map((p) => p.id)))
+const offlinePrivateHumans = computed(() => {
+  if (!isPrivateRoom.value || !state.currentRoomId) return []
+  const list = state.roomMembers[state.currentRoomId]?.members ?? []
+  return list.filter((m) => !onlineHumanIds.value.has(m.userId))
+})
 const onlinePersonaIds = computed(() => new Set(roster.value.filter((p) => p.kind === 'persona').map((p) => p.id)))
 const workingPersonaIds = computed(() => {
   const m = state.typingPersonas[state.currentRoomId]
@@ -142,6 +150,14 @@ function openSheet(name: string) { openCharPanel(state.currentRoomId, name) }
         <button v-if="!isMe(p.id)" type="button" class="cm-rdm" title="Message" aria-label="Message member" @click="actions.openDMWithUser(p.id)">✉</button>
       </div>
       <p v-if="!humans.length" class="cm-rempty">just you, so far</p>
+
+      <template v-if="isPrivateRoom && offlinePrivateHumans.length">
+        <div class="cm-rgroup">Also in room · {{ offlinePrivateHumans.length }}</div>
+        <div v-for="m in offlinePrivateHumans" :key="m.userId" class="cm-rrow offline">
+          <span class="ico off">○</span><span class="cm-rname">{{ m.displayName }}</span>
+          <span class="pmeta">{{ m.role }}</span>
+        </div>
+      </template>
     </div>
 
     <div class="cm-roster-foot">

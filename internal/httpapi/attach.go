@@ -395,11 +395,23 @@ func (a *API) attachLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	roomsByServer := make(map[string][]store.Room, len(servers))
 	for _, sv := range servers {
+		role, _, _ := a.store.ServerRole(r.Context(), sv.ID, u.ID)
+		canManagePrivate := role == "owner" || role == "admin"
 		rms, err := a.store.ListRoomsForUser(r.Context(), sv.ID, u.ID)
 		if err != nil {
 			continue
 		}
-		roomsByServer[sv.ID] = rms
+		if canManagePrivate {
+			roomsByServer[sv.ID] = rms
+		} else {
+			pub := make([]store.Room, 0, len(rms))
+			for _, rm := range rms {
+				if rm.Visibility != "private" {
+					pub = append(pub, rm)
+				}
+			}
+			roomsByServer[sv.ID] = pub
+		}
 	}
 
 	ageSec := int(time.Since(found.CreatedAt).Seconds())

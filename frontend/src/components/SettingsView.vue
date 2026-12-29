@@ -21,6 +21,35 @@ const isAdmin = computed(() => {
   const m = state.registry.find((x) => x.userId === state.me!.id)
   return m?.role === 'owner' || m?.role === 'admin'
 })
+const grantableRooms = computed(() =>
+  isAdmin.value ? state.rooms : state.rooms.filter((r) => r.visibility !== 'private'),
+)
+const roleBusy = reactive<Record<string, boolean>>({})
+const roleMsg = ref('')
+const roleErr = ref('')
+async function changeMemberRole(userId: string, name: string, prevRole: string, sel: HTMLSelectElement) {
+  const nextRole = sel.value
+  if (!state.currentServerId || !isOwner.value) {
+    sel.value = prevRole
+    return
+  }
+  if (nextRole !== 'admin' && nextRole !== 'moderator' && nextRole !== 'member') {
+    sel.value = prevRole
+    return
+  }
+  roleBusy[userId] = true
+  roleMsg.value = ''
+  roleErr.value = ''
+  try {
+    await actions.updateServerMemberRole(state.currentServerId, userId, nextRole)
+    roleMsg.value = `${name} is now ${nextRole}.`
+  } catch (e) {
+    sel.value = prevRole
+    roleErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    roleBusy[userId] = false
+  }
+}
 const workRoom = ref(state.currentRoomId || state.rooms[0]?.id || '')
 const workHours = ref<2 | 4 | 8>(8)
 const workMsg = ref('')
@@ -84,9 +113,17 @@ async function loadGiphy() {
 }
 loadGiphy()
 watch(() => state.currentServerId, () => { void loadGiphy() })
-function onGiphyUpdated(cfg: { enabled: boolean; apiKey: string; rating: 'g' | 'pg' }) {
-  giphyCfg.value = cfg
-  actions.setGiphyConfig(cfg)
+async function onGiphyUpdated(cfg: { enabled: boolean; rating: 'g' | 'pg' }) {
+  giphyCfg.value = { ...giphyCfg.value, enabled: cfg.enabled, rating: cfg.rating, apiKey: cfg.enabled ? giphyCfg.value.apiKey : '' }
+  if (state.currentServerId && cfg.enabled) {
+    try {
+      const fresh = await api.giphyConfig(state.currentServerId)
+      giphyCfg.value = fresh
+      actions.setGiphyConfig(fresh)
+      return
+    } catch { /* fall back to local status */ }
+  }
+  actions.setGiphyConfig({ enabled: cfg.enabled, apiKey: '', rating: cfg.rating })
 }
 
 const newName = ref('')
@@ -324,16 +361,31 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         </template>
         <p v-else class="cm-hint">Only the owner or admins can see the invite link.</p>
         <label class="cm-label" style="margin-top:14px">Members ({{ state.registry.length }})</label>
-        <div v-for="m in state.registry" :key="m.userId" class="cm-rrow" style="margin-bottom:4px">
-          <span class="on" /><span style="flex:1">{{ m.displayName }}</span><span class="pmeta">{{ m.role }}</span>
+        <div v-for="m in state.registry" :key="m.userId" class="cm-rrow cm-role-row" style="margin-bottom:6px">
+          <span class="on" /><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ m.displayName }}</span>
+          <select
+            v-if="isOwner && m.userId !== state.me?.id && m.role !== 'owner'"
+            class="cm-field cm-role-sel"
+            :aria-label="`Role for ${m.displayName}`"
+            :value="m.role"
+            :disabled="roleBusy[m.userId]"
+            @change="changeMemberRole(m.userId, m.displayName, m.role, $event.target as HTMLSelectElement)"
+          >
+            <option value="admin">admin</option>
+            <option value="moderator">moderator</option>
+            <option value="member">member</option>
+          </select>
+          <span v-else class="pmeta">{{ m.role }}</span>
         </div>
+        <p v-if="roleMsg" class="cm-hint">{{ roleMsg }}</p>
+        <p v-if="roleErr" class="cm-err" role="alert">{{ roleErr }}</p>
       </div>
 
       <div class="cm-sec">GIFs (GIPHY)</div>
       <GiphySettings
         :server-id="state.currentServerId"
         :is-owner="isOwner"
-        :initial-key="giphyCfg.apiKey || ''"
+        :enabled="giphyCfg.enabled"
         :initial-rating="giphyCfg.rating || 'g'"
         @updated="onGiphyUpdated"
       />
@@ -429,7 +481,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
             </button>
             <template v-if="mine(p.ownerUserId)">
               <select v-model="grantSel[p.id]" class="cm-field" style="width:auto">
-                <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
+                <option v-for="r in grantableRooms" :key="r.id" :value="r.id">{{ r.visibility === 'private' ? '🔒 ' : '#' }}{{ r.name }}</option>
               </select>
               <button class="cm-btn sm alt" @click="grant(p.id)">Grant</button>
               <button class="cm-btn sm" @click="mint(p.id)">Grant + mint key</button>
