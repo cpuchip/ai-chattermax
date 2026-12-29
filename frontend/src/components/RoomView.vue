@@ -2509,6 +2509,7 @@ onMounted(() => {
   window.addEventListener('keydown', onVoiceShortcutKeydown)
   window.addEventListener('keyup', onVoiceShortcutKeyup)
   window.addEventListener('blur', onVoiceWindowBlur)
+  window.addEventListener('online', retryTopLoadIfAtTop)
 })
 
 onUnmounted(() => {
@@ -2520,6 +2521,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onVoiceShortcutKeydown)
   window.removeEventListener('keyup', onVoiceShortcutKeyup)
   window.removeEventListener('blur', onVoiceWindowBlur)
+  window.removeEventListener('online', retryTopLoadIfAtTop)
   if (voicePointerId !== null || voiceKeyHeld || voiceShortcutHeld) {
     voicePointerId = null
     voiceKeyHeld = false
@@ -2592,6 +2594,10 @@ function saveLastRead(ch: string) {
   }
 }
 const loadingOlder = ref(false)
+const hasOlderInActiveCh = computed(() => Boolean(activeCh.value && state.hasOlder[activeCh.value]))
+let topLoadFailedCh = ''
+let topPullStartY: number | null = null
+let topPullTriggered = false
 
 function canTrimActiveWindow(ch: string): boolean {
   if (!ch || !nearBottom.value) return false
@@ -2600,40 +2606,118 @@ function canTrimActiveWindow(ch: string): boolean {
   return true
 }
 
-async function maybeLoadOlder() {
+function onLoadOlderClick() {
+  void maybeLoadOlder(true)
+}
+
+function onScrollerWheel(e: WheelEvent) {
+  const el = scroller.value
+  if (!el || e.deltaY >= 0) return
+  if (el.scrollTop <= 120 && activeCh.value && state.hasOlder[activeCh.value]) {
+    void maybeLoadOlder(el.scrollTop === 0 && nearBottom.value)
+  }
+}
+
+function onScrollerTouchStart(e: TouchEvent) {
+  const el = scroller.value
+  topPullTriggered = false
+  if (!el || el.scrollTop > 120 || !e.touches?.length) {
+    topPullStartY = null
+    return
+  }
+  topPullStartY = e.touches[0].clientY
+}
+
+function onScrollerTouchMove(e: TouchEvent) {
+  const el = scroller.value
+  if (topPullStartY === null || topPullTriggered || !el || !e.touches?.length) return
+  if (el.scrollTop > 120) {
+    topPullStartY = null
+    return
+  }
+  if (e.touches[0].clientY - topPullStartY > 12) {
+    topPullTriggered = true
+    if (activeCh.value && state.hasOlder[activeCh.value]) {
+      void maybeLoadOlder(el.scrollTop === 0 && nearBottom.value)
+    }
+  }
+}
+
+function onScrollerTouchEnd() {
+  topPullStartY = null
+  topPullTriggered = false
+}
+
+function retryTopLoadIfAtTop() {
   const ch = activeCh.value
   const el = scroller.value
   if (!ch || !el || loadingOlder.value) return
-  if (nearBottom.value || el.scrollTop > 120) return
+  if (el.scrollTop <= 120 && state.hasOlder[ch] && (!nearBottom.value || topLoadFailedCh === ch)) {
+    void maybeLoadOlder(topLoadFailedCh === ch)
+  }
+}
+
+async function maybeLoadOlder(force = false) {
+  const ch = activeCh.value
+  const el = scroller.value
+  if (!ch || !el || loadingOlder.value) return
+  if (!force && (nearBottom.value || el.scrollTop > 120)) return
   if (!state.hasOlder[ch]) return
   const wasViewingAround = Boolean(state.viewingAround[ch])
+  const startedNearBottom = nearBottom.value
   loadingOlder.value = true
   let prevScrollHeight = 0
   let prevScrollTop = 0
   let anchorId = ''
-  let anchorRelTop = 0
+  let anchorRelBottom = 0
   let didPrepend = false
   try {
     const added = await actions.loadOlderMessages(ch, !!dm.value, () => {
-      if (activeCh.value !== ch || scroller.value !== el || nearBottom.value || Boolean(state.viewingAround[ch]) !== wasViewingAround) {
+      if (
+        activeCh.value !== ch
+        || scroller.value !== el
+        || (!startedNearBottom && nearBottom.value)
+        || Boolean(state.viewingAround[ch]) !== wasViewingAround
+      ) {
         return false
       }
       prevScrollHeight = el.scrollHeight
       prevScrollTop = el.scrollTop
-      const cTop = el.getBoundingClientRect().top
+      const cRect = el.getBoundingClientRect()
+      const cTop = cRect.top
+      const cMid = cTop + (cRect.height > 0 ? cRect.height / 2 : 0)
       const rows = el.querySelectorAll('[data-msg-id]')
+      const oldestId = messages.value[0]?.id ?? ''
+      let fallbackId = ''
+      let fallbackRelBottom = 0
       for (const row of rows) {
         const r = row.getBoundingClientRect()
-        if (r.bottom >= cTop) {
-          anchorId = row.getAttribute('data-msg-id') || ''
-          anchorRelTop = r.top - cTop
-          break
+        if (r.bottom < cTop) continue
+        const id = row.getAttribute('data-msg-id') || ''
+        if (!id) continue
+        if (!fallbackId) {
+          fallbackId = id
+          fallbackRelBottom = r.bottom - cTop
         }
+        if (id !== oldestId && (cRect.height <= 0 || r.bottom >= cMid || !anchorId)) {
+          anchorId = id
+          anchorRelBottom = r.bottom - cTop
+          if (cRect.height <= 0 || r.bottom >= cMid) break
+        }
+      }
+      if (!anchorId && fallbackId) {
+        anchorId = fallbackId
+        anchorRelBottom = fallbackRelBottom
       }
       loadingOlder.value = false
       didPrepend = true
       return true
     })
+    if (added > 0) {
+      topLoadFailedCh = ''
+    } else if (activeCh.value === ch && state.hasOlder[ch]) {
+      topLoadFailedCh = ch
+    }
     if (didPrepend && added > 0 && activeCh.value === ch && scroller.value === el) {
       await nextTick()
       const heightDelta = el.scrollHeight - prevScrollHeight
@@ -2641,8 +2725,8 @@ async function maybeLoadOlder() {
       if (anchorId) {
         const anchorEl = el.querySelector(`[data-msg-id="${CSS.escape(anchorId)}"]`) as HTMLElement | null
         if (anchorEl) {
-          const afterRelTop = anchorEl.getBoundingClientRect().top - el.getBoundingClientRect().top
-          const drift = afterRelTop - anchorRelTop
+          const afterRelBottom = anchorEl.getBoundingClientRect().bottom - el.getBoundingClientRect().top
+          const drift = afterRelBottom - anchorRelBottom
           if (Math.abs(drift) > 0.5) {
             el.scrollTop += drift
           }
@@ -2710,6 +2794,9 @@ watch(activeCh, async (ch, prevCh) => {
   firstUnreadId.value = ''
   pendingUnreadCh = ''
   pendingUnreadSavedId = ''
+  topLoadFailedCh = ''
+  topPullStartY = null
+  topPullTriggered = false
   const jumpingHere = Boolean(ch && (state.viewingAround[ch] || hasPendingHighlightFor(ch)))
   jumpedInRoom.value = jumpingHere
   nearBottom.value = !jumpingHere
@@ -2767,6 +2854,7 @@ watch(
     notifError.value = ''
     if (wasConnected === false || state.sendError === OFFLINE_SEND_NOTICE) state.sendError = ''
     if (editError.value === OFFLINE_SEND_NOTICE) editError.value = ''
+    if (wasConnected === false) retryTopLoadIfAtTop()
   },
 )
 
@@ -3284,71 +3372,88 @@ watch(
       </span>
     </div>
 
-    <div ref="scroller" class="cm-msgs" @scroll="onScroll" @error.capture="onEmojiImgError">
-      <RoomMessageFeed
-        :feed-items="feedItems"
-        :has-any-items="hasAnyFeedItems"
-        :loading-older="loadingOlder"
-        :message-num-by-id="messageNumById"
-        :first-unread-id="firstUnreadId"
-        :highlight-task-id="highlightTaskId"
-        :dm="isDm"
-        :me="state.me"
-        :is-server-owner="isServerOwner"
-        :pinned-id-set="pinnedIdSet"
-        :editing-msg-id="editingMsgId"
-        :edit-draft="editDraft"
-        :edit-saving="editSaving"
-        :edit-error="editError"
-        :show-edit-checking="showEditChecking"
-        :copied-link-msg-id="copiedLinkMsgId"
-        :picker-for="pickerFor"
-        :menu-for="menuFor"
-        :expanded="expanded"
-        :broken-avatars="brokenAvatars"
-        :failed-jumbo-urls="failedJumboUrls"
-        :use-still-emoji="useStillEmoji"
-        :custom-emoji-version="customEmojiVersion"
-        :custom-emoji-id-map="customEmojiIdMap"
-        :giphy-key="giphyKey"
-        :giphy-rating="state.giphy.rating"
-        :tap-to-load-gifs="tapToLoadGifs"
-        :resolved-gifs="resolvedGifs"
-        :unsent-ids="state.unsentIds"
-        :palette="PALETTE"
-        :render-body="renderMessageBodyForRow"
-        :parse-jumbo="jumboEmojis"
-        @room-card-updated="onRoomCardUpdated"
-        @tap-message="onMessageTap"
-        @open-sheet="openMsgSheet"
-        @open-about-card="openAboutCard"
-        @scroll-to-msg="scrollToMsg"
-        @open-picture-spot="onFeedOpenPictureSpot"
-        @open-picture="onFeedOpenPicture"
-        @update-edit-draft="onFeedUpdateEditDraft"
-        @edit-keydown="onEditKeydown"
-        @save-edit="saveEdit"
-        @cancel-edit="cancelEdit"
-        @body-click="onBodyClick"
-        @toggle-fold="toggleFold"
-        @remove-attachment="removeSentAttachment"
-        @media-load="onMediaLoad"
-        @put-back-unsent="onFeedPutBackUnsent"
-        @toggle-reaction="onFeedToggleReaction"
-        @mark-failed-custom-url="markFailedCustomUrl"
-        @open-thread="onFeedOpenThread"
-        @start-reply="startReply"
-        @toggle-picker="togglePicker"
-        @toggle-more-menu="toggleMoreMenu"
-        @pick-reaction="pick"
-        @open-full-reaction-picker="openFullReactionPicker"
-        @open-make-task="openMakeTask"
-        @start-edit="startEdit"
-        @toggle-pin="togglePinAction"
-        @copy-link="copyMessageLink"
-        @delete-message="deleteMessageAction"
-        @avatar-error="onFeedAvatarError"
-      />
+    <div class="cm-msgs-stage">
+      <div v-if="loadingOlder" class="cm-loading-older-pill" role="status" aria-live="polite">
+        Loading earlier messages…
+      </div>
+      <div
+        ref="scroller"
+        class="cm-msgs"
+        @scroll="onScroll"
+        @wheel.passive="onScrollerWheel"
+        @touchstart.passive="onScrollerTouchStart"
+        @touchmove.passive="onScrollerTouchMove"
+        @touchend.passive="onScrollerTouchEnd"
+        @touchcancel.passive="onScrollerTouchEnd"
+        @error.capture="onEmojiImgError"
+      >
+        <RoomMessageFeed
+          :feed-items="feedItems"
+          :has-any-items="hasAnyFeedItems"
+          :has-older="hasOlderInActiveCh"
+          :loading-older="loadingOlder"
+          :message-num-by-id="messageNumById"
+          :first-unread-id="firstUnreadId"
+          :highlight-task-id="highlightTaskId"
+          :dm="isDm"
+          :me="state.me"
+          :is-server-owner="isServerOwner"
+          :pinned-id-set="pinnedIdSet"
+          :editing-msg-id="editingMsgId"
+          :edit-draft="editDraft"
+          :edit-saving="editSaving"
+          :edit-error="editError"
+          :show-edit-checking="showEditChecking"
+          :copied-link-msg-id="copiedLinkMsgId"
+          :picker-for="pickerFor"
+          :menu-for="menuFor"
+          :expanded="expanded"
+          :broken-avatars="brokenAvatars"
+          :failed-jumbo-urls="failedJumboUrls"
+          :use-still-emoji="useStillEmoji"
+          :custom-emoji-version="customEmojiVersion"
+          :custom-emoji-id-map="customEmojiIdMap"
+          :giphy-key="giphyKey"
+          :giphy-rating="state.giphy.rating"
+          :tap-to-load-gifs="tapToLoadGifs"
+          :resolved-gifs="resolvedGifs"
+          :unsent-ids="state.unsentIds"
+          :palette="PALETTE"
+          :render-body="renderMessageBodyForRow"
+          :parse-jumbo="jumboEmojis"
+          @load-older="onLoadOlderClick"
+          @room-card-updated="onRoomCardUpdated"
+          @tap-message="onMessageTap"
+          @open-sheet="openMsgSheet"
+          @open-about-card="openAboutCard"
+          @scroll-to-msg="scrollToMsg"
+          @open-picture-spot="onFeedOpenPictureSpot"
+          @open-picture="onFeedOpenPicture"
+          @update-edit-draft="onFeedUpdateEditDraft"
+          @edit-keydown="onEditKeydown"
+          @save-edit="saveEdit"
+          @cancel-edit="cancelEdit"
+          @body-click="onBodyClick"
+          @toggle-fold="toggleFold"
+          @remove-attachment="removeSentAttachment"
+          @media-load="onMediaLoad"
+          @put-back-unsent="onFeedPutBackUnsent"
+          @toggle-reaction="onFeedToggleReaction"
+          @mark-failed-custom-url="markFailedCustomUrl"
+          @open-thread="onFeedOpenThread"
+          @start-reply="startReply"
+          @toggle-picker="togglePicker"
+          @toggle-more-menu="toggleMoreMenu"
+          @pick-reaction="pick"
+          @open-full-reaction-picker="openFullReactionPicker"
+          @open-make-task="openMakeTask"
+          @start-edit="startEdit"
+          @toggle-pin="togglePinAction"
+          @copy-link="copyMessageLink"
+          @delete-message="deleteMessageAction"
+          @avatar-error="onFeedAvatarError"
+        />
+      </div>
     </div>
 
     <div v-if="copiedLinkMsgId" class="cm-copy-toast" role="status" aria-live="polite">Link copied</div>

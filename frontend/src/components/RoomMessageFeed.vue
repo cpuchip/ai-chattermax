@@ -22,6 +22,7 @@ export type RoomFeedItem =
 const props = defineProps<{
   feedItems: RoomFeedItem[]
   hasAnyItems: boolean
+  hasOlder?: boolean
   loadingOlder?: boolean
   messageNumById: Map<string, number>
   firstUnreadId: string
@@ -55,6 +56,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'load-older'): void
   (e: 'room-card-updated', card?: CardView): void
   (e: 'tap-message', ev: MouseEvent, m: Message): void
   (e: 'open-sheet', m: Message): void
@@ -154,8 +156,13 @@ function onAvatarError(url: string) { emit('avatar-error', url) }
 </script>
 
 <template>
-  <div v-if="loadingOlder" class="cm-sysline cm-loading-older" role="status">
-    <span class="cm-sysline-txt">Loading earlier messages…</span>
+  <div v-if="hasOlder" class="cm-load-older-bar">
+    <button
+      v-if="!loadingOlder"
+      type="button"
+      class="cm-load-older-btn"
+      @click="emit('load-older')"
+    >Load earlier messages</button>
   </div>
   <p v-if="!hasAnyItems" class="cm-empty">No transmissions yet. Say hello.</p>
   <template v-for="item in feedItems" :key="item.key">

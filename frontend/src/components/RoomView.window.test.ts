@@ -403,7 +403,7 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     w2.unmount()
   })
 
-  it('unmounts the loading-older banner before measuring final scrollHeight so scrollTop has zero banner-height shift', async () => {
+  it('unmounts the Load earlier messages bar in the same flush when reaching history start so scrollTop has zero bar-height shift', async () => {
     state.messages.r1 = Array.from({ length: 50 }, (_, i) => makeMsg(i + 51))
     state.hasOlder.r1 = true
     const w = mount(RoomView)
@@ -411,13 +411,13 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     const scroller = w.find('.cm-msgs').element as HTMLElement
     let top = 1900
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 600 })
-    // Model a real 36px .cm-loading-older banner plus 60px per prepended row.
+    // Model the 44px .cm-load-older-bar plus 60px per prepended row.
     Object.defineProperty(scroller, 'scrollHeight', {
       configurable: true,
       get: () =>
         2500
         + Math.max(0, scroller.querySelectorAll('[data-msg-id]').length - 50) * 60
-        + (scroller.querySelector('.cm-loading-older') ? 36 : 0),
+        + (scroller.querySelector('.cm-load-older-bar') ? 44 : 0),
     })
     Object.defineProperty(scroller, 'scrollTop', {
       configurable: true,
@@ -431,21 +431,23 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     top = 40
     await w.find('.cm-msgs').trigger('scroll')
     await flushPromises()
-    expect(scroller.querySelector('.cm-loading-older')).not.toBeNull()
-    expect(scroller.scrollHeight).toBe(2536)
+    expect(w.find('.cm-loading-older-pill').exists()).toBe(true)
+    expect(scroller.querySelector('.cm-load-older-bar')).not.toBeNull()
+    expect(scroller.scrollHeight).toBe(2544)
 
-    // Prepending 20 older rows adds 1200px of message content while banner (-36px) unmounts.
+    // Prepending the oldest 20 rows adds +1200px while .cm-load-older-bar (-44px) unmounts in the same flush.
     resolveAround({
       messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 31)), makeMsg(51)],
       targetId: 'm-51',
-      hasOlder: true,
+      hasOlder: false,
       hasNewer: true,
       changeSeq: 0,
     })
     await flushPromises()
-    expect(scroller.querySelector('.cm-loading-older')).toBeNull()
-    // Before flush: top=40 with 36px banner (4px into m-51). After flush: banner gone, +1200px above m-51 -> m-51 at 1200 -> 4px into m-51 = 1204!
-    expect(top).toBe(1204)
+    expect(w.find('.cm-loading-older-pill').exists()).toBe(false)
+    expect(scroller.querySelector('.cm-load-older-bar')).toBeNull()
+    // 2544 -> 3700 (delta +1156), so 40 + 1156 = 1196.
+    expect(top).toBe(1196)
     w.unmount()
   })
 
@@ -488,6 +490,208 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     expect(state.messages.r1.length).toBe(75)
     expect(state.hasOlder.r1).toBe(false)
     expect(top).toBe(1240)
+    w.unmount()
+  })
+
+  it('recovers when stuck at scrollTop 0 via reconnect, wheel/touch pull, and Load earlier messages button', async () => {
+    state.messages.r1 = Array.from({ length: 50 }, (_, i) => makeMsg(i + 101))
+    state.hasOlder.r1 = true
+    state.connected = false
+    const w = mount(RoomView)
+    await flushPromises()
+    const scroller = w.find('.cm-msgs').element as HTMLElement
+    let top = 1900
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 600 })
+    Object.defineProperty(scroller, 'scrollHeight', {
+      configurable: true,
+      get: () => 2500 + Math.max(0, scroller.querySelectorAll('[data-msg-id]').length - 50) * 50,
+    })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => { top = v },
+    })
+
+    const aroundSpy = vi.spyOn(api, 'roomMessagesAround')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 81)), makeMsg(101)],
+        targetId: 'm-101',
+        hasOlder: true,
+        hasNewer: true,
+        changeSeq: 0,
+      })
+      .mockResolvedValueOnce({
+        messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 61)), makeMsg(81)],
+        targetId: 'm-81',
+        hasOlder: true,
+        hasNewer: true,
+        changeSeq: 0,
+      })
+      .mockResolvedValueOnce({
+        messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 41)), makeMsg(61)],
+        targetId: 'm-61',
+        hasOlder: true,
+        hasNewer: true,
+        changeSeq: 0,
+      })
+      .mockResolvedValueOnce({
+        messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 21)), makeMsg(41)],
+        targetId: 'm-41',
+        hasOlder: false,
+        hasNewer: true,
+        changeSeq: 0,
+      })
+
+    // 1. Offline swipe to scrollTop 0: first load fails, button is offered at top.
+    top = 0
+    await w.find('.cm-msgs').trigger('scroll')
+    await flushPromises()
+    expect(aroundSpy).toHaveBeenCalledTimes(1)
+    expect(state.messages.r1.length).toBe(50)
+    const loadBtn = w.find('button.cm-load-older-btn')
+    expect(loadBtn.exists()).toBe(true)
+    expect(loadBtn.text()).toContain('Load earlier messages')
+
+    // 2. Line comes back while still at scrollTop 0 (NO scroll event): auto-retries!
+    state.connected = true
+    await flushPromises()
+    expect(aroundSpy).toHaveBeenCalledTimes(2)
+    expect(state.messages.r1[0].id).toBe('m-81')
+
+    // 3. Reader back at scrollTop 0: upward wheel pull (NO scroll event) loads next batch.
+    top = 0
+    await w.find('.cm-msgs').trigger('wheel', { deltaY: -60 })
+    await flushPromises()
+    expect(aroundSpy).toHaveBeenCalledTimes(3)
+    expect(state.messages.r1[0].id).toBe('m-61')
+
+    // 4. Reader at scrollTop 0: downward touch pull (NO scroll event) loads next batch.
+    top = 0
+    await w.find('.cm-msgs').trigger('touchstart', { touches: [{ clientY: 120 }] })
+    await w.find('.cm-msgs').trigger('touchmove', { touches: [{ clientY: 160 }] })
+    await w.find('.cm-msgs').trigger('touchend', { touches: [] })
+    await flushPromises()
+    expect(aroundSpy).toHaveBeenCalledTimes(4)
+    expect(state.messages.r1[0].id).toBe('m-41')
+
+    // 5. Clicking the Load earlier messages button at top loads the remaining batch.
+    top = 0
+    const btnAgain = w.find('button.cm-load-older-btn')
+    expect(btnAgain.exists()).toBe(true)
+    await btnAgain.trigger('click')
+    await flushPromises()
+    expect(aroundSpy).toHaveBeenCalledTimes(5)
+    expect(state.messages.r1[0].id).toBe('m-21')
+    expect(state.hasOlder.r1).toBe(false)
+    expect(w.find('button.cm-load-older-btn').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('keeps a mid-viewport row within 1px from loading start through grouped prepend with latency', async () => {
+    // All messages from same sender 1s apart so m-51 flips to grouped when m-31..m-50 prepend.
+    const sameSenderMsg = (num: number): Message => ({
+      id: `m-${num}`,
+      num,
+      roomId: 'r1',
+      senderId: 'u2',
+      sender: 'Bob',
+      senderKind: 'human',
+      body: `Line #${num}`,
+      ts: new Date(Date.UTC(2026, 11, 29, 10, 0, num)).toISOString(),
+    })
+    state.messages.r1 = Array.from({ length: 50 }, (_, i) => sameSenderMsg(i + 51))
+    state.hasOlder.r1 = true
+    const w = mount(RoomView)
+    await flushPromises()
+    const scroller = w.find('.cm-msgs').element as HTMLElement
+    let top = 2000
+
+    // Compute exact flex-column layout from live DOM children inside .cm-msgs:
+    // - in-flow .cm-loading-older (if mistakenly placed inside .cm-msgs): 42px (+16px gap = 58px!)
+    // - .cm-load-older-bar: fixed 44px (+16px gap)
+    // - ungrouped .cm-msg: 65px; grouped .cm-msg: 40px (-25px shorter at its top!)
+    const computeLayout = () => {
+      const gap = 16
+      let y = 18
+      const rects = new Map<Element, { top: number; bottom: number; height: number }>()
+      const children = Array.from(scroller.children)
+      for (let i = 0; i < children.length; i++) {
+        const el = children[i]
+        let h = 0
+        if (el.classList.contains('cm-loading-older')) h = 42
+        else if (el.classList.contains('cm-load-older-bar')) h = 44
+        else if (el.hasAttribute('data-msg-id')) h = el.classList.contains('grouped') ? 40 : 65
+        else continue
+        rects.set(el, { top: y, bottom: y + h, height: h })
+        y += h + gap
+      }
+      return { totalHeight: y + 18, rects }
+    }
+
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 600 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => computeLayout().totalHeight })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => { top = v },
+    })
+    scroller.getBoundingClientRect = () => ({
+      top: 0, bottom: 600, left: 0, right: 400, width: 400, height: 600, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const installRowRects = () => {
+      for (const el of scroller.querySelectorAll('[data-msg-id]')) {
+        ;(el as HTMLElement).getBoundingClientRect = () => {
+          const box = computeLayout().rects.get(el) ?? { top: 0, bottom: 0, height: 0 }
+          const relTop = box.top - top
+          return {
+            top: relTop,
+            bottom: relTop + box.height,
+            left: 0,
+            right: 400,
+            width: 400,
+            height: box.height,
+            x: 0,
+            y: relTop,
+            toJSON: () => ({}),
+          }
+        }
+      }
+    }
+    installRowRects()
+
+    let resolveAround!: (val: Awaited<ReturnType<typeof api.roomMessagesAround>>) => void
+    vi.spyOn(api, 'roomMessagesAround').mockImplementationOnce(() => new Promise((r) => { resolveAround = r }))
+
+    // Scroll near top so m-55 sits in the middle of the 600px viewport.
+    top = 40
+    const midEl = scroller.querySelector('[data-msg-id="m-55"]') as HTMLElement
+    const midTopBefore = midEl.getBoundingClientRect().top
+
+    await w.find('.cm-msgs').trigger('scroll')
+    await flushPromises()
+    installRowRects()
+
+    // 1. While loading is in flight (400ms latency): overlay pill exists outside .cm-msgs,
+    // and mid-viewport row must not jump (<= 1px).
+    expect(w.find('.cm-loading-older-pill').exists()).toBe(true)
+    expect(scroller.querySelector('.cm-loading-older')).toBeNull()
+    expect(Math.abs(midEl.getBoundingClientRect().top - midTopBefore)).toBeLessThanOrEqual(1)
+
+    // 2. Older messages from the same sender arrive; m-51 becomes grouped (-25px at its top).
+    resolveAround({
+      messages: [...Array.from({ length: 20 }, (_, i) => sameSenderMsg(i + 31)), sameSenderMsg(51)],
+      targetId: 'm-51',
+      hasOlder: true,
+      hasNewer: true,
+      changeSeq: 0,
+    })
+    await flushPromises()
+    installRowRects()
+
+    expect(w.find('.cm-loading-older-pill').exists()).toBe(false)
+    expect(scroller.querySelector('[data-msg-id="m-51"]')?.classList.contains('grouped')).toBe(true)
+    expect(Math.abs(midEl.getBoundingClientRect().top - midTopBefore)).toBeLessThanOrEqual(1)
     w.unmount()
   })
 })

@@ -733,6 +733,59 @@ input, textarea, select { font-family: inherit; }
   white-space: nowrap;
 }
 
+.cm-msgs-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cm-loading-older-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  pointer-events: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--ship-navy-elev);
+  border: var(--ship-border-hair);
+  color: var(--ship-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+}
+.cm-load-older-bar {
+  flex: none;
+  height: 44px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+.cm-load-older-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: var(--ship-border-hair);
+  background: var(--ship-navy-elev);
+  color: var(--ship-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cm-load-older-btn:hover {
+  border-color: var(--ship-gold);
+}
+.cm-load-older-btn:focus-visible {
+  outline: 2px solid var(--ship-gold-bright);
+  outline-offset: 2px;
+}
+
 .cm-msgs {
   flex: 1;
   overflow-y: auto;
