@@ -176,6 +176,15 @@ async function mint(id: string) {
   revealed[id] = r.key
   revealedRoom[id] = room
 }
+function respondPolicyLabel(pol: string): string {
+  switch (pol) {
+    case 'passive': return 'Passive'
+    case 'mentioned': return 'Only when named'
+    case 'all': return 'Every message'
+    case 'judgment': return 'Its own judgment'
+    default: return pol
+  }
+}
 async function grant(id: string) {
   const room = grantSel[id] || state.rooms[0]?.id
   if (!room) { grantMsg[id] = 'create a channel first'; return }
@@ -188,7 +197,7 @@ async function grant(id: string) {
       notes.push(`${lbl} here, set by ${res.writeModeByName || 'an admin'}.`)
     }
     if (res?.respondPolicyByAdmin && res.respondPolicy) {
-      notes.push(`Responds to ${res.respondPolicy} here, set by ${res.respondPolicyByName || 'an admin'}.`)
+      notes.push(`${respondPolicyLabel(res.respondPolicy)} here, set by ${res.respondPolicyByName || 'an admin'}.`)
     }
     grantMsg[id] = notes.length ? `Granted to #${name}. ${notes.join(' ')}` : `granted to #${name}`
     if (manageOpen[id]) loadManage(id)
@@ -267,10 +276,10 @@ async function confirmTakeOut(p: Persona, room: Room) {
     roomsErr[p.id] = e instanceof Error ? e.message : String(e)
   }
 }
-async function revokeGrant(id: string, room: Room) {
+async function revokeGrant(p: Persona, room: Room) {
   const label = roomLabel(room)
-  if (!confirm(`Revoke ${label} from this persona? Its host will lose access to that channel.`)) return
-  await api.revokeGrant(id, room.id); loadManage(id)
+  if (!confirm(`Take ${p.displayName} out of ${label}? It can't read there any more.`)) return
+  await api.revokeGrant(p.id, room.id); loadManage(p.id)
 }
 async function revokeKey(id: string, keyId: string) {
   if (!confirm('Revoke this key? Any host using it is disconnected immediately and cannot reconnect.')) return
@@ -709,7 +718,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <div v-for="r in grants[p.id]" :key="r.id" class="cm-grant-card">
             <div class="cm-mrow">
               <span style="flex:1">{{ roomLabel(r) }}</span>
-              <button class="cm-btn xs danger" @click="revokeGrant(p.id, r)">Take out</button>
+              <button class="cm-btn xs danger" @click="revokeGrant(p, r)">Take out</button>
             </div>
             <div class="cm-grant-row">
               <label class="cm-grant-col">

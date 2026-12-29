@@ -29,6 +29,14 @@ const activeLabel = computed(() => {
   return actions.currentServer()?.name ?? 'AI Chattermax'
 })
 const isPrivateRoom = computed(() => !dm.value && room.value?.visibility === 'private')
+const isRoomAdmin = computed(() => {
+  const sv = actions.currentServer()
+  if (!sv || !state.me) return false
+  if (sv.ownerUserId === state.me.id) return true
+  const m = state.registry.find((x) => x.userId === state.me!.id)
+  return m?.role === 'owner' || m?.role === 'admin'
+})
+const roomSettingsLabel = computed(() => (isRoomAdmin.value ? 'Room settings' : 'Room usage'))
 const channelMenuOpen = ref(false)
 const canOpenChannelMenu = computed(() => state.ui.view === 'chat' && (!!state.currentRoomId || !!state.currentDMId))
 const toggleChannelMenu = () => { if (canOpenChannelMenu.value) channelMenuOpen.value = !channelMenuOpen.value }
@@ -117,8 +125,8 @@ onUnmounted(() => {
         type="button"
         class="cm-iconbtn cm-mobile-usage"
         :aria-expanded="state.ui.workPanelOpen"
-        aria-label="Room usage"
-        title="Room usage"
+        :aria-label="roomSettingsLabel"
+        :title="roomSettingsLabel"
         @click="actions.toggleWorkPanel()"
       >📊</button>
       <button
@@ -182,7 +190,7 @@ onUnmounted(() => {
           role="menuitem"
           @click="channelMenuOpen = false; actions.toggleWorkPanel()"
         >
-          📊 Room usage
+          📊 {{ roomSettingsLabel }}
         </button>
         <button
           type="button"

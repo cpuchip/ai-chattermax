@@ -109,8 +109,8 @@ describe('RoomView working rooms & usage drawer', () => {
     // Quiet room_resting alert must not increment mention-buzz unreadCount.
     expect(actions.unreadCount()).toBe(0)
 
-    // Open Work & Usage drawer
-    const toggleBtn = w.findAll('header .cm-roomhead-acts button').find((b) => b.text().includes('Usage'))
+    // Open Room settings drawer (owner/admin sees "Room settings")
+    const toggleBtn = w.findAll('header .cm-roomhead-acts button').find((b) => b.text().includes('Room settings'))
     expect(toggleBtn).toBeTruthy()
     await toggleBtn!.trigger('click')
     await flushPromises()

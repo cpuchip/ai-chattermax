@@ -2456,7 +2456,7 @@ watch(
             {{ stopActionLabel }}
           </button>
           <button type="button" class="cm-btn xs alt cm-work-usage-btn" :aria-expanded="workPanelOpen" @click="toggleWorkPanel">
-            {{ workPanelOpen ? 'Close' : (isRoomAdmin ? 'Work & Usage' : 'Usage') }}
+            {{ workPanelOpen ? 'Close' : (isRoomAdmin ? 'Room settings' : 'Room usage') }}
           </button>
           <button
             type="button"
@@ -2607,7 +2607,11 @@ watch(
       <div v-if="!myStop" class="cm-stop-note">You can still write here, and ask an agent by name.</div>
     </div>
 
-    <div v-if="workPanelOpen && !dm && room" class="cm-work-drawer" role="region" aria-label="Working room controls and usage">
+    <div v-if="workPanelOpen && !dm && room" class="cm-work-drawer" role="region" :aria-label="isRoomAdmin ? 'Room settings' : 'Room usage'">
+      <div class="cm-work-drawer-head">
+        <span class="cm-work-label">{{ isRoomAdmin ? 'Room settings' : 'Room usage' }}</span>
+        <button type="button" class="cm-btn xs alt cm-work-close-btn" @click="toggleWorkPanel">Close</button>
+      </div>
       <div v-if="isRoomAdmin" class="cm-work-controls">
         <div class="cm-work-row">
           <span class="cm-work-label">Room mode</span>
