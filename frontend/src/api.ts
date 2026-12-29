@@ -23,19 +23,8 @@ export interface PersonaRoomGrant {
   respondPolicyAt?: string
   adminRespondPolicyLock?: string | null
   adminRespondPolicyByName?: string
-  hasReadMark?: boolean
-  lastReadNum?: number
-  lastReadId?: string
-  unreadCount?: number
 }
 
-export interface RoomUnread {
-  roomId: string
-  hasReadMark: boolean
-  lastReadNum: number
-  lastReadId?: string
-  unreadCount: number
-}
 export interface Room {
   id: string
   serverId: string
@@ -70,6 +59,7 @@ export interface Room {
   lastReadNum?: number
   lastReadId?: string
   unreadCount?: number
+  countedToNum?: number
 }
 
 export interface RoomUnread {
@@ -78,6 +68,7 @@ export interface RoomUnread {
   lastReadNum: number
   lastReadId?: string
   unreadCount: number
+  countedToNum?: number
 }
 export interface SceneLayer {
   name: string

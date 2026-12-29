@@ -555,37 +555,7 @@ input, textarea, select { font-family: inherit; }
   background: var(--ship-gold-bright);
   color: var(--ship-text-on-gold);
 }
-.cm-pill.active .cm-pill.has-unread .cm-pill-label {
-  font-weight: 800;
-}
-.cm-pill-badges {
-  margin-left: auto;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.cm-pill-badges .cm-room-calls-badge,
-.cm-pill-badges .cm-draft-badge {
-  margin-left: 0;
-}
-.cm-room-unread-count {
-  flex: none;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--ship-text-primary);
-  font-variant-numeric: tabular-nums;
-}
-.cm-room-unread-count.beside-loud {
-  font-size: 11px;
-  font-weight: 600;
-  opacity: 0.85;
-}
-.cm-pill.active .cm-room-unread-count {
-  color: var(--ship-text-on-gold);
-}
-.cm-room-calls-badge {
+.cm-pill.active .cm-room-calls-badge {
   background: var(--ship-navy-deep);
   color: var(--ship-gold-bright);
   border: 1px solid rgba(240, 201, 107, 0.65);

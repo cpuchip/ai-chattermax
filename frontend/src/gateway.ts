@@ -36,7 +36,7 @@ export interface GatewayHandlers {
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number, peopleOnly?: boolean) => void
   onRoomAdded?: (room: Room) => void
   onRoomUnread?: (serverId: string, channel: string, op: 'add' | 'remove', messageNum: number) => void
-  onRoomRead?: (serverId: string, channel: string, lastReadNum: number, lastReadId: string, unreadCount: number) => void
+  onRoomRead?: (serverId: string, channel: string, lastReadNum: number, lastReadId: string, unreadCount: number, countedToNum: number) => void
   onUnsubscribed?: (channel: string) => void
   onRoomMembersChanged?: (channel: string) => void
   onServerRolesChanged?: (serverId: string) => void
@@ -401,6 +401,7 @@ export class Gateway {
             f.lastReadNum,
             typeof f.lastReadId === 'string' ? f.lastReadId : '',
             typeof f.unreadCount === 'number' ? f.unreadCount : 0,
+            typeof f.countedToNum === 'number' ? f.countedToNum : f.lastReadNum,
           )
         }
         break

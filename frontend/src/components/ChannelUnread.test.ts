@@ -4,7 +4,7 @@ import Sidebar from './Sidebar.vue'
 import Shell from './Shell.vue'
 import RoomView from './RoomView.vue'
 import { actions, state } from '../store'
-import { api, type Message } from '../api'
+import { api, type ApiError, type Message, type Room } from '../api'
 
 function makeMsg(num: number, roomId = 'r2', senderId = 'u-bob', sender = 'Bob'): Message {
   return {
@@ -325,5 +325,289 @@ describe('Channel list unread counts and read marks', () => {
     expect(localStorage.getItem('cm.lastRead.r2')).toBeNull()
     expect(state.roomUnread.r2).toBe(3)
     expect(state.roomReadMarks.r2?.lastReadNum).toBe(7)
+  })
+
+  it('triggers initServerReadMarks from real GET /api/servers/{id}/rooms JSON shape when hasReadMark is false', async () => {
+    localStorage.setItem('cm.lastRead.r2', 'm-r2-7')
+    // Exact JSON produced by real Go server GET /api/servers/{id}/rooms for a user with no mark yet.
+    const rawServerJSON = JSON.stringify([
+      {
+        id: 'r1',
+        serverId: 's1',
+        slug: 'general',
+        name: 'general',
+        visibility: 'public',
+        roomKind: 'people',
+        hasReadMark: false,
+        lastReadNum: 0,
+        unreadCount: 0,
+        countedToNum: 0,
+        createdAt: '2026-12-29T12:00:00Z',
+      },
+      {
+        id: 'r2',
+        serverId: 's1',
+        slug: 'updates',
+        name: 'updates',
+        visibility: 'public',
+        roomKind: 'people',
+        hasReadMark: false,
+        lastReadNum: 0,
+        unreadCount: 0,
+        countedToNum: 0,
+        createdAt: '2026-12-29T12:00:01Z',
+      },
+    ])
+    vi.spyOn(api, 'rooms').mockResolvedValue(JSON.parse(rawServerJSON) as Room[])
+    vi.spyOn(api, 'personas').mockResolvedValue([])
+    vi.spyOn(api, 'registry').mockResolvedValue([])
+    vi.spyOn(api, 'listDMs').mockResolvedValue([])
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({ enabled: false })
+    vi.spyOn(api, 'sharedPage').mockResolvedValue({ enabled: false, lines: [], stopped: false } as never)
+    vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, apiKey: '', rating: 'g' })
+    vi.spyOn(api, 'meOpen').mockResolvedValue({ waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '' })
+    const initSpy = vi.spyOn(api, 'initServerReadMarks').mockResolvedValue({
+      rooms: [
+        { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 } as never,
+        { roomId: 'r2', hasReadMark: true, lastReadNum: 7, lastReadId: 'm-r2-7', unreadCount: 3, countedToNum: 10 } as never,
+      ],
+    })
+
+    await actions.selectServer('s1')
+    await flushPromises()
+    expect(initSpy).toHaveBeenCalledTimes(1)
+    expect(initSpy).toHaveBeenCalledWith('s1', { r2: 'm-r2-7' })
+    expect(state.roomUnread.r2).toBe(3)
+  })
+
+  it('keeps single gold .cm-room-calls-badge rule in ship.css and declares RoomUnread once in api.ts', async () => {
+    const fsMod = (await import(/* @vite-ignore */ ('node:fs' as string))) as {
+      readFileSync: (p: string, enc: string) => string
+    }
+    const shipCss = fsMod.readFileSync('src/styles/ship.css', 'utf8')
+    expect(shipCss).not.toContain('.cm-pill.active .cm-pill.has-unread')
+    const topLevelCallsBadgeMatches = shipCss.match(/^\.cm-room-calls-badge\s*\{/gm) ?? []
+    expect(topLevelCallsBadgeMatches.length).toBe(1)
+
+    const apiSrc = fsMod.readFileSync('src/api.ts', 'utf8')
+    const roomUnreadDecls = apiSrc.match(/export interface RoomUnread\b/g) ?? []
+    expect(roomUnreadDecls.length).toBe(1)
+    const grantBlock = apiSrc.match(/export interface PersonaRoomGrant \{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(grantBlock).not.toContain('hasReadMark')
+    expect(grantBlock).not.toContain('unreadCount')
+  })
+
+  it('retries failed PUT /read with exponential backoff up to 60s, retries on reconnect, and skips 404', async () => {
+    vi.useFakeTimers()
+    await actions.logout().catch(() => {})
+    resetState()
+    let liveWS: { onopen?: () => void; onclose?: () => void; onmessage?: (ev: { data: string }) => void; send: () => void; close: () => void; readyState: number } | null = null
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class RetryWS {
+      readyState = 1
+      onopen?: () => void
+      onclose?: () => void
+      onmessage?: (ev: { data: string }) => void
+      constructor() { liveWS = this }
+      send() {}
+      close() {}
+    }
+
+    let serverHasSavedMark = false
+    vi.spyOn(api, 'servers').mockResolvedValue(state.servers)
+    vi.spyOn(api, 'notifications').mockResolvedValue([])
+    vi.spyOn(api, 'commands').mockResolvedValue([])
+    vi.spyOn(api, 'personas').mockResolvedValue([])
+    vi.spyOn(api, 'registry').mockResolvedValue([])
+    vi.spyOn(api, 'listDMs').mockResolvedValue([])
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({ enabled: false })
+    vi.spyOn(api, 'sharedPage').mockResolvedValue({ enabled: false, lines: [], stopped: false } as never)
+    vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, apiKey: '', rating: 'g' })
+    vi.spyOn(api, 'meOpen').mockResolvedValue({ waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '' })
+    vi.spyOn(api, 'rooms').mockImplementation(async () => [
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', hasReadMark: true, lastReadNum: 10, unreadCount: 0 },
+      { id: 'r2', serverId: 's1', slug: 'updates', name: 'updates', visibility: 'public', hasReadMark: true, lastReadNum: serverHasSavedMark ? 12 : 10, unreadCount: serverHasSavedMark ? 0 : 2 },
+    ])
+
+    await actions.afterAuth()
+    await flushPromises()
+    liveWS!.onopen?.()
+    expect(state.roomUnread.r2).toBe(2)
+
+    // 1. Network error then 503 then success -> exponential backoff (4s, 8s), then saved!
+    let calls = 0
+    const markSpy = vi.spyOn(api, 'markRoomRead').mockImplementation(async (roomId, body) => {
+      calls++
+      if (calls === 1) throw new TypeError('Failed to fetch')
+      if (calls === 2) {
+        const err = new Error('service unavailable') as ApiError
+        err.status = 503
+        throw err
+      }
+      serverHasSavedMark = true
+      return {
+        roomId,
+        hasReadMark: true,
+        lastReadNum: body.messageNum ?? 12,
+        lastReadId: body.messageId ?? 'm-r2-12',
+        unreadCount: 0,
+        countedToNum: body.messageNum ?? 12,
+      } as never
+    })
+
+    actions.markRoomRead('r2', 'm-r2-12', 12)
+    await flushPromises()
+    expect(markSpy).toHaveBeenCalledTimes(1)
+    expect(state.roomUnread.r2).toBe(0)
+
+    // First retry after 4s (fails 503).
+    await vi.advanceTimersByTimeAsync(4050)
+    await flushPromises()
+    expect(markSpy).toHaveBeenCalledTimes(2)
+
+    // Not retried after another 4s (backoff doubled to 8s).
+    await vi.advanceTimersByTimeAsync(4000)
+    await flushPromises()
+    expect(markSpy).toHaveBeenCalledTimes(2)
+
+    // Second retry at 8s succeeds -> server mark saved!
+    await vi.advanceTimersByTimeAsync(4100)
+    await flushPromises()
+    expect(markSpy).toHaveBeenCalledTimes(3)
+    expect(serverHasSavedMark).toBe(true)
+
+    // 2. Failure followed by WS reconnect -> retries immediately at reconnect without waiting for timer!
+    serverHasSavedMark = false
+    let rcCalls = 0
+    markSpy.mockImplementation(async (roomId, body) => {
+      rcCalls++
+      if (rcCalls === 1) {
+        const err = new Error('bad gateway') as ApiError
+        err.status = 502
+        throw err
+      }
+      serverHasSavedMark = true
+      return {
+        roomId,
+        hasReadMark: true,
+        lastReadNum: body.messageNum ?? 15,
+        lastReadId: body.messageId ?? 'm-r2-15',
+        unreadCount: 0,
+        countedToNum: body.messageNum ?? 15,
+      } as never
+    })
+    await vi.advanceTimersByTimeAsync(2500)
+    actions.markRoomRead('r2', 'm-r2-15', 15)
+    await flushPromises()
+    expect(rcCalls).toBe(1)
+
+    liveWS!.onclose?.()
+    liveWS!.onopen?.()
+    await flushPromises()
+    expect(rcCalls).toBe(2)
+    expect(serverHasSavedMark).toBe(true)
+    expect(state.roomUnread.r2).toBe(0)
+
+    // 3. 404 is permanent (no access / gone): MUST NOT retry!
+    let notFoundCalls = 0
+    markSpy.mockImplementation(async () => {
+      notFoundCalls++
+      const err = new Error('room not found') as ApiError
+      err.status = 404
+      throw err
+    })
+    await vi.advanceTimersByTimeAsync(2500)
+    actions.markRoomRead('r2', 'm-r2-16', 16)
+    await flushPromises()
+    expect(notFoundCalls).toBe(1)
+    await vi.advanceTimersByTimeAsync(65000)
+    await flushPromises()
+    expect(notFoundCalls).toBe(1)
+  })
+
+  it('reconciles PUT /read answer and live room.unread add crossing in both arrival orders', async () => {
+    await actions.logout().catch(() => {})
+    resetState()
+    let liveWS: { onopen?: () => void; onclose?: () => void; onmessage?: (ev: { data: string }) => void; send: () => void; close: () => void; readyState: number } | null = null
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class CrossWS {
+      readyState = 1
+      onopen?: () => void
+      onclose?: () => void
+      onmessage?: (ev: { data: string }) => void
+      constructor() { liveWS = this }
+      send() {}
+      close() {}
+    }
+
+    vi.spyOn(api, 'servers').mockResolvedValue(state.servers)
+    vi.spyOn(api, 'notifications').mockResolvedValue([])
+    vi.spyOn(api, 'commands').mockResolvedValue([])
+    vi.spyOn(api, 'personas').mockResolvedValue([])
+    vi.spyOn(api, 'registry').mockResolvedValue([])
+    vi.spyOn(api, 'listDMs').mockResolvedValue([])
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({ enabled: false })
+    vi.spyOn(api, 'sharedPage').mockResolvedValue({ enabled: false, lines: [], stopped: false } as never)
+    vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, apiKey: '', rating: 'g' })
+    vi.spyOn(api, 'meOpen').mockResolvedValue({ waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '' })
+    vi.spyOn(api, 'rooms').mockResolvedValue([
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', hasReadMark: true, lastReadNum: 10, unreadCount: 0, countedToNum: 10 } as Room,
+      { id: 'r2', serverId: 's1', slug: 'updates', name: 'updates', visibility: 'public', hasReadMark: true, lastReadNum: 10, unreadCount: 0, countedToNum: 10 } as Room,
+    ])
+    await actions.afterAuth()
+    await flushPromises()
+    liveWS!.onopen?.()
+
+    // Order A: PUT /read answer already counted #11 (unreadCount=1, countedToNum=11), THEN live add #11 arrives.
+    // Result MUST stay 1 (NOT 2)!
+    vi.spyOn(api, 'markRoomRead').mockResolvedValueOnce({
+      roomId: 'r2',
+      hasReadMark: true,
+      lastReadNum: 10,
+      lastReadId: 'm-r2-10',
+      unreadCount: 1,
+      countedToNum: 11,
+    } as never)
+    state.roomUnread.r2 = 1
+    actions.markRoomRead('r2', 'm-r2-10', 10)
+    await flushPromises()
+    expect(state.roomUnread.r2).toBe(1)
+
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'add', messageNum: 11 }) })
+    await flushPromises()
+    expect(state.roomUnread.r2).toBe(1)
+
+    // Order B: Live add #12 and #13 arrive FIRST while PUT /read for #10 (snapshot only counted to #12, unreadCount=1) is in flight.
+    // Result MUST be 2 (1 from server snapshot + #13 above countedToNum=12, NOT 1 and NOT 3)!
+    let resolvePut!: (v: unknown) => void
+    vi.spyOn(api, 'markRoomRead').mockImplementationOnce(() => new Promise((r) => { resolvePut = r }) as never)
+    state.roomReadMarks.r1 = { hasMark: true, lastReadNum: 9, lastReadId: 'm-r1-9' }
+    state.roomUnread.r1 = 1
+    actions.markRoomRead('r1', 'm-r1-10', 10)
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r1', op: 'add', messageNum: 12 }) })
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r1', op: 'add', messageNum: 13 }) })
+    await flushPromises()
+    expect(state.roomUnread.r1).toBe(2)
+
+    resolvePut({
+      roomId: 'r1',
+      hasReadMark: true,
+      lastReadNum: 10,
+      lastReadId: 'm-r1-10',
+      unreadCount: 1,
+      countedToNum: 12,
+    })
+    await flushPromises()
+    expect(state.roomUnread.r1).toBe(2)
+  })
+
+  it('clears every cm.lastRead.* entry from localStorage on sign-out while keeping unrelated keys', async () => {
+    localStorage.setItem('cm.lastRead.r1', 'm-1')
+    localStorage.setItem('cm.lastRead.r2', 'm-2')
+    localStorage.setItem('cm.theme', 'bridge')
+    vi.spyOn(api, 'logout').mockResolvedValueOnce(undefined as never)
+
+    await actions.logout()
+    expect(localStorage.getItem('cm.lastRead.r1')).toBeNull()
+    expect(localStorage.getItem('cm.lastRead.r2')).toBeNull()
+    expect(localStorage.getItem('cm.theme')).toBe('bridge')
   })
 })

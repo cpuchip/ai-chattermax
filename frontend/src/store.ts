@@ -84,10 +84,15 @@ export function registerLogoutCleanup(fn: () => void) {
 }
 
 const ROOM_READ_THROTTLE_MS = 2000
+const ROOM_READ_RETRY_BASE_MS = 4000
+const ROOM_READ_RETRY_MAX_MS = 60_000
 const LEGACY_READ_PREFIX = 'cm.lastRead.'
 const countedUnreadNums = new Map<string, Set<number>>()
+const roomCountedToNum = new Map<string, number>()
 const lastReadSentAt = new Map<string, number>()
 const pendingReadMarks = new Map<string, { messageId: string; messageNum: number }>()
+const inFlightReadMarks = new Map<string, { messageId: string; messageNum: number }>()
+const readMarkRetryDelayMs = new Map<string, number>()
 const readMarkTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let readFlushListenersBound = false
 
@@ -101,40 +106,92 @@ function pruneCountedUnreadNums(ch: string, upToNum: number) {
   if (set.size === 0) countedUnreadNums.delete(ch)
 }
 
+function clearAllLegacyReadMarks() {
+  if (typeof localStorage === 'undefined') return
+  try {
+    const toRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(LEGACY_READ_PREFIX)) toRemove.push(k)
+    }
+    for (const k of toRemove) localStorage.removeItem(k)
+  } catch { /* ignore */ }
+}
+
 function clearAllRoomReadMarkState() {
   state.roomUnread = {}
   state.roomReadMarks = {}
   countedUnreadNums.clear()
+  roomCountedToNum.clear()
   pendingReadMarks.clear()
+  inFlightReadMarks.clear()
+  readMarkRetryDelayMs.clear()
   lastReadSentAt.clear()
   for (const t of readMarkTimers.values()) clearTimeout(t)
   readMarkTimers.clear()
 }
 
+function unsavedReadTargetNum(ch: string): number {
+  const p = pendingReadMarks.get(ch)?.messageNum ?? 0
+  const f = inFlightReadMarks.get(ch)?.messageNum ?? 0
+  return Math.max(p, f)
+}
+
+function applyServerRoomUnreadSnapshot(
+  ch: string,
+  hasMark: boolean,
+  lastReadNum: number,
+  lastReadId: string,
+  unreadCount: number,
+  countedToNum?: number,
+) {
+  if (!ch) return
+  const unsavedNum = unsavedReadTargetNum(ch)
+  if (unsavedNum > lastReadNum) {
+    // A newer read mark is still waiting to save or retry; do not revert this
+    // room's unread count back to a stale pre-mark snapshot.
+    return
+  }
+  const cur = state.roomReadMarks[ch]
+  if (hasMark && cur?.hasMark && lastReadNum < cur.lastReadNum) return
+  const effectiveCountedTo = Math.max(lastReadNum, countedToNum ?? lastReadNum)
+  state.roomReadMarks[ch] = {
+    hasMark,
+    lastReadNum,
+    lastReadId: lastReadId || cur?.lastReadId || '',
+  }
+  roomCountedToNum.set(ch, Math.max(roomCountedToNum.get(ch) ?? 0, effectiveCountedTo))
+  pruneCountedUnreadNums(ch, effectiveCountedTo)
+  const extraLive = countedUnreadNums.get(ch)?.size ?? 0
+  state.roomUnread[ch] = Math.min(100, Math.max(0, unreadCount) + extraLive)
+}
+
 function applyRoomUnreadRows(rows: RoomUnread[]) {
   for (const u of rows) {
     if (!u.roomId) continue
-    state.roomUnread[u.roomId] = Math.min(100, Math.max(0, u.unreadCount ?? 0))
-    state.roomReadMarks[u.roomId] = {
-      hasMark: Boolean(u.hasReadMark),
-      lastReadNum: u.lastReadNum ?? 0,
-      lastReadId: u.lastReadId ?? '',
-    }
-    countedUnreadNums.delete(u.roomId)
+    applyServerRoomUnreadSnapshot(
+      u.roomId,
+      Boolean(u.hasReadMark),
+      u.lastReadNum ?? 0,
+      u.lastReadId ?? '',
+      u.unreadCount ?? 0,
+      u.countedToNum,
+    )
   }
 }
 
 function syncRoomsUnreadsAndInit(serverId: string, fetchedRooms: Room[]) {
   const missingMarkIds: string[] = []
   for (const r of fetchedRooms) {
-    countedUnreadNums.delete(r.id)
     if (r.hasReadMark !== undefined || r.unreadCount !== undefined) {
-      state.roomUnread[r.id] = Math.min(100, Math.max(0, r.unreadCount ?? 0))
-      state.roomReadMarks[r.id] = {
-        hasMark: Boolean(r.hasReadMark),
-        lastReadNum: r.lastReadNum ?? 0,
-        lastReadId: r.lastReadId ?? '',
-      }
+      applyServerRoomUnreadSnapshot(
+        r.id,
+        Boolean(r.hasReadMark),
+        r.lastReadNum ?? 0,
+        r.lastReadId ?? '',
+        r.unreadCount ?? 0,
+        r.countedToNum,
+      )
       if (r.hasReadMark === false) {
         missingMarkIds.push(r.id)
       } else if (r.hasReadMark === true) {
@@ -164,6 +221,8 @@ function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove'
   const mark = state.roomReadMarks[ch]
   if (mark && mark.hasMark && messageNum <= mark.lastReadNum) return
   if (op === 'add') {
+    const countedTo = roomCountedToNum.get(ch) ?? 0
+    if (messageNum <= countedTo) return
     let set = countedUnreadNums.get(ch)
     if (!set) {
       set = new Set<number>()
@@ -186,31 +245,88 @@ function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove'
   }
 }
 
-function applyRoomReadMark(ch: string, lastReadNum: number, lastReadId: string, unreadCount: number) {
-  if (!ch) return
-  const cur = state.roomReadMarks[ch]
-  if (cur?.hasMark && lastReadNum < cur.lastReadNum) return
-  state.roomReadMarks[ch] = {
-    hasMark: true,
-    lastReadNum,
-    lastReadId: lastReadId || cur?.lastReadId || '',
+function applyRoomReadMark(ch: string, lastReadNum: number, lastReadId: string, unreadCount: number, countedToNum?: number) {
+  applyServerRoomUnreadSnapshot(ch, true, lastReadNum, lastReadId, unreadCount, countedToNum)
+}
+
+function schedulePendingRoomReadMark(roomId: string, delayMs: number) {
+  const existing = readMarkTimers.get(roomId)
+  if (existing !== undefined) {
+    clearTimeout(existing)
+    readMarkTimers.delete(roomId)
   }
-  state.roomUnread[ch] = Math.min(100, Math.max(0, unreadCount))
-  pruneCountedUnreadNums(ch, lastReadNum)
+  const timer = setTimeout(() => {
+    readMarkTimers.delete(roomId)
+    sendPendingRoomReadMark(roomId, false)
+  }, Math.max(0, delayMs))
+  readMarkTimers.set(roomId, timer)
+}
+
+function mergePendingRoomReadMark(roomId: string, mark: { messageId: string; messageNum: number }) {
+  const cur = pendingReadMarks.get(roomId)
+  if (
+    !cur ||
+    mark.messageNum > cur.messageNum ||
+    (mark.messageNum === cur.messageNum && !cur.messageId && mark.messageId)
+  ) {
+    pendingReadMarks.set(roomId, mark)
+  }
 }
 
 function sendPendingRoomReadMark(roomId: string, keepalive: boolean) {
   const pending = pendingReadMarks.get(roomId)
   if (!pending || !state.me) return
   pendingReadMarks.delete(roomId)
+  const existingTimer = readMarkTimers.get(roomId)
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer)
+    readMarkTimers.delete(roomId)
+  }
+  inFlightReadMarks.set(roomId, pending)
   lastReadSentAt.set(roomId, Date.now())
   const body: { messageId?: string; messageNum?: number } = {}
   if (pending.messageId) body.messageId = pending.messageId
   if (pending.messageNum > 0) body.messageNum = pending.messageNum
   void api.markRoomRead(roomId, body, { keepalive }).then((res) => {
+    if (inFlightReadMarks.get(roomId) === pending) {
+      inFlightReadMarks.delete(roomId)
+    }
+    readMarkRetryDelayMs.delete(roomId)
     if (!state.me || !res?.roomId) return
-    applyRoomReadMark(res.roomId, res.lastReadNum, res.lastReadId ?? '', res.unreadCount)
-  }).catch(() => { /* non-fatal; server stays authoritative on reconnect */ })
+    applyRoomReadMark(
+      res.roomId,
+      res.lastReadNum,
+      res.lastReadId ?? '',
+      res.unreadCount,
+      res.countedToNum ?? res.lastReadNum,
+    )
+    if (pendingReadMarks.has(roomId)) {
+      const elapsed = Date.now() - (lastReadSentAt.get(roomId) ?? 0)
+      if (elapsed >= ROOM_READ_THROTTLE_MS) {
+        sendPendingRoomReadMark(roomId, false)
+      } else {
+        schedulePendingRoomReadMark(roomId, ROOM_READ_THROTTLE_MS - elapsed)
+      }
+    }
+  }).catch((err: unknown) => {
+    if (inFlightReadMarks.get(roomId) === pending) {
+      inFlightReadMarks.delete(roomId)
+    }
+    if (!state.me) return
+    const status = (err as { status?: number } | null | undefined)?.status
+    if (status === 404 || status === 401 || status === 403) {
+      readMarkRetryDelayMs.delete(roomId)
+      return
+    }
+    mergePendingRoomReadMark(roomId, pending)
+    const prevDelay = readMarkRetryDelayMs.get(roomId) ?? 0
+    const nextDelay = Math.min(
+      ROOM_READ_RETRY_MAX_MS,
+      prevDelay > 0 ? prevDelay * 2 : ROOM_READ_RETRY_BASE_MS,
+    )
+    readMarkRetryDelayMs.set(roomId, nextDelay)
+    schedulePendingRoomReadMark(roomId, nextDelay)
+  })
 }
 
 function flushPendingRoomReadMarks(keepalive: boolean) {
@@ -1362,7 +1478,13 @@ function ensureGateway() {
       }
     })
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', wakeGateway)
+      window.addEventListener('online', () => {
+        wakeGateway()
+        if (pendingReadMarks.size > 0) {
+          readMarkRetryDelayMs.clear()
+          flushPendingRoomReadMarks(false)
+        }
+      })
       window.addEventListener('pageshow', (ev) => {
         if ((ev as PageTransitionEvent).persisted) wakeGateway()
       })
@@ -1376,6 +1498,8 @@ function ensureGateway() {
     onStatus: (c) => {
       state.connected = c
       if (!c) {
+        countedUnreadNums.clear()
+        roomCountedToNum.clear()
         for (const roomId of desiredChairByRoom.keys()) {
           reSitAfterDisconnectRooms.add(roomId)
         }
@@ -1389,6 +1513,10 @@ function ensureGateway() {
         }
         if (hadConnected) {
           invalidateCustomEmojiCache()
+          if (pendingReadMarks.size > 0) {
+            readMarkRetryDelayMs.clear()
+            flushPendingRoomReadMarks(false)
+          }
           if (state.currentServerId) {
             void actions.refreshServerState(state.currentServerId)
           }
@@ -1600,12 +1728,22 @@ function ensureGateway() {
     onRoomUnread: (serverId, ch, op, messageNum) => {
       applyRoomUnreadEvent(serverId, ch, op, messageNum)
     },
-    onRoomRead: (_serverId, ch, lastReadNum, lastReadId, unreadCount) => {
-      applyRoomReadMark(ch, lastReadNum, lastReadId, unreadCount)
+    onRoomRead: (_serverId, ch, lastReadNum, lastReadId, unreadCount, countedToNum) => {
+      applyRoomReadMark(ch, lastReadNum, lastReadId, unreadCount, countedToNum)
     },
     onUnsubscribed: (ch) => {
       desiredChairByRoom.delete(ch)
       reSitAfterDisconnectRooms.delete(ch)
+      roomCountedToNum.delete(ch)
+      countedUnreadNums.delete(ch)
+      pendingReadMarks.delete(ch)
+      inFlightReadMarks.delete(ch)
+      readMarkRetryDelayMs.delete(ch)
+      const t = readMarkTimers.get(ch)
+      if (t !== undefined) {
+        clearTimeout(t)
+        readMarkTimers.delete(ch)
+      }
       delete state.sceneChairNotice[ch]
       delete state.roomScenes[ch]
       delete state.roomViewMode[ch]
@@ -1979,6 +2117,7 @@ export const actions = {
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     clearAllRoomReadMarkState()
+    clearAllLegacyReadMarks()
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
     state.openBoard = null; state.openAllWaitingCount = 0; state.openWaitingByServer = {}; state.openLoading = false; state.openScope = 'server'
     state.openFocusCardId = ''; state.openFocusNotice = ''
@@ -3555,23 +3694,13 @@ export const actions = {
     state.roomReadMarks[roomId] = { hasMark: true, lastReadNum: nextNum, lastReadId: nextId }
     state.roomUnread[roomId] = 0
     pruneCountedUnreadNums(roomId, nextNum)
-    pendingReadMarks.set(roomId, { messageId: nextId, messageNum: nextNum })
+    mergePendingRoomReadMark(roomId, { messageId: nextId, messageNum: nextNum })
     const now = Date.now()
     const last = lastReadSentAt.get(roomId)
     if (last === undefined || now - last >= ROOM_READ_THROTTLE_MS) {
-      const existingTimer = readMarkTimers.get(roomId)
-      if (existingTimer !== undefined) {
-        clearTimeout(existingTimer)
-        readMarkTimers.delete(roomId)
-      }
       sendPendingRoomReadMark(roomId, false)
     } else if (!readMarkTimers.has(roomId)) {
-      const delay = Math.max(0, ROOM_READ_THROTTLE_MS - (now - last))
-      const timer = setTimeout(() => {
-        readMarkTimers.delete(roomId)
-        sendPendingRoomReadMark(roomId, false)
-      }, delay)
-      readMarkTimers.set(roomId, timer)
+      schedulePendingRoomReadMark(roomId, ROOM_READ_THROTTLE_MS - (now - last))
     }
   },
 
