@@ -115,10 +115,14 @@ watch(() => myAnswer.value?.at ?? '', (nextAt, prevAt) => {
   if (nextAt && nextAt !== prevAt) {
     internalErr.value = ''
     if (conflict.value) return
-    clearCurrentCardDraft()
-    hydratingDraft = true
-    try { noteText.value = '' } finally { hydratingDraft = false }
-    noteOpen.value = false
+    const savedNote = (myAnswer.value?.note ?? '').trim()
+    const currentNote = noteText.value.trim()
+    if (!currentNote || currentNote === savedNote) {
+      clearCurrentCardDraft()
+      hydratingDraft = true
+      try { noteText.value = '' } finally { hydratingDraft = false }
+      noteOpen.value = false
+    }
   }
 })
 watch(noteText, (val) => {

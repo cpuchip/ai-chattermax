@@ -548,4 +548,57 @@ describe('Waits for me view and QuestionCard', () => {
     expect(loadCardDraft('u1', 'c-conflict-draft')).toBe('Keep my typed reason')
     w.unmount()
   })
+
+  it('preserves a different typed note in QuestionCard when another device answers or late save confirms older note', async () => {
+    const baseCard = {
+      id: 'c-other-device-note',
+      serverId: 's1',
+      roomId: 'r1',
+      rev: 1,
+      kind: 'question',
+      title: 'Other device note',
+      text: 'Ship it or hold?',
+      choices: ['Ship it', 'Hold'],
+      owner: 'Cora',
+      waitingOnIds: ['u1'],
+      waitingOn: [{ id: 'u1', name: 'Alice' }],
+      level: 'needs_answer',
+      state: 'open',
+      answers: [] as Array<{ byId: string; by: string; choice: string; note?: string; at: string }>,
+      disclaimer: 'A tap decides about the work.',
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+    }
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(new Error('Failed to fetch'))
+    const w = mount(QuestionCard, {
+      props: { card: baseCard, me: state.me },
+    })
+    await flushPromises()
+
+    // User opens note, types a note, clicks Ship it -> HTTP response drops
+    await w.find('.cm-qcard-note-toggle').trigger('click')
+    await w.find('.cm-qcard-note-input').setValue('First note')
+    await w.find('.cm-qcard-choice').trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-qcard-err').text()).toContain('Failed to fetch')
+
+    // User keeps typing a longer note while the live answer arrives with only the older note (or from phone)
+    await w.find('.cm-qcard-note-input').setValue('First note plus extra detail')
+    expect(loadCardDraft('u1', 'c-other-device-note')).toBe('First note plus extra detail')
+
+    await w.setProps({
+      card: {
+        ...baseCard,
+        rev: 2,
+        answers: [{ byId: 'u1', by: 'Alice', choice: 'Ship it', note: 'First note', at: '2026-12-29T00:07:00Z' }],
+        pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+      },
+    })
+    await flushPromises()
+
+    // Stale error clears, but the newer typed note must NOT be wiped
+    expect(w.find('.cm-qcard-err').exists()).toBe(false)
+    expect(loadCardDraft('u1', 'c-other-device-note')).toBe('First note plus extra detail')
+    w.unmount()
+  })
 })
