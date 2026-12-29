@@ -145,6 +145,7 @@ func scanSearchHits(rows interface {
 			&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody, &repDeleted,
 			&h.SystemTargetPersonaID,
 			&h.ThreadRootID,
+			&h.Spoken,
 			&h.RoomName, &h.RoomVisibility,
 		)
 		if err != nil {
