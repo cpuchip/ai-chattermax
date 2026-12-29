@@ -269,6 +269,29 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 	if len(aliceAfterWithdraw.Working) == 0 || aliceAfterWithdraw.Working[0].ID != parentTask.ID || aliceAfterWithdraw.Working[0].WaiterCount != 3 {
 		t.Fatalf("expected parentTask (waiterCount=3) first in Working, got %+v", aliceAfterWithdraw.Working)
 	}
+
+	// 7. Bystander human visibility during 60s undo window: single-waiter card for Alice answered
+	// remains visible to Bob in Working until finalized (never vanishes for 60s).
+	soloCard, _, err := st.CreateCard(ctx, cora, CreateCardInput{
+		RoomID:       pubRoom.ID,
+		Title:        "Solo card undo visibility",
+		Choices:      []string{"Go", "Hold"},
+		WaitingOnIDs: []string{alice.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AnswerCard(ctx, alice.ID, soloCard.ID, soloCard.Rev, "Go", ""); err != nil {
+		t.Fatal(err)
+	}
+	bobDuringUndo, err := st.ListOpenForUser(ctx, bob.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	soloBob, found := findWaiter(bobDuringUndo, soloCard.ID)
+	if !found || soloBob.Group != "working" {
+		t.Fatalf("expected answered card in undo window visible to bystander Bob in Working, got found=%v item=%+v", found, soloBob)
+	}
 }
 
 func TestOpenBoard200RowsUnderOneSecond(t *testing.T) {

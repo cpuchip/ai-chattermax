@@ -97,7 +97,8 @@ onUnmounted(() => {
         <span class="cm-readout" :class="{ offline: !state.connected && !state.restarting, restarting: !state.connected && state.restarting }" role="status" aria-live="polite">
           <span class="ship-berry" :class="state.connected ? 'teal' : (state.restarting ? 'lit' : 'off')" aria-hidden="true" />
           <span>{{ state.connected ? 'LINK OK' : (state.restarting ? (state.restartNote || 'Back in a minute') + ' · RECONNECTING' : 'LINK LOST · RECONNECTING') }}</span>
-          <template v-if="bridgeOpen"> · Bridge</template>
+          <template v-if="state.ui.view === 'waits'"> · Waits for me</template>
+          <template v-else-if="bridgeOpen"> · Bridge</template>
           <template v-else-if="room"> · #{{ room.name }}</template>
         </span>
         <svg class="ship-corner-vine" viewBox="0 0 56 40" aria-hidden="true">

@@ -136,6 +136,27 @@ describe('Waits for me view and QuestionCard', () => {
     expect(w.text()).toContain('Morning')
     expect(w.text()).toContain('Evening')
     expect(w.text()).toContain('Later')
+
+    // Quiet groups (Being worked on & Finished this week) have no buttons inside the row.
+    const workingRow = w.find('.cm-wait-row.grp-working')
+    const finishedRow = w.find('.cm-wait-row.grp-finished_week')
+    expect(workingRow.findAll('button')).toHaveLength(1) // only the quiet #room text link
+    expect(finishedRow.findAll('button')).toHaveLength(1)
+  })
+
+  it('uses waitingCount for the Waits for you header badge and ignores Escape while typing in a textarea', async () => {
+    state.openBoard!.waitingCount = 0
+    state.ui.view = 'waits'
+    const w = mount(WaitsForMeView, { attachTo: document.body })
+    await flushPromises()
+    expect(w.find('.cm-waits-group.is-primary .cm-waits-cnt').exists()).toBe(false)
+
+    await w.find('.cm-qcard-note-toggle').trigger('click')
+    const ta = w.find('textarea')
+    ta.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(state.ui.view).toBe('waits')
+    w.unmount()
   })
 
   it('answers a question card inline and supports undo during pending window', async () => {

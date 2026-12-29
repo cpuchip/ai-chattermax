@@ -235,6 +235,7 @@ const channelWatermarks = new Map<string, { maxNum: number; maxTsMs: number }>()
 const windowOwnedPendingIds = new Set<string>()
 const freshLocalSendIds = new Set<string>()
 let openRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let openFetchSeq = 0
 
 function scheduleRefreshMeOpen(delayMs = 250) {
   if (!state.me) return
@@ -1118,6 +1119,7 @@ function ensureGateway() {
         cachedPref.roomKind = rk
         cachedPref.summary = formatRoomNotifSummary(rk, cachedPref.mode)
       }
+      scheduleRefreshMeOpen()
     },
     onPersonaPaused: (personaId, paused) => {
       const p = state.personas.find((x) => x.id === personaId)
@@ -1534,24 +1536,28 @@ export const actions = {
   async createTask(roomId: string, input: CreateTaskInput): Promise<TaskView> {
     const created = await api.createRoomTask(roomId, input)
     upsertTask(created.roomId || roomId, created)
+    scheduleRefreshMeOpen(0)
     return created
   },
 
   async setTaskGoal(taskId: string, input: TaskGoalInput): Promise<TaskView> {
     const updated = await api.setTaskGoal(taskId, input)
     upsertTask(updated.roomId, updated)
+    scheduleRefreshMeOpen(0)
     return updated
   },
 
   async redactTaskGoal(taskId: string, goalVersion: number, reason = ''): Promise<TaskView> {
     const updated = await api.redactTaskGoal(taskId, goalVersion, reason)
     upsertTask(updated.roomId, updated)
+    scheduleRefreshMeOpen(0)
     return updated
   },
 
   async deleteTask(taskId: string): Promise<TaskView> {
     const removed = await api.deleteTask(taskId)
     upsertTask(removed.roomId, { ...removed, deleted: true })
+    scheduleRefreshMeOpen(0)
     return removed
   },
 
@@ -1564,24 +1570,28 @@ export const actions = {
   async promiseTask(taskId: string, text: string): Promise<TaskView> {
     const updated = await api.promiseTask(taskId, text)
     upsertTask(updated.roomId, updated)
+    scheduleRefreshMeOpen(0)
     return updated
   },
 
   async releaseTaskPromise(taskId: string, reason?: string): Promise<TaskView> {
     const updated = await api.releaseTaskPromise(taskId, reason)
     upsertTask(updated.roomId, updated)
+    scheduleRefreshMeOpen(0)
     return updated
   },
 
   async setTaskStuck(taskId: string, stuck: boolean, reason?: string): Promise<TaskView> {
     const updated = await api.setTaskStuck(taskId, stuck, reason)
     upsertTask(updated.roomId, updated)
+    scheduleRefreshMeOpen(0)
     return updated
   },
 
   async submitTaskHandin(taskId: string, input: TaskHandinInput): Promise<TaskView> {
     const updated = await api.submitTaskHandin(taskId, input)
     upsertTask(updated.roomId, updated)
+    scheduleRefreshMeOpen(0)
     return updated
   },
 
@@ -1589,6 +1599,7 @@ export const actions = {
     try {
       const updated = await api.checkTask(taskId, input)
       upsertTask(updated.roomId, updated)
+      scheduleRefreshMeOpen(0)
       return updated
     } catch (e) {
       const err = e as ApiError
@@ -1878,6 +1889,7 @@ export const actions = {
     if (!roomId || !state.me) return
     const pref = await api.setRoomNotificationPref(roomId, mode)
     state.roomNotifPrefs[roomId] = pref
+    scheduleRefreshMeOpen(0)
   },
   openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
   openWaits() {
@@ -1891,16 +1903,19 @@ export const actions = {
     if (!state.me) return
     const targetScope = scope ?? state.openScope
     const serverParam = targetScope === 'server' ? (state.currentServerId || undefined) : undefined
+    const seq = ++openFetchSeq
     state.openLoading = true
     try {
       const board = await api.meOpen(serverParam)
       if (!state.me) return
+      if (seq !== openFetchSeq) return
       if (state.openScope !== targetScope) return
+      if (targetScope === 'server' && (serverParam ?? '') !== (state.currentServerId || '')) return
       state.openBoard = board
     } catch {
       // Non-fatal: keep previous list until next refresh.
     } finally {
-      state.openLoading = false
+      if (seq === openFetchSeq) state.openLoading = false
     }
   },
   setOpenScope(scope: 'server' | 'all') {

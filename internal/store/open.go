@@ -693,9 +693,11 @@ func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, 
 				item.CountsOnBadge = !quietRuleForOpen(rm, true, true)
 			}
 			board.WaitsForYou = append(board.WaitsForYou, item)
-		} else if c.state == "open" || (forPersona && c.notifiedAt == nil) {
+		} else if c.state == "open" || pendingWindow || (forPersona && c.notifiedAt == nil) {
 			item.Group = "working"
-			if len(waitingNames) > 0 {
+			if pendingWindow && !forPersona {
+				item.Needed = "Answered, undo window open"
+			} else if len(waitingNames) > 0 {
 				item.Needed = "Waiting for " + strings.Join(waitingNames, ", ")
 			} else {
 				item.Needed = "Open question"

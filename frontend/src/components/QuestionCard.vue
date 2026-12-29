@@ -123,13 +123,13 @@ async function undoAnswer() {
         >{{ ch }}</button>
         <button
           type="button"
-          class="cm-btn xs alt cm-qcard-choice"
+          class="cm-qcard-quiet"
           :disabled="busy"
           @click="submitAnswer('Later')"
         >Later</button>
         <button
           type="button"
-          class="cm-btn xs alt cm-qcard-note-toggle"
+          class="cm-qcard-quiet cm-qcard-note-toggle"
           :aria-expanded="noteOpen"
           @click="noteOpen = !noteOpen"
         >{{ noteOpen ? 'Hide note' : 'Add note' }}</button>
