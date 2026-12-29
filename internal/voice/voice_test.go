@@ -73,6 +73,12 @@ func TestVoiceHandlerHeadersAllowlistAndGzip(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "env.allowRemoteModels = false") || !strings.Contains(rec.Body.String(), "env.backends.onnx.wasm.wasmPaths") {
 		t.Fatalf("worker.js missing remote/wasmPaths guards")
 	}
+	if !strings.Contains(rec.Body.String(), "env.useBrowserCache = true") {
+		t.Fatalf("worker.js must enable browser cache so model files are not re-fetched")
+	}
+	if !strings.Contains(rec.Body.String(), "transformers-cache") {
+		t.Fatalf("worker.js must prune older hashes from transformers-cache")
+	}
 
 	// Worklet carries script-src 'self' without wasm-unsafe-eval.
 	rec = httptest.NewRecorder()

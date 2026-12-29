@@ -15,6 +15,9 @@ export type AutoSendBlockReason =
   | 'suggestions_open'
   | 'offline'
   | 'existing_draft'
+  | 'draft_changed'
+  | 'attachments_present'
+  | 'reply_target'
   | 'slash_command'
   | 'no_user_activation'
 
@@ -30,6 +33,9 @@ export interface AutoSendCheckContext {
   connected: boolean
   hadExistingDraft: boolean
   userActivated: boolean
+  draftMatchesSpoken?: boolean
+  hasPendingAttachments?: boolean
+  hasReplyTarget?: boolean
 }
 
 export function countSpokenWords(text: string): number {
@@ -55,6 +61,9 @@ export function evaluateAutoSendEligibility(
   if (ctx.hasSuggestions) return { allowed: false, reason: 'suggestions_open' }
   if (!ctx.connected) return { allowed: false, reason: 'offline' }
   if (ctx.hadExistingDraft) return { allowed: false, reason: 'existing_draft' }
+  if (ctx.draftMatchesSpoken === false) return { allowed: false, reason: 'draft_changed' }
+  if (ctx.hasPendingAttachments) return { allowed: false, reason: 'attachments_present' }
+  if (ctx.hasReplyTarget) return { allowed: false, reason: 'reply_target' }
   if (!ctx.userActivated) return { allowed: false, reason: 'no_user_activation' }
   return { allowed: true, reason: null }
 }

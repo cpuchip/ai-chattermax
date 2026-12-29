@@ -5,10 +5,12 @@
 // countdown with every safety guard.
 
 import { reactive, watch } from 'vue'
-import { state, actions } from '../store'
+import { state, actions, registerLogoutCleanup } from '../store'
 import {
   isVoiceModelApproved,
   saveVoiceModelApproved,
+  clearAllVoiceApprovals,
+  loadVoiceAutoSend,
   recordVoicePress,
   recordVoiceTranscription,
 } from './voicePrefs'
@@ -25,6 +27,8 @@ import {
 import {
   VoiceController,
   createBrowserVoiceEnv,
+  clearAllVoiceCaches,
+  pruneOldVoiceCaches,
   type VoiceEnvironment,
   type VoicePhase,
   type VoicePressTarget,
@@ -39,6 +43,7 @@ export interface VoiceSessionState {
   consentError: string
   errorText: string
   canRetry: boolean
+  noticeText: string
   nothingHeardNotice: boolean
   targetChannelId: string
   targetThreadRootId: string
@@ -60,6 +65,7 @@ export const voiceState = reactive<VoiceSessionState>({
   consentError: '',
   errorText: '',
   canRetry: false,
+  noticeText: '',
   nothingHeardNotice: false,
   targetChannelId: '',
   targetThreadRootId: '',
@@ -126,8 +132,28 @@ function collectRoomCandidates(channelId: string): VoiceNameCandidate[] {
   return out
 }
 
+function showBriefNotice(msg: string) {
+  voiceState.noticeText = msg
+  voiceState.nothingHeardNotice = msg === 'Nothing heard.'
+  if (nothingHeardTimer) clearTimeout(nothingHeardTimer)
+  nothingHeardTimer = setTimeout(() => {
+    voiceState.noticeText = ''
+    voiceState.nothingHeardNotice = false
+    nothingHeardTimer = null
+  }, 3000)
+}
+
+function clearBriefNotice() {
+  if (nothingHeardTimer) {
+    clearTimeout(nothingHeardTimer)
+    nothingHeardTimer = null
+  }
+  voiceState.noticeText = ''
+  voiceState.nothingHeardNotice = false
+}
+
 function handleBeforeUnload(e: BeforeUnloadEvent) {
-  if (voiceState.phase === 'transcribing') {
+  if (voiceState.phase === 'transcribing' || controller?.isTranscribing) {
     e.preventDefault()
     e.returnValue = 'Your words are still being written down. Leave anyway?'
   }
@@ -136,7 +162,7 @@ function handleBeforeUnload(e: BeforeUnloadEvent) {
 function syncBeforeUnload() {
   if (typeof window === 'undefined') return
   window.removeEventListener('beforeunload', handleBeforeUnload)
-  if (voiceState.phase === 'transcribing') {
+  if (voiceState.phase === 'transcribing' || controller?.isTranscribing) {
     window.addEventListener('beforeunload', handleBeforeUnload)
   }
 }
@@ -162,11 +188,15 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   if (!voiceState.countdownActive) return
   if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     e.preventDefault()
+    e.stopPropagation()
+    e.stopImmediatePropagation()
     sendCountdownNow()
     return
   }
   if (e.key === 'Escape' || e.key === 'b' || e.key === 'B') {
     e.preventDefault()
+    e.stopPropagation()
+    e.stopImmediatePropagation()
   }
   stopCountdown(`key:${e.key}`)
 }
@@ -178,6 +208,28 @@ function handleGlobalPointerDown(e: PointerEvent) {
   stopCountdown('pointer')
 }
 
+function syncAutoSendFromStorage(): boolean {
+  if (!state.me?.id) {
+    state.voiceAutoSend = false
+    return false
+  }
+  const latest = loadVoiceAutoSend(state.me.id)
+  if (state.voiceAutoSend !== latest) {
+    state.voiceAutoSend = latest
+  }
+  return latest
+}
+
+function handleStorageChange(e: StorageEvent) {
+  if (!state.me?.id) return
+  if (e.key === `cm-voice-autosend:${state.me.id}` || e.key === null) {
+    const on = syncAutoSendFromStorage()
+    if (!on && voiceState.countdownActive) {
+      stopCountdown('switch_off_other_tab')
+    }
+  }
+}
+
 function ensureGlobalListeners() {
   if (!globalListenersAttached && typeof window !== 'undefined' && typeof document !== 'undefined') {
     globalListenersAttached = true
@@ -186,6 +238,7 @@ function ensureGlobalListeners() {
     window.addEventListener('focus', handleWindowFocus)
     window.addEventListener('keydown', handleGlobalKeydown, true)
     window.addEventListener('pointerdown', handleGlobalPointerDown, true)
+    window.addEventListener('storage', handleStorageChange)
   }
   if (!watchersAttached) {
     watchersAttached = true
@@ -195,6 +248,14 @@ function ensureGlobalListeners() {
         stopCountdown('offline')
       }
     })
+    watch(
+      () => state.me?.id ?? '',
+      (nextId, prevId) => {
+        if (prevId && nextId !== prevId) {
+          clearVoiceSessionOnLogout()
+        }
+      },
+    )
     watch(
       () => `${currentActiveChannel()}|${currentActiveThreadRoot()}`,
       () => {
@@ -211,6 +272,34 @@ function ensureGlobalListeners() {
         stopCountdown('switch_off')
       }
     })
+    watch(
+      () => {
+        const ch = voiceState.countdownChannelId
+        if (!ch || voiceState.countdownThreadRootId) return ''
+        return (state.pendingAttachments[ch] ?? []).map((a) => a.id).join(',')
+      },
+      (next, prev) => {
+        if (voiceState.countdownActive && prev !== undefined && next !== prev) {
+          stopCountdown('attachments_changed')
+        }
+      },
+    )
+    watch(
+      () => (voiceState.countdownChannelId && !voiceState.countdownThreadRootId && state.replyTarget?.channel === voiceState.countdownChannelId ? state.replyTarget.id : ''),
+      (next) => {
+        if (voiceState.countdownActive && next) {
+          stopCountdown('reply_target')
+        }
+      },
+    )
+    watch(
+      () => [state.voiceEnabled, state.voiceHash] as const,
+      ([enabled, hash]) => {
+        if (!enabled) void clearAllVoiceCaches()
+        else if (hash) void pruneOldVoiceCaches(hash)
+      },
+      { immediate: true },
+    )
   }
 }
 
@@ -224,7 +313,7 @@ function ensureController(): VoiceController {
         voiceState.phase = phase
         voiceState.statusText = detail ?? ''
         if (phase !== 'listening') voiceState.warnSecondsLeft = 0
-        if (phase !== 'error') {
+        if (phase === 'idle' && !controller?.hasRetryAudio) {
           voiceState.errorText = ''
           voiceState.canRetry = false
         }
@@ -232,6 +321,9 @@ function ensureController(): VoiceController {
       },
       onWarnSoon(secondsLeft) {
         voiceState.warnSecondsLeft = secondsLeft
+      },
+      onNotice(message) {
+        showBriefNotice(message)
       },
       onTranscript(ev) {
         voiceState.warnSecondsLeft = 0
@@ -241,14 +333,21 @@ function ensureController(): VoiceController {
         }
         const text = ev.text.trim()
         if (!text) {
-          voiceState.nothingHeardNotice = true
-          if (nothingHeardTimer) clearTimeout(nothingHeardTimer)
-          nothingHeardTimer = setTimeout(() => {
-            voiceState.nothingHeardNotice = false
-            nothingHeardTimer = null
-          }, 3000)
+          showBriefNotice('Nothing heard.')
           return
         }
+
+        // Clear any prior retry error once real words land.
+        if (!controller?.hasRetryAudio) {
+          voiceState.errorText = ''
+          voiceState.canRetry = false
+        }
+
+        const existingDraftNow = ev.target.threadRootId
+          ? (state.threadDrafts[ev.target.threadRootId] ?? '').trim()
+          : (state.drafts[ev.target.channelId] ?? '').trim()
+        const hadPendingAttsNow = !ev.target.threadRootId && (state.pendingAttachments[ev.target.channelId]?.length ?? 0) > 0
+        const hadReplyTargetNow = !ev.target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === ev.target.channelId)
 
         actions.appendSpokenDraft(ev.target.channelId, text, ev.target.threadRootId)
 
@@ -262,12 +361,26 @@ function ensureController(): VoiceController {
           clearSuggestions()
         }
 
-        // Auto-send countdown only starts when NOT interrupted and all guards pass.
-        if (!ev.interrupted) {
+        // Auto-send countdown only starts when NOT interrupted, NOT superseded
+        // by a newer press, no recording is active, and no draft/attachment/reply existed.
+        if (
+          !ev.interrupted &&
+          !ev.superseded &&
+          !controller?.isRecording &&
+          !ev.target.hadExistingDraft &&
+          !existingDraftNow &&
+          !hadPendingAttsNow &&
+          !hadReplyTargetNow
+        ) {
           maybeStartCountdown(ev.target, text, suggestions.length > 0)
         }
       },
       onError(ev) {
+        // Keep a recoverable retry error card if a transient short-press error happened.
+        if (!ev.canRetry && controller?.hasRetryAudio) {
+          showBriefNotice(ev.message)
+          return
+        }
         voiceState.errorText = ev.message
         voiceState.canRetry = ev.canRetry
         syncBeforeUnload()
@@ -280,13 +393,23 @@ function ensureController(): VoiceController {
 
 function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSuggestions: boolean) {
   stopCountdown('replaced')
+  const expectedSpoken = spokenText.trim()
   const targetKey = target.threadRootId ? `${target.channelId}|${target.threadRootId}` : target.channelId
+  const getCurrentDraft = () =>
+    target.threadRootId
+      ? (state.threadDrafts[target.threadRootId] ?? '')
+      : (state.drafts[target.channelId] ?? '')
+
   const getCtx = (): AutoSendCheckContext => {
     const activeKey = currentActiveThreadRoot()
       ? `${currentActiveChannel()}|${currentActiveThreadRoot()}`
       : currentActiveChannel()
+    const autoSendEnabled = syncAutoSendFromStorage()
+    const currentDraft = getCurrentDraft()
+    const hasPendingAttachments = !target.threadRootId && (state.pendingAttachments[target.channelId]?.length ?? 0) > 0
+    const hasReplyTarget = !target.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === target.channelId)
     return {
-      autoSendEnabled: state.voiceAutoSend,
+      autoSendEnabled,
       spokenText,
       tabHidden: typeof document !== 'undefined' ? document.hidden : false,
       windowFocused: isWindowFocused(),
@@ -297,12 +420,25 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       connected: state.connected,
       hadExistingDraft: target.hadExistingDraft,
       userActivated: target.userActivated,
+      draftMatchesSpoken: currentDraft.trim() === expectedSpoken,
+      hasPendingAttachments,
+      hasReplyTarget,
     }
   }
 
-  const doSend = () => {
+  const doSend = (isManual = false) => {
     voiceState.countdownActive = false
     voiceState.countdownRemainingMs = 0
+    if (!isManual) {
+      // Re-check every invariant right at send time (another tab may have turned
+      // auto-send off, or typed text / attachment / reply may have appeared).
+      if (!syncAutoSendFromStorage()) return
+      if (!target.threadRootId) {
+        if ((state.pendingAttachments[target.channelId]?.length ?? 0) > 0) return
+        if (state.replyTarget && state.replyTarget.channel === target.channelId) return
+      }
+      if (getCurrentDraft().trim() !== expectedSpoken) return
+    }
     if (target.threadRootId) {
       const body = state.threadDrafts[target.threadRootId] ?? ''
       if (!body.trim()) return
@@ -321,7 +457,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
       state.composerSyncSeq += 1
     }
   }
-  countdownSendFn = doSend
+  countdownSendFn = () => doSend(true)
 
   countdown = new VoiceCountdownController({
     getContext: getCtx,
@@ -334,7 +470,7 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
     onSend() {
       countdown = null
       countdownSendFn = null
-      doSend()
+      doSend(false)
     },
     onStop() {
       voiceState.countdownActive = false
@@ -363,7 +499,9 @@ export function stopCountdown(reason = 'user') {
 
 export function sendCountdownNow() {
   if (countdown) {
-    countdown.sendNow()
+    const manualSend = countdownSendFn
+    countdown.stop('manual_send')
+    if (manualSend) manualSend()
   } else if (countdownSendFn) {
     const fn = countdownSendFn
     countdownSendFn = null
@@ -400,11 +538,12 @@ export function beginVoiceHold(opts: {
   channelId: string
   threadRootId?: string
   existingDraftText: string
+  eventTrusted?: boolean
   userActivated?: boolean
 }) {
   if (!state.voiceEnabled || !state.voiceHash) return
   stopCountdown('new_press')
-  voiceState.nothingHeardNotice = false
+  clearBriefNotice()
   voiceState.consentError = ''
 
   // First press never records: asks with the exact download size first.
@@ -418,17 +557,24 @@ export function beginVoiceHold(opts: {
   voiceState.needsConsent = false
   voiceState.targetChannelId = opts.channelId
   voiceState.targetThreadRootId = opts.threadRootId || ''
-  const navActivation =
+  const navUA =
     typeof navigator !== 'undefined' && 'userActivation' in navigator
-      ? Boolean((navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation?.isActive)
-      : true
-  const userActivated = opts.userActivated !== undefined ? opts.userActivated : navActivation
+      ? (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
+      : undefined
+  const navActivation = navUA ? Boolean(navUA.isActive) : true
+  const userActivated =
+    opts.eventTrusted !== undefined
+      ? Boolean(opts.eventTrusted) && navActivation
+      : opts.userActivated !== undefined
+        ? opts.userActivated && navActivation
+        : navActivation
 
   const hasPendingAtts = !opts.threadRootId && (state.pendingAttachments[opts.channelId]?.length ?? 0) > 0
+  const hasReplyTarget = !opts.threadRootId && Boolean(state.replyTarget && state.replyTarget.channel === opts.channelId)
   ensureController().startHold({
     channelId: opts.channelId,
     threadRootId: opts.threadRootId,
-    hadExistingDraft: Boolean(opts.existingDraftText.trim()) || hasPendingAtts,
+    hadExistingDraft: Boolean(opts.existingDraftText.trim()) || hasPendingAtts || hasReplyTarget,
     userActivated,
   })
 }
@@ -477,8 +623,36 @@ export function isVoiceHolding(): boolean {
   return Boolean(controller?.isHolding)
 }
 
+export function clearVoiceSessionOnLogout() {
+  stopCountdown('logout')
+  clearBriefNotice()
+  controller?.destroy()
+  controller = null
+  voiceState.phase = 'idle'
+  voiceState.statusText = ''
+  voiceState.warnSecondsLeft = 0
+  voiceState.needsConsent = false
+  voiceState.downloadingModel = false
+  voiceState.consentError = ''
+  voiceState.errorText = ''
+  voiceState.canRetry = false
+  voiceState.targetChannelId = ''
+  voiceState.targetThreadRootId = ''
+  clearSuggestions()
+  syncBeforeUnload()
+}
+
+export async function removeVoiceFilesFromBrowser(): Promise<void> {
+  clearVoiceSessionOnLogout()
+  clearAllVoiceApprovals()
+  await clearAllVoiceCaches()
+}
+
+registerLogoutCleanup(() => clearVoiceSessionOnLogout())
+
 export function resetVoiceSessionForTest(env?: VoiceEnvironment | null) {
   stopCountdown('reset')
+  clearBriefNotice()
   controller?.destroy()
   controller = null
   customEnv = env ?? null
@@ -491,6 +665,7 @@ export function resetVoiceSessionForTest(env?: VoiceEnvironment | null) {
   voiceState.consentError = ''
   voiceState.errorText = ''
   voiceState.canRetry = false
+  voiceState.noticeText = ''
   voiceState.nothingHeardNotice = false
   voiceState.targetChannelId = ''
   voiceState.targetThreadRootId = ''

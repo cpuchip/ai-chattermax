@@ -61,6 +61,20 @@ export function saveVoiceModelApproved(hash: string, approved: boolean) {
   else safeRemove(APPROVED_PREFIX + hash)
 }
 
+export function clearAllVoiceApprovals() {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const toRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(APPROVED_PREFIX)) toRemove.push(k)
+    }
+    for (const k of toRemove) localStorage.removeItem(k)
+  } catch {
+    /* ignore */
+  }
+}
+
 export function emptyVoiceStats(): VoiceStats {
   return {
     presses: 0,

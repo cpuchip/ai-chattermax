@@ -426,7 +426,7 @@ function onThreadVoiceDown(e: PointerEvent) {
     channelId: active.value.roomId,
     threadRootId: active.value.rootId,
     existingDraftText: draft.value,
-    userActivated: true,
+    eventTrusted: e.isTrusted,
   })
 }
 
@@ -453,7 +453,7 @@ function onThreadVoiceKeydown(e: KeyboardEvent) {
       channelId: active.value.roomId,
       threadRootId: active.value.rootId,
       existingDraftText: draft.value,
-      userActivated: true,
+      eventTrusted: e.isTrusted,
     })
   }
 }
@@ -461,6 +461,20 @@ function onThreadVoiceKeydown(e: KeyboardEvent) {
 function onThreadVoiceKeyup(e: KeyboardEvent) {
   if ((e.key === ' ' || e.key === 'Enter') && threadVoiceKeyHeld) {
     e.preventDefault()
+    threadVoiceKeyHeld = false
+    endVoiceHold()
+  }
+}
+
+function onThreadVoiceBtnBlur() {
+  if (threadVoiceKeyHeld) {
+    threadVoiceKeyHeld = false
+    endVoiceHold()
+  }
+}
+
+function onThreadVoiceWindowKeyup(e: KeyboardEvent) {
+  if (threadVoiceKeyHeld && (e.key === ' ' || e.key === 'Enter')) {
     threadVoiceKeyHeld = false
     endVoiceHold()
   }
@@ -524,6 +538,7 @@ watch(
 
 onMounted(() => {
   document.addEventListener('keydown', onDocKeydown)
+  window.addEventListener('keyup', onThreadVoiceWindowKeyup)
   window.addEventListener('blur', onThreadVoiceBlur)
   stopThreadAttention = subscribeAttention(
     () => scheduleThreadCallRead(),
@@ -535,6 +550,7 @@ onUnmounted(() => {
   stopThreadAttention = null
   cancelThreadCallRead()
   document.removeEventListener('keydown', onDocKeydown)
+  window.removeEventListener('keyup', onThreadVoiceWindowKeyup)
   window.removeEventListener('blur', onThreadVoiceBlur)
   if (threadVoicePointerId !== null || threadVoiceKeyHeld) {
     threadVoicePointerId = null
@@ -707,6 +723,7 @@ onUnmounted(() => {
           @lostpointercapture="onThreadVoiceUp"
           @keydown="onThreadVoiceKeydown"
           @keyup="onThreadVoiceKeyup"
+          @blur="onThreadVoiceBtnBlur"
           @contextmenu.prevent
         >{{ threadVoiceListening ? 'Listening' : 'Talk' }}</button>
         <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim() || checkingReply">{{ showCheckingReply ? 'Checking…' : 'Reply' }}</button>

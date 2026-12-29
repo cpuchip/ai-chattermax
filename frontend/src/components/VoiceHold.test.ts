@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { state, actions } from '../store'
 import VoiceBanner from './VoiceBanner.vue'
+import RoomView from './RoomView.vue'
 import Sidebar from './Sidebar.vue'
 import SettingsView from './SettingsView.vue'
 import ThreadPanel from './ThreadPanel.vue'
@@ -12,6 +13,7 @@ import {
   endVoiceHold,
   approveAndDownloadVoiceModel,
   applySuggestion,
+  clearVoiceSessionOnLogout,
   resetVoiceSessionForTest,
 } from '../lib/voiceSession'
 import type { VoiceAudioCaptureSession, VoiceEnvironment, VoiceWorkerLike } from '../lib/voiceRecorder'
@@ -20,11 +22,15 @@ class MockWorker implements VoiceWorkerLike {
   onmessage: ((ev: MessageEvent) => void) | null = null
   onerror: ((ev: ErrorEvent) => void) | null = null
   nextText = 'Please check the build'
+  transcribeDelayMs = 0
   postMessage(msg: any) {
     if (msg.type === 'load') {
       queueMicrotask(() => this.onmessage?.({ data: { id: msg.id, ok: true, type: 'loaded', ms: 2 } } as MessageEvent))
     } else if (msg.type === 'transcribe') {
-      queueMicrotask(() => this.onmessage?.({ data: { id: msg.id, ok: true, type: 'result', text: this.nextText, ms: 5 } } as MessageEvent))
+      const capturedText = this.nextText
+      const reply = () => this.onmessage?.({ data: { id: msg.id, ok: true, type: 'result', text: capturedText, ms: 5 } } as MessageEvent)
+      if (this.transcribeDelayMs > 0) setTimeout(reply, this.transcribeDelayMs)
+      else queueMicrotask(reply)
     }
   }
   terminate() {}
@@ -303,7 +309,7 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
     expect(voiceState.countdownActive).toBe(false)
     expect(sendSpy).not.toHaveBeenCalled()
 
-    // Attachment added after countdown started is cleared when auto-send fires.
+    // SMALL 10: Attachment added (or file dragged in) during countdown stops countdown immediately!
     state.drafts['room-1'] = ''
     delete state.pendingAttachments['room-1']
     worker.nextText = 'send with late attachment'
@@ -313,9 +319,11 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
     await vi.advanceTimersByTimeAsync(450)
     expect(voiceState.countdownActive).toBe(true)
     state.pendingAttachments['room-1'] = [{ id: 'att-2', kind: 'image', name: 'late.png' }]
-    await vi.advanceTimersByTimeAsync(4200)
-    expect(sendSpy).toHaveBeenCalledTimes(1)
-    expect(state.pendingAttachments['room-1']).toBeUndefined()
+    await nextTick()
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect(sendSpy).not.toHaveBeenCalled()
+    delete state.pendingAttachments['room-1']
 
     // 3. ThreadPanel cancels active hold on unmount and resets state cleanly.
     state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
@@ -332,5 +340,306 @@ describe('Hold to talk UI, consent, drafts, and never-auto-send guards', () => {
     expect(activeTracks).toBe(1)
     tp.unmount()
     expect(activeTracks).toBe(0)
+  })
+
+  it('keeps Talk now visible when pressing Talk again during trailing/transcribing and blocks auto-send of both presses', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    worker.transcribeDelayMs = 250
+    worker.nextText = 'first words'
+
+    // Press 1 and release -> press 2 arrives 100 ms later DURING the 330 ms trailing window!
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(100)
+
+    // Press 2 starts while Press 1 is still trailing (immediately kicks off Press 1 transcription + opens Press 2 mic)!
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: state.drafts['room-1'] ?? '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(activeTracks).toBe(1)
+    expect(voiceState.phase).toBe('listening')
+
+    // Press 1 finishes transcribing while Press 2 is STILL holding!
+    await vi.advanceTimersByTimeAsync(260)
+    expect(activeTracks).toBe(1)
+    // Sign MUST stay listening / "Talk now." while mic is open!
+    expect(voiceState.phase).toBe('listening')
+    expect(voiceState.statusText).toBe('Talk now.')
+    // Press 1's words become a draft; countdown MUST NOT start or send during Press 2!
+    expect(state.drafts['room-1']).toBe('first words')
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // Release Press 2 -> appends behind Press 1 and waits without auto-sending!
+    worker.nextText = 'second words'
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(activeTracks).toBe(0)
+    expect(state.drafts['room-1']).toBe('first words second words')
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('closes mic when Space is held on Talk and focus leaves button or keyup lands on window (RoomView and ThreadPanel)', async () => {
+    await approveAndDownloadVoiceModel()
+    state.messages['room-1'] = []
+    const rv = mount(RoomView, { attachTo: document.body })
+    await nextTick()
+    const talkBtn = rv.find('button.cm-voice-btn')
+    await talkBtn.trigger('keydown', { key: ' ' })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(activeTracks).toBe(1)
+
+    // Focus moves away from button (e.g. to textarea) and Space is released on window
+    await talkBtn.trigger('blur')
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(activeTracks).toBe(0)
+    rv.unmount()
+
+    // Same for ThreadPanel
+    state.activeThread = { roomId: 'room-1', rootId: 'root-msg-1' }
+    state.threadRoots['root-msg-1'] = {
+      id: 'root-msg-1', roomId: 'room-1', senderId: 'user-1', sender: 'Alice', senderKind: 'human', body: 'Root', ts: new Date().toISOString(),
+    }
+    state.threadMessages['root-msg-1'] = []
+    const tp = mount(ThreadPanel, { attachTo: document.body })
+    await nextTick()
+    const tBtn = tp.find('button.cm-voice-btn')
+    await tBtn.trigger('keydown', { key: ' ' })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(activeTracks).toBe(1)
+
+    await tBtn.trigger('blur')
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(activeTracks).toBe(0)
+    tp.unmount()
+  })
+
+  it('sends exactly once on Enter during countdown (field focused) and does not reopen mic (Talk focused)', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+    const rv = mount(RoomView, { attachTo: document.body })
+    await nextTick()
+
+    // Case A: focus in composer textarea, press Enter during countdown -> sends ONCE with spoken: true!
+    worker.nextText = 'check once'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(400)
+    await nextTick()
+    expect(voiceState.countdownActive).toBe(true)
+
+    const ta = rv.find('textarea.cm-input').element as HTMLTextAreaElement
+    ta.focus()
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect(sendSpy).toHaveBeenCalledWith('check once', undefined, undefined, { spoken: true })
+
+    // Case B: focus on Talk button, press Enter during countdown -> sends ONCE and does NOT open mic!
+    sendSpy.mockClear()
+    worker.nextText = 'check talk focus'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(400)
+    await nextTick()
+    expect(voiceState.countdownActive).toBe(true)
+
+    const talkBtn = rv.find('button.cm-voice-btn').element as HTMLButtonElement
+    talkBtn.focus()
+    talkBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect(activeTracks).toBe(0)
+
+    // SMALL 10: dragging a file over RoomView stops active countdown immediately!
+    sendSpy.mockClear()
+    state.filesEnabled = true
+    worker.nextText = 'drag stops me'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(400)
+    await nextTick()
+    expect(voiceState.countdownActive).toBe(true)
+    const dragEv = new Event('dragenter', { bubbles: true }) as Event & { dataTransfer?: { types: string[] } }
+    dragEv.dataTransfer = { types: ['Files'] }
+    rv.find('section.cm-main').element.dispatchEvent(dragEv)
+    await nextTick()
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect(sendSpy).not.toHaveBeenCalled()
+    rv.unmount()
+  })
+
+  it('blocks auto-send when typing during transcription, modifying draft, or setting a reply target', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+
+    // Case A1: user types while words are still being transcribed
+    worker.transcribeDelayMs = 200
+    worker.nextText = 'spoken part'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(350)
+    state.drafts['room-1'] = 'do not send this yet'
+    await vi.advanceTimersByTimeAsync(250)
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // Case A2: reply target is active when countdown would start or during countdown
+    worker.transcribeDelayMs = 0
+    state.drafts['room-1'] = ''
+    state.replyTarget = { channel: 'room-1', id: 'm-1', sender: 'Bob', quote: 'hi' }
+    worker.nextText = 'reply check'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sendSpy).not.toHaveBeenCalled()
+    state.replyTarget = null
+  })
+
+  it('clears error card, retry audio, worker, and countdown on sign-out so next user never gets previous words', async () => {
+    await approveAndDownloadVoiceModel()
+    const origPost = worker.postMessage.bind(worker)
+    worker.postMessage = (msg: any) => {
+      if (msg.type === 'transcribe') {
+        queueMicrotask(() => worker.onmessage?.({ data: { id: msg.id, ok: false, error: 'boom' } } as MessageEvent))
+        return
+      }
+      origPost(msg)
+    }
+
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(voiceState.canRetry).toBe(true)
+    expect(voiceState.errorText).toContain('still in memory')
+
+    // User 1 signs out, User 2 signs in on the same page
+    await actions.logout()
+    await nextTick()
+    state.me = { id: 'user-2', displayName: 'Bob' }
+    await nextTick()
+    expect(voiceState.canRetry).toBe(false)
+    expect(voiceState.errorText).toBe('')
+    expect(voiceState.phase).toBe('idle')
+
+    // Also verify logout MID-TRANSCRIPTION does not re-populate error/retry state on microtask rejection!
+    worker.postMessage = origPost
+    worker.transcribeDelayMs = 500
+    state.me = { id: 'user-1', displayName: 'Alice' }
+    state.currentRoomId = 'room-1'
+    await nextTick()
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(350)
+    expect(voiceState.phase).toBe('transcribing')
+
+    clearVoiceSessionOnLogout()
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+    expect(voiceState.phase).toBe('idle')
+    expect(voiceState.errorText).toBe('')
+    expect(voiceState.canRetry).toBe(false)
+  })
+
+  it('ignores synthetic Alt+V and blocks auto-send on untrusted press when userActivation is false', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    state.messages['room-1'] = []
+    const origUA = (navigator as any).userActivation
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { isActive: false, hasBeenActive: false },
+    })
+
+    const rv = mount(RoomView, { attachTo: document.body })
+    await nextTick()
+    try {
+      // Synthetic Alt+V (isTrusted=false, userActivation.isActive=false)
+      window.dispatchEvent(new KeyboardEvent('keydown', { altKey: true, code: 'KeyV', bubbles: true }))
+      await vi.advanceTimersByTimeAsync(30)
+      expect(activeTracks).toBe(0)
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyV', bubbles: true }))
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).not.toHaveBeenCalled()
+
+      // Synthetic untrusted button press also must NEVER auto-send
+      const talkBtn = rv.find('button.cm-voice-btn')
+      await talkBtn.trigger('keydown', { key: ' ' })
+      await vi.advanceTimersByTimeAsync(20)
+      await talkBtn.trigger('keyup', { key: ' ' })
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(sendSpy).not.toHaveBeenCalled()
+    } finally {
+      rv.unmount()
+      Object.defineProperty(navigator, 'userActivation', { configurable: true, value: origUA })
+    }
+  })
+
+  it('stops auto-send when turned off in another tab via localStorage', async () => {
+    await approveAndDownloadVoiceModel()
+    actions.setVoiceAutoSend(true)
+    expect(state.voiceAutoSend).toBe(true)
+
+    // Another tab turns the switch OFF in localStorage without updating this tab's state ref!
+    localStorage.setItem('cm-voice-autosend:user-1', '0')
+
+    worker.nextText = 'do not auto send'
+    beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    endVoiceHold()
+    await vi.advanceTimersByTimeAsync(450)
+    expect(voiceState.countdownActive).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('deletes transformers-cache when voice is disabled and clears cache and consent from Settings Remove voice files', async () => {
+    const deletedCaches: string[] = []
+    const origCaches = (globalThis as any).caches
+    ;(globalThis as any).caches = {
+      delete: async (name: string) => { deletedCaches.push(name); return true },
+      open: async () => ({ keys: async () => [], delete: async () => true }),
+    }
+    try {
+      await approveAndDownloadVoiceModel()
+      const settings = mount(SettingsView)
+      const rmBtn = settings.find('[data-voice-remove-files]')
+      expect(rmBtn.exists()).toBe(true)
+      expect(rmBtn.text()).toContain('Remove voice files')
+      await rmBtn.trigger('click')
+      await vi.advanceTimersByTimeAsync(10)
+      expect(deletedCaches).toContain('transformers-cache')
+      // Consent approval was revoked so next press asks again!
+      beginVoiceHold({ channelId: 'room-1', existingDraftText: '', userActivated: true })
+      expect(voiceState.needsConsent).toBe(true)
+      settings.unmount()
+
+      // When server turns voice off (VOICE=0), the whole store is deleted.
+      deletedCaches.length = 0
+      state.voiceEnabled = false
+      await nextTick()
+      expect(deletedCaches).toContain('transformers-cache')
+    } finally {
+      ;(globalThis as any).caches = origCaches
+    }
   })
 })

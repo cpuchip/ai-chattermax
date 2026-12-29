@@ -70,6 +70,12 @@ import {
 } from './lib/drafts'
 import { captureAttachHashFromLocation, isAttachRoute } from './lib/attach'
 import { loadVoiceAutoSend, saveVoiceAutoSend, recordVoiceOutcome } from './lib/voicePrefs'
+import { clearAllVoiceCaches, pruneOldVoiceCaches } from './lib/voiceRecorder'
+
+const logoutCleanups: Array<() => void> = []
+export function registerLogoutCleanup(fn: () => void) {
+  logoutCleanups.push(fn)
+}
 
 interface State {
   loading: boolean
@@ -1330,6 +1336,11 @@ export const actions = {
       state.voiceEnabled = !!cfg.voiceEnabled && !!cfg.voiceHash
       state.voiceHash = cfg.voiceHash ?? ''
       state.voiceDownloadMB = cfg.voiceDownloadMB ?? 0
+      if (!state.voiceEnabled) {
+        void clearAllVoiceCaches()
+      } else if (state.voiceHash) {
+        void pruneOldVoiceCaches(state.voiceHash)
+      }
     } catch { /* ignore */ }
     void checkServerVersion()
     let unauthenticated = false
@@ -1478,6 +1489,9 @@ export const actions = {
   },
 
   async logout() {
+    for (const fn of logoutCleanups) {
+      try { fn() } catch { /* ignore */ }
+    }
     try { await api.logout() } catch { /* ignore */ }
     gateway?.close(); gateway = null
     state.me = null

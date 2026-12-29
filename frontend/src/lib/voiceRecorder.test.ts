@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   VoiceController,
+  VOICE_WAIT_FOR_TONE_MESSAGE,
+  defaultOpenAudioCapture,
+  pruneOldVoiceCaches,
   resampleLinear,
   type VoiceAudioCaptureSession,
   type VoiceEnvironment,
@@ -70,6 +73,7 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
     const transcripts: any[] = []
     const errors: any[] = []
     const warnings: number[] = []
+    const notices: string[] = []
 
     const env: VoiceEnvironment = {
       createWorker: () => {
@@ -126,6 +130,7 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
         onWarnSoon: (s) => warnings.push(s),
         onTranscript: (ev) => transcripts.push(ev),
         onError: (ev) => errors.push(ev),
+        onNotice: (m) => notices.push(m),
       },
       env,
     )
@@ -143,6 +148,7 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
       transcripts,
       errors,
       warnings,
+      notices,
     }
   }
 
@@ -272,5 +278,264 @@ describe('VoiceController — zero-leak microphone, tone gating, trailing window
     for (let i = 0; i < src.length; i++) src[i] = Math.sin(i / 10)
     const dst = resampleLinear(src, 48_000, 16_000)
     expect(dst.length).toBe(1600)
+  })
+
+  it('defaultOpenAudioCapture ignores all-zero blocks and fires onFirstSound only when peak > 0', async () => {
+    let portMsgHandler: ((ev: MessageEvent) => void) | null = null
+    let stoppedTracks = 0
+    const origMediaDevices = navigator.mediaDevices
+    const origAudioCtx = window.AudioContext
+    const origWorkletNode = (window as any).AudioWorkletNode
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => ({
+          getTracks: () => [{ stop: () => { stoppedTracks += 1 } }],
+        }),
+      },
+    })
+    ;(window as any).AudioContext = class FakeAudioContext {
+      sampleRate = 16000
+      state = 'running'
+      audioWorklet = { addModule: async () => {} }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      close() { return Promise.resolve() }
+    }
+    ;(window as any).AudioWorkletNode = class FakeAudioWorkletNode {
+      port = {
+        set onmessage(fn: ((ev: MessageEvent) => void) | null) { portMsgHandler = fn },
+        close() {},
+      }
+      disconnect() {}
+    }
+
+    try {
+      let firstCount = 0
+      const session = await defaultOpenAudioCapture('/api/voice/h/capture-worklet.js', () => {
+        firstCount += 1
+      })
+      expect(portMsgHandler).toBeTruthy()
+      // Three silent all-zero headset blocks must NOT trigger the ready tone.
+      portMsgHandler!({ data: { samples: new Float32Array(128), peak: 0 } } as MessageEvent)
+      portMsgHandler!({ data: { samples: new Float32Array(128), peak: 0 } } as MessageEvent)
+      portMsgHandler!({ data: { samples: new Float32Array(128), peak: 0 } } as MessageEvent)
+      expect(firstCount).toBe(0)
+
+      // First non-zero audio block triggers onFirstSound exactly once.
+      portMsgHandler!({ data: { samples: new Float32Array([0.02, -0.01]), peak: 0.02 } } as MessageEvent)
+      portMsgHandler!({ data: { samples: new Float32Array([0.03, 0.01]), peak: 0.03 } } as MessageEvent)
+      expect(firstCount).toBe(1)
+
+      session.abort()
+      expect(stoppedTracks).toBe(1)
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices })
+      ;(window as any).AudioContext = origAudioCtx
+      ;(window as any).AudioWorkletNode = origWorkletNode
+    }
+  })
+
+  it('closes microphone without tone after 3 s of zeros and reports no sound', async () => {
+    const h = makeHarness()
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(h.getActiveTracks()).toBe(1)
+    expect(h.getToneCount()).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(3_050)
+    expect(h.getToneCount()).toBe(0)
+    expect(h.getActiveTracks()).toBe(0)
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0].message).toBe('No sound is coming from this microphone.')
+  })
+
+  it('preserves retry audio in memory across a short press after a transcription error', async () => {
+    const h = makeHarness()
+    h.setFailLoadsRemaining(2)
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    h.emitFirstSound()
+    h.ctrl.releaseHold()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(h.ctrl.hasRetryAudio).toBe(true)
+
+    // Accidental short press on Talk before tone must NOT wipe the saved recording.
+    h.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    h.ctrl.releaseHold()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.ctrl.hasRetryAudio).toBe(true)
+
+    const retryPromise = h.ctrl.retryTranscription()
+    await vi.advanceTimersByTimeAsync(100)
+    await retryPromise
+    expect(h.transcripts).toHaveLength(1)
+    expect(h.transcripts[0].text).toBe('hello from bridge')
+  })
+
+  it('prunes old hash caches, notifies on early release, times out hung load at 30 s, and treats 30 s hold cap as interrupted', async () => {
+    // 5: pruneOldVoiceCaches deletes older /api/voice/<oldHash> entries and keeps current hash
+    const stored = new Map<string, string>([
+      ['https://chat.test/api/voice/oldhash11111/m/onnx/encoder.onnx', 'old'],
+      ['https://chat.test/api/voice/newhash22222/m/onnx/encoder.onnx', 'new'],
+      ['https://chat.test/other/file.bin', 'other'],
+    ])
+    const origCaches = (globalThis as any).caches
+    ;(globalThis as any).caches = {
+      open: async () => ({
+        keys: async () => [...stored.keys()].map((url) => ({ url })),
+        delete: async (req: { url: string }) => stored.delete(req.url),
+      }),
+    }
+    try {
+      const removed = await pruneOldVoiceCaches('newhash22222')
+      expect(removed).toBe(1)
+      expect(stored.has('https://chat.test/api/voice/oldhash11111/m/onnx/encoder.onnx')).toBe(false)
+      expect(stored.has('https://chat.test/api/voice/newhash22222/m/onnx/encoder.onnx')).toBe(true)
+      expect(stored.has('https://chat.test/other/file.bin')).toBe(true)
+    } finally {
+      ;(globalThis as any).caches = origCaches
+    }
+
+    // 7: letting go before tone notifies "Wait for the tone, then talk."
+    const h7 = makeHarness()
+    h7.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    h7.ctrl.releaseHold()
+    expect(h7.notices).toContain(VOICE_WAIT_FOR_TONE_MESSAGE)
+    expect(h7.getActiveTracks()).toBe(0)
+
+    // 8: hung worker load times out after 30 s and preserves recording for Retry
+    const h8 = makeHarness()
+    h8.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(5)
+    // Make the worker never reply to load
+    const hungWorker = h8.getWorkers()[0]
+    hungWorker.postMessage = () => {}
+    h8.emitFirstSound()
+    h8.ctrl.releaseHold()
+    await vi.advanceTimersByTimeAsync(330)
+    await vi.advanceTimersByTimeAsync(30_050)
+    expect(h8.errors).toHaveLength(1)
+    expect(h8.errors[0].canRetry).toBe(true)
+    expect(h8.ctrl.hasRetryAudio).toBe(true)
+
+    // 9: 30 s hold cap marks transcript as interrupted so auto-send never fires while still holding
+    const h9 = makeHarness()
+    h9.ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(15)
+    h9.emitFirstSound()
+    await vi.advanceTimersByTimeAsync(30_050)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h9.transcripts).toHaveLength(1)
+    expect(h9.transcripts[0].interrupted).toBe(true)
+  })
+
+  it('closes mic tracks at 0 ms via AbortSignal when AudioContext.resume() hangs, and caps 30 s from press', async () => {
+    let stoppedTracks = 0
+    const origMediaDevices = navigator.mediaDevices
+    const origAudioCtx = window.AudioContext
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => ({
+          getTracks: () => [{ stop: () => { stoppedTracks += 1 } }],
+        }),
+      },
+    })
+    ;(window as any).AudioContext = class HangingResumeAudioContext {
+      sampleRate = 16000
+      state = 'suspended'
+      resume() { return new Promise(() => {}) } // never resolves (e.g. iOS Safari)
+      close() { return Promise.resolve() }
+    }
+
+    try {
+      const ac = new AbortController()
+      const p = (defaultOpenAudioCapture as any)('/api/voice/h/capture-worklet.js', () => {}, ac.signal)
+      await vi.advanceTimersByTimeAsync(5)
+      expect(stoppedTracks).toBe(0)
+
+      // User lets go while resume() is hung -> abort signal MUST close the tracks at once!
+      ac.abort()
+      await p.catch(() => {})
+      expect(stoppedTracks).toBe(1)
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices })
+      ;(window as any).AudioContext = origAudioCtx
+    }
+
+    // Also verify VoiceController caps 30 s from press even when openAudioCapture hangs
+    // AND schedules idle worker termination even after an error!
+    let hungTracks = 0
+    const workers: FakeWorker[] = []
+    const ctrl = new VoiceController(
+      () => '/api/voice/abc123def456',
+      {
+        onPhaseChange: () => {},
+        onWarnSoon: () => {},
+        onTranscript: () => {},
+        onError: () => {},
+      },
+      {
+        createWorker: () => {
+          const w = new FakeWorker()
+          workers.push(w)
+          return w
+        },
+        openAudioCapture: (_url, _onFirst, signal) => {
+          hungTracks += 1
+          let closed = false
+          const close = () => { if (!closed) { closed = true; hungTracks -= 1 } }
+          signal?.addEventListener('abort', close, { once: true })
+          return new Promise(() => {}) // hangs forever until aborted
+        },
+        playReadyTone: () => {},
+        now: () => Date.now(),
+        maxHoldMs: 30_000,
+        idleTerminateMs: 300_000,
+      },
+    )
+
+    ctrl.startHold({ channelId: 'room-1', hadExistingDraft: false, userActivated: true })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(hungTracks).toBe(1)
+    // 30 s from press aborts the hung capture and closes tracks!
+    await vi.advanceTimersByTimeAsync(30_050)
+    expect(hungTracks).toBe(0)
+    // After the error, idle worker still terminates after 5 minutes!
+    expect(workers[0].terminated).toBe(false)
+    await vi.advanceTimersByTimeAsync(300_050)
+    expect(workers[0].terminated).toBe(true)
+  })
+
+  it('stops tracks when getUserMedia resolves after AbortSignal already aborted', async () => {
+    let resolveGum: ((s: any) => void) | null = null
+    let stoppedTracks = 0
+    const origMediaDevices = navigator.mediaDevices
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () => new Promise((resolve) => { resolveGum = resolve }),
+      },
+    })
+    try {
+      const ac = new AbortController()
+      const p = defaultOpenAudioCapture('/api/voice/h/capture-worklet.js', () => {}, ac.signal)
+      ac.abort()
+      await p.catch(() => {})
+      expect(stoppedTracks).toBe(0)
+
+      // Permission prompt resolves AFTER user already let go -> late cleanup MUST stop every track!
+      resolveGum!({
+        getTracks: () => [{ stop: () => { stoppedTracks += 1 } }],
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(stoppedTracks).toBe(1)
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices })
+    }
   })
 })

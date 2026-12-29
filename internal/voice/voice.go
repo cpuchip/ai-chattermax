@@ -49,12 +49,30 @@ const basePath = new URL('./', import.meta.url).pathname
 env.allowRemoteModels = false
 env.allowLocalModels = true
 env.localModelPath = basePath
-env.useBrowserCache = false
+env.useBrowserCache = true
 env.backends.onnx.wasm.wasmPaths = basePath
 env.backends.onnx.wasm.numThreads = 1
 
 let recognizer = null
 let loadPromise = null
+let prunedOldCaches = false
+
+async function pruneOldVoiceCaches() {
+  if (prunedOldCaches || typeof caches === 'undefined') return
+  prunedOldCaches = true
+  try {
+    const cache = await caches.open('transformers-cache')
+    const keys = await cache.keys()
+    for (const req of keys) {
+      const p = new URL(req.url).pathname
+      if (p.startsWith('/api/voice/') && !p.startsWith(basePath)) {
+        await cache.delete(req)
+      }
+    }
+  } catch {
+    /* private mode or CacheStorage unavailable */
+  }
+}
 
 async function ensureLoaded() {
   if (recognizer) return recognizer
@@ -64,6 +82,7 @@ async function ensureLoaded() {
       dtype: 'q8',
     }).then((pipe) => {
       recognizer = pipe
+      void pruneOldVoiceCaches()
       return pipe
     }).catch((err) => {
       loadPromise = null

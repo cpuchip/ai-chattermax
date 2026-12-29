@@ -12,6 +12,7 @@ import {
   medianOf,
   type VoiceStats,
 } from '../lib/voicePrefs'
+import { removeVoiceFilesFromBrowser } from '../lib/voiceSession'
 
 const inviteLink = computed(() =>
   state.currentServerToken ? `${location.origin}/?join=${state.currentServerToken}` : '')
@@ -411,6 +412,12 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
 
 const voiceStats = ref<VoiceStats>(loadVoiceStats(state.me?.id ?? ''))
 const voiceStatsCopied = ref(false)
+const voiceFilesRemoved = ref(false)
+async function removeVoiceFiles() {
+  await removeVoiceFilesFromBrowser()
+  voiceFilesRemoved.value = true
+  setTimeout(() => (voiceFilesRemoved.value = false), 2200)
+}
 const voiceToneMedian = computed(() => medianOf(voiceStats.value.pressToToneMs))
 const voiceWordsMedian = computed(() => medianOf(voiceStats.value.releaseToWordsMs))
 const voiceWordsMax = computed(() =>
@@ -514,6 +521,9 @@ function clearVoiceStats() {
           <div class="cm-formrow" style="margin-top:8px">
             <button type="button" class="cm-btn sm alt" @click="copyVoiceSummary">{{ voiceStatsCopied ? 'Copied!' : 'Copy counts' }}</button>
             <button type="button" class="cm-btn sm alt" @click="clearVoiceStats">Reset counts</button>
+            <button type="button" class="cm-btn sm alt" data-voice-remove-files @click="removeVoiceFiles">
+              {{ voiceFilesRemoved ? 'Voice files removed' : `Remove voice files (${state.voiceDownloadMB || 70} MB)` }}
+            </button>
           </div>
         </div>
       </template>

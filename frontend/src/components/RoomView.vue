@@ -1641,10 +1641,17 @@ function onFileChange(e: Event) {
   if (input.files?.length) handleSelectedFiles(input.files)
 }
 
+function onDragEnter(e: DragEvent) {
+  if (!dm.value && state.filesEnabled && e.dataTransfer?.types?.includes('Files')) {
+    stopCountdown('dragenter')
+  }
+}
+
 function onDrop(e: DragEvent) {
   dragging.value = false
   if (dm.value || !e.dataTransfer?.files?.length) return
   e.preventDefault()
+  stopCountdown('drop')
   handleSelectedFiles(e.dataTransfer.files)
 }
 
@@ -1825,13 +1832,13 @@ let voicePointerId: number | null = null
 let voiceKeyHeld = false
 let voiceShortcutHeld = false
 
-function startRoomVoiceHold() {
+function startRoomVoiceHold(eventTrusted: boolean) {
   const ch = activeChannelId.value
   if (!ch || !state.voiceEnabled) return
   beginVoiceHold({
     channelId: ch,
     existingDraftText: text.value,
-    userActivated: true,
+    eventTrusted,
   })
 }
 
@@ -1841,7 +1848,7 @@ function onVoicePointerDown(e: PointerEvent) {
   const btn = e.currentTarget as HTMLElement | null
   try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
   voicePointerId = e.pointerId
-  startRoomVoiceHold()
+  startRoomVoiceHold(e.isTrusted)
 }
 
 function onVoicePointerUp(e: PointerEvent) {
@@ -1862,7 +1869,7 @@ function onVoiceBtnKeydown(e: KeyboardEvent) {
   if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     e.preventDefault()
     voiceKeyHeld = true
-    startRoomVoiceHold()
+    startRoomVoiceHold(e.isTrusted)
   }
 }
 
@@ -1874,16 +1881,28 @@ function onVoiceBtnKeyup(e: KeyboardEvent) {
   }
 }
 
+function onVoiceBtnBlur() {
+  if (voiceKeyHeld) {
+    voiceKeyHeld = false
+    endVoiceHold()
+  }
+}
+
 function onVoiceShortcutKeydown(e: KeyboardEvent) {
+  if (!e.isTrusted) return
   if (!state.voiceEnabled || state.activeThread || state.ui.view !== 'chat') return
   if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyV' && !e.repeat) {
     e.preventDefault()
     voiceShortcutHeld = true
-    startRoomVoiceHold()
+    startRoomVoiceHold(e.isTrusted)
   }
 }
 
 function onVoiceShortcutKeyup(e: KeyboardEvent) {
+  if (voiceKeyHeld && (e.key === ' ' || e.key === 'Enter')) {
+    voiceKeyHeld = false
+    if (isVoiceHolding()) endVoiceHold()
+  }
   if (!voiceShortcutHeld) return
   if (e.code === 'KeyV' || e.key === 'Alt') {
     voiceShortcutHeld = false
@@ -2512,6 +2531,7 @@ watch(
 
 <template>
   <section ref="mainRef" class="cm-main" :class="{ dragging }"
+           @dragenter="onDragEnter"
            @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
@@ -3274,6 +3294,7 @@ watch(
         @lostpointercapture="onVoicePointerUp"
         @keydown="onVoiceBtnKeydown"
         @keyup="onVoiceBtnKeyup"
+        @blur="onVoiceBtnBlur"
         @contextmenu.prevent
       >{{ voiceListeningHere ? 'Listening' : 'Talk' }}</button>
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend || checkingSend">{{ (verifyingSend || showCheckingSend) ? 'Checking…' : 'Send' }}</button>

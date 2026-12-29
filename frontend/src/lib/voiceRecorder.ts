@@ -1,18 +1,24 @@
 // Browser hold-to-talk recorder + dedicated CSP-isolated worker client.
 // Guarantees:
 // - Microphone tracks are always closed whenever a hold is not active.
-// - Tone plays only after the first real audio frame arrives from the mic.
+// - Tone plays only after the first non-zero audio frame (peak > 0) arrives;
+//   if only zeros arrive for 3 s, closes without tone and reports no sound.
 // - Normal release keeps mic open 330 ms for trailing syllables; interruption
-//   (hidden tab, blur, pointercancel, room change, disconnect) closes at once.
-// - Max hold is 30 s (warning at 25 s).
-// - Worker is terminated after 5 idle minutes to free browser memory; on the
-//   next press, microphone and worker start in parallel.
+//   (hidden tab, blur, pointercancel, room change, disconnect, 30 s cap) closes at once.
+// - Recording state and background transcription state are tracked separately so
+//   finishing an earlier transcription never hides an active microphone indicator.
+// - Worker load/transcribe requests time out after 30 s; worker terminates after
+//   5 idle minutes to free browser memory while keeping Browser Cache intact.
 
 export const VOICE_TRAILING_MS = 330
 export const VOICE_WARN_MS = 25_000
 export const VOICE_MAX_HOLD_MS = 30_000
+export const VOICE_SILENCE_TIMEOUT_MS = 3_000
+export const VOICE_LOAD_TIMEOUT_MS = 30_000
 export const VOICE_IDLE_TERMINATE_MS = 5 * 60 * 1000
 export const VOICE_TARGET_SAMPLE_RATE = 16_000
+export const VOICE_NO_SOUND_MESSAGE = 'No sound is coming from this microphone.'
+export const VOICE_WAIT_FOR_TONE_MESSAGE = 'Wait for the tone, then talk.'
 
 export type VoicePhase =
   | 'idle'
@@ -22,6 +28,8 @@ export type VoicePhase =
   | 'transcribing'
   | 'error'
 
+type RecordingPhase = 'idle' | 'opening' | 'listening' | 'trailing'
+
 export interface VoicePressTarget {
   channelId: string
   threadRootId?: string
@@ -30,9 +38,11 @@ export interface VoicePressTarget {
 }
 
 export interface VoiceTranscriptEvent {
+  pressId: number
   target: VoicePressTarget
   text: string
   interrupted: boolean
+  superseded: boolean
   pressToToneMs: number | null
   releaseToWordsMs: number
 }
@@ -63,13 +73,53 @@ export interface VoiceEnvironment {
   openAudioCapture: (
     workletUrl: string,
     onFirstSound: () => void,
+    signal?: AbortSignal,
   ) => Promise<VoiceAudioCaptureSession>
   playReadyTone: () => void
   now: () => number
   trailingMs?: number
   warnMs?: number
   maxHoldMs?: number
+  silenceTimeoutMs?: number
+  loadTimeoutMs?: number
   idleTerminateMs?: number
+}
+
+export function computePeak(samples: Float32Array): number {
+  let peak = 0
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i])
+    if (a > peak) peak = a
+  }
+  return peak
+}
+
+export async function clearAllVoiceCaches(): Promise<boolean> {
+  if (typeof caches === 'undefined') return false
+  try {
+    return await caches.delete('transformers-cache')
+  } catch {
+    return false
+  }
+}
+
+export async function pruneOldVoiceCaches(currentHash?: string): Promise<number> {
+  if (typeof caches === 'undefined') return 0
+  const keepPrefix = currentHash ? `/api/voice/${currentHash}/` : ''
+  let removed = 0
+  try {
+    const cache = await caches.open('transformers-cache')
+    const keys = await cache.keys()
+    for (const req of keys) {
+      const p = new URL(req.url, 'http://localhost').pathname
+      if (p.startsWith('/api/voice/') && (!keepPrefix || !p.startsWith(keepPrefix))) {
+        if (await cache.delete(req)) removed += 1
+      }
+    }
+  } catch {
+    /* private mode or CacheStorage unavailable */
+  }
+  return removed
 }
 
 export function resampleLinear(input: Float32Array, fromRate: number, toRate: number): Float32Array {
@@ -125,35 +175,46 @@ function defaultPlayReadyTone() {
   }
 }
 
-async function defaultOpenAudioCapture(
+function abortError(): Error {
+  const err = new Error('Voice capture aborted.')
+  err.name = 'AbortError'
+  return err
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(abortError())
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError())
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(v)
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(e)
+      },
+    )
+  })
+}
+
+export async function defaultOpenAudioCapture(
   workletUrl: string,
   onFirstSound: () => void,
+  signal?: AbortSignal,
 ): Promise<VoiceAudioCaptureSession> {
+  if (signal?.aborted) {
+    throw abortError()
+  }
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('This browser does not support microphone capture.')
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-  })
-
-  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-  if (!Ctor) {
-    stream.getTracks().forEach((t) => t.stop())
-    throw new Error('This browser does not support Web Audio.')
-  }
-
-  let ctx: AudioContext
-  try {
-    ctx = new Ctor({ sampleRate: VOICE_TARGET_SAMPLE_RATE })
-  } catch {
-    ctx = new Ctor()
-  }
 
   let closed = false
+  let stream: MediaStream | null = null
+  let ctx: AudioContext | null = null
   const chunks: Float32Array[] = []
   let firstFired = false
   let source: MediaStreamAudioSourceNode | null = null
@@ -167,29 +228,90 @@ async function defaultOpenAudioCapture(
     try { workletNode?.disconnect() } catch { /* ignore */ }
     try { scriptNode?.disconnect() } catch { /* ignore */ }
     try { source?.disconnect() } catch { /* ignore */ }
-    for (const track of stream.getTracks()) {
-      try { track.stop() } catch { /* ignore */ }
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try { track.stop() } catch { /* ignore */ }
+      }
     }
-    void ctx.close().catch(() => {})
+    if (ctx) {
+      void ctx.close().catch(() => {})
+    }
   }
 
+  const onSignalAbort = () => {
+    cleanup()
+  }
+  signal?.addEventListener('abort', onSignalAbort, { once: true })
+
   try {
-    if (ctx.state === 'suspended') {
-      await ctx.resume()
+    const gumPromise = navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    })
+    // CRITICAL LATE-RESOLVE GUARD: if aborted while the permission prompt was
+    // open, raceWithAbort rejects immediately; stop every track if getUserMedia
+    // resolves afterwards so the microphone never leaks.
+    void gumPromise.then(
+      (s) => {
+        if (closed || signal?.aborted) {
+          for (const track of s.getTracks()) {
+            try { track.stop() } catch { /* ignore */ }
+          }
+        }
+      },
+      () => {},
+    )
+    const gotStream = await raceWithAbort(gumPromise, signal)
+    stream = gotStream
+    if (signal?.aborted || closed) {
+      cleanup()
+      throw abortError()
     }
+
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctor) {
+      cleanup()
+      throw new Error('This browser does not support Web Audio.')
+    }
+
+    try {
+      ctx = new Ctor({ sampleRate: VOICE_TARGET_SAMPLE_RATE })
+    } catch {
+      ctx = new Ctor()
+    }
+
+    if (ctx.state === 'suspended') {
+      await raceWithAbort(ctx.resume(), signal)
+    }
+    if (signal?.aborted || closed) {
+      cleanup()
+      throw abortError()
+    }
+
     source = ctx.createMediaStreamSource(stream)
     if (ctx.audioWorklet && workletUrl) {
-      await ctx.audioWorklet.addModule(workletUrl)
+      await raceWithAbort(ctx.audioWorklet.addModule(workletUrl), signal)
+      if (signal?.aborted || closed) {
+        cleanup()
+        throw abortError()
+      }
       workletNode = new AudioWorkletNode(ctx, 'voice-capture-processor')
       workletNode.port.onmessage = (ev: MessageEvent) => {
         if (closed) return
         const samples = ev.data?.samples as Float32Array | undefined
         if (!samples || !samples.length) return
-        chunks.push(samples)
+        const peak = typeof ev.data?.peak === 'number' ? ev.data.peak : computePeak(samples)
         if (!firstFired) {
+          if (!(peak > 0)) return
           firstFired = true
+          chunks.push(samples)
           onFirstSound()
+          return
         }
+        chunks.push(samples)
       }
       source.connect(workletNode)
     } else {
@@ -199,11 +321,15 @@ async function defaultOpenAudioCapture(
         if (closed) return
         const data = ev.inputBuffer.getChannelData(0)
         if (!data.length) return
-        chunks.push(data.slice())
+        const peak = computePeak(data)
         if (!firstFired) {
+          if (!(peak > 0)) return
           firstFired = true
+          chunks.push(data.slice())
           onFirstSound()
+          return
         }
+        chunks.push(data.slice())
       }
       source.connect(scriptNode)
       scriptNode.connect(ctx.destination)
@@ -215,12 +341,14 @@ async function defaultOpenAudioCapture(
 
   return {
     stop: () => {
-      const rate = ctx.sampleRate || VOICE_TARGET_SAMPLE_RATE
+      signal?.removeEventListener('abort', onSignalAbort)
+      const rate = ctx?.sampleRate || VOICE_TARGET_SAMPLE_RATE
       cleanup()
       const merged = concatFloat32(chunks)
       return resampleLinear(merged, rate, VOICE_TARGET_SAMPLE_RATE)
     },
     abort: () => {
+      signal?.removeEventListener('abort', onSignalAbort)
       cleanup()
     },
   }
@@ -240,20 +368,31 @@ export interface VoiceControllerHooks {
   onWarnSoon: (secondsLeft: number) => void
   onTranscript: (ev: VoiceTranscriptEvent) => void
   onError: (ev: VoiceErrorEvent) => void
+  onNotice?: (message: string) => void
 }
 
 export class VoiceController {
   private worker: VoiceWorkerLike | null = null
   private workerReadyPromise: Promise<void> | null = null
   private workerReqSeq = 0
-  private pendingWorkerReqs = new Map<number, { resolve: (data: any) => void; reject: (err: Error) => void }>()
+  private pendingWorkerReqs = new Map<
+    number,
+    { resolve: (data: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> | null }
+  >()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
 
   private phase: VoicePhase = 'idle'
+  private recordingPhase: RecordingPhase = 'idle'
+  private recordingDetail = ''
+  private transcribingCount = 0
+  private transcribeChain: Promise<void> = Promise.resolve()
+  private errorDetail = ''
+
   private pressSeq = 0
   private activePressId = 0
   private activeTarget: VoicePressTarget | null = null
   private activeSession: VoiceAudioCaptureSession | null = null
+  private activeAbort: AbortController | null = null
   private pressStartedAt = 0
   private pressToToneMs: number | null = null
   private gotFirstSound = false
@@ -262,14 +401,18 @@ export class VoiceController {
   private trailingTimer: ReturnType<typeof setTimeout> | null = null
   private warnTimer: ReturnType<typeof setTimeout> | null = null
   private maxTimer: ReturnType<typeof setTimeout> | null = null
+  private silenceTimer: ReturnType<typeof setTimeout> | null = null
 
   private retryAudio: Float32Array | null = null
   private retryTarget: VoicePressTarget | null = null
   private retryInterrupted = false
+  private destroyed = false
 
   private readonly trailingMs: number
   private readonly warnMs: number
   private readonly maxHoldMs: number
+  private readonly silenceTimeoutMs: number
+  private readonly loadTimeoutMs: number
   private readonly idleTerminateMs: number
 
   constructor(
@@ -280,6 +423,8 @@ export class VoiceController {
     this.trailingMs = env.trailingMs ?? VOICE_TRAILING_MS
     this.warnMs = env.warnMs ?? VOICE_WARN_MS
     this.maxHoldMs = env.maxHoldMs ?? VOICE_MAX_HOLD_MS
+    this.silenceTimeoutMs = env.silenceTimeoutMs ?? VOICE_SILENCE_TIMEOUT_MS
+    this.loadTimeoutMs = env.loadTimeoutMs ?? VOICE_LOAD_TIMEOUT_MS
     this.idleTerminateMs = env.idleTerminateMs ?? VOICE_IDLE_TERMINATE_MS
   }
 
@@ -291,17 +436,42 @@ export class VoiceController {
     return this.holding
   }
 
+  get isRecording(): boolean {
+    return this.recordingPhase !== 'idle'
+  }
+
   get isTranscribing(): boolean {
-    return this.phase === 'transcribing'
+    return this.transcribingCount > 0
   }
 
   get hasRetryAudio(): boolean {
     return this.retryAudio !== null && this.retryTarget !== null
   }
 
-  private setPhase(phase: VoicePhase, detail?: string) {
-    this.phase = phase
-    this.hooks.onPhaseChange(phase, detail)
+  private syncPhase() {
+    let nextPhase: VoicePhase
+    let nextDetail = ''
+    if (this.recordingPhase !== 'idle') {
+      nextPhase = this.recordingPhase
+      nextDetail = this.recordingDetail
+    } else if (this.transcribingCount > 0) {
+      nextPhase = 'transcribing'
+      nextDetail = 'Writing your words down…'
+    } else if (this.errorDetail) {
+      nextPhase = 'error'
+      nextDetail = this.errorDetail
+    } else {
+      nextPhase = 'idle'
+      nextDetail = ''
+    }
+    this.phase = nextPhase
+    this.hooks.onPhaseChange(nextPhase, nextDetail)
+  }
+
+  private setRecordingPhase(next: RecordingPhase, detail = '') {
+    this.recordingPhase = next
+    this.recordingDetail = detail
+    this.syncPhase()
   }
 
   private clearHoldTimers() {
@@ -317,6 +487,10 @@ export class VoiceController {
       clearTimeout(this.maxTimer)
       this.maxTimer = null
     }
+    if (this.silenceTimer !== null) {
+      clearTimeout(this.silenceTimer)
+      this.silenceTimer = null
+    }
   }
 
   private scheduleIdleTerminate() {
@@ -324,7 +498,7 @@ export class VoiceController {
     if (this.idleTerminateMs <= 0) return
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      if (this.phase === 'idle' && !this.holding) {
+      if (this.recordingPhase === 'idle' && this.transcribingCount === 0 && !this.holding) {
         this.terminateWorker()
       }
     }, this.idleTerminateMs)
@@ -345,6 +519,7 @@ export class VoiceController {
     }
     this.workerReadyPromise = null
     for (const [, pending] of this.pendingWorkerReqs) {
+      if (pending.timer !== null) clearTimeout(pending.timer)
       pending.reject(new Error('Voice worker terminated'))
     }
     this.pendingWorkerReqs.clear()
@@ -363,12 +538,16 @@ export class VoiceController {
       const req = this.pendingWorkerReqs.get(data.id)
       if (!req) return
       this.pendingWorkerReqs.delete(data.id)
+      if (req.timer !== null) clearTimeout(req.timer)
       if (data.ok) req.resolve(data)
       else req.reject(new Error(data.error || 'Voice worker error'))
     }
     w.onerror = (ev: ErrorEvent) => {
       const err = new Error(ev.message || 'Voice worker failed to load')
-      for (const [, pending] of this.pendingWorkerReqs) pending.reject(err)
+      for (const [, pending] of this.pendingWorkerReqs) {
+        if (pending.timer !== null) clearTimeout(pending.timer)
+        pending.reject(err)
+      }
       this.pendingWorkerReqs.clear()
       this.workerReadyPromise = null
       this.worker = null
@@ -385,12 +564,25 @@ export class VoiceController {
   private callWorker(payload: Record<string, unknown>, transfer?: Transferable[]): Promise<any> {
     if (!this.worker) return Promise.reject(new Error('Voice worker not started'))
     const id = ++this.workerReqSeq
+    const activeWorker = this.worker
     return new Promise((resolve, reject) => {
-      this.pendingWorkerReqs.set(id, { resolve, reject })
+      let timer: ReturnType<typeof setTimeout> | null = null
+      if (this.loadTimeoutMs > 0) {
+        timer = setTimeout(() => {
+          const req = this.pendingWorkerReqs.get(id)
+          if (!req) return
+          this.pendingWorkerReqs.delete(id)
+          if (this.worker === activeWorker) {
+            this.terminateWorker()
+          }
+          reject(new Error('Voice model timed out.'))
+        }, this.loadTimeoutMs)
+      }
+      this.pendingWorkerReqs.set(id, { resolve, reject, timer })
       if (transfer && transfer.length) {
-        this.worker!.postMessage({ ...payload, id }, transfer)
+        activeWorker.postMessage({ ...payload, id }, transfer)
       } else {
-        this.worker!.postMessage({ ...payload, id })
+        activeWorker.postMessage({ ...payload, id })
       }
     })
   }
@@ -400,8 +592,14 @@ export class VoiceController {
   }
 
   startHold(target: VoicePressTarget) {
-    if (this.holding || this.phase === 'opening' || this.phase === 'listening' || this.phase === 'trailing') {
+    if (this.holding || this.recordingPhase === 'opening' || this.recordingPhase === 'listening') {
       return
+    }
+    // If the user presses Talk again during the 330 ms trailing window of the
+    // previous press, finish that press immediately (marked interrupted so it
+    // never auto-sends) and start the new press right away.
+    if (this.recordingPhase === 'trailing') {
+      this.finishHold(this.activePressId, true, false)
     }
     const base = this.getAssetBaseUrl()
     if (!base) return
@@ -409,14 +607,49 @@ export class VoiceController {
     const pressId = ++this.pressSeq
     this.activePressId = pressId
     this.activeTarget = { ...target }
+    const abortCtrl = new AbortController()
+    this.activeAbort = abortCtrl
     this.holding = true
     this.gotFirstSound = false
     this.pressStartedAt = this.env.now()
     this.pressToToneMs = null
-    this.retryAudio = null
-    this.retryTarget = null
+    // Preserve retryAudio/retryTarget until a new recording produces words or user dismisses/retries.
+    if (!this.hasRetryAudio) {
+      this.errorDetail = ''
+    }
     this.clearHoldTimers()
-    this.setPhase('opening', 'Opening the microphone. Please wait for the tone…')
+    this.setRecordingPhase('opening', 'Opening the microphone. Please wait for the tone…')
+
+    // 30 s hard cap ALWAYS counts from the press (not only from first sound),
+    // so a hung audio resume/worklet fetch can never leave the microphone open.
+    this.maxTimer = setTimeout(() => {
+      this.maxTimer = null
+      if (this.activePressId !== pressId || !this.holding) return
+      if (this.gotFirstSound && this.activeSession) {
+        // Treat the 30 s limit as an interruption so auto-send never starts while still holding.
+        this.finishHold(pressId, true, true)
+      } else {
+        const tgt = this.activeTarget
+        this.activePressId = ++this.pressSeq
+        this.holding = false
+        this.clearHoldTimers()
+        abortCtrl.abort()
+        if (this.activeAbort === abortCtrl) this.activeAbort = null
+        if (this.activeSession) {
+          this.activeSession.abort()
+          this.activeSession = null
+        }
+        this.activeTarget = null
+        if (!this.hasRetryAudio) {
+          this.errorDetail = VOICE_NO_SOUND_MESSAGE
+        }
+        this.setRecordingPhase('idle')
+        this.scheduleIdleTerminate()
+        if (tgt) {
+          this.hooks.onError({ target: tgt, message: VOICE_NO_SOUND_MESSAGE, canRetry: false })
+        }
+      }
+    }, this.maxHoldMs)
 
     // Start model worker in parallel with microphone open so nobody waits before talking.
     void this.ensureWorkerLoaded().catch(() => {
@@ -425,43 +658,83 @@ export class VoiceController {
 
     const workletUrl = `${base}/capture-worklet.js`
     void this.env.openAudioCapture(workletUrl, () => {
-      // Real sound arrived from the microphone.
+      // Real non-zero sound arrived from the microphone.
       if (this.activePressId !== pressId || !this.holding) return
       if (this.gotFirstSound) return
       this.gotFirstSound = true
+      if (this.silenceTimer !== null) {
+        clearTimeout(this.silenceTimer)
+        this.silenceTimer = null
+      }
       this.pressToToneMs = Math.max(0, Math.round(this.env.now() - this.pressStartedAt))
       this.env.playReadyTone()
-      this.setPhase('listening', 'Talk now.')
+      this.setRecordingPhase('listening', 'Talk now.')
+      const elapsed = Math.max(0, this.env.now() - this.pressStartedAt)
+      const warnDelay = Math.max(0, this.warnMs - elapsed)
       this.warnTimer = setTimeout(() => {
         if (this.activePressId === pressId && this.holding) {
           this.hooks.onWarnSoon(Math.max(1, Math.round((this.maxHoldMs - this.warnMs) / 1000)))
         }
-      }, this.warnMs)
-      this.maxTimer = setTimeout(() => {
-        if (this.activePressId === pressId && this.holding) {
-          this.finishHold(pressId, false, true)
-        }
-      }, this.maxHoldMs)
-    }).then((session) => {
+      }, warnDelay)
+    }, abortCtrl.signal).then((session) => {
       // CRITICAL ZERO-LEAK GUARD: if user already let go or cancelled while
       // the browser was asking for permission, close every track immediately!
-      if (this.activePressId !== pressId || !this.holding) {
+      if (this.activePressId !== pressId || !this.holding || abortCtrl.signal.aborted) {
         session.abort()
         return
       }
       this.activeSession = session
+      // Start the 3 s silence cutoff only after the microphone stream is open
+      // so time spent answering a browser permission dialog never triggers it.
+      if (!this.gotFirstSound && this.silenceTimeoutMs > 0) {
+        this.silenceTimer = setTimeout(() => {
+          this.silenceTimer = null
+          if (this.activePressId !== pressId || !this.holding || this.gotFirstSound) return
+          const tgt = this.activeTarget
+          this.activePressId = ++this.pressSeq
+          this.holding = false
+          this.clearHoldTimers()
+          abortCtrl.abort()
+          if (this.activeAbort === abortCtrl) this.activeAbort = null
+          if (this.activeSession) {
+            this.activeSession.abort()
+            this.activeSession = null
+          }
+          this.activeTarget = null
+          if (!this.hasRetryAudio) {
+            this.errorDetail = VOICE_NO_SOUND_MESSAGE
+          }
+          this.setRecordingPhase('idle')
+          this.scheduleIdleTerminate()
+          if (tgt) {
+            this.hooks.onError({
+              target: tgt,
+              message: VOICE_NO_SOUND_MESSAGE,
+              canRetry: false,
+            })
+          }
+        }, this.silenceTimeoutMs)
+      }
     }).catch((err) => {
-      if (this.activePressId !== pressId) return
+      if (this.activePressId !== pressId || abortCtrl.signal.aborted) return
+      const tgt = this.activeTarget
       this.holding = false
       this.clearHoldTimers()
+      if (this.activeAbort === abortCtrl) this.activeAbort = null
       this.activeSession = null
+      this.activeTarget = null
       const msg = err instanceof Error ? err.message : String(err)
       const friendly = /NotAllowedError|Permission|denied/i.test(msg)
         ? 'Microphone permission was not granted.'
         : msg || 'Could not open the microphone.'
-      this.setPhase('error', friendly)
-      this.hooks.onError({ target: this.activeTarget!, message: friendly, canRetry: false })
-      this.activeTarget = null
+      if (!this.hasRetryAudio) {
+        this.errorDetail = friendly
+      }
+      this.setRecordingPhase('idle')
+      this.scheduleIdleTerminate()
+      if (tgt) {
+        this.hooks.onError({ target: tgt, message: friendly, canRetry: false })
+      }
     })
   }
 
@@ -475,21 +748,26 @@ export class VoiceController {
     this.holding = false
     this.clearHoldTimers()
 
-    // If mic hasn't even opened yet (released while permission prompt open),
-    // abort cleanly so permission arriving later never records anything.
+    // Released before the ready tone (permission prompt still open, hung audio resume,
+    // or only zeros so far): abort immediately so tracks close at 0 ms.
     if (!this.activeSession || !this.gotFirstSound) {
-      this.activePressId = ++this.pressSeq // invalidate in-flight getUserMedia
+      this.activePressId = ++this.pressSeq
+      if (this.activeAbort) {
+        this.activeAbort.abort()
+        this.activeAbort = null
+      }
       if (this.activeSession) {
         this.activeSession.abort()
         this.activeSession = null
       }
       this.activeTarget = null
-      this.setPhase('idle')
+      this.setRecordingPhase('idle')
       this.scheduleIdleTerminate()
+      this.hooks.onNotice?.(VOICE_WAIT_FOR_TONE_MESSAGE)
       return
     }
 
-    this.setPhase('trailing', 'Writing your words down…')
+    this.setRecordingPhase('trailing', 'Writing your words down…')
     this.trailingTimer = setTimeout(() => {
       this.trailingTimer = null
       this.finishHold(pressId, false, false)
@@ -503,19 +781,23 @@ export class VoiceController {
    * room's draft (marked interrupted=true so auto-send never starts).
    */
   interruptHold(discardAudio = false) {
-    if (!this.holding && this.phase !== 'trailing' && this.phase !== 'opening') return
+    if (!this.holding && this.recordingPhase === 'idle') return
     const pressId = this.activePressId
     this.holding = false
     this.clearHoldTimers()
 
     if (discardAudio || !this.activeSession || !this.gotFirstSound) {
       this.activePressId = ++this.pressSeq
+      if (this.activeAbort) {
+        this.activeAbort.abort()
+        this.activeAbort = null
+      }
       if (this.activeSession) {
         this.activeSession.abort()
         this.activeSession = null
       }
       this.activeTarget = null
-      this.setPhase('idle')
+      this.setRecordingPhase('idle')
       this.scheduleIdleTerminate()
       return
     }
@@ -523,92 +805,118 @@ export class VoiceController {
     this.finishHold(pressId, true, false)
   }
 
-  private finishHold(pressId: number, interrupted: boolean, hitMaxCap: boolean) {
+  private finishHold(pressId: number, interrupted: boolean, _hitMaxCap: boolean) {
     if (this.activePressId !== pressId) return
     this.holding = false
     this.clearHoldTimers()
     const session = this.activeSession
     const target = this.activeTarget
+    const pressToToneMs = this.pressToToneMs
+    this.activeAbort = null
     this.activeSession = null
     this.activeTarget = null
 
     if (!session || !target) {
-      this.setPhase('idle')
+      this.setRecordingPhase('idle')
       this.scheduleIdleTerminate()
       return
     }
 
     const audio = session.stop()
     if (!audio.length) {
-      this.setPhase('idle')
+      this.setRecordingPhase('idle')
       this.scheduleIdleTerminate()
       return
     }
 
     const releaseAt = this.env.now()
-    void this.transcribeCaptured(
-      audio,
-      target,
-      interrupted,
-      hitMaxCap ? this.pressToToneMs : this.pressToToneMs,
-      releaseAt,
+    this.transcribingCount += 1
+    this.setRecordingPhase('idle')
+
+    this.transcribeChain = this.transcribeChain.then(() =>
+      this.transcribeCaptured(pressId, audio, target, interrupted, pressToToneMs, releaseAt),
     )
   }
 
   private async transcribeCaptured(
+    pressId: number,
     audio: Float32Array,
     target: VoicePressTarget,
     interrupted: boolean,
     pressToToneMs: number | null,
     releaseAt: number,
+    isRetry = false,
   ) {
-    this.setPhase('transcribing', 'Writing your words down…')
     try {
       await this.ensureWorkerLoaded()
+      if (this.destroyed) return
       const copy = audio.slice()
       const res = await this.callWorker({ type: 'transcribe', audio: copy }, [copy.buffer])
+      if (this.destroyed) return
       const text = typeof res?.text === 'string' ? res.text.trim() : ''
       const releaseToWordsMs = Math.max(0, Math.round(this.env.now() - releaseAt))
-      this.retryAudio = null
-      this.retryTarget = null
-      this.setPhase('idle')
-      this.scheduleIdleTerminate()
+      if (isRetry || text.length > 0) {
+        this.retryAudio = null
+        this.retryTarget = null
+        this.errorDetail = ''
+      }
+      const superseded = !isRetry && (pressId !== this.pressSeq || this.recordingPhase !== 'idle')
       this.hooks.onTranscript({
+        pressId,
         target,
         text,
         interrupted,
+        superseded,
         pressToToneMs,
         releaseToWordsMs,
       })
-    } catch (err) {
+    } catch {
+      if (this.destroyed) return
       this.retryAudio = audio
       this.retryTarget = target
       this.retryInterrupted = interrupted
-      const msg = err instanceof Error ? err.message : String(err)
-      this.setPhase('error', msg || 'Could not load voice model.')
+      this.errorDetail = 'Could not transcribe right now. Your recording is still in memory.'
       this.hooks.onError({
         target,
-        message: 'Could not transcribe right now. Your recording is still in memory.',
+        message: this.errorDetail,
         canRetry: true,
       })
+    } finally {
+      if (this.destroyed) return
+      this.transcribingCount = Math.max(0, this.transcribingCount - 1)
+      this.syncPhase()
+      if (this.recordingPhase === 'idle' && this.transcribingCount === 0) {
+        this.scheduleIdleTerminate()
+      }
     }
   }
 
   async retryTranscription() {
-    if (!this.retryAudio || !this.retryTarget || this.phase === 'transcribing') return
+    if (!this.retryAudio || !this.retryTarget || this.transcribingCount > 0) return
     const audio = this.retryAudio
     const target = this.retryTarget
     const interrupted = this.retryInterrupted
-    await this.transcribeCaptured(audio, target, interrupted, null, this.env.now())
+    this.transcribingCount += 1
+    this.syncPhase()
+    const run = this.transcribeChain.then(() =>
+      this.transcribeCaptured(this.pressSeq, audio, target, interrupted, null, this.env.now(), true),
+    )
+    this.transcribeChain = run
+    await run
   }
 
   dismissError() {
     this.retryAudio = null
     this.retryTarget = null
-    if (this.phase === 'error') this.setPhase('idle')
+    this.errorDetail = ''
+    this.syncPhase()
   }
 
   destroy() {
+    this.destroyed = true
+    this.retryAudio = null
+    this.retryTarget = null
+    this.errorDetail = ''
     this.interruptHold(true)
     this.terminateWorker()
   }

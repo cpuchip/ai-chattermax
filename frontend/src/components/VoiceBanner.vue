@@ -28,8 +28,16 @@ const showStatus = computed(() =>
   matchesScope.value &&
   (voiceState.phase === 'opening' || voiceState.phase === 'listening' || voiceState.phase === 'trailing' || voiceState.phase === 'transcribing'),
 )
-const showError = computed(() => matchesScope.value && voiceState.phase === 'error' && Boolean(voiceState.errorText))
-const showNothingHeard = computed(() => matchesScope.value && voiceState.nothingHeardNotice && voiceState.phase === 'idle')
+const showError = computed(() =>
+  matchesScope.value &&
+  Boolean(voiceState.errorText) &&
+  (voiceState.phase === 'error' || (voiceState.canRetry && voiceState.phase === 'idle')),
+)
+const showNotice = computed(() =>
+  matchesScope.value &&
+  Boolean(voiceState.noticeText) &&
+  (voiceState.phase === 'idle' || voiceState.phase === 'error'),
+)
 const showSuggestions = computed(() =>
   voiceState.suggestions.length > 0 &&
   voiceState.suggestionsChannelId === props.channelId &&
@@ -69,8 +77,8 @@ const countdownSec = computed(() => Math.max(1, Math.ceil(voiceState.countdownRe
     <span v-if="voiceState.warnSecondsLeft > 0" class="cm-voice-warn">{{ voiceState.warnSecondsLeft }}s left</span>
   </div>
 
-  <div v-if="showNothingHeard" class="cm-voice-status" role="status" aria-live="polite">
-    <span>Nothing heard.</span>
+  <div v-if="showNotice" class="cm-voice-status" role="status" aria-live="polite">
+    <span>{{ voiceState.noticeText }}</span>
   </div>
 
   <div v-if="showError" class="cm-voice-card cm-voice-err-card" role="alert">
