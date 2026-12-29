@@ -448,4 +448,46 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     expect(top).toBe(1204)
     w.unmount()
   })
+
+  it('still loads older messages when scrolling up after jumping to an older viewingAround window', async () => {
+    state.messages.r1 = Array.from({ length: 51 }, (_, i) => makeMsg(i + 25))
+    state.viewingAround.r1 = true
+    state.hasOlder.r1 = true
+    const w = mount(RoomView)
+    await flushPromises()
+    const scroller = w.find('.cm-msgs').element as HTMLElement
+    let top = 1200
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 600 })
+    Object.defineProperty(scroller, 'scrollHeight', {
+      configurable: true,
+      get: () => 2500 + Math.max(0, scroller.querySelectorAll('[data-msg-id]').length - 51) * 50,
+    })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => { top = v },
+    })
+
+    const aroundSpy = vi.spyOn(api, 'roomMessagesAround').mockResolvedValueOnce({
+      messages: [
+        ...Array.from({ length: 24 }, (_, i) => makeMsg(i + 1)),
+        makeMsg(25),
+      ],
+      targetId: 'm-25',
+      hasOlder: false,
+      hasNewer: true,
+      changeSeq: 0,
+    })
+
+    top = 40
+    await w.find('.cm-msgs').trigger('scroll')
+    await flushPromises()
+
+    expect(aroundSpy).toHaveBeenCalledWith('r1', 'm-25')
+    expect(state.messages.r1[0].id).toBe('m-1')
+    expect(state.messages.r1.length).toBe(75)
+    expect(state.hasOlder.r1).toBe(false)
+    expect(top).toBe(1240)
+    w.unmount()
+  })
 })

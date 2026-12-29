@@ -2606,6 +2606,7 @@ async function maybeLoadOlder() {
   if (!ch || !el || loadingOlder.value) return
   if (nearBottom.value || el.scrollTop > 120) return
   if (!state.hasOlder[ch]) return
+  const wasViewingAround = Boolean(state.viewingAround[ch])
   loadingOlder.value = true
   let prevScrollHeight = 0
   let prevScrollTop = 0
@@ -2614,7 +2615,7 @@ async function maybeLoadOlder() {
   let didPrepend = false
   try {
     const added = await actions.loadOlderMessages(ch, !!dm.value, () => {
-      if (activeCh.value !== ch || scroller.value !== el || nearBottom.value || state.viewingAround[ch]) {
+      if (activeCh.value !== ch || scroller.value !== el || nearBottom.value || Boolean(state.viewingAround[ch]) !== wasViewingAround) {
         return false
       }
       prevScrollHeight = el.scrollHeight
