@@ -26,10 +26,15 @@ watch(() => state.currentServerId, () => {
     activeCtrl.abort()
     activeCtrl = null
   }
+  scope.value = 'all'
   busy.value = false
   hits.value = []
   searched.value = false
   err.value = ''
+})
+
+watch(canScopeRoom, (ok) => {
+  if (!ok) scope.value = 'all'
 })
 
 function close() {
@@ -66,7 +71,7 @@ async function runSearch() {
       state.currentServerId,
       {
         q,
-        roomId: scope.value === 'room' && currentRoom.value ? currentRoom.value.id : undefined,
+        roomId: scope.value === 'room' && canScopeRoom.value && currentRoom.value ? currentRoom.value.id : undefined,
         sender: sender.value.trim() || undefined,
         after: afterDate.value || undefined,
         before: beforeDate.value || undefined,
@@ -112,11 +117,11 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('keydown', onKeydown, true)
   void nextTick(() => inputRef.value?.focus())
 })
 onUnmounted(() => {
-  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('keydown', onKeydown, true)
   if (activeCtrl) activeCtrl.abort()
 })
 </script>

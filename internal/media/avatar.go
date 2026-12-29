@@ -96,11 +96,41 @@ func ProcessAvatar(ctx context.Context, raw []byte) (AvatarResult, error) {
 	oy := b.Min.Y + (h-side)/2
 
 	dst := image.NewRGBA(image.Rect(0, 0, AvatarDim, AvatarDim))
+	// Background fill (#111f38) used when compositing transparent PNG avatars.
+	const bgR, bgG, bgB uint32 = 0x11 << 8, 0x1f << 8, 0x38 << 8
 	for y := 0; y < AvatarDim; y++ {
-		sy := oy + y*side/AvatarDim
+		y0 := oy + y*side/AvatarDim
+		y1 := oy + (y+1)*side/AvatarDim
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
 		for x := 0; x < AvatarDim; x++ {
-			sx := ox + x*side/AvatarDim
-			dst.Set(x, y, img.At(sx, sy))
+			x0 := ox + x*side/AvatarDim
+			x1 := ox + (x+1)*side/AvatarDim
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			var sumR, sumG, sumB, count uint64
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					r, g, b, a := img.At(sx, sy).RGBA()
+					if a < 0xffff {
+						inv := 0xffff - a
+						r = r + (bgR*inv)/0xffff
+						g = g + (bgG*inv)/0xffff
+						b = b + (bgB*inv)/0xffff
+					}
+					sumR += uint64(r)
+					sumG += uint64(g)
+					sumB += uint64(b)
+					count++
+				}
+			}
+			off := dst.PixOffset(x, y)
+			dst.Pix[off+0] = uint8((sumR / count) >> 8)
+			dst.Pix[off+1] = uint8((sumG / count) >> 8)
+			dst.Pix[off+2] = uint8((sumB / count) >> 8)
+			dst.Pix[off+3] = 0xff
 		}
 	}
 

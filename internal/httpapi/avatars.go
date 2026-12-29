@@ -80,6 +80,8 @@ func (a *API) uploadMyAvatar(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, err.Error())
 		case errors.Is(err, media.ErrEmptyFile), errors.Is(err, media.ErrUnsupportedMedia):
 			writeErr(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, context.DeadlineExceeded):
+			writeErr(w, http.StatusServiceUnavailable, "Picture processing is busy right now. Please try again in a moment.")
 		default:
 			writeErr(w, http.StatusInternalServerError, "Could not process picture.")
 		}

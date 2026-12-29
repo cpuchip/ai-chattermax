@@ -87,11 +87,11 @@ function onWinKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  window.addEventListener('keydown', onWinKeydown)
+  window.addEventListener('keydown', onWinKeydown, true)
   void nextTick(() => inputRef.value?.focus())
 })
 onUnmounted(() => {
-  window.removeEventListener('keydown', onWinKeydown)
+  window.removeEventListener('keydown', onWinKeydown, true)
 })
 </script>
 

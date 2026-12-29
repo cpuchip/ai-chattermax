@@ -83,7 +83,14 @@ func (h *Hub) unregister(c *Client) []string {
 
 type disconnectedClient struct {
 	client *Client
+	who    Participant
 	chans  []string
+}
+
+func (h *Hub) snapshotWho(c *Client) Participant {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return c.who
 }
 
 func (h *Hub) disconnectMatching(match func(*Client) bool) {
@@ -119,13 +126,14 @@ func (h *Hub) disconnectMatching(match func(*Client) bool) {
 		if c.who.Kind == "persona" && !h.hasPersonaConnectionLocked(c.who.ID) {
 			delete(h.statuses, c.who.ID)
 		}
-		dropped = append(dropped, disconnectedClient{client: c, chans: chans})
+		dropped = append(dropped, disconnectedClient{client: c, who: c.who, chans: chans})
 	}
 	h.mu.Unlock()
 
 	for _, d := range dropped {
+		who := d.who
 		for _, ch := range d.chans {
-			h.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &d.client.who}), d.client)
+			h.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &who}), d.client)
 		}
 		d.client.closeSend()
 		if d.client.conn != nil {

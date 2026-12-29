@@ -156,8 +156,9 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona) {
 	defer func() {
 		chans := h.hub.unregister(c)
+		who := h.hub.snapshotWho(c)
 		for _, ch := range chans {
-			h.hub.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &c.who}), c)
+			h.hub.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &who}), c)
 		}
 		c.closeSend()
 		c.conn.Close()
@@ -262,7 +263,8 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 			c.enqueue(marshal(castFrame{Type: "cast", Channel: channel, Cast: cast}))
 		}
 	}
-	h.hub.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "join", Who: &c.who}), c)
+	who := h.hub.snapshotWho(c)
+	h.hub.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "join", Who: &who}), c)
 }
 
 func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
@@ -927,8 +929,10 @@ func (h *Handler) handleMood(c *Client, f clientFrame, human *store.User) {
 		log.Printf("gateway mood: %v", err)
 		return
 	}
-	for _, ch := range h.hub.setMood(c, f.Mood) {
-		h.hub.broadcast(ch, marshal(moodFrame{Type: "mood", Channel: ch, Who: c.who}), nil)
+	chans := h.hub.setMood(c, f.Mood)
+	who := h.hub.snapshotWho(c)
+	for _, ch := range chans {
+		h.hub.broadcast(ch, marshal(moodFrame{Type: "mood", Channel: ch, Who: who}), nil)
 	}
 }
 
@@ -997,9 +1001,10 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 		log.Printf("gateway reaction: %v", err)
 		return
 	}
+	who := h.hub.snapshotWho(c)
 	h.hub.broadcast(f.Channel, marshal(reactionFrame{
 		Type: "reaction", Channel: f.Channel, MessageID: f.MessageID,
-		Emoji: emoji, EmojiName: emojiName, Op: f.Op, Who: c.who,
+		Emoji: emoji, EmojiName: emojiName, Op: f.Op, Who: who,
 	}), nil)
 }
 

@@ -129,10 +129,33 @@ describe('Search, Quick Switcher, and Profile Pictures', () => {
     expect(state.ui.searchOpen).toBe(true)
     expect(w.find('.cm-search-modal').exists()).toBe(true)
 
-    // Esc closes SearchModal even when focus is on body
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    // Esc closes SearchModal in capture phase without triggering a document Escape listener
+    // (such as an open ThreadPanel or PicturePanel underneath).
+    const docEsc = vi.fn()
+    document.addEventListener('keydown', docEsc)
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await nextTick()
+      expect(state.ui.searchOpen).toBe(false)
+      expect(docEsc).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', docEsc)
+    }
+
+    // Same for QuickSwitcher: Escape is consumed in capture phase before reaching document listeners.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }))
     await nextTick()
-    expect(state.ui.searchOpen).toBe(false)
+    expect(state.ui.switcherOpen).toBe(true)
+    const docEsc2 = vi.fn()
+    document.addEventListener('keydown', docEsc2)
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await nextTick()
+      expect(state.ui.switcherOpen).toBe(false)
+      expect(docEsc2).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', docEsc2)
+    }
 
     // Topbar search button opens SearchModal
     await w.find('button.cm-search-btn').trigger('click')
@@ -178,6 +201,21 @@ describe('Search, Quick Switcher, and Profile Pictures', () => {
 
     await w.find('button.cm-search-hit').trigger('click')
     expect(openHitSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'm-thread-1', threadRootId: 'm-root-1' }))
+
+    // Scoping to current room resets back to 'all' and omits roomId when switching into a DM
+    // (even though state.currentRoomId remains populated).
+    await w.find('select.cm-search-scope').setValue('room')
+    state.currentDMId = 'dm-bob'
+    await nextTick()
+    expect((w.find('select.cm-search-scope').element as HTMLSelectElement).value).toBe('all')
+    searchSpy.mockClear()
+    await w.find('form.cm-search-form').trigger('submit')
+    await flushPromises()
+    expect(searchSpy).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ q: 'anchor', roomId: undefined }),
+      expect.any(AbortSignal),
+    )
     w.unmount()
   })
 

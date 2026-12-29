@@ -64,14 +64,14 @@ func (s *Store) SearchServerMessagesForUser(ctx context.Context, serverID, userI
 		  AND m.deleted_at IS NULL
 		  AND (r.visibility = 'public'
 		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2::uuid))
-		  AND ($4 = '' OR r.id::text = $4)
+		  AND ($4::uuid IS NULL OR r.id = $4::uuid)
 		  AND ($5 = '' OR COALESCE(sp.display_name, p.display_name, u.display_name, '') ILIKE $5 ESCAPE '\')
 		  AND ($6::timestamptz IS NULL OR m.created_at >= $6)
 		  AND ($7::timestamptz IS NULL OR m.created_at <= $7)
 		  AND m.tsv @@ websearch_to_tsquery('english', $3)
 		ORDER BY m.created_at DESC, m.id DESC
 		LIMIT $8`
-	rows, err := s.pool.Query(ctx, q, serverID, userID, qText, roomFilter, senderPattern, opts.After, opts.Before, limit)
+	rows, err := s.pool.Query(ctx, q, serverID, userID, qText, nullIfEmpty(roomFilter), senderPattern, opts.After, opts.Before, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -111,14 +111,14 @@ func (s *Store) SearchMessagesForPersona(ctx context.Context, personaID string, 
 		JOIN rooms r ON r.id = m.room_id
 		JOIN persona_room_grants g ON g.room_id = r.id AND g.persona_id = $1::uuid
 		WHERE m.deleted_at IS NULL
-		  AND ($3 = '' OR r.id::text = $3)
+		  AND ($3::uuid IS NULL OR r.id = $3::uuid)
 		  AND ($4 = '' OR COALESCE(sp.display_name, p.display_name, u.display_name, '') ILIKE $4 ESCAPE '\')
 		  AND ($5::timestamptz IS NULL OR m.created_at >= $5)
 		  AND ($6::timestamptz IS NULL OR m.created_at <= $6)
 		  AND m.tsv @@ websearch_to_tsquery('english', $2)
 		ORDER BY m.created_at DESC, m.id DESC
 		LIMIT $7`
-	rows, err := s.pool.Query(ctx, q, personaID, qText, roomFilter, senderPattern, opts.After, opts.Before, limit)
+	rows, err := s.pool.Query(ctx, q, personaID, qText, nullIfEmpty(roomFilter), senderPattern, opts.After, opts.Before, limit)
 	if err != nil {
 		return nil, err
 	}
