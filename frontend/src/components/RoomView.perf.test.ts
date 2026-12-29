@@ -62,9 +62,59 @@ describe('RoomView render cache and row isolation', () => {
     state.messages.r1.push(makeMsg(501))
     await flushPromises()
     spy.mockClear()
+    // Trigger a shift to check cache retention.
     state.messages.r1.shift()
     await flushPromises()
     expect(spy).toHaveBeenCalledTimes(0)
+    w.unmount()
+  })
+
+  it('does not re-render existing message rows on keystrokes, scroll toggles, new messages, edits, or reactions', async () => {
+    const spy = vi.spyOn(markdown, 'renderMarkdown')
+    state.messages.r1 = Array.from({ length: 600 }, (_, i) => makeMsg(i + 1))
+    const w = mount(RoomView)
+    await flushPromises()
+    expect(spy).toHaveBeenCalledTimes(600)
+    spy.mockClear()
+
+    // 1. Typing 5 characters in the composer must not re-render any message row.
+    const ta = w.find('textarea.cm-input')
+    for (const val of ['h', 'he', 'hel', 'hell', 'hello']) {
+      await ta.setValue(val)
+    }
+    await flushPromises()
+    expect(spy).toHaveBeenCalledTimes(0)
+
+    // 2. Scrolling away from bottom (toggling nearBottom) must not re-render any message row.
+    const scrollerEl = w.find('.cm-msgs').element as HTMLElement
+    Object.defineProperty(scrollerEl, 'scrollHeight', { configurable: true, value: 40000 })
+    Object.defineProperty(scrollerEl, 'clientHeight', { configurable: true, value: 600 })
+    Object.defineProperty(scrollerEl, 'scrollTop', { configurable: true, writable: true, value: 10000 })
+    await w.find('.cm-msgs').trigger('scroll')
+    await flushPromises()
+    expect(spy).toHaveBeenCalledTimes(0)
+
+    // 3. Appending 1 new live message must render ONLY that 1 new row (not the prior 600).
+    state.messages.r1.push(makeMsg(601))
+    await flushPromises()
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(w.find('[data-msg-id="m-601"]').exists()).toBe(true)
+    spy.mockClear()
+
+    // 4. Adding a reaction to m-10 must update m-10's chips without re-rendering other rows.
+    const target = state.messages.r1.find((m) => m.id === 'm-10')!
+    target.reactions = [{ emoji: '👍', reactorId: 'u2', reactor: 'Bob', reactorKind: 'human' }]
+    await flushPromises()
+    expect(w.find('[data-msg-id="m-10"] .cm-chip .n').text()).toBe('1')
+    expect(w.find('[data-msg-id="m-10"] .cm-chip').attributes('title')).toContain('Bob')
+    expect(spy).toHaveBeenCalledTimes(0)
+
+    // 5. Editing m-10 must update ONLY m-10's rendered body (1 markdown render).
+    target.body = 'Updated body for ten'
+    target.editedAt = '2026-12-29T11:00:00Z'
+    await flushPromises()
+    expect(w.find('[data-msg-id="m-10"] .cm-bubble').text()).toContain('Updated body for ten')
+    expect(spy).toHaveBeenCalledTimes(1)
     w.unmount()
   })
 })
