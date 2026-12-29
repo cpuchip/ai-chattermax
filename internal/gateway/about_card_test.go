@@ -385,9 +385,12 @@ func TestMessageAboutCardServerRules(t *testing.T) {
 		t.Fatalf("expected spoken message about already-answered card to still land with aboutCard, got ok=%v msg=%+v", ok, afterAns)
 	}
 
-	// 7. Outsider human (not a member of privRoom) trying to link privCard gets the exact same uniform error as a missing card.
+	// 7. Server member outside privRoom trying to link privCard in pubRoom gets the exact same uniform error as a missing card.
 	outsider, err := st.UpsertUserBySubject(ctx, "out-"+suf, "Bob", "out-"+suf+"@example.com", "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddServerMember(ctx, sv1.ID, outsider.ID, "member"); err != nil {
 		t.Fatal(err)
 	}
 	outsiderClient := &Client{
