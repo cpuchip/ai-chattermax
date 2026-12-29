@@ -258,10 +258,13 @@ func TestGoogleAuthFlowSecurityAndRaces(t *testing.T) {
 		if rr.Header().Get("Referrer-Policy") != "no-referrer" {
 			t.Fatalf("expected Referrer-Policy: no-referrer, got %q", rr.Header().Get("Referrer-Policy"))
 		}
+		if rr.Header().Get("Permissions-Policy") != "microphone=(self)" {
+			t.Fatalf("expected Permissions-Policy: microphone=(self), got %q", rr.Header().Get("Permissions-Policy"))
+		}
 		csp := rr.Header().Get("Content-Security-Policy")
 		wantFormAction := "form-action 'self' " + issuer.server.URL
-		if !strings.Contains(csp, wantFormAction) {
-			t.Fatalf("invite CSP must include %q so Chromium allows POST->redirect to AuthURL; got %q", wantFormAction, csp)
+		if !strings.Contains(csp, wantFormAction) || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "base-uri 'none'") {
+			t.Fatalf("invite CSP must include %q, frame-ancestors, and base-uri; got %q", wantFormAction, csp)
 		}
 		if !strings.Contains(rr.Body.String(), `action="/auth/google/login"`) || !strings.Contains(rr.Body.String(), `method="post"`) {
 			t.Fatalf("invite landing should render POST form to /auth/google/login")

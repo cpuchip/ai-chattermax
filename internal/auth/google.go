@@ -493,6 +493,8 @@ func setSensitivePageHeaders(w http.ResponseWriter) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Permissions-Policy", "microphone=(self)")
 }
 
 // GoogleLoginHandler starts the Google OIDC PKCE flow (GET for normal login,
@@ -720,7 +722,7 @@ var authErrTmpl = template.Must(template.New("err").Parse(`<!doctype html>
 func writeAuthErrorPage(w http.ResponseWriter, code int, msg string) {
 	setSensitivePageHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'")
 	w.WriteHeader(code)
 	_ = authErrTmpl.Execute(w, struct{ Message string }{Message: msg})
 }
@@ -748,7 +750,7 @@ func (s *Service) InviteLandingHandler(w http.ResponseWriter, r *http.Request) {
 	if authOrigin := urlOrigin(s.google.cfg.AuthURL); authOrigin != "" {
 		formAction += " " + authOrigin
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action "+formAction)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action "+formAction)
 	rawToken := strings.TrimSpace(r.PathValue("token"))
 	tokenHash := store.HashInviteToken(rawToken)
 	serverName, valid, err := s.store.InviteStatusByHash(r.Context(), tokenHash)

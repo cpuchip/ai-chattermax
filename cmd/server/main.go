@@ -32,7 +32,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "release-called-by-name-2026-12-28"
+const buildTag = "release-page-rules-2026-12-29"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
@@ -419,11 +419,14 @@ func personalSlug(name string) string {
 	return fmt.Sprintf("%s-%x", base, time.Now().UnixNano()%0xffffff)
 }
 
+const spaCSP = "frame-ancestors 'none'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-src https://churchofjesuschrist.org https://*.churchofjesuschrist.org"
+
 // spaHandler serves embedded static files, falling back to index.html for SPA
 // client-side routes.
 func spaHandler(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", spaCSP)
+		w.Header().Set("Permissions-Policy", "microphone=(self)")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")

@@ -14,15 +14,21 @@ func TestSPAHandlerProtectiveHeaders(t *testing.T) {
 	}
 	h := spaHandler(fsys)
 
-	for _, path := range []string{"/", "/preview", "/rooms/abc", "/assets/a.css"} {
+	for _, path := range []string{"/", "/attach", "/preview", "/rooms/abc", "/assets/a.css"} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "https://chat.example.test"+path, nil)
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: got status %d want 200", path, rec.Code)
 		}
-		if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
-			t.Fatalf("%s: Content-Security-Policy = %q, want %q", path, got, "frame-ancestors 'none'")
+		if got := rec.Header().Get("Content-Security-Policy"); got != spaCSP {
+			t.Fatalf("%s: Content-Security-Policy = %q, want %q", path, got, spaCSP)
+		}
+		if got := rec.Header().Get("Permissions-Policy"); got != "microphone=(self)" {
+			t.Fatalf("%s: Permissions-Policy = %q, want %q", path, got, "microphone=(self)")
+		}
+		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Fatalf("%s: X-Frame-Options = %q, want %q", path, got, "DENY")
 		}
 		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 			t.Fatalf("%s: X-Content-Type-Options = %q, want %q", path, got, "nosniff")
