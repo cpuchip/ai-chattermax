@@ -21,9 +21,9 @@ describe('animatedEmoji manifest and motion preference', () => {
     vi.restoreAllMocks()
   })
 
-  it('contains all 48 curated local Fluent emoji entries with strict slug allowlisting', () => {
-    expect(ANIMATED_EMOJI).toHaveLength(48)
-    expect(getAnimatedEmoji('🦊')?.slug).toBe('fox')
+  it('contains all 53 curated local original and Fluent emoji entries with strict slug allowlisting', () => {
+    expect(ANIMATED_EMOJI).toHaveLength(53)
+    expect(getAnimatedEmoji('🦊')?.slug).toBe('cm-yay-fox')
     expect(getAnimatedEmoji('👍')?.slug).toBe('thumbs-up')
     expect(getAnimatedEmoji('❤️')?.slug).toBe('red-heart')
     expect(getAnimatedEmoji('❤')?.slug).toBe('red-heart')
@@ -33,8 +33,8 @@ describe('animatedEmoji manifest and motion preference', () => {
 
   it('serves only local animated and still WebP paths', () => {
     const fox = getAnimatedEmoji('🦊')!
-    expect(animatedEmojiUrl(fox, false)).toBe('/animated-emoji/fox.webp')
-    expect(animatedEmojiUrl(fox, true)).toBe('/animated-emoji/fox-still.webp')
+    expect(animatedEmojiUrl(fox, false)).toBe('/animated-emoji/cm-yay-fox.webp')
+    expect(animatedEmojiUrl(fox, true)).toBe('/animated-emoji/cm-yay-fox-still.webp')
     for (const entry of ANIMATED_EMOJI) {
       expect(animatedEmojiUrl(entry, false)).toMatch(/^\/animated-emoji\/[a-z0-9-]+\.webp$/)
       expect(animatedEmojiUrl(entry, true)).toMatch(/^\/animated-emoji\/[a-z0-9-]+-still\.webp$/)
@@ -42,7 +42,7 @@ describe('animatedEmoji manifest and motion preference', () => {
   })
 
   it('searches animated entries by name and keywords', () => {
-    expect(searchAnimatedEmoji('fox').map((e) => e.slug)).toEqual(['fox'])
+    expect(searchAnimatedEmoji('fox').map((e) => e.slug)).toEqual(['cm-yay-fox'])
     expect(searchAnimatedEmoji('party').length).toBeGreaterThanOrEqual(2)
     expect(searchAnimatedEmoji('not-a-match')).toEqual([])
   })

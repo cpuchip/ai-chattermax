@@ -8,6 +8,7 @@ import (
 // Reaction is one reactor's emoji on a message, resolved for rendering.
 type Reaction struct {
 	Emoji       string `json:"emoji"`
+	EmojiName   string `json:"emojiName,omitempty"`
 	ReactorID   string `json:"reactorId"`
 	ReactorName string `json:"reactor"`
 	ReactorKind string `json:"reactorKind"` // human | persona
@@ -65,10 +66,18 @@ func (s *Store) attachReactions(ctx context.Context, msgs []Message) error {
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.message_id,
 		       r.emoji,
+		       COALESCE(ce.name, ''),
 		       COALESCE(r.reactor_user_id::text, r.reactor_persona_id::text),
 		       COALESCE(u.display_name, p.display_name, ''),
 		       CASE WHEN r.reactor_persona_id IS NOT NULL THEN 'persona' ELSE 'human' END
 		FROM message_reactions r
+		JOIN messages m      ON m.id = r.message_id
+		LEFT JOIN rooms rm   ON rm.id = m.room_id
+		LEFT JOIN custom_emoji ce
+		  ON r.emoji LIKE 'custom:%'
+		 AND ce.server_id = rm.server_id
+		 AND ce.removed_at IS NULL
+		 AND ce.id::text = substring(r.emoji FROM 8)
 		LEFT JOIN users u    ON u.id = r.reactor_user_id
 		LEFT JOIN personas p ON p.id = r.reactor_persona_id
 		WHERE r.message_id = ANY($1::uuid[])
@@ -81,7 +90,7 @@ func (s *Store) attachReactions(ctx context.Context, msgs []Message) error {
 	for rows.Next() {
 		var msgID string
 		var r Reaction
-		if err := rows.Scan(&msgID, &r.Emoji, &r.ReactorID, &r.ReactorName, &r.ReactorKind); err != nil {
+		if err := rows.Scan(&msgID, &r.Emoji, &r.EmojiName, &r.ReactorID, &r.ReactorName, &r.ReactorKind); err != nil {
 			return err
 		}
 		byMsg[msgID] = append(byMsg[msgID], r)

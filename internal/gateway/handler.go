@@ -934,18 +934,47 @@ func (h *Handler) handleMood(c *Client, f clientFrame, human *store.User) {
 
 // handleReaction validates and persists an emoji reaction, then broadcasts it to
 // the whole channel (sender included — reactions are idempotent, so no optimistic
-//-UI special case). The MessageInChannel guard stops cross-channel UUID guessing.
+// UI special case). The MessageInChannel guard stops cross-channel UUID guessing.
+// Custom server emoji reactions use "custom:<uuid>" and are restricted to rooms
+// whose server owns that emoji.
 func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
-	if f.Channel == "" || f.MessageID == "" || f.Emoji == "" || len(f.Emoji) > 32 {
+	if f.Channel == "" || f.MessageID == "" || f.Emoji == "" {
 		return
 	}
 	if f.Op != "add" && f.Op != "remove" {
 		return
 	}
-	if _, ok := h.channelKind(c, f.Channel, human, persona); !ok {
+	kind, ok := h.channelKind(c, f.Channel, human, persona)
+	if !ok {
 		return
 	}
 	ctx := context.Background()
+	emoji := f.Emoji
+	emojiName := ""
+	if emojiID, isCustom := store.ParseCustomEmojiReaction(emoji); isCustom {
+		if kind != "room" {
+			return
+		}
+		name, active, exists, err := h.store.LookupCustomEmojiForRoom(ctx, emojiID, f.Channel)
+		if err != nil {
+			log.Printf("gateway reaction lookup: %v", err)
+			return
+		}
+		if f.Op == "add" && !active {
+			return
+		}
+		if f.Op == "remove" && !exists {
+			return
+		}
+		emoji = "custom:" + strings.ToLower(emojiID)
+		if active {
+			emojiName = name
+		}
+	} else {
+		if strings.HasPrefix(emoji, "custom:") || len(emoji) > 32 {
+			return
+		}
+	}
 	if ok, err := h.store.MessageInChannel(ctx, f.MessageID, f.Channel); err != nil || !ok {
 		return
 	}
@@ -960,9 +989,9 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 	}
 	var err error
 	if f.Op == "add" {
-		err = h.store.AddReaction(ctx, f.MessageID, userID, personaID, f.Emoji)
+		err = h.store.AddReaction(ctx, f.MessageID, userID, personaID, emoji)
 	} else {
-		err = h.store.RemoveReaction(ctx, f.MessageID, userID, personaID, f.Emoji)
+		err = h.store.RemoveReaction(ctx, f.MessageID, userID, personaID, emoji)
 	}
 	if err != nil {
 		log.Printf("gateway reaction: %v", err)
@@ -970,7 +999,7 @@ func (h *Handler) handleReaction(c *Client, f clientFrame, human *store.User, pe
 	}
 	h.hub.broadcast(f.Channel, marshal(reactionFrame{
 		Type: "reaction", Channel: f.Channel, MessageID: f.MessageID,
-		Emoji: f.Emoji, Op: f.Op, Who: c.who,
+		Emoji: emoji, EmojiName: emojiName, Op: f.Op, Who: c.who,
 	}), nil)
 }
 

@@ -16,10 +16,12 @@ import { insertAtCursor } from '../lib/emoji'
 import { parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
 import {
   applyCustomEmojiToHTML,
+  customEmojiIdMapForServer,
   customEmojiMapForServer,
   customEmojiUrl,
   customEmojiVersion,
   loadCustomEmoji,
+  parseCustomEmojiReactionId,
   parseStandaloneMixedEmoji,
   type StandaloneEmojiToken,
 } from '../lib/customEmoji'
@@ -173,6 +175,7 @@ function attachLastRowObserver() {
 }
 provide('emojiScrollRoot', scroller)
 const customEmojiMap = computed(() => customEmojiMapForServer(state.currentServerId))
+const customEmojiIdMap = computed(() => customEmojiIdMapForServer(state.currentServerId))
 watch(
   () => [state.currentServerId, state.filesEnabled] as const,
   ([svId, enabled]) => {
@@ -243,14 +246,17 @@ function renderMessageBody(m: Message): string {
 const failedJumboUrls = ref<Record<string, boolean>>({})
 watch(customEmojiVersion, () => { failedJumboUrls.value = {} })
 
+function markFailedCustomUrl(url: string) {
+  if (url) failedJumboUrls.value = { ...failedJumboUrls.value, [url]: true }
+}
+
 // Fall back cleanly to plain :name: text if a custom emoji image fails to load
 // (e.g. removed between list fetch and render).
 function onEmojiImgError(ev: Event) {
   const target = ev.target
   if (!(target instanceof HTMLImageElement)) return
   if (target.classList.contains('cm-custom-emoji-jumbo')) {
-    const src = target.getAttribute('src') || ''
-    if (src) failedJumboUrls.value = { ...failedJumboUrls.value, [src]: true }
+    markFailedCustomUrl(target.getAttribute('src') || '')
     return
   }
   if (!target.classList.contains('cm-custom-emoji-inline')) return
@@ -423,7 +429,16 @@ function onMessageTap(e: MouseEvent, m: Message) {
   const sel = window.getSelection?.()?.toString()?.trim()
   if (sel) return
   const target = e.target as HTMLElement | null
-  if (target?.closest('a, button, input, textarea, select, img, video, audio, .cm-quote, .cm-spot-tag, .cm-thread-line, .cm-reactions, .cm-attachments, .cm-edit-box')) {
+  if (target?.closest('a, button, input, textarea, select, video, audio, .cm-quote, .cm-spot-tag, .cm-thread-line, .cm-reactions, .cm-attachments, .cm-edit-box')) {
+    return
+  }
+  const closestImg = target?.closest('img')
+  if (
+    closestImg &&
+    !closestImg.classList.contains('cm-custom-emoji-inline') &&
+    !closestImg.classList.contains('cm-custom-emoji-jumbo') &&
+    !closestImg.classList.contains('cm-anim-emoji')
+  ) {
     return
   }
   openMsgSheet(m)
@@ -774,22 +789,72 @@ const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
 // Optimistic own messages (id 'local-…') have no server id yet, so no reactions.
 const PALETTE = ['👍', '❤️', '😂', '🎉', '👀', '🤔']
 const pickerFor = ref('')
+const reactPickerRef = ref<{ openPicker: () => void; close: (restoreFocus?: boolean) => void } | null>(null)
+const reactPickerMsgId = ref('')
 function togglePicker(messageId: string) {
   menuFor.value = ''
   pickerFor.value = pickerFor.value === messageId ? '' : messageId
 }
+function openFullReactionPicker(messageId: string) {
+  if (!messageId) return
+  reactPickerMsgId.value = messageId
+  pickerFor.value = ''
+  menuFor.value = ''
+  nextTick(() => reactPickerRef.value?.openPicker())
+}
+function onFullReactionSelect(emoji: string) {
+  const msgId = reactPickerMsgId.value
+  if (msgId) pick(msgId, emoji)
+  reactPickerMsgId.value = ''
+  if (sheetMsg.value) closeMsgSheet()
+}
 function pick(messageId: string, emoji: string) {
-  actions.toggleReaction(messageId, emoji)
+  const cid = parseCustomEmojiReactionId(emoji)
+  const name = cid ? customEmojiIdMap.value.get(cid)?.name : undefined
+  if (name) actions.toggleReaction(messageId, emoji, name)
+  else actions.toggleReaction(messageId, emoji)
   pickerFor.value = ''
 }
-function chips(m: { reactions?: { emoji: string; reactorId: string; reactor: string }[] }) {
-  const by = new Map<string, { emoji: string; count: number; mine: boolean; names: string[] }>()
+interface ReactionChip {
+  emoji: string
+  count: number
+  mine: boolean
+  names: string[]
+  customName?: string
+  customUrl?: string
+  title: string
+}
+function chips(m: { reactions?: { emoji: string; emojiName?: string; reactorId: string; reactor: string }[] }): ReactionChip[] {
+  const by = new Map<string, ReactionChip>()
   for (const r of m.reactions ?? []) {
-    const c = by.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false, names: [] }
+    const cid = parseCustomEmojiReactionId(r.emoji)
+    let customName: string | undefined
+    let customUrl: string | undefined
+    if (cid) {
+      if (dm.value) continue
+      const entry = customEmojiIdMap.value.get(cid)
+      if (!entry) continue
+      const url = customEmojiUrl(entry, useStillEmoji.value)
+      if (!url) continue
+      customName = entry.name
+      customUrl = url
+    }
+    const c = by.get(r.emoji) ?? {
+      emoji: r.emoji,
+      count: 0,
+      mine: false,
+      names: [],
+      customName,
+      customUrl,
+      title: '',
+    }
     c.count++
     c.names.push(r.reactor)
     if (state.me && r.reactorId === state.me.id) c.mine = true
     by.set(r.emoji, c)
+  }
+  for (const c of by.values()) {
+    c.title = c.customName ? `:${c.customName}: — ${c.names.join(', ')}` : c.names.join(', ')
   }
   return [...by.values()]
 }
@@ -2380,8 +2445,22 @@ watch(
                 </div>
                 <div v-if="chips(item.message).length || pickerFor === item.message.id" class="cm-reactions">
                   <button v-for="c in chips(item.message)" :key="c.emoji" class="cm-chip" :class="{ mine: c.mine }"
-                          :title="c.names.join(', ')" @click="actions.toggleReaction(item.message.id, c.emoji)">
-                    {{ c.emoji }} <span class="n">{{ c.count }}</span>
+                          :title="c.title" @click="actions.toggleReaction(item.message.id, c.emoji, c.customName)">
+                    <img
+                      v-if="c.customUrl && !failedJumboUrls[c.customUrl]"
+                      class="cm-chip-custom"
+                      :src="c.customUrl"
+                      :alt="`:${c.customName}:`"
+                      width="20"
+                      height="20"
+                      loading="lazy"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                      @error="markFailedCustomUrl(c.customUrl!)"
+                    />
+                    <span v-else-if="c.customName" class="cm-chip-custom-txt">:{{ c.customName }}:</span>
+                    <template v-else>{{ c.emoji }}</template>
+                    <span class="n">{{ c.count }}</span>
                   </button>
                 </div>
               </template>
@@ -2404,6 +2483,7 @@ watch(
                       aria-haspopup="menu" :aria-expanded="menuFor === item.message.id" @click.stop="toggleMoreMenu(item.message.id)">⋯</button>
               <div v-if="pickerFor === item.message.id" class="cm-react-pop">
                 <button v-for="e in PALETTE" :key="e" class="cm-react-opt" @click.stop="pick(item.message.id, e)">{{ e }}</button>
+                <button type="button" class="cm-react-opt cm-react-more" aria-label="More reactions" title="More reactions" @click.stop="openFullReactionPicker(item.message.id)">+</button>
               </div>
               <div v-if="menuFor === item.message.id" class="cm-more-pop" role="menu" aria-label="Message actions">
                 <button v-if="!dm && state.me" type="button" class="cm-more-item" role="menuitem" data-action="make-task" @click.stop="openMakeTask(item.message)"><svg class="cm-menu-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M5 8.2L7.1 10.3L11.2 5.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>Make this a task</button>
@@ -2447,6 +2527,12 @@ watch(
             :aria-label="`React ${e}`"
             @click="sheetAction((m) => pick(m.id, e))"
           >{{ e }}</button>
+          <button
+            type="button"
+            class="cm-sheet-emoji cm-sheet-emoji-more"
+            aria-label="More reactions"
+            @click.stop="sheetMsg && openFullReactionPicker(sheetMsg.id)"
+          >+</button>
         </div>
         <div class="cm-sheet-list">
           <button type="button" class="cm-sheet-item" @click="sheetAction((m) => startReply(m))">↩ Reply</button>
@@ -2580,6 +2666,16 @@ watch(
                 @keydown="onKeydown" @input="onComposerInput" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend || checkingSend">{{ (verifyingSend || showCheckingSend) ? 'Checking…' : 'Send' }}</button>
     </form>
+
+    <EmojiPicker
+      ref="reactPickerRef"
+      placement="overlay"
+      mode="react"
+      :show-trigger="false"
+      :server-id="dm ? '' : state.currentServerId"
+      dialog-label="Pick a reaction"
+      @select="onFullReactionSelect"
+    />
 
     <MakeTaskModal
       v-if="makeTaskSource && !dm && state.currentRoomId"

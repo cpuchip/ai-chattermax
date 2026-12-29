@@ -237,6 +237,7 @@ type reactionFrame struct {
 	Channel   string      `json:"channel"`
 	MessageID string      `json:"messageId"`
 	Emoji     string      `json:"emoji"`
+	EmojiName string      `json:"emojiName,omitempty"`
 	Op        string      `json:"op"` // add | remove
 	Who       Participant `json:"who"`
 }

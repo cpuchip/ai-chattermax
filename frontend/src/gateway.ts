@@ -23,7 +23,7 @@ export interface GatewayHandlers {
   onPresence?: (channel: string, state: string, who: Participant) => void
   onTyping?: (channel: string, who: string, stop?: boolean, whoId?: string, whoKind?: string) => void
   onPersonaStatus?: (channel: string, whoId: string, status: string, note: string, since: string) => void
-  onReaction?: (channel: string, messageId: string, emoji: string, op: string, who: Participant) => void
+  onReaction?: (channel: string, messageId: string, emoji: string, op: string, who: Participant, emojiName?: string) => void
   onNotification?: (n: Notification) => void
   onMood?: (channel: string, who: Participant) => void
   onInitiative?: (channel: string, round: InitiativeRound) => void
@@ -319,7 +319,7 @@ export class Gateway {
         }
         break
       }
-      case 'reaction': this.handlers.onReaction?.(f.channel, f.messageId, f.emoji, f.op, f.who); break
+      case 'reaction': this.handlers.onReaction?.(f.channel, f.messageId, f.emoji, f.op, f.who, f.emojiName); break
       case 'notification': if (f.notification) this.handlers.onNotification?.(f.notification); break
       case 'mood': if (f.who) this.handlers.onMood?.(f.channel, f.who); break
       case 'initiative': if (f.round) this.handlers.onInitiative?.(f.channel, f.round); break

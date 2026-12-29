@@ -1,0 +1,20 @@
+Original Animated Emoji Set (cm-*.webp)
+
+Files covered:
+- frontend/public/animated-emoji/cm-yay-fox.webp and cm-yay-fox-still.webp
+- frontend/public/animated-emoji/cm-ship-lantern.webp and cm-ship-lantern-still.webp
+- frontend/public/animated-emoji/cm-happy-star.webp and cm-happy-star-still.webp
+- frontend/public/animated-emoji/cm-teacup.webp and cm-teacup-still.webp
+- frontend/public/animated-emoji/cm-tiny-ship.webp and cm-tiny-ship-still.webp
+- frontend/public/animated-emoji/cm-check-badge.webp and cm-check-badge-still.webp
+
+Provenance:
+Original sticker illustrations created specifically for this project (generated
+with Gemini / Nano Banana image generation on a flat chroma-key background, then
+keyed to transparency, resized to 72x72, and animated into 12-frame looping WebPs
+with Python/Pillow). No third-party trademarks, characters, or workplace emoji
+were copied.
+
+License:
+Provided under the MIT License for use, modification, and redistribution with
+this repository.

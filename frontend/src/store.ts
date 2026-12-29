@@ -982,12 +982,13 @@ function ensureGateway() {
       p.statusSince = since || undefined
       p.statusExpiresAt = status === 'working' ? Date.now() + 150_000 : undefined
     },
-    onReaction: (ch, messageId, emoji, op, who) => {
+    onReaction: (ch, messageId, emoji, op, who, emojiName) => {
       const msg = state.messages[ch]?.find((m) => m.id === messageId)
       if (!msg) return
       const rs = msg.reactions ||= []
       const i = rs.findIndex((r) => r.emoji === emoji && r.reactorId === who.id)
-      if (op === 'add' && i === -1) rs.push({ emoji, reactorId: who.id, reactor: who.name, reactorKind: who.kind })
+      if (op === 'add' && i === -1) rs.push({ emoji, ...(emojiName ? { emojiName } : {}), reactorId: who.id, reactor: who.name, reactorKind: who.kind })
+      if (op === 'add' && i !== -1 && emojiName && !rs[i].emojiName) rs[i].emojiName = emojiName
       if (op === 'remove' && i !== -1) rs.splice(i, 1)
     },
     onNotification: (n) => { state.notifications.unshift(n) },
@@ -2244,7 +2245,7 @@ export const actions = {
   // Toggle my reaction on a message. The server broadcasts back to everyone
   // including me, and onReaction's idempotent patch applies it — but we also
   // patch optimistically so the chip responds instantly.
-  toggleReaction(messageId: string, emoji: string) {
+  toggleReaction(messageId: string, emoji: string, emojiName?: string) {
     const ch = state.currentDMId || state.currentRoomId
     if (!ch || !state.me || messageId.startsWith('local-')) return
     const msg = state.messages[ch]?.find((m) => m.id === messageId)
@@ -2252,7 +2253,7 @@ export const actions = {
     const rs = msg.reactions ||= []
     const i = rs.findIndex((r) => r.emoji === emoji && r.reactorId === state.me!.id)
     const op = i === -1 ? 'add' : 'remove'
-    if (op === 'add') rs.push({ emoji, reactorId: state.me.id, reactor: state.me.displayName, reactorKind: 'human' })
+    if (op === 'add') rs.push({ emoji, ...(emojiName ? { emojiName } : {}), reactorId: state.me.id, reactor: state.me.displayName, reactorKind: 'human' })
     else rs.splice(i, 1)
     gateway?.sendReaction(ch, messageId, emoji, op)
   },

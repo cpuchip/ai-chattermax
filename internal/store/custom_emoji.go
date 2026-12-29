@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -300,6 +301,45 @@ func (s *Store) ClearCustomEmojiStorageKeys(ctx context.Context, emojiID string)
 		UPDATE custom_emoji SET storage_key = '', still_key = '' WHERE id = $1
 	`, emojiID)
 	return err
+}
+
+const customEmojiReactionPrefix = "custom:"
+
+// ParseCustomEmojiReaction extracts the UUID from a "custom:<uuid>" reaction string.
+func ParseCustomEmojiReaction(emoji string) (string, bool) {
+	if !strings.HasPrefix(emoji, customEmojiReactionPrefix) {
+		return "", false
+	}
+	id := strings.TrimPrefix(emoji, customEmojiReactionPrefix)
+	if !isValidUUID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// LookupCustomEmojiForRoom reports whether emojiID belongs to roomID's server,
+// whether it is still active (not removed), and its shortcode name when active.
+func (s *Store) LookupCustomEmojiForRoom(ctx context.Context, emojiID, roomID string) (name string, active bool, exists bool, err error) {
+	if !isValidUUID(emojiID) || !isValidUUID(roomID) {
+		return "", false, false, nil
+	}
+	var removedAt *time.Time
+	qerr := s.pool.QueryRow(ctx, `
+		SELECT ce.name, ce.removed_at
+		FROM custom_emoji ce
+		JOIN rooms rm ON rm.server_id = ce.server_id
+		WHERE ce.id = $1 AND rm.id = $2
+	`, emojiID, roomID).Scan(&name, &removedAt)
+	if errors.Is(qerr, pgx.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if qerr != nil {
+		return "", false, false, fmt.Errorf("lookup custom emoji for room: %w", qerr)
+	}
+	if removedAt != nil {
+		return "", false, true, nil
+	}
+	return name, true, true, nil
 }
 
 // SweepRemovedCustomEmoji returns removed emoji rows whose storage blobs still need deletion.

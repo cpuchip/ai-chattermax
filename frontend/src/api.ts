@@ -36,7 +36,7 @@ export interface SubPersona { id: string; personaId: string; personaName?: strin
 export interface InitiativeEntry { id: string; name: string; modifier: number; roll: number; total: number }
 export interface InitiativeRound { id: string; roomId: string; round: number; currentEntryId?: string; starterId?: string; active: boolean; entries: InitiativeEntry[] | null }
 export interface PersonaKey { id: string; label?: string; createdAt: string; lastUsedAt?: string; revokedAt?: string }
-export interface Reaction { emoji: string; reactorId: string; reactor: string; reactorKind: string }
+export interface Reaction { emoji: string; emojiName?: string; reactorId: string; reactor: string; reactorKind: string }
 export interface Attachment {
   id: string
   kind: 'image' | 'file' | 'gif'

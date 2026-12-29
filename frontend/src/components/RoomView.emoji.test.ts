@@ -101,4 +101,59 @@ describe('RoomView composer emoji picker', () => {
     expect(w.text()).toContain('hi :yay-fox:!')
     resetCustomEmojiCache()
   })
+
+  it('renders custom emoji reaction chips in rooms, hides them when removed or in DMs, and falls back on error', async () => {
+    resetCustomEmojiCache()
+    setCustomEmojiCache('s1', [FOX_EMOJI])
+    const key = `custom:${FOX_EMOJI.id}`
+    state.currentDMId = ''
+    state.messages.r1 = [
+      {
+        id: 'm-react',
+        senderId: 'u2',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'Nice work',
+        ts: '2026-12-28T03:00:00Z',
+        reactions: [{ emoji: key, emojiName: 'yay-fox', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' }],
+      },
+    ]
+    const w = mount(RoomView)
+    await flushPromises()
+
+    const chipImg = w.find('img.cm-chip-custom')
+    expect(chipImg.exists()).toBe(true)
+    expect(chipImg.attributes('alt')).toBe(':yay-fox:')
+
+    // Broken image falls back cleanly to plain :name: text
+    chipImg.element.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(w.find('img.cm-chip-custom').exists()).toBe(false)
+    expect(w.find('.cm-chip-custom-txt').text()).toBe(':yay-fox:')
+
+    // Removed emoji hides the reaction chip cleanly (zero broken images, zero UUIDs)
+    setCustomEmojiCache('s1', [])
+    await flushPromises()
+    expect(w.find('.cm-chip').exists()).toBe(false)
+    expect(w.text()).not.toContain(FOX_EMOJI.id)
+
+    // Hidden in DMs even when active on the current server
+    setCustomEmojiCache('s1', [FOX_EMOJI])
+    state.currentDMId = 'dm1'
+    state.messages.dm1 = [
+      {
+        id: 'dm-react',
+        senderId: 'u2',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'Hi',
+        ts: '2026-12-28T03:00:05Z',
+        reactions: [{ emoji: key, emojiName: 'yay-fox', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' }],
+      },
+    ]
+    await flushPromises()
+    expect(w.find('img.cm-chip-custom').exists()).toBe(false)
+    expect(w.find('.cm-chip').exists()).toBe(false)
+    resetCustomEmojiCache()
+  })
 })

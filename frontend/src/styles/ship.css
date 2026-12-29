@@ -1018,6 +1018,8 @@ input, textarea, select { font-family: inherit; }
   cursor: pointer;
 }
 .cm-chip .n { font-size: 13px; font-weight: 700; color: var(--ship-gold-bright); }
+.cm-chip-custom { width: 20px; height: 20px; object-fit: contain; display: inline-block; vertical-align: middle; }
+.cm-chip-custom-txt { font-family: var(--ship-font-mono); font-size: 12px; color: var(--ship-text-secondary); }
 .cm-chip.mine {
   border-color: var(--ship-gold-border-hi);
   background: rgba(229, 185, 92, 0.2);
@@ -1176,10 +1178,9 @@ input, textarea, select { font-family: inherit; }
   gap: 10px;
 }
 .cm-sheet-emojis {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
   padding-bottom: 8px;
   border-bottom: 1px solid rgba(212, 168, 83, 0.2);
 }
@@ -1194,6 +1195,11 @@ input, textarea, select { font-family: inherit; }
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+.cm-sheet-emoji-more,
+.cm-react-more {
+  color: var(--ship-gold-bright, #f0c96b);
+  font-weight: 800;
 }
 .cm-sheet-list {
   display: flex;

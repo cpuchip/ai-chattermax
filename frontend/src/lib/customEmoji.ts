@@ -15,7 +15,13 @@ export const CUSTOM_EMOJI_MAX_DIM = 256
 
 const SHORTCODE_SCAN_RE = /:([a-z0-9][a-z0-9_-]{0,30}[a-z0-9]):/g
 const SAFE_EMOJI_URL_RE = /^\/api\/servers\/[0-9a-f-]+\/emoji\/[0-9a-f-]+\/file(\?still=1)?$/i
+const CUSTOM_REACTION_RE = /^custom:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 const ALNUM_RE = /[a-zA-Z0-9]/
+
+export function parseCustomEmojiReactionId(emoji: string): string | null {
+  const m = CUSTOM_REACTION_RE.exec(emoji || '')
+  return m ? m[1].toLowerCase() : null
+}
 
 function hasValidShortcodeBounds(text: string, start: number, end: number): boolean {
   if (start > 0 && ALNUM_RE.test(text[start - 1])) return false
@@ -43,6 +49,14 @@ export function customEmojiMapForServer(serverId: string): Map<string, CustomEmo
   const m = new Map<string, CustomEmoji>()
   for (const e of customEmojiListForServer(serverId)) {
     m.set(e.name, e)
+  }
+  return m
+}
+
+export function customEmojiIdMapForServer(serverId: string): Map<string, CustomEmoji> {
+  const m = new Map<string, CustomEmoji>()
+  for (const e of customEmojiListForServer(serverId)) {
+    m.set(e.id.toLowerCase(), e)
   }
   return m
 }

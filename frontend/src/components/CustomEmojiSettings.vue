@@ -154,14 +154,18 @@ async function removeEmoji(e: CustomEmoji) {
           autocomplete="off"
           :disabled="busy"
         />
-        <input
-          ref="fileInput"
-          type="file"
-          class="cm-ce-file"
-          accept="image/jpeg,image/png,image/gif"
-          :disabled="busy"
-          @change="onPick"
-        />
+        <label class="cm-ce-file-btn" :class="{ disabled: busy }">
+          <input
+            ref="fileInput"
+            type="file"
+            class="cm-sr-only"
+            accept="image/jpeg,image/png,image/gif"
+            :disabled="busy"
+            @change="onPick"
+          />
+          <span>{{ pickedFile ? 'Change image' : 'Choose image' }}</span>
+        </label>
+        <span v-if="pickedFile" class="cm-ce-file-name">{{ pickedFile.name }}</span>
         <button type="submit" class="cm-btn sm" :disabled="busy">Add</button>
       </div>
     </form>
@@ -209,10 +213,39 @@ async function removeEmoji(e: CustomEmoji) {
   flex: 1 1 140px;
   min-width: 0;
 }
-.cm-ce-file {
-  max-width: 100%;
+.cm-ce-file-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--ship-touch-min, 44px);
+  padding: 0 12px;
+  border-radius: var(--ship-radius-sm, 6px);
+  border: var(--ship-border-subtle, 1px solid rgba(255, 255, 255, 0.2));
+  background: var(--ship-navy-card, #172338);
+  color: var(--ship-text-primary, #f4f7fb);
   font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cm-ce-file-btn:hover {
+  background: var(--ship-navy-hover, #20314e);
+  border-color: var(--ship-gold-border-hi, #f7dc94);
+}
+.cm-ce-file-btn:focus-within {
+  outline: 2px solid var(--ship-gold-border-hi, #f7dc94);
+  outline-offset: 2px;
+}
+.cm-ce-file-btn.disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.cm-ce-file-name {
+  max-width: 160px;
+  font-size: 12px;
   color: var(--ship-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cm-ce-grid {
   display: flex;

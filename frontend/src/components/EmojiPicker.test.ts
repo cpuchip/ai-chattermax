@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import EmojiPicker from './EmojiPicker.vue'
 import { emojiLoadError, emojiReady, ensureEmojiLoaded, recordRecentEmoji, getRecentEmoji } from '../lib/emoji'
 import { osReducedMotion, setMotionOff } from '../lib/animatedEmoji'
+import { resetCustomEmojiCache, setCustomEmojiCache } from '../lib/customEmoji'
 
 describe('EmojiPicker', () => {
   beforeEach(async () => {
@@ -188,21 +189,57 @@ describe('EmojiPicker', () => {
       await flushPromises()
 
       // Still picture loads first until IntersectionObserver reports visibility.
-      expect(w.find('button[aria-label="fox"] img').attributes('src')).toBe('/animated-emoji/fox-still.webp')
+      expect(w.find('button[aria-label="cheering fox"] img').attributes('src')).toBe('/animated-emoji/cm-yay-fox-still.webp')
       for (const fn of cbs) fn([{ isIntersecting: true }])
       await flushPromises()
-      expect(w.find('button[aria-label="fox"] img').attributes('src')).toBe('/animated-emoji/fox.webp')
+      expect(w.find('button[aria-label="cheering fox"] img').attributes('src')).toBe('/animated-emoji/cm-yay-fox.webp')
 
       await w.find('button.cm-emoji-motion-btn').trigger('click')
       await flushPromises()
-      expect(w.find('button[aria-label="fox"] img').attributes('src')).toBe('/animated-emoji/fox-still.webp')
+      expect(w.find('button[aria-label="cheering fox"] img').attributes('src')).toBe('/animated-emoji/cm-yay-fox-still.webp')
       expect(w.find('button.cm-emoji-motion-btn').text()).toBe('Motion: Off')
 
-      await w.find('button[aria-label="fox"]').trigger('click')
+      await w.find('button[aria-label="cheering fox"]').trigger('click')
       await flushPromises()
       expect(w.emitted('select')).toEqual([['🦊']])
     } finally {
       globalThis.IntersectionObserver = origIO
     }
+  })
+
+  it('emits custom:<id> in react mode and :name: in insert mode for server emoji', async () => {
+    resetCustomEmojiCache()
+    const id = '11111111-1111-1111-1111-111111111111'
+    setCustomEmojiCache('s-react', [{
+      id,
+      serverId: 's-react',
+      name: 'yay-fox',
+      mime: 'image/png',
+      sizeBytes: 300,
+      width: 64,
+      height: 64,
+      animated: false,
+      createdAt: '2026-12-28T03:00:00Z',
+      url: `/api/servers/22222222-2222-2222-2222-222222222222/emoji/${id}/file`,
+    }])
+
+    const wReact = mount(EmojiPicker, { props: { mode: 'react', serverId: 's-react' } })
+    await wReact.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    await wReact.find('button[aria-label="Server emoji"]').trigger('click')
+    await flushPromises()
+    await wReact.find('button[aria-label=":yay-fox:"]').trigger('click')
+    await flushPromises()
+    expect(wReact.emitted('select')).toEqual([[`custom:${id}`]])
+
+    const wInsert = mount(EmojiPicker, { props: { mode: 'insert', serverId: 's-react' } })
+    await wInsert.find('button.cm-emoji-btn').trigger('click')
+    await flushPromises()
+    await wInsert.find('button[aria-label="Server emoji"]').trigger('click')
+    await flushPromises()
+    await wInsert.find('button[aria-label=":yay-fox:"]').trigger('click')
+    await flushPromises()
+    expect(wInsert.emitted('select')).toEqual([[':yay-fox: ']])
+    resetCustomEmojiCache()
   })
 })

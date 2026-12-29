@@ -29,6 +29,7 @@ const TAB_CUSTOM = -3
 
 const props = withDefaults(defineProps<{
   placement?: 'up' | 'overlay'
+  mode?: 'insert' | 'react'
   serverId?: string
   buttonLabel?: string
   buttonTitle?: string
@@ -36,11 +37,13 @@ const props = withDefaults(defineProps<{
   buttonClass?: string
   activeEmoji?: string
   closeOnSelect?: boolean
+  showTrigger?: boolean
   dialogLabel?: string
   showClear?: boolean
   clearLabel?: string
 }>(), {
   placement: 'up',
+  mode: 'insert',
   serverId: '',
   buttonLabel: 'Pick emoji',
   buttonTitle: 'Emoji',
@@ -48,6 +51,7 @@ const props = withDefaults(defineProps<{
   buttonClass: '',
   activeEmoji: '',
   closeOnSelect: true,
+  showTrigger: true,
   dialogLabel: 'Choose an emoji',
   showClear: false,
   clearLabel: 'Clear',
@@ -203,6 +207,7 @@ defineExpose({ openPicker, close })
 <template>
   <div ref="wrapRef" class="cm-emoji-wrap" @keydown="onKeydown">
     <button
+      v-if="showTrigger"
       ref="triggerRef"
       type="button"
       class="cm-emoji-btn"
@@ -282,14 +287,17 @@ defineExpose({ openPicker, close })
               v-if="customItems.length"
               type="button"
               role="tab"
-              class="cm-emoji-tab"
+              class="cm-emoji-tab cm-emoji-tab-custom"
               :class="{ on: activeCat === TAB_CUSTOM }"
               :aria-selected="activeCat === TAB_CUSTOM"
               aria-label="Server emoji"
               title="Server emoji"
               @click="activeCat = TAB_CUSTOM"
             >
-              🏷
+              <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+                <path d="M3.5 10.6V5a1.5 1.5 0 0 1 1.5-1.5h5.6a1.5 1.5 0 0 1 1.06.44l5.4 5.4a1.5 1.5 0 0 1 0 2.12l-5.6 5.6a1.5 1.5 0 0 1-2.12 0l-5.4-5.4a1.5 1.5 0 0 1-.44-1.06Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+                <circle cx="7.3" cy="7.3" r="1.25" fill="currentColor" />
+              </svg>
             </button>
             <button
               v-for="cat in EMOJI_CATEGORIES"
@@ -320,7 +328,7 @@ defineExpose({ openPicker, close })
                   class="cm-emoji-cell"
                   :aria-label="`:${ce.name}:`"
                   :title="`:${ce.name}:`"
-                  @click="chooseEmoji(`:${ce.name}: `, false)"
+                  @click="chooseEmoji(mode === 'react' ? `custom:${ce.id}` : `:${ce.name}: `, false)"
                 >
                   <img
                     :src="customEmojiUrl(ce, useStillEmoji)"
@@ -456,7 +464,7 @@ defineExpose({ openPicker, close })
             >
               {{ osReducedMotion ? 'Still (system)' : (userMotionOff ? 'Motion: Off' : 'Motion: On') }}
             </button>
-            <span class="cm-emoji-attr">Unicode 16.0 · Fluent MIT</span>
+            <span class="cm-emoji-attr">Unicode 16.0 · Original · Fluent MIT</span>
           </div>
         </div>
       </div>
@@ -599,6 +607,9 @@ defineExpose({ openPicker, close })
 }
 .cm-emoji-tab:hover {
   background: var(--ship-navy-hover, rgba(24, 42, 72, 0.96));
+}
+.cm-emoji-tab-custom {
+  color: var(--ship-gold-bright, #f0c96b);
 }
 .cm-emoji-tab.on {
   border-color: var(--ship-gold-border-hi, #f7dc94);
