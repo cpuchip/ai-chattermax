@@ -5776,8 +5776,9 @@ input, textarea, select { font-family: inherit; }
   word-break: break-word;
 }
 .cm-shared-choices {
+  list-style: none;
   margin: 0;
-  padding-left: 20px;
+  padding-left: 4px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -5786,6 +5787,10 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-shared-choice {
   word-break: break-word;
+}
+.cm-shared-choice::before {
+  content: '- ';
+  color: var(--ship-text-secondary);
 }
 .cm-shared-against {
   padding: 10px 12px;

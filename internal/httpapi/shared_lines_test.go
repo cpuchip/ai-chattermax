@@ -714,6 +714,27 @@ func TestSharedLinesSevenDayTrialAndStopAndRestart(t *testing.T) {
 		t.Fatalf("old key PUT after stop: want 409, got %d", r.StatusCode)
 	}
 
+	// After the end: with the old key still listed, Enabled stays true; once all
+	// active keys are revoked, Enabled becomes false so the menu entry hides.
+	svEndHide := makeSharedServer(t, env.st, alice, "endhide")
+	kEndID, secEndHide := mintSharedKeyViaAPI(t, env.srv, svEndHide.ID, aliceTok, "Alpha Team")
+	_, _ = doSharedReq(t, env.srv, "PUT", "/api/servers/"+svEndHide.ID+"/shared-lines", "", "Bearer "+secEndHide, "", oneLine)
+	_, bEndStop := doSharedReq(t, env.srv, "POST", "/api/servers/"+svEndHide.ID+"/shared-lines/stop", aliceTok, "", "", `{}`)
+	var vEndWithKey store.SharedPageView
+	_ = json.Unmarshal(bEndStop, &vEndWithKey)
+	if vEndWithKey.TrialState != "ended" || !vEndWithKey.Enabled {
+		t.Fatalf("ended trial with active key still listed: want ended + enabled=true, got %+v", vEndWithKey)
+	}
+	if r, _ := doSharedReq(t, env.srv, "DELETE", "/api/servers/"+svEndHide.ID+"/shared-lines/keys/"+kEndID, aliceTok, "", "", ""); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke ended key: want 204, got %d", r.StatusCode)
+	}
+	_, rawEndNoKey := doSharedReq(t, env.srv, "GET", "/api/servers/"+svEndHide.ID+"/shared-lines", aliceTok, "", "", "")
+	var vEndNoKey store.SharedPageView
+	_ = json.Unmarshal(rawEndNoKey, &vEndNoKey)
+	if vEndNoKey.TrialState != "ended" || vEndNoKey.Enabled {
+		t.Fatalf("ended trial with no active keys: want ended + enabled=false, got %+v", vEndNoKey)
+	}
+
 	// After the end: a NEW key made by the owner starts a fresh week on its first non-empty lines, with old votes gone; old key stays 409.
 	_, secNew := mintSharedKeyViaAPI(t, env.srv, svKeep.ID, aliceTok, "Alpha Team")
 	// Empty PUT with new key does NOT restart.
@@ -741,5 +762,44 @@ func TestSharedLinesSevenDayTrialAndStopAndRestart(t *testing.T) {
 	_ = json.Unmarshal(rawNewRev, &vNewRev)
 	if vNewRev.TrialState != "review" || vNewRev.KeepCount != 0 || vNewRev.MyVote != "" {
 		t.Fatalf("new week day 7 must have 0 old votes, got %+v", vNewRev)
+	}
+}
+
+func TestSharedLinesReviewUntilWeekdayConservative(t *testing.T) {
+	env := setupSharedLinesEnv(t)
+	defer env.cleanup()
+
+	alice, aliceTok := makeSharedUser(t, env.st, "Alice")
+	oneLine := `{"v":1,"lines":[{"ref":"ref0000000000001","title":"Shared goal","with":"both","state":"working","waits":"nobody","question":null,"notes":[]}]}`
+
+	// Friday 2026-06-12 at 03:00, 11:00, and 15:00 UTC -> end-12h gives Thursday, Thursday, Friday.
+	cases := []struct {
+		name    string
+		endUTC  time.Time
+		wantDay string
+	}{
+		{"end_0300_utc", time.Date(2026, 6, 12, 3, 0, 0, 0, time.UTC), "Thursday"},
+		{"end_1100_utc", time.Date(2026, 6, 12, 11, 0, 0, 0, time.UTC), "Thursday"},
+		{"end_1500_utc", time.Date(2026, 6, 12, 15, 0, 0, 0, time.UTC), "Friday"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sv := makeSharedServer(t, env.st, alice, "wd-"+tc.name)
+			_, sec := mintSharedKeyViaAPI(t, env.srv, sv.ID, aliceTok, "Alpha Team")
+			startAt := tc.endUTC.Add(-store.SharedTrialAutoEndAfter)
+			env.now = startAt
+			if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+sec, "", oneLine); r.StatusCode != http.StatusOK {
+				t.Fatalf("seed PUT failed: %d %s", r.StatusCode, string(b))
+			}
+			// Jump to day 7 + 1m (inside review window).
+			env.now = startAt.Add(store.SharedTrialReviewAfter + time.Minute)
+			_, raw := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
+			var view store.SharedPageView
+			_ = json.Unmarshal(raw, &view)
+			if view.TrialState != "review" || view.ReviewUntilWeekday != tc.wantDay {
+				t.Fatalf("%s (end=%s): want review/%s, got %s/%q", tc.name, tc.endUTC.Format(time.RFC3339), tc.wantDay, view.TrialState, view.ReviewUntilWeekday)
+			}
+		})
 	}
 }

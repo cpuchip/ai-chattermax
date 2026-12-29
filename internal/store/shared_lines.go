@@ -467,7 +467,9 @@ func (s *Store) evaluateSharedTrialTx(ctx context.Context, tx pgx.Tx, serverID, 
 	}
 	if elapsed >= SharedTrialReviewAfter {
 		ev.state = "review"
-		ev.reviewUntilWeekday = startedAt.Add(SharedTrialAutoEndAfter).UTC().Weekday().String()
+		// Subtract 12 hours so the displayed weekday never promises more time
+		// than remains for readers west of UTC.
+		ev.reviewUntilWeekday = startedAt.Add(SharedTrialAutoEndAfter - 12*time.Hour).UTC().Weekday().String()
 		return ev, nil
 	}
 	ev.state = "active"
@@ -708,7 +710,7 @@ func (s *Store) buildSharedPageTx(ctx context.Context, tx pgx.Tx, serverID, user
 	if err != nil {
 		return SharedPageView{}, err
 	}
-	view.Enabled = hasActiveKey || ev.hasTrial
+	view.Enabled = hasActiveKey || (ev.hasTrial && ev.state != "ended")
 	view.TrialState = ev.state
 	if ev.state == "ended" {
 		return view, nil

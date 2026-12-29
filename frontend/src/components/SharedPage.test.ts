@@ -290,6 +290,8 @@ describe('SharedPageView ("What we\'re building")', () => {
     expect(css).toContain('.cm-shared-nav')
     expect(css).toContain('.cm-shared-stop-btn')
     expect(css).toContain('.cm-shared-ask')
+    expect(css).toContain('list-style: none;')
+    expect(css).toContain("content: '- ';")
     expect(css).toContain('min-height: var(--ship-touch-min)')
     expect(css).toContain('@media (prefers-reduced-motion: reduce)')
   })
