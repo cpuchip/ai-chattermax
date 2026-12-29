@@ -2653,6 +2653,17 @@ input, textarea, select { font-family: inherit; }
   .cm-body { max-width: 86%; }
   .cm-settings-body { padding: 16px; }
 }
+@media (max-height: 540px) {
+  .cm-sidebar {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .cm-nav-scroll {
+    flex: none;
+    overflow: visible;
+    min-height: auto;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
