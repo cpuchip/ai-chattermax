@@ -13,7 +13,7 @@ import (
 // CreateServer creates a server and adds the owner as a member with role=owner,
 // in one transaction.
 func (s *Store) CreateServer(ctx context.Context, slug, name, ownerUserID string) (Server, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return Server{}, err
 	}

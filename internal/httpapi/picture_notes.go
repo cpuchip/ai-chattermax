@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -60,6 +61,10 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "only a signed-in person can leave a picture note")
 		return
 	}
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	u, _ := auth.UserFrom(r.Context())
 	roomID := r.PathValue("id")
 	attID := r.PathValue("attachmentId")
@@ -73,17 +78,44 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	note, msg, err := a.store.CreatePictureNoteForUser(r.Context(), u.ID, u.DisplayName, roomID, attID, in.XPct, in.YPct, in.Body)
-	if errors.Is(err, store.ErrPictureNoteInvalid) {
-		writeErr(w, http.StatusBadRequest, "note needs a valid spot and text (1-1000 characters)")
-		return
-	}
-	if errors.Is(err, store.ErrPictureNoteNotFound) {
-		writeErr(w, http.StatusNotFound, "picture not found")
-		return
-	}
+	var note store.PictureNote
+	var msg store.Message
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind:   "user",
+		ActorID:     u.ID,
+		OpKind:      "picture_note.create",
+		Key:         idemKey,
+		RequestHash: store.CanonicalRequestHash("picture_note.create", roomID, attID, in),
+	}, func(txCtx context.Context) (int, any, error) {
+		n, m, err := a.store.CreatePictureNoteForUser(txCtx, u.ID, u.DisplayName, roomID, attID, in.XPct, in.YPct, in.Body)
+		if err != nil {
+			return 0, nil, err
+		}
+		note = n
+		msg = m
+		return http.StatusCreated, map[string]any{
+			"note":    n,
+			"message": m,
+		}, nil
+	})
 	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
+		if errors.Is(err, store.ErrPictureNoteInvalid) {
+			writeErr(w, http.StatusBadRequest, "note needs a valid spot and text (1-1000 characters)")
+			return
+		}
+		if errors.Is(err, store.ErrPictureNoteNotFound) {
+			writeErr(w, http.StatusNotFound, "picture not found")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "could not save picture note")
+		return
+	}
+	if res.Replayed {
+		w.Header().Set("Cache-Control", "no-store")
+		writeRawJSON(w, res.StatusCode, res.ResponseJSON)
 		return
 	}
 	// A person leaving a picture note counts as a person speaking in the room:

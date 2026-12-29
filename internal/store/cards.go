@@ -661,7 +661,7 @@ func (s *Store) createCard(ctx context.Context, p Persona, in CreateCardInput, o
 		return CardView{}, CardView{}, ErrCardForbidden
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return CardView{}, CardView{}, err
 	}

@@ -200,7 +200,7 @@ func (s *Store) InsertCustomEmoji(ctx context.Context, in CustomEmojiInsertInput
 		limits.MaxPerServer = DefaultCustomEmojiMaxPerServer
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return CustomEmoji{}, fmt.Errorf("begin custom emoji tx: %w", err)
 	}

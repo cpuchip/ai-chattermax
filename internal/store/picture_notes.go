@@ -294,7 +294,7 @@ func (s *Store) CreatePictureNoteForUser(
 		return PictureNote{}, Message{}, ErrPictureNoteNotFound
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return PictureNote{}, Message{}, err
 	}

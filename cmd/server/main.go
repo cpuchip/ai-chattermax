@@ -197,6 +197,22 @@ func main() {
 		}
 	}()
 
+	// Clear expired idempotency keys (24-hour TTL) once an hour.
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := st.PruneExpiredIdempotencyKeys(ctx); err != nil {
+					log.Printf("idempotency prune: %v", err)
+				}
+			}
+		}
+	}()
+
 	if err := cfg.ValidateFileStore(); err != nil {
 		log.Fatalf("file store config: %v", err)
 	}

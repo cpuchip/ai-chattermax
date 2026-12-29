@@ -1116,7 +1116,7 @@ func (s *Store) createTask(ctx context.Context, actor TaskActor, in CreateTaskIn
 		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return TaskView{}, err
 	}
@@ -1977,7 +1977,7 @@ func (s *Store) SubmitTaskHandin(ctx context.Context, actor TaskActor, taskID st
 		return TaskView{}, errTaskBad(fmt.Sprintf("summary must be %d characters or fewer", TaskMaxTextRunes))
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return TaskView{}, err
 	}
@@ -2159,7 +2159,7 @@ func (s *Store) CheckTask(ctx context.Context, actor TaskActor, taskID string, i
 		return TaskView{}, errTaskBad("handing back needs a plain note explaining why")
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return TaskView{}, err
 	}
@@ -2904,7 +2904,7 @@ func (s *Store) AddTaskLink(ctx context.Context, actor TaskActor, taskID, relati
 		return TaskView{}, errTaskBad("a task cannot link to itself")
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return TaskView{}, err
 	}
@@ -3010,7 +3010,7 @@ func (s *Store) RemoveTaskLink(ctx context.Context, actor TaskActor, taskID, lin
 	if !isValidUUID(taskID) || !isValidUUID(linkID) {
 		return TaskView{}, ErrTaskNotFound
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return TaskView{}, err
 	}

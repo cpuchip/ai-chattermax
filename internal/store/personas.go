@@ -17,7 +17,7 @@ var ErrPersonaPauseAdminOnly = errors.New("only somebody who runs this server ca
 // CreatePersona registers a member-owned persona in a server.
 func (s *Store) CreatePersona(ctx context.Context, serverID, ownerUserID, slug, displayName, avatarURL, hostRef string) (Persona, error) {
 	var p Persona
-	err := s.pool.QueryRow(ctx, `
+	err := s.q(ctx).QueryRow(ctx, `
 		INSERT INTO personas (server_id, owner_user_id, slug, display_name, avatar_url, host_ref)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, server_id, owner_user_id, slug, display_name, COALESCE(avatar_url,''), host_kind, COALESCE(host_ref,''), status, dm_enabled, paused, respond_policy, created_at`,

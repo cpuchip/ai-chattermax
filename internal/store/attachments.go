@@ -78,7 +78,7 @@ const attachmentUsage = `
 // attachment row atomically inside a single transaction so concurrent uploads
 // cannot overshoot limits.
 func (s *Store) ReservePendingAttachment(ctx context.Context, in PendingAttachmentInput, limits AttachmentReserveLimits) (Attachment, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return Attachment{}, fmt.Errorf("begin reserve tx: %w", err)
 	}
@@ -129,7 +129,7 @@ func (s *Store) ReservePendingAttachment(ctx context.Context, in PendingAttachme
 
 // SetAttachmentThumbKey records a stored thumbnail key after upload succeeds.
 func (s *Store) SetAttachmentThumbKey(ctx context.Context, id, thumbKey, thumbMIME string) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.q(ctx).Exec(ctx, `
 		UPDATE message_attachments SET thumb_key = $2, thumb_mime = $3 WHERE id = $1
 	`, id, thumbKey, thumbMIME)
 	return err
@@ -138,7 +138,7 @@ func (s *Store) SetAttachmentThumbKey(ctx context.Context, id, thumbKey, thumbMI
 // DeleteAttachmentRow removes an attachment DB row (used when storage upload
 // fails or after the sweeper has deleted the backing objects from storage).
 func (s *Store) DeleteAttachmentRow(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM message_attachments WHERE id = $1`, id)
+	_, err := s.q(ctx).Exec(ctx, `DELETE FROM message_attachments WHERE id = $1`, id)
 	return err
 }
 

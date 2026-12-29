@@ -164,7 +164,7 @@ type RoomWorkPatch struct {
 // at 0 (so the first messages count as unread), and the maker gets a mark at
 // the newest message (0 for a brand-new room).
 func (s *Store) CreateRoom(ctx context.Context, serverID, slug, name, visibility, topic, createdBy string) (Room, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return Room{}, fmt.Errorf("begin create room: %w", err)
 	}
@@ -538,7 +538,7 @@ func (s *Store) RoomOwnerUserID(ctx context.Context, roomID string) (string, err
 
 // AddRoomMember adds a user to a (private) room; idempotent.
 func (s *Store) AddRoomMember(ctx context.Context, roomID, userID, role string) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.q(ctx).Exec(ctx, `
 		INSERT INTO room_members (room_id, user_id, role) VALUES ($1, $2, $3)
 		ON CONFLICT (room_id, user_id) DO NOTHING`, roomID, userID, role)
 	return err

@@ -143,6 +143,10 @@ type taskCreateBody struct {
 }
 
 func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request, actor store.TaskActor, roomOverride string) {
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	var in taskCreateBody
 	if !decode(w, r, &in) {
 		return
@@ -151,28 +155,49 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request, actor sto
 	if roomID == "" {
 		roomID = in.RoomID
 	}
-	task, notifs, err := a.store.CreateTaskWithNotification(r.Context(), actor, store.CreateTaskInput{
-		RoomID:           roomID,
-		Title:            in.Title,
-		Reason:           in.Reason,
-		SourceMessageID:  in.SourceMessageID,
-		FaceAttachmentID: in.FaceAttachmentID,
-		FaceLine:         in.FaceLine,
-		Asked:            in.Asked,
-		Goal:             in.Goal,
+	var createdTask store.TaskView
+	var notifs []store.CreatedNotification
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind:   actor.Kind,
+		ActorID:     actor.ID,
+		OpKind:      "task.create",
+		Key:         idemKey,
+		RequestHash: store.CanonicalRequestHash("task.create", roomID, in),
+	}, func(txCtx context.Context) (int, any, error) {
+		task, n, err := a.store.CreateTaskWithNotification(txCtx, actor, store.CreateTaskInput{
+			RoomID:           roomID,
+			Title:            in.Title,
+			Reason:           in.Reason,
+			SourceMessageID:  in.SourceMessageID,
+			FaceAttachmentID: in.FaceAttachmentID,
+			FaceLine:         in.FaceLine,
+			Asked:            in.Asked,
+			Goal:             in.Goal,
+		})
+		if err != nil {
+			return 0, nil, err
+		}
+		createdTask = task
+		notifs = n
+		return http.StatusCreated, task, nil
 	})
 	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
-	if a.taskBroadcaster != nil {
-		for _, cn := range notifs {
-			a.taskBroadcaster.SendNotification(cn.UserID, cn.Notification)
+	if !res.Replayed {
+		a.broadcastTask(createdTask)
+		if a.taskBroadcaster != nil {
+			for _, cn := range notifs {
+				a.taskBroadcaster.SendNotification(cn.UserID, cn.Notification)
+			}
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, task)
+	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
 }
 
 func (a *API) deleteTask(w http.ResponseWriter, r *http.Request) {
@@ -354,18 +379,42 @@ func (a *API) setTaskStuck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleSubmitTaskHandin(w http.ResponseWriter, r *http.Request, actor store.TaskActor) {
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	var in store.TaskHandinInput
 	if !decode(w, r, &in) {
 		return
 	}
-	task, err := a.store.SubmitTaskHandin(r.Context(), actor, r.PathValue("id"), in)
+	taskID := r.PathValue("id")
+	var updated store.TaskView
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind:   actor.Kind,
+		ActorID:     actor.ID,
+		OpKind:      "task.handin",
+		Key:         idemKey,
+		RequestHash: store.CanonicalRequestHash("task.handin", taskID, in),
+	}, func(txCtx context.Context) (int, any, error) {
+		task, err := a.store.SubmitTaskHandin(txCtx, actor, taskID, in)
+		if err != nil {
+			return 0, nil, err
+		}
+		updated = task
+		return http.StatusOK, task, nil
+	})
 	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	if !res.Replayed {
+		a.broadcastTask(updated)
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, task)
+	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
 }
 
 func (a *API) submitTaskHandin(w http.ResponseWriter, r *http.Request) {
@@ -377,22 +426,47 @@ func (a *API) submitTaskHandin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleCheckTask(w http.ResponseWriter, r *http.Request, actor store.TaskActor) {
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	var in store.TaskCheckInput
 	if !decode(w, r, &in) {
 		return
 	}
-	task, err := a.store.CheckTask(r.Context(), actor, r.PathValue("id"), in)
-	if err != nil {
-		var stale *store.TaskView
-		if errors.Is(err, store.ErrTaskStale) {
-			stale = &task
+	taskID := r.PathValue("id")
+	var updated store.TaskView
+	var staleTask *store.TaskView
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind:   actor.Kind,
+		ActorID:     actor.ID,
+		OpKind:      "task.check",
+		Key:         idemKey,
+		RequestHash: store.CanonicalRequestHash("task.check", taskID, in),
+	}, func(txCtx context.Context) (int, any, error) {
+		task, err := a.store.CheckTask(txCtx, actor, taskID, in)
+		if err != nil {
+			if errors.Is(err, store.ErrTaskStale) {
+				tv := task
+				staleTask = &tv
+			}
+			return 0, nil, err
 		}
-		writeTaskErr(w, err, stale)
+		updated = task
+		return http.StatusOK, task, nil
+	})
+	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
+		writeTaskErr(w, err, staleTask)
 		return
 	}
-	a.broadcastTask(task)
+	if !res.Replayed {
+		a.broadcastTask(updated)
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, task)
+	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
 }
 
 // CheckTaskHandler handles POST /api/tasks/{id}/check (cookie session only).
@@ -405,6 +479,10 @@ func (a *API) CheckTaskHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAddTaskLink(w http.ResponseWriter, r *http.Request, actor store.TaskActor) {
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	var in struct {
 		Relation   string `json:"relation"`
 		TargetKind string `json:"targetKind"`
@@ -413,14 +491,34 @@ func (a *API) handleAddTaskLink(w http.ResponseWriter, r *http.Request, actor st
 	if !decode(w, r, &in) {
 		return
 	}
-	task, err := a.store.AddTaskLink(r.Context(), actor, r.PathValue("id"), in.Relation, in.TargetKind, in.TargetID)
+	taskID := r.PathValue("id")
+	var updated store.TaskView
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind:   actor.Kind,
+		ActorID:     actor.ID,
+		OpKind:      "task.link",
+		Key:         idemKey,
+		RequestHash: store.CanonicalRequestHash("task.link", taskID, in),
+	}, func(txCtx context.Context) (int, any, error) {
+		task, err := a.store.AddTaskLink(txCtx, actor, taskID, in.Relation, in.TargetKind, in.TargetID)
+		if err != nil {
+			return 0, nil, err
+		}
+		updated = task
+		return http.StatusOK, task, nil
+	})
 	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	if !res.Replayed {
+		a.broadcastTask(updated)
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, task)
+	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
 }
 
 func (a *API) addTaskLink(w http.ResponseWriter, r *http.Request) {

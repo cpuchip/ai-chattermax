@@ -309,6 +309,10 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	var in struct {
 		RoomID       string              `json:"roomId"`
 		Kind         string              `json:"kind"`
@@ -327,21 +331,43 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	hv, pv, notifs, err := a.store.CreateCardWithNotifications(r.Context(), p, store.CreateCardInput{
-		RoomID:       in.RoomID,
-		Kind:         in.Kind,
-		Title:        in.Title,
-		Text:         in.Text,
-		Choices:      in.Choices,
-		ChoicePieces: in.ChoicePieces,
-		Suggest:      in.Suggest,
-		Against:      in.Against,
-		WaitingOn:    in.WaitingOn,
-		WaitingOnIDs: in.WaitingOnIDs,
-		Level:        in.Level,
-		Stopped:      in.Stopped,
-		Piece:        in.Piece,
+	var hv, pv store.CardView
+	var notifs []store.CreatedNotification
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind:   "persona",
+		ActorID:     p.ID,
+		OpKind:      "card.create",
+		Key:         idemKey,
+		RequestHash: store.CanonicalRequestHash("card.create", in),
+	}, func(txCtx context.Context) (int, any, error) {
+		h, pvOut, n, err := a.store.CreateCardWithNotifications(txCtx, p, store.CreateCardInput{
+			RoomID:       in.RoomID,
+			Kind:         in.Kind,
+			Title:        in.Title,
+			Text:         in.Text,
+			Choices:      in.Choices,
+			ChoicePieces: in.ChoicePieces,
+			Suggest:      in.Suggest,
+			Against:      in.Against,
+			WaitingOn:    in.WaitingOn,
+			WaitingOnIDs: in.WaitingOnIDs,
+			Level:        in.Level,
+			Stopped:      in.Stopped,
+			Piece:        in.Piece,
+		})
+		if err != nil {
+			return 0, nil, err
+		}
+		hv = h
+		pv = pvOut
+		notifs = n
+		return http.StatusCreated, pvOut, nil
 	})
+	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
+	}
 	switch {
 	case store.IsAgentWriteRefusal(err):
 		writeErr(w, http.StatusForbidden, err.Error())
@@ -359,14 +385,14 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not create card")
 		return
 	}
-	if a.cardBroadcaster != nil {
+	if !res.Replayed && a.cardBroadcaster != nil {
 		a.broadcastCardChanged(r.Context(), hv.RoomID, hv, &pv)
 		for _, cn := range notifs {
 			a.cardBroadcaster.SendNotification(cn.UserID, cn.Notification)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, pv)
+	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
 }
 
 // PersonaUpdateCardHandler handles PATCH /api/persona/cards/{id}.
