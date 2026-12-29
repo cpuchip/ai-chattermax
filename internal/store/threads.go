@@ -81,12 +81,18 @@ func (s *Store) ThreadRootForMessageInChannel(ctx context.Context, roomID, messa
 
 // InsertRoomUserMessageInThread stores a human's room message inside a thread.
 func (s *Store) InsertRoomUserMessageInThread(ctx context.Context, roomID, userID, body string, replyToID, threadRootID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, false)
+}
+
+// InsertRoomUserMessageInThreadSpoken stores a human's room message (optionally
+// inside a thread) with the spoken hint.
+func (s *Store) InsertRoomUserMessageInThreadSpoken(ctx context.Context, roomID, userID, body string, replyToID, threadRootID *string, spoken bool) (Message, error) {
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, threadRootID, body, spoken)
 }
 
 // InsertRoomPersonaMessageInThread stores a persona's room message inside a thread.
 func (s *Store) InsertRoomPersonaMessageInThread(ctx context.Context, roomID, personaID string, subPersonaID, replyToID, threadRootID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, threadRootID, body)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, threadRootID, body, false)
 }
 
 // ListRoomMessagesTopLevel returns the most recent top-level messages

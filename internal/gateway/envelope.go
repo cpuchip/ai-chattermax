@@ -73,6 +73,9 @@ type clientFrame struct {
 	// history (thread replies stay in their side threads; old clients omit this
 	// and keep seeing thread answers as normal replies).
 	Threaded bool `json:"threaded,omitempty"`
+	// Spoken (type == "message", signed-in humans only): hint that the message
+	// was transcribed from voice input. Refused from persona connections.
+	Spoken bool `json:"spoken,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).

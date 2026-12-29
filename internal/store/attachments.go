@@ -182,6 +182,32 @@ func (s *Store) InsertRoomMessageWithAttachmentsThread(
 	attachmentIDs []string,
 	gifs []giphy.GIF,
 ) (Message, error) {
+	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, attachmentIDs, gifs, false)
+}
+
+// InsertRoomMessageWithAttachmentsThreadSpoken persists a human's room message
+// with attachments/GIFs and the spoken hint.
+func (s *Store) InsertRoomMessageWithAttachmentsThreadSpoken(
+	ctx context.Context,
+	roomID string,
+	userID, replyToID, threadRootID *string,
+	body string,
+	attachmentIDs []string,
+	gifs []giphy.GIF,
+	spoken bool,
+) (Message, error) {
+	return s.insertRoomMessageWithAttachmentsThread(ctx, roomID, userID, nil, nil, replyToID, threadRootID, body, attachmentIDs, gifs, spoken)
+}
+
+func (s *Store) insertRoomMessageWithAttachmentsThread(
+	ctx context.Context,
+	roomID string,
+	userID, personaID, subPersonaID, replyToID, threadRootID *string,
+	body string,
+	attachmentIDs []string,
+	gifs []giphy.GIF,
+	spoken bool,
+) (Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Message{}, fmt.Errorf("begin message tx: %w", err)
@@ -214,13 +240,13 @@ func (s *Store) InsertRoomMessageWithAttachmentsThread(
 
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body, spoken)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body))
+	msg, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}

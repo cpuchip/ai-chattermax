@@ -228,5 +228,6 @@ type Message struct {
 	PictureSpot           *PictureSpotRef `json:"pictureSpot,omitempty"`
 	Addressed             []string        `json:"addressed,omitempty"`
 	CallsMe               bool            `json:"callsMe,omitempty"`
+	Spoken                bool            `json:"spoken,omitempty"`
 	SystemTargetPersonaID string          `json:"-"`
 }

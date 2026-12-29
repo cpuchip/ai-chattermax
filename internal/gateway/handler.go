@@ -332,6 +332,10 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	if f.Channel == "" || (f.Body == "" && len(f.AttachmentIDs) == 0 && len(f.Gifs) == 0) {
 		return
 	}
+	if f.Spoken && human == nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "only signed-in people can mark a message as spoken"}))
+		return
+	}
 	kind, ok := h.channelKind(c, f.Channel, human, persona)
 	if !ok {
 		return
@@ -439,17 +443,18 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		msg store.Message
 		err error
 	)
+	spoken := f.Spoken && human != nil && !transformed
 	switch {
 	case human != nil && kind == "dm":
-		msg, err = h.store.InsertDMUserMessageReply(ctx, f.Channel, human.ID, f.Body, replyToID)
+		msg, err = h.store.InsertDMUserMessageReplySpoken(ctx, f.Channel, human.ID, f.Body, replyToID, spoken)
 	case human != nil && (len(f.AttachmentIDs) > 0 || len(validGIFs) > 0):
 		uid := human.ID
-		msg, err = h.store.InsertRoomMessageWithAttachmentsThread(ctx, f.Channel, &uid, nil, nil, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs)
+		msg, err = h.store.InsertRoomMessageWithAttachmentsThreadSpoken(ctx, f.Channel, &uid, replyToID, threadRootID, f.Body, f.AttachmentIDs, validGIFs, spoken)
 		if len(msg.Attachments) > 0 {
 			transformed = true // echo authoritative message with resolved URLs/ids to sender
 		}
 	case human != nil:
-		msg, err = h.store.InsertRoomUserMessageInThread(ctx, f.Channel, human.ID, f.Body, replyToID, threadRootID)
+		msg, err = h.store.InsertRoomUserMessageInThreadSpoken(ctx, f.Channel, human.ID, f.Body, replyToID, threadRootID, spoken)
 	case persona != nil && kind == "dm":
 		msg, err = h.store.InsertDMPersonaMessageReply(ctx, f.Channel, persona.ID, f.Body, replyToID)
 	case persona != nil:

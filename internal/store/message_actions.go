@@ -92,6 +92,7 @@ func scanMessageWithPrev(row interface{ Scan(...any) error }) (Message, string, 
 		&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody, &repDeleted,
 		&m.SystemTargetPersonaID,
 		&m.ThreadRootID,
+		&m.Spoken,
 		&prevBody,
 	)
 	if err == nil {
@@ -286,7 +287,7 @@ func (s *Store) EditRoomMessageByUser(ctx context.Context, roomID, messageID, us
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, old.prev_body
+			          m.thread_root_id, m.spoken, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -373,7 +374,7 @@ func (s *Store) EditDMMessageByUser(ctx context.Context, dmID, messageID, userID
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, old.prev_body
+			          m.thread_root_id, m.spoken, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -450,7 +451,7 @@ func (s *Store) EditMessageByPersona(ctx context.Context, messageID, personaID, 
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, old.prev_body
+			          m.thread_root_id, m.spoken, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -630,7 +631,7 @@ func (s *Store) DeleteRoomMessageByUser(ctx context.Context, roomID, messageID, 
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, old.prev_body
+			          m.thread_root_id, m.spoken, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -700,7 +701,7 @@ func (s *Store) DeleteDMMessageByUser(ctx context.Context, dmID, messageID, user
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, old.prev_body
+			          m.thread_root_id, m.spoken, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -758,7 +759,7 @@ func (s *Store) DeleteMessageByPersona(ctx context.Context, messageID, personaID
 			          m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
 			          m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
 			          m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
-			          m.thread_root_id, old.prev_body
+			          m.thread_root_id, m.spoken, old.prev_body
 		)
 		SELECT ` + resolvedCols + `, m.prev_body
 		FROM upd m ` + resolvedJoins
@@ -835,6 +836,7 @@ func (s *Store) ListRoomPins(ctx context.Context, roomID string) ([]RoomPin, err
 			&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody, &repDeleted,
 			&m.SystemTargetPersonaID,
 			&m.ThreadRootID,
+			&m.Spoken,
 		)
 		if err != nil {
 			return nil, err

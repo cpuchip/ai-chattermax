@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const messageReturningCols = `id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, edited_at, deleted_at, change_seq, system_notice, suppressed_addressing, suppressed_persona_ids, sender_system, system_target_persona_id, thread_root_id`
+const messageReturningCols = `id, num, room_id, dm_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, body, created_at, edited_at, deleted_at, change_seq, system_notice, suppressed_addressing, suppressed_persona_ids, sender_system, system_target_persona_id, thread_root_id, spoken`
 
 // resolvedCols is the SELECT list that resolves a message's sender (human or
 // persona, with an optional sub-persona display override) and any replied-to
@@ -36,7 +36,8 @@ const resolvedCols = `
 	CASE WHEN rm.deleted_at IS NOT NULL THEN '' ELSE COALESCE(rm.body, '') END AS reply_body,
 	(rm.deleted_at IS NOT NULL) AS reply_deleted,
 	COALESCE(m.system_target_persona_id::text, '') AS system_target_persona_id,
-	COALESCE(m.thread_root_id::text, '') AS thread_root_id`
+	COALESCE(m.thread_root_id::text, '') AS thread_root_id,
+	COALESCE(m.spoken, false) AS spoken`
 
 const resolvedJoins = `
 	LEFT JOIN users u           ON u.id   = m.sender_user_id
@@ -71,6 +72,7 @@ func scanMessage(row interface {
 		&repID, &repNum, &repSenderID, &repSenderName, &repSenderKind, &repBody, &repDeleted,
 		&m.SystemTargetPersonaID,
 		&m.ThreadRootID,
+		&m.Spoken,
 	)
 	if err == nil {
 		m.SenderAvatar = SanitizeAvatarURL(m.SenderAvatar)
@@ -99,23 +101,23 @@ func scanMessage(row interface {
 
 // InsertRoomUserMessage stores a human's room message and returns it resolved.
 func (s *Store) InsertRoomUserMessage(ctx context.Context, roomID, userID, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, nil, nil, body, false)
 }
 
 // InsertRoomUserMessageReply stores a human's room reply and returns it resolved.
 func (s *Store) InsertRoomUserMessageReply(ctx context.Context, roomID, userID, body string, replyToID *string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body)
+	return s.insertRoomMessage(ctx, roomID, &userID, nil, nil, replyToID, nil, body, false)
 }
 
 // InsertRoomPersonaMessage stores a persona's room message (optionally under a
 // sub-persona) and returns it resolved.
 func (s *Store) InsertRoomPersonaMessage(ctx context.Context, roomID, personaID string, subPersonaID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, nil, nil, body, false)
 }
 
 // InsertRoomPersonaMessageReply stores a persona's room reply and returns it resolved.
 func (s *Store) InsertRoomPersonaMessageReply(ctx context.Context, roomID, personaID string, subPersonaID, replyToID *string, body string) (Message, error) {
-	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body)
+	return s.insertRoomMessage(ctx, roomID, nil, &personaID, subPersonaID, replyToID, nil, body, false)
 }
 
 // InsertRoomSystemNotice stores a server-authored room state line.
@@ -172,7 +174,7 @@ func (s *Store) AddMessageSuppressedPersonas(ctx context.Context, messageID stri
 	return err
 }
 
-func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string) (Message, error) {
+func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, personaID, subPersonaID, replyToID, threadRootID *string, body string, spoken bool) (Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Message{}, fmt.Errorf("begin room message: %w", err)
@@ -185,13 +187,13 @@ func (s *Store) insertRoomMessage(ctx context.Context, roomID string, userID, pe
 	}
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO messages (room_id, sender_user_id, sender_persona_id, sub_persona_id, reply_to_id, thread_root_id, body, spoken)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	m, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body))
+	m, err := scanMessage(tx.QueryRow(ctx, q, roomID, userID, personaID, subPersonaID, replyToID, threadRootID, body, spoken))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert room message: %w", err)
 	}

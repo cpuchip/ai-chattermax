@@ -203,34 +203,39 @@ func (s *Store) DeleteDM(ctx context.Context, dmID string) error {
 
 // InsertDMUserMessage stores a human's DM message and returns it resolved.
 func (s *Store) InsertDMUserMessage(ctx context.Context, dmID, userID, body string) (Message, error) {
-	return s.insertDMMessage(ctx, dmID, &userID, nil, nil, body)
+	return s.insertDMMessage(ctx, dmID, &userID, nil, nil, body, false)
 }
 
 // InsertDMUserMessageReply stores a human's DM reply and returns it resolved.
 func (s *Store) InsertDMUserMessageReply(ctx context.Context, dmID, userID, body string, replyToID *string) (Message, error) {
-	return s.insertDMMessage(ctx, dmID, &userID, nil, replyToID, body)
+	return s.insertDMMessage(ctx, dmID, &userID, nil, replyToID, body, false)
+}
+
+// InsertDMUserMessageReplySpoken stores a human's DM reply with the spoken hint.
+func (s *Store) InsertDMUserMessageReplySpoken(ctx context.Context, dmID, userID, body string, replyToID *string, spoken bool) (Message, error) {
+	return s.insertDMMessage(ctx, dmID, &userID, nil, replyToID, body, spoken)
 }
 
 // InsertDMPersonaMessage stores a persona's DM message and returns it resolved.
 func (s *Store) InsertDMPersonaMessage(ctx context.Context, dmID, personaID, body string) (Message, error) {
-	return s.insertDMMessage(ctx, dmID, nil, &personaID, nil, body)
+	return s.insertDMMessage(ctx, dmID, nil, &personaID, nil, body, false)
 }
 
 // InsertDMPersonaMessageReply stores a persona's DM reply and returns it resolved.
 func (s *Store) InsertDMPersonaMessageReply(ctx context.Context, dmID, personaID, body string, replyToID *string) (Message, error) {
-	return s.insertDMMessage(ctx, dmID, nil, &personaID, replyToID, body)
+	return s.insertDMMessage(ctx, dmID, nil, &personaID, replyToID, body, false)
 }
 
-func (s *Store) insertDMMessage(ctx context.Context, dmID string, userID, personaID, replyToID *string, body string) (Message, error) {
+func (s *Store) insertDMMessage(ctx context.Context, dmID string, userID, personaID, replyToID *string, body string, spoken bool) (Message, error) {
 	q := `
 		WITH ins AS (
-			INSERT INTO messages (dm_id, sender_user_id, sender_persona_id, reply_to_id, body)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO messages (dm_id, sender_user_id, sender_persona_id, reply_to_id, body, spoken)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			RETURNING ` + messageReturningCols + `
 		)
 		SELECT ` + resolvedCols + `
 		FROM ins m ` + resolvedJoins
-	m, err := scanMessage(s.pool.QueryRow(ctx, q, dmID, userID, personaID, replyToID, body))
+	m, err := scanMessage(s.pool.QueryRow(ctx, q, dmID, userID, personaID, replyToID, body, spoken))
 	if err != nil {
 		return Message{}, fmt.Errorf("insert dm message: %w", err)
 	}
