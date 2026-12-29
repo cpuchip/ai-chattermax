@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import RoomView from './RoomView.vue'
+import CustomEmojiSettings from './CustomEmojiSettings.vue'
+import { api } from '../api'
 import { actions, state } from '../store'
 import { resetCustomEmojiCache, setCustomEmojiCache } from '../lib/customEmoji'
 import { osReducedMotion, setMotionOff } from '../lib/animatedEmoji'
@@ -277,5 +279,34 @@ describe('RoomView composer emoji picker', () => {
     expect(state.sendError).toContain('No connection right now')
     state.connected = true
     state.sendError = ''
+  })
+
+  it('refreshes CustomEmojiSettings live when custom emoji cache updates from another device', async () => {
+    resetCustomEmojiCache()
+    const listSpy = vi.spyOn(api, 'listCustomEmoji').mockResolvedValue({
+      policy: 'members',
+      canAdd: true,
+      canManage: true,
+      emojis: [],
+    })
+    const w = mount(CustomEmojiSettings, { props: { serverId: 's1' } })
+    await flushPromises()
+    expect(w.text()).not.toContain(':yay-fox:')
+
+    // Another device uploads :yay-fox: -> gateway emoji.changed updates customEmoji cache
+    setCustomEmojiCache('s1', [FOX_EMOJI])
+    await flushPromises()
+    expect(w.text()).toContain(':yay-fox:')
+    // Must not re-fetch in a loop
+    expect(listSpy).toHaveBeenCalledTimes(1)
+
+    // Another device removes :yay-fox:
+    setCustomEmojiCache('s1', [])
+    await flushPromises()
+    expect(w.text()).not.toContain(':yay-fox:')
+
+    w.unmount()
+    listSpy.mockRestore()
+    resetCustomEmojiCache()
   })
 })

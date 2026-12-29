@@ -5,6 +5,7 @@ import { state } from '../store'
 import { useStillEmoji } from '../lib/animatedEmoji'
 import {
   CUSTOM_EMOJI_NAME_RE,
+  customEmojiByServer,
   customEmojiUrl,
   prepareCustomEmojiFile,
   setCustomEmojiCache,
@@ -47,6 +48,15 @@ watch(() => props.serverId, () => {
   err.value = ''
   void refresh()
 }, { immediate: true })
+
+watch(
+  () => (props.serverId ? customEmojiByServer.value[props.serverId] : undefined),
+  (next) => {
+    if (next && next !== items.value) {
+      items.value = next
+    }
+  },
+)
 
 function canRemove(e: CustomEmoji): boolean {
   return canManage.value || (!!state.me && e.createdBy === state.me.id)
