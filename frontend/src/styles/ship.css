@@ -5456,3 +5456,87 @@ input, textarea, select { font-family: inherit; }
   border: 1px solid rgba(212, 168, 83, 0.45);
   color: var(--ship-gold-light);
 }
+
+/* Guest onboarding & Connect an agent polish */
+.cm-drawer-server-name {
+  display: none;
+  padding: 6px 4px 8px;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ship-teal-light);
+  letter-spacing: 0.02em;
+  border-bottom: var(--ship-border-hair);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1023px) {
+  .cm-drawer-server-name {
+    display: block;
+  }
+}
+.cm-connect-agent-pill {
+  color: var(--ship-teal-light);
+  border-style: dashed;
+  border-color: rgba(94, 234, 212, 0.35);
+}
+.cm-attach-server-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 2px 0 8px;
+}
+.cm-attach-server-big {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--ship-text-primary);
+  line-height: 1.2;
+}
+.cm-attach-server-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(94, 234, 212, 0.14);
+  border: 1px solid rgba(94, 234, 212, 0.4);
+  color: var(--ship-teal-light);
+}
+.cm-attach-room-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cm-attach-scope-summary {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: var(--ship-radius-sm);
+  border: var(--ship-border-hair);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--ship-text-secondary);
+}
+.cm-attach-scope-summary.ready {
+  border-color: rgba(240, 201, 107, 0.48);
+  background: rgba(240, 201, 107, 0.1);
+  color: var(--ship-gold-bright);
+  font-weight: 600;
+}
+.cm-advanced-fold {
+  margin-top: 10px;
+}
+.cm-advanced-sum {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ship-text-secondary);
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.cm-advanced-sum:hover {
+  color: var(--ship-text-primary);
+}

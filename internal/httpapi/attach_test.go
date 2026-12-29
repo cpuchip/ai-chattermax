@@ -190,7 +190,20 @@ func TestAttachEndToEndHTTPOriginAndLiveGatewayStatus(t *testing.T) {
 		t.Fatalf("missing requestId in lookup: %v", lookRaw)
 	}
 
-	// 4. Approve with matching verifyNumber.
+	// 4a. Twin check: approving with zero rooms is refused (400) and leaves the request pending.
+	emptyRoomsResp := postJSON(t, srv.URL+"/api/attach/approve", map[string]any{
+		"requestId":    reqID,
+		"serverId":     sv.ID,
+		"personaName":  "Navigator",
+		"roomIds":      []string{},
+		"tappedNumber": started.VerifyNumber,
+	}, sameHeaders)
+	emptyRoomsResp.Body.Close()
+	if emptyRoomsResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("approve with zero rooms expected 400, got %d", emptyRoomsResp.StatusCode)
+	}
+
+	// 4b. Twin check: approving with one room and matching verifyNumber succeeds (200).
 	approveResp := postJSON(t, srv.URL+"/api/attach/approve", map[string]any{
 		"requestId":    reqID,
 		"serverId":     sv.ID,

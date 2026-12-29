@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import AttachAgentView from './AttachAgentView.vue'
 import { api } from '../api'
+import { state } from '../store'
 import { ATTACH_CLIENT_REF, captureAttachHashFromLocation, PENDING_ATTACH_CODE_KEY } from '../lib/attach'
 
 describe('AttachAgentView', () => {
@@ -138,12 +139,22 @@ describe('AttachAgentView', () => {
     expect(w.text()).toContain('What this computer calls itself')
     expect(w.text()).toContain('Cora-Laptop')
     expect(w.text()).toContain('Same internet connection as this device')
-    expect((w.find('#cm-attach-name').element as HTMLInputElement).value).toBe('Agy')
+    expect((w.find('#cm-attach-name').element as HTMLInputElement).value).toBe('')
+    expect(w.find('#cm-attach-name').attributes('placeholder')).toBe('e.g. Pip')
 
+    // Zero rooms pre-checked (even with only 1 room) and number buttons disabled until a room is tapped
+    const roomCheckboxes = w.findAll('input[type="checkbox"]')
+    expect(roomCheckboxes.length).toBeGreaterThanOrEqual(1)
+    expect(roomCheckboxes.every((cb) => !(cb.element as HTMLInputElement).checked)).toBe(true)
+    expect(w.text()).toContain('Pick at least one channel above before tapping a number.')
     const numBtns = w.findAll('.cm-attach-numbtn')
     expect(numBtns.map((b) => b.text().trim())).toEqual(['17', '42', '88'])
+    expect((numBtns[0].element as HTMLButtonElement).disabled).toBe(true)
 
     await w.find('#cm-attach-name').setValue('Navigator')
+    await roomCheckboxes[0].setValue(true)
+    expect((numBtns[1].element as HTMLButtonElement).disabled).toBe(false)
+    expect(w.text()).toContain('Navigator will read and answer only in: #general')
     await numBtns[1].trigger('click')
     await flushPromises()
 
@@ -158,6 +169,8 @@ describe('AttachAgentView', () => {
     expect(w.text()).toContain('Now back to your computer')
     expect(w.text()).toContain('press the down arrow once, then Enter')
     expect(w.text()).toContain('Take that seriously: it means a program that isn’t on Claude’s own list of approved channels.')
+    expect(w.text()).not.toContain('Way 2')
+    expect(w.text()).toContain('To connect without this warning, go back and choose Message inbox before copying the command.')
     const openLink = w.find('a[href*="/clients/claude-channel"]')
     expect(openLink.exists()).toBe(true)
     expect(openLink.attributes('href')).toContain(ATTACH_CLIENT_REF)
@@ -207,6 +220,8 @@ describe('AttachAgentView', () => {
     await flushPromises()
     // When connectionText is absent (empty TRUSTED_PROXY_CIDRS), no Connection row is rendered.
     expect(w.text()).not.toContain('Connection')
+    await w.find('#cm-attach-name').setValue('Claude')
+    await w.find('input[type="checkbox"]').setValue(true)
     await w.findAll('.cm-attach-numbtn')[0].trigger('click')
     await flushPromises()
 
@@ -239,6 +254,8 @@ describe('AttachAgentView', () => {
     vi.spyOn(api, 'attachApprove').mockRejectedValueOnce(wrongErr)
     const wWrong = mount(AttachAgentView, { props: { initialCode: 'WXYZ-2345' } })
     await flushPromises()
+    await wWrong.find('#cm-attach-name').setValue('Pip')
+    await wWrong.find('input[type="checkbox"]').setValue(true)
     await wWrong.findAll('.cm-attach-numbtn')[0].trigger('click')
     await flushPromises()
     expect(wWrong.text()).toContain("That's not the number on your computer. To be safe we stopped this request, and nothing was created.")
@@ -303,9 +320,40 @@ describe('AttachAgentView', () => {
     expect(w2.text()).toContain('Cora-Laptop')
 
     // Approving clears the pending code.
+    await w2.find('#cm-attach-name').setValue('Claude')
+    await w2.find('input[type="checkbox"]').setValue(true)
     await w2.findAll('.cm-attach-numbtn')[0].trigger('click')
     await flushPromises()
     expect(sessionStorage.getItem(PENDING_ATTACH_CODE_KEY)).toBeNull()
     w2.unmount()
+  })
+
+  it('shows server name prominently and labels personal server as your own server', async () => {
+    state.me = { id: 'u-maya', displayName: 'Maya' }
+    vi.spyOn(api, 'attachLookup').mockResolvedValue({
+      requestId: 'req-sv',
+      agentKind: 'claude',
+      deviceName: 'Maya-Laptop',
+      ageSeconds: 4,
+      choices: [10, 20, 30],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      servers: [
+        { id: 'sv-personal', slug: 'maya', name: "Maya's Server", ownerUserId: 'u-maya' },
+        { id: 'sv-shared', slug: 'crew', name: 'Crew Studio', ownerUserId: 'u-host' },
+      ],
+      roomsByServer: {
+        'sv-personal': [{ id: 'r-p', serverId: 'sv-personal', slug: 'general', name: 'general', visibility: 'public', topic: '' }],
+        'sv-shared': [{ id: 'r-s', serverId: 'sv-shared', slug: 'workshop', name: 'workshop', visibility: 'public', topic: '' }],
+      },
+    })
+    const w = mount(AttachAgentView, { props: { initialCode: 'M2M2-P9QX' } })
+    await flushPromises()
+    expect(w.find('.cm-attach-server-big').text()).toBe("Maya's Server")
+    expect(w.text()).toContain('your own server')
+    await w.find('#cm-attach-server').setValue('sv-shared')
+    await flushPromises()
+    expect(w.find('.cm-attach-server-big').text()).toBe('Crew Studio')
+    expect(w.find('.cm-attach-server-tag').exists()).toBe(false)
+    w.unmount()
   })
 })

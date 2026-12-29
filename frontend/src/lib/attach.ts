@@ -36,7 +36,6 @@ export function connectorSourceUrl(ref = ATTACH_CLIENT_REF): string {
 }
 
 export const PENDING_ATTACH_CODE_KEY = 'cm.pendingAttachCode'
-const ROOM_PREFS_PREFIX = 'cm.attachRooms.'
 
 export function isAttachRoute(pathname?: string): boolean {
   const p = pathname ?? (typeof location !== 'undefined' ? location.pathname : '')
@@ -98,23 +97,4 @@ export function clearPendingAttachCode(): void {
   try {
     sessionStorage.removeItem(PENDING_ATTACH_CODE_KEY)
   } catch { /* ignore */ }
-}
-
-export function loadRememberedRooms(serverId: string): string[] {
-  if (!serverId) return []
-  try {
-    const raw = localStorage.getItem(ROOM_PREFS_PREFIX + serverId)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-export function saveRememberedRooms(serverId: string, roomIds: string[]): void {
-  if (!serverId) return
-  try {
-    localStorage.setItem(ROOM_PREFS_PREFIX + serverId, JSON.stringify(roomIds))
-  } catch { /* private mode */ }
 }

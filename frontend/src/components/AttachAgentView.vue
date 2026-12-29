@@ -8,11 +8,9 @@ import {
   clearPendingAttachCode,
   connectorSourceUrl,
   detectAttachPlatform,
-  loadRememberedRooms,
   normalizeAttachCode,
   peekPendingAttachCode,
   savePendingAttachCode,
-  saveRememberedRooms,
   type AttachHearMode,
   type AttachPlatform,
 } from '../lib/attach'
@@ -90,6 +88,30 @@ const availableRooms = computed(() => {
   return lookup.value.roomsByServer[selectedServerId.value] || []
 })
 
+const selectedServer = computed(() =>
+  lookup.value?.servers.find((s) => s.id === selectedServerId.value) || null,
+)
+
+function isPersonalServer(sv: { ownerUserId?: string; name: string } | null): boolean {
+  if (!sv || !state.me || sv.ownerUserId !== state.me.id) return false
+  const n = sv.name.trim().toLowerCase()
+  return n.endsWith("'s server") || n.endsWith('\u2019s server')
+}
+
+const selectedRoomNames = computed(() =>
+  availableRooms.value
+    .filter((r) => selectedRoomIds.value.includes(r.id))
+    .map((r) => `#${r.name}`),
+)
+
+const roomSummaryText = computed(() => {
+  if (!selectedRoomNames.value.length) {
+    return 'Pick at least one channel above before tapping a number.'
+  }
+  const who = personaName.value.trim() || 'This agent'
+  return `${who} will read and answer only in: ${selectedRoomNames.value.join(', ')}`
+})
+
 const connectedTimeText = computed(() => {
   if (!connectedSince.value) return 'just now'
   const d = new Date(connectedSince.value)
@@ -125,19 +147,9 @@ function initServerAndRooms(res: AttachLookupResponse) {
   applyDefaultRooms(preferred, res)
 }
 
-function applyDefaultRooms(serverId: string, res: AttachLookupResponse | null) {
-  const rooms = (res && serverId ? res.roomsByServer[serverId] : []) || []
-  if (!rooms.length) {
-    selectedRoomIds.value = []
-    return
-  }
-  const remembered = loadRememberedRooms(serverId).filter((id) => rooms.some((r) => r.id === id))
-  if (remembered.length) {
-    selectedRoomIds.value = remembered
-    return
-  }
-  const general = rooms.find((r) => r.slug === 'general' || r.name.toLowerCase() === 'general')
-  selectedRoomIds.value = [general ? general.id : rooms[0].id]
+function applyDefaultRooms(_serverId: string, _res: AttachLookupResponse | null) {
+  // Always start with zero rooms selected so every granted channel is an explicit tap.
+  selectedRoomIds.value = []
 }
 
 watch(selectedServerId, (nextId) => {
@@ -166,7 +178,7 @@ async function lookupCode(raw?: string) {
     const res = await api.attachLookup(target)
     lookup.value = res
     initServerAndRooms(res)
-    personaName.value = res.agentKind === 'agy' ? 'Agy' : 'Claude'
+    personaName.value = ''
     phase.value = 'verify'
     savePendingAttachCode(raw ?? codeInput.value)
   } catch (e) {
@@ -250,7 +262,6 @@ async function tapChoice(num?: number, noneOfThese = false) {
       tappedNumber: num,
       noneOfThese,
     })
-    saveRememberedRooms(selectedServerId.value, selectedRoomIds.value)
     clearPendingAttachCode()
     activePersonaName.value = res.personaName
     const firstRoom = availableRooms.value.find((r) => selectedRoomIds.value.includes(r.id))
@@ -480,9 +491,21 @@ onBeforeUnmount(() => {
           </dl>
 
           <div class="cm-attach-field">
-            <label class="cm-label" for="cm-attach-server">Server</label>
-            <select id="cm-attach-server" v-model="selectedServerId" class="cm-field cm-attach-input">
-              <option v-for="s in lookup.servers" :key="s.id" :value="s.id">{{ s.name }}</option>
+            <label v-if="lookup.servers.length > 1" class="cm-label" for="cm-attach-server">Server</label>
+            <span v-else class="cm-label">Server</span>
+            <div v-if="selectedServer" class="cm-attach-server-head">
+              <strong class="cm-attach-server-big">{{ selectedServer.name }}</strong>
+              <span v-if="isPersonalServer(selectedServer)" class="cm-attach-server-tag">your own server</span>
+            </div>
+            <select
+              v-if="lookup.servers.length > 1"
+              id="cm-attach-server"
+              v-model="selectedServerId"
+              class="cm-field cm-attach-input"
+            >
+              <option v-for="s in lookup.servers" :key="s.id" :value="s.id">
+                {{ s.name }}{{ isPersonalServer(s) ? ' (your own server)' : '' }}
+              </option>
             </select>
           </div>
 
@@ -493,25 +516,31 @@ onBeforeUnmount(() => {
               v-model="personaName"
               class="cm-field cm-attach-input"
               maxlength="64"
-              placeholder="Claude"
+              placeholder="e.g. Pip"
             />
           </div>
 
           <div class="cm-attach-field">
             <span class="cm-label">Channels this agent may read and answer in</span>
             <div v-if="!availableRooms.length" class="cm-hint">No channels available in this server.</div>
-            <label v-for="r in availableRooms" :key="r.id" class="cm-check cm-attach-room">
-              <input
-                type="checkbox"
-                :checked="selectedRoomIds.includes(r.id)"
-                @change="toggleRoom(r.id)"
-              />
-              <span>#{{ r.name }}</span>
-              <span v-if="r.visibility === 'private'" class="pmeta">private</span>
-            </label>
+            <div v-for="r in availableRooms" :key="r.id" class="cm-attach-room-row">
+              <label class="cm-check cm-attach-room">
+                <input
+                  type="checkbox"
+                  :checked="selectedRoomIds.includes(r.id)"
+                  @change="toggleRoom(r.id)"
+                />
+                <span>#{{ r.name }}</span>
+                <span v-if="r.visibility === 'private'" class="pmeta">private</span>
+              </label>
+              <!-- Per-room options fold into this slot when present -->
+            </div>
           </div>
 
           <div class="cm-attach-field">
+            <p class="cm-attach-scope-summary" :class="{ ready: selectedRoomIds.length > 0 }" role="status">
+              {{ roomSummaryText }}
+            </p>
             <span class="cm-label">Tap the number shown on your computer</span>
             <div class="cm-attach-choices">
               <button
@@ -519,7 +548,7 @@ onBeforeUnmount(() => {
                 :key="num"
                 type="button"
                 class="cm-btn cm-attach-numbtn"
-                :disabled="busy"
+                :disabled="busy || selectedRoomIds.length === 0"
                 @click="tapChoice(num, false)"
               >
                 {{ num }}
@@ -558,7 +587,7 @@ onBeforeUnmount(() => {
             <li v-else>
               Claude now warns about &ldquo;development channels&rdquo;. Take that seriously: it means a program that isn&rsquo;t on Claude&rsquo;s own list of approved channels. This one is this chat&rsquo;s own connector, its
               <a :href="sourceUrl" target="_blank" rel="noopener noreferrer">code is open</a>
-              for anyone to read. If you&rsquo;re fine with that, press Enter. If you&rsquo;re not sure, choose Exit; nothing breaks. (If you picked Way 2, there is no channel warning.)
+              for anyone to read. If you&rsquo;re fine with that, press Enter. If you&rsquo;re not sure, choose Exit; nothing breaks. To connect without this warning, go back and choose Message inbox before copying the command.
             </li>
           </ol>
           <p class="cm-hint">This page changes by itself when {{ activePersonaName }} is here.</p>

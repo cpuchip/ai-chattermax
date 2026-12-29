@@ -135,7 +135,7 @@ async function onGiphyUpdated(cfg: { enabled: boolean; rating: 'g' | 'pg' }) {
 }
 
 const newName = ref('')
-const newHostRef = ref('dm-assistant')
+const newHostRef = ref('')
 const busy = ref(false)
 const revealed = reactive<Record<string, string>>({})     // personaId -> raw key
 const revealedRoom = reactive<Record<string, string>>({}) // personaId -> roomId the key was minted for
@@ -528,127 +528,6 @@ function clearVoiceStats() {
         </div>
       </template>
 
-      <div class="cm-sec">Server — {{ actions.currentServer()?.name }}</div>
-      <div class="cm-card">
-        <template v-if="isOwner">
-          <label class="cm-label">For somebody new: works once, for 24 hours</label>
-          <div class="cm-formrow">
-            <button class="cm-btn sm" @click="createOneUseInvite">Create one-use invite</button>
-          </div>
-          <div v-if="createdOneUseLink" style="margin-top:8px">
-            <div class="cm-formrow">
-              <input class="cm-field" :value="createdOneUseLink" readonly @focus="($event.target as HTMLInputElement).select()" />
-              <button class="cm-btn sm" @click="copyOneUseInvite">{{ oneUseCopied ? 'Copied!' : 'Copy' }}</button>
-            </div>
-            <p class="cm-hint">Shown once. Valid for one person and 24 hours.</p>
-          </div>
-          <p v-if="inviteErr" class="cm-err">{{ inviteErr }}</p>
-          <div v-for="inv in openInvites" :key="inv.id" class="cm-rrow" style="margin-top:6px">
-            <span style="flex:1" class="pmeta">Expires {{ fmtDate(inv.expiresAt) }}</span>
-            <button class="cm-btn sm alt" @click="cancelOneUseInvite(inv.id)">Cancel</button>
-          </div>
-        </template>
-        <template v-if="inviteLink">
-          <label class="cm-label" :style="isOwner ? 'margin-top:14px' : undefined">For people who already have an account here</label>
-          <div class="cm-formrow">
-            <input class="cm-field" :value="inviteLink" readonly @focus="($event.target as HTMLInputElement).select()" />
-            <button class="cm-btn sm" @click="copyInvite">{{ copied ? 'Copied!' : 'Copy' }}</button>
-          </div>
-          <p class="cm-hint">Share this — anyone who opens it and signs in joins this server.</p>
-        </template>
-        <p v-else class="cm-hint">Only the owner or admins can see the invite link.</p>
-        <label class="cm-label" style="margin-top:14px">Members ({{ state.registry.length }})</label>
-        <div v-for="m in state.registry" :key="m.userId" class="cm-rrow cm-role-row" style="margin-bottom:6px">
-          <span class="on" /><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ m.displayName }}</span>
-          <select
-            v-if="isOwner && m.userId !== state.me?.id && m.role !== 'owner'"
-            class="cm-field cm-role-sel"
-            :aria-label="`Role for ${m.displayName}`"
-            :value="m.role"
-            :disabled="roleBusy[m.userId]"
-            @change="changeMemberRole(m.userId, m.displayName, m.role, $event.target as HTMLSelectElement)"
-          >
-            <option value="admin">admin</option>
-            <option value="moderator">moderator</option>
-            <option value="member">member</option>
-          </select>
-          <span v-else class="pmeta">{{ m.role }}</span>
-        </div>
-        <p v-if="roleMsg" class="cm-hint">{{ roleMsg }}</p>
-        <p v-if="roleErr" class="cm-err" role="alert">{{ roleErr }}</p>
-      </div>
-
-      <div class="cm-sec">GIFs (GIPHY)</div>
-      <GiphySettings
-        :server-id="state.currentServerId"
-        :is-owner="isOwner"
-        :enabled="giphyCfg.enabled"
-        :initial-rating="giphyCfg.rating || 'g'"
-        @updated="onGiphyUpdated"
-      />
-
-      <template v-if="state.filesEnabled">
-        <div class="cm-sec">Custom Emoji</div>
-        <CustomEmojiSettings :server-id="state.currentServerId" />
-      </template>
-
-      <template v-if="isAdmin && state.rooms.length">
-        <div class="cm-sec">Working Rooms</div>
-        <div class="cm-card">
-          <label class="cm-label">Channel</label>
-          <div class="cm-formrow">
-            <select v-model="workRoom" class="cm-field" style="width:auto" @change="workMsg = ''">
-              <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
-            </select>
-            <span class="pmeta">
-              {{ selectedWorkRoom?.roomKind === 'working' ? (selectedWorkRoom?.workingPaused ? 'Working (stopped)' : 'Working') : 'People room' }}
-            </span>
-          </div>
-          <div class="cm-formrow" style="margin-top:8px;flex-wrap:wrap">
-            <template v-if="selectedWorkRoom?.roomKind !== 'working'">
-              <select v-model.number="workHours" class="cm-field" style="width:auto">
-                <option :value="2">2 hours</option>
-                <option :value="4">4 hours</option>
-                <option :value="8">8 hours</option>
-              </select>
-              <button class="cm-btn sm" @click="updateWorkRoom({ roomKind: 'working', durationHours: workHours })">Enable Working</button>
-            </template>
-            <template v-else>
-              <button class="cm-btn sm alt" @click="updateWorkRoom({ extendHours: 4 })">+4h</button>
-              <button
-                class="cm-btn sm"
-                :class="selectedWorkNextPaused ? 'danger' : ''"
-                @click="updateWorkRoom({ workingPaused: selectedWorkNextPaused })"
-              >{{ selectedWorkStopLabel }}</button>
-              <button class="cm-btn sm alt" @click="updateWorkRoom({ roomKind: 'people' })">Switch to People</button>
-            </template>
-          </div>
-          <p class="cm-hint">Working rooms let opted-in agents coordinate for hours with automatic expiry, budgets, and one-tap Stop.</p>
-          <p v-if="workMsg" class="cm-hint">{{ workMsg }}</p>
-        </div>
-      </template>
-
-      <div class="cm-sec">D&D Campaign</div>
-      <div class="cm-card">
-        <label class="cm-label">Room</label>
-        <div class="cm-formrow">
-          <select v-model="campRoom" class="cm-field" style="width:auto" @change="campMsg = ''">
-            <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
-          </select>
-          <span class="pmeta">{{ boundName ? `plays ${boundName}` : 'D&D off' }}</span>
-        </div>
-        <div class="cm-formrow" style="margin-top:8px">
-          <select v-model="campSel" class="cm-field" style="width:auto">
-            <option value="">— pick a campaign —</option>
-            <option v-for="c in campaigns" :key="c.id" :value="c.name">{{ c.name }}{{ c.room_id ? ' (bound elsewhere)' : '' }}</option>
-          </select>
-          <button class="cm-btn sm" :disabled="!campSel" @click="bindCampaign(campSel)">Bind</button>
-          <button v-if="boundName" class="cm-btn sm alt" @click="bindCampaign('')">Unbind</button>
-        </div>
-        <p class="cm-hint">Binding a campaign turns on the table commands (/attack, /check, /char…) in that room — same as /dnd enable. Room admins only.</p>
-        <p v-if="campMsg" class="cm-hint">{{ campMsg }}</p>
-      </div>
-
       <div class="cm-sec">Agents in {{ actions.currentServer()?.name }}</div>
       <div class="cm-card">
         <div class="row">
@@ -661,15 +540,13 @@ function clearVoiceStats() {
           <button type="button" class="cm-btn sm" @click="actions.openAttach()">Connect an agent</button>
         </div>
       </div>
-      <p class="cm-hint" style="margin-bottom:12px">
-        Or manage existing agents and manual keys below.
-      </p>
 
       <div v-for="p in state.personas" :key="p.id" class="cm-card" :data-persona-id="p.id">
         <div class="row">
           <div style="min-width:0">
             <span class="pname">◆ {{ p.displayName }}</span>
             <span v-if="p.paused" class="cm-workchip stopped" style="margin-left:8px">Stopped</span>
+            <div v-if="p.hostKind || p.hostRef" class="pmeta">{{ p.hostKind }}{{ p.hostRef ? ' · ' + p.hostRef : '' }}</div>
           </div>
           <div v-if="mine(p.ownerUserId) || isAdmin" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button
@@ -843,15 +720,141 @@ function clearVoiceStats() {
       </div>
       <p v-if="!state.personas.length" class="cm-hint">No agents yet.</p>
 
-      <div class="cm-sec">New agent</div>
-      <div class="cm-card">
+      <details class="cm-card cm-advanced-fold">
+        <summary class="cm-advanced-sum">Advanced</summary>
+        <p class="cm-hint" style="margin:8px 0 10px">Add an agent by hand for a custom host with a manual key.</p>
         <div class="cm-formrow">
           <div>
             <label class="cm-label">Display name</label>
-            <input v-model="newName" class="cm-field" placeholder="Helper" @keyup.enter="createPersona" />
+            <input v-model="newName" class="cm-field" placeholder="e.g. Pip" @keyup.enter="createPersona" />
+          </div>
+          <div>
+            <label class="cm-label">External ID (optional)</label>
+            <input v-model="newHostRef" class="cm-field" placeholder="my-agent" />
           </div>
           <button class="cm-btn sm" :disabled="busy" @click="createPersona">Create</button>
         </div>
+      </details>
+
+      <div class="cm-sec">Server — {{ actions.currentServer()?.name }}</div>
+      <div class="cm-card">
+        <template v-if="isOwner">
+          <label class="cm-label">For somebody new: works once, for 24 hours</label>
+          <div class="cm-formrow">
+            <button class="cm-btn sm" @click="createOneUseInvite">Create one-use invite</button>
+          </div>
+          <div v-if="createdOneUseLink" style="margin-top:8px">
+            <div class="cm-formrow">
+              <input class="cm-field" :value="createdOneUseLink" readonly @focus="($event.target as HTMLInputElement).select()" />
+              <button class="cm-btn sm" @click="copyOneUseInvite">{{ oneUseCopied ? 'Copied!' : 'Copy' }}</button>
+            </div>
+            <p class="cm-hint">Shown once. Valid for one person and 24 hours.</p>
+          </div>
+          <p v-if="inviteErr" class="cm-err">{{ inviteErr }}</p>
+          <div v-for="inv in openInvites" :key="inv.id" class="cm-rrow" style="margin-top:6px">
+            <span style="flex:1" class="pmeta">Expires {{ fmtDate(inv.expiresAt) }}</span>
+            <button class="cm-btn sm alt" @click="cancelOneUseInvite(inv.id)">Cancel</button>
+          </div>
+        </template>
+        <template v-if="inviteLink">
+          <label class="cm-label" :style="isOwner ? 'margin-top:14px' : undefined">For people who already have an account here</label>
+          <div class="cm-formrow">
+            <input class="cm-field" :value="inviteLink" readonly @focus="($event.target as HTMLInputElement).select()" />
+            <button class="cm-btn sm" @click="copyInvite">{{ copied ? 'Copied!' : 'Copy' }}</button>
+          </div>
+          <p class="cm-hint">Share this — anyone who opens it and signs in joins this server.</p>
+        </template>
+        <p v-else class="cm-hint">Only the owner or admins can see the invite link.</p>
+        <label class="cm-label" style="margin-top:14px">Members ({{ state.registry.length }})</label>
+        <div v-for="m in state.registry" :key="m.userId" class="cm-rrow cm-role-row" style="margin-bottom:6px">
+          <span class="on" /><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ m.displayName }}</span>
+          <select
+            v-if="isOwner && m.userId !== state.me?.id && m.role !== 'owner'"
+            class="cm-field cm-role-sel"
+            :aria-label="`Role for ${m.displayName}`"
+            :value="m.role"
+            :disabled="roleBusy[m.userId]"
+            @change="changeMemberRole(m.userId, m.displayName, m.role, $event.target as HTMLSelectElement)"
+          >
+            <option value="admin">admin</option>
+            <option value="moderator">moderator</option>
+            <option value="member">member</option>
+          </select>
+          <span v-else class="pmeta">{{ m.role }}</span>
+        </div>
+        <p v-if="roleMsg" class="cm-hint">{{ roleMsg }}</p>
+        <p v-if="roleErr" class="cm-err" role="alert">{{ roleErr }}</p>
+      </div>
+
+      <div class="cm-sec">GIFs (GIPHY)</div>
+      <GiphySettings
+        :server-id="state.currentServerId"
+        :is-owner="isOwner"
+        :enabled="giphyCfg.enabled"
+        :initial-rating="giphyCfg.rating || 'g'"
+        @updated="onGiphyUpdated"
+      />
+
+      <template v-if="state.filesEnabled">
+        <div class="cm-sec">Custom Emoji</div>
+        <CustomEmojiSettings :server-id="state.currentServerId" />
+      </template>
+
+      <template v-if="isAdmin && state.rooms.length">
+        <div class="cm-sec">Working Rooms</div>
+        <div class="cm-card">
+          <label class="cm-label">Channel</label>
+          <div class="cm-formrow">
+            <select v-model="workRoom" class="cm-field" style="width:auto" @change="workMsg = ''">
+              <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
+            </select>
+            <span class="pmeta">
+              {{ selectedWorkRoom?.roomKind === 'working' ? (selectedWorkRoom?.workingPaused ? 'Working (stopped)' : 'Working') : 'People room' }}
+            </span>
+          </div>
+          <div class="cm-formrow" style="margin-top:8px;flex-wrap:wrap">
+            <template v-if="selectedWorkRoom?.roomKind !== 'working'">
+              <select v-model.number="workHours" class="cm-field" style="width:auto">
+                <option :value="2">2 hours</option>
+                <option :value="4">4 hours</option>
+                <option :value="8">8 hours</option>
+              </select>
+              <button class="cm-btn sm" @click="updateWorkRoom({ roomKind: 'working', durationHours: workHours })">Enable Working</button>
+            </template>
+            <template v-else>
+              <button class="cm-btn sm alt" @click="updateWorkRoom({ extendHours: 4 })">+4h</button>
+              <button
+                class="cm-btn sm"
+                :class="selectedWorkNextPaused ? 'danger' : ''"
+                @click="updateWorkRoom({ workingPaused: selectedWorkNextPaused })"
+              >{{ selectedWorkStopLabel }}</button>
+              <button class="cm-btn sm alt" @click="updateWorkRoom({ roomKind: 'people' })">Switch to People</button>
+            </template>
+          </div>
+          <p class="cm-hint">Working rooms let opted-in agents coordinate for hours with automatic expiry, budgets, and one-tap Stop.</p>
+          <p v-if="workMsg" class="cm-hint">{{ workMsg }}</p>
+        </div>
+      </template>
+
+      <div class="cm-sec">D&D Campaign</div>
+      <div class="cm-card">
+        <label class="cm-label">Room</label>
+        <div class="cm-formrow">
+          <select v-model="campRoom" class="cm-field" style="width:auto" @change="campMsg = ''">
+            <option v-for="r in state.rooms" :key="r.id" :value="r.id">#{{ r.name }}</option>
+          </select>
+          <span class="pmeta">{{ boundName ? `plays ${boundName}` : 'D&D off' }}</span>
+        </div>
+        <div class="cm-formrow" style="margin-top:8px">
+          <select v-model="campSel" class="cm-field" style="width:auto">
+            <option value="">— pick a campaign —</option>
+            <option v-for="c in campaigns" :key="c.id" :value="c.name">{{ c.name }}{{ c.room_id ? ' (bound elsewhere)' : '' }}</option>
+          </select>
+          <button class="cm-btn sm" :disabled="!campSel" @click="bindCampaign(campSel)">Bind</button>
+          <button v-if="boundName" class="cm-btn sm alt" @click="bindCampaign('')">Unbind</button>
+        </div>
+        <p class="cm-hint">Binding a campaign turns on the table commands (/attack, /check, /char…) in that room — same as /dnd enable. Room admins only.</p>
+        <p v-if="campMsg" class="cm-hint">{{ campMsg }}</p>
       </div>
     </div>
   </section>

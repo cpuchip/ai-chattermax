@@ -1085,6 +1085,20 @@ function onEmojiSelect(emoji: string) {
   })
 }
 const timeOf = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+function formatSystemNoticeBody(body: string, ts?: string): string {
+  if (!body || !body.includes(' UTC')) return body
+  const anchor = ts ? new Date(ts) : new Date()
+  if (Number.isNaN(anchor.getTime())) return body
+  return body.replace(/\b(\d{2}):(\d{2}) UTC\b/g, (_m, hh, mm) => {
+    const h = Number(hh), min = Number(mm)
+    if (h > 23 || min > 59) return _m
+    const d = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), anchor.getUTCDate(), h, min, 0))
+    if (d.getTime() < anchor.getTime() - 60_000) {
+      d.setUTCDate(d.getUTCDate() + 1)
+    }
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  })
+}
 const initial = (s: string) => s[0]?.toUpperCase() ?? '?'
 
 // Reactions: hover a message → ☺+ → fixed palette; chips group by emoji.
@@ -3038,7 +3052,7 @@ watch(
         <template v-else>
           <div v-if="firstUnreadId === item.message.id" class="cm-unread-line" role="separator"><span>New messages</span></div>
           <div v-if="item.message.systemNotice || item.message.senderKind === 'system'" :data-msg-id="item.message.id" class="cm-sysline" role="status">
-            <span class="cm-sysline-txt">{{ formatSystemNoticeForPerson(item.message) }}</span>
+            <span class="cm-sysline-txt">{{ formatSystemNoticeBody(formatSystemNoticeForPerson(item.message), item.message.ts) }}</span>
             <span class="cm-time">{{ timeOf(item.message.ts) }}</span>
             <span v-if="item.message.num" class="cm-msg-num">#{{ item.message.num }}</span>
           </div>

@@ -39,6 +39,8 @@ function initials(s: string) {
   return s.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('')
 }
 
+const currentServerName = computed(() => actions.currentServer()?.name ?? '')
+
 const showAdd = ref(false)
 const serverName = ref('')
 const joinToken = ref('')
@@ -138,6 +140,7 @@ onBeforeUnmount(() => {
       >{{ initials(s.name) }}</button>
       <button type="button" class="cm-server add" title="Add a server" aria-label="Add a server" @click="showAdd = true">+</button>
     </div>
+    <div v-if="currentServerName" class="cm-drawer-server-name">{{ currentServerName }}</div>
 
     <!-- scrollable navigation lists -->
     <div class="cm-nav-scroll">
@@ -209,8 +212,11 @@ onBeforeUnmount(() => {
         >{{ roomCallsLabel(r.id) }}</span>
       </button>
 
-      <!-- personas (click to DM a dm-enabled persona) -->
-      <div class="cm-group"><span>Personas</span></div>
+      <!-- agents (click to DM a dm-enabled agent, or connect a new one) -->
+      <div class="cm-group">
+        <span>Agents</span>
+        <button type="button" title="Connect an agent" aria-label="Connect an agent" @click="actions.openAttach()">＋</button>
+      </div>
       <button
         v-for="p in state.personas" :key="p.id"
         type="button" class="cm-pill persona" :title="p.dmEnabled ? 'Direct message ' + p.displayName : p.displayName + ' (DMs off)'"
@@ -219,7 +225,15 @@ onBeforeUnmount(() => {
         <span class="ico">◆</span>
         <span class="cm-pill-label">{{ p.displayName }}</span>
       </button>
-      <p v-if="!state.personas.length" class="cm-rempty">none yet, add in Settings</p>
+      <button
+        type="button"
+        class="cm-pill cm-connect-agent-pill"
+        :class="{ active: state.ui.view === 'attach' }"
+        @click="actions.openAttach()"
+      >
+        <span class="ico">＋</span>
+        <span class="cm-pill-label">Connect an agent</span>
+      </button>
 
       <!-- direct messages -->
       <div class="cm-group">
