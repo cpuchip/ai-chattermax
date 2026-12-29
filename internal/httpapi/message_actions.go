@@ -71,11 +71,16 @@ func (a *API) priorAddressedForMessage(ctx context.Context, channel, kind, prevB
 		}
 		ids = []string{pid}
 	} else {
-		if _, err := a.store.GetRoom(ctx, channel); err != nil {
+		rm, err := a.store.GetRoom(ctx, channel)
+		if err != nil || rm.PeopleOnly {
 			return nil
 		}
 		personas, err := a.store.PersonasForRoom(ctx, channel)
 		if err != nil || len(personas) == 0 {
+			return nil
+		}
+		grants, gerr := a.store.EffectiveGrantsForRoom(ctx, channel)
+		if gerr != nil {
 			return nil
 		}
 		pausedSet := make(map[string]bool, len(personas))
@@ -112,9 +117,15 @@ func (a *API) priorAddressedForMessage(ctx context.Context, channel, kind, prevB
 			}
 		}
 		for _, id := range rawIDs {
-			if !pausedSet[id] && !supSet[id] {
-				ids = append(ids, id)
+			if pausedSet[id] || supSet[id] {
+				continue
 			}
+			if g, ok := grants[id]; ok {
+				if g.EffectiveRespondPolicy == "passive" || store.EffectiveWriteMode(rm.PeopleOnly, g.WriteMode) != "write" {
+					continue
+				}
+			}
+			ids = append(ids, id)
 		}
 	}
 	if actorPersonaID == "" || len(ids) == 0 {

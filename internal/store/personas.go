@@ -524,7 +524,11 @@ func (s *Store) PersonaRoomsForUser(ctx context.Context, personaID, viewerUserID
 		       CASE WHEN r.visibility = 'public'
 		                 OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2)
 		            THEN COALESCE(r.topic,'') ELSE '' END,
-		       r.room_kind, r.working_until, r.working_paused, r.people_only, r.created_at,
+		       r.room_kind, r.working_until, r.working_paused,
+		       CASE WHEN r.visibility = 'public'
+		                 OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $2)
+		            THEN r.people_only ELSE false END,
+		       r.created_at,
 		       g.write_mode,
 		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(g.write_mode_by_user_id::text, '') ELSE '' END,
 		       CASE WHEN g.write_mode <> 'write' THEN COALESCE(NULLIF(wu.display_name, ''), NULLIF(g.write_mode_by_name, ''), '') ELSE '' END,

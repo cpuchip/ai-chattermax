@@ -2480,11 +2480,15 @@ func queueTaskWakeTx(ctx context.Context, tx pgx.Tx, actor TaskActor, taskID, ro
 	}
 	var targetWriteMode string
 	var targetPolicy, personaPolicy *string
-	if err := tx.QueryRow(ctx, `
+	gerr := tx.QueryRow(ctx, `
 		SELECT g.write_mode, g.respond_policy, p.respond_policy
 		FROM persona_room_grants g
 		JOIN personas p ON p.id = g.persona_id
-		WHERE g.persona_id = $1 AND g.room_id = $2`, targetPersonaID, roomID).Scan(&targetWriteMode, &targetPolicy, &personaPolicy); err == nil {
+		WHERE g.persona_id = $1 AND g.room_id = $2`, targetPersonaID, roomID).Scan(&targetWriteMode, &targetPolicy, &personaPolicy)
+	if gerr != nil && !errors.Is(gerr, pgx.ErrNoRows) {
+		return gerr
+	}
+	if gerr == nil {
 		pp := "mentioned"
 		if personaPolicy != nil {
 			pp = *personaPolicy

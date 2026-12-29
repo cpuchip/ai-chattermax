@@ -30,7 +30,6 @@ const workingPersonaIds = computed(() => {
   return new Set(Object.entries(m).filter(([, exp]) => exp > nowTick.value).map(([id]) => id))
 })
 
-const currentRoom = computed(() => state.rooms.find((r) => r.id === state.currentRoomId))
 const agentBadges = (personaId: string): string[] => {
   const p = state.personas.find((x) => x.id === personaId)
   if (!p) return []

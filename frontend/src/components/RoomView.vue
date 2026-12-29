@@ -2614,8 +2614,9 @@ watch(
           <div class="cm-work-btns">
             <button
               type="button"
-              class="cm-btn xs"
-              :class="isWorkingRoom ? 'alt' : ''"
+              class="cm-mode-pill"
+              :class="{ active: !isWorkingRoom }"
+              :aria-pressed="!isWorkingRoom"
               :disabled="workBusy || !isWorkingRoom"
               @click="setRoomWork({ roomKind: 'people' })"
             >People</button>
@@ -2654,14 +2655,21 @@ watch(
               <template v-else>Agents let in can read along without writing.</template>
             </span>
           </div>
-          <button
-            type="button"
-            class="cm-btn xs cm-people-only-toggle"
-            :class="isPeopleOnlyRoom ? '' : 'alt'"
-            :aria-pressed="isPeopleOnlyRoom"
-            :disabled="workBusy"
-            @click="setRoomWork({ peopleOnly: !isPeopleOnlyRoom })"
-          >{{ isPeopleOnlyRoom ? 'On' : 'Off' }}</button>
+          <div class="cm-people-only-ctrl">
+            <span class="cm-switch-state">{{ isPeopleOnlyRoom ? 'On' : 'Off' }}</span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="isPeopleOnlyRoom"
+              aria-label="Only people write here"
+              class="cm-switch cm-people-only-toggle"
+              :class="{ on: isPeopleOnlyRoom }"
+              :disabled="workBusy"
+              @click="setRoomWork({ peopleOnly: !isPeopleOnlyRoom })"
+            >
+              <span class="cm-switch-thumb" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -3078,15 +3086,16 @@ watch(
       <div v-for="h in composerAgentHints" :key="h">{{ h }}</div>
     </div>
 
+    <div v-if="acItems.length" class="cm-ac-flow">
+      <button v-for="(it, i) in acItems" :key="it.key" type="button" class="cm-ac-item" :class="{ sel: i === acIndex }"
+              @mousedown.prevent="acComplete(i)">
+        <span class="l">{{ it.label }}</span>
+        <span v-if="it.hint" class="hint">{{ it.hint }}</span>
+        <span v-if="it.help" class="help">{{ it.help }}</span>
+      </button>
+    </div>
+
     <form class="cm-composer" @submit.prevent="submit">
-      <div v-if="acItems.length" class="cm-ac">
-        <button v-for="(it, i) in acItems" :key="it.key" type="button" class="cm-ac-item" :class="{ sel: i === acIndex }"
-                @mousedown.prevent="acComplete(i)">
-          <span class="l">{{ it.label }}</span>
-          <span v-if="it.hint" class="hint">{{ it.hint }}</span>
-          <span v-if="it.help" class="help">{{ it.help }}</span>
-        </button>
-      </div>
       <input v-if="!dm && state.filesEnabled" ref="fileInput" type="file" multiple class="cm-sr-only"
              accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
              @change="onFileChange" />

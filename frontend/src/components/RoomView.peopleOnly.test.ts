@@ -136,6 +136,17 @@ describe('RoomView only people write here', () => {
     expect(tags).toEqual(['reacts only', 'passive'])
   })
 
+  it('uses a real role=switch toggle for Only people write here', async () => {
+    resetState({ peopleOnly: false, roomKind: 'people', personaCount: 1 })
+    const w = mount(RoomView)
+    await w.find('.cm-work-usage-btn').trigger('click')
+    await flushPromises()
+    const sw = w.find('button[role="switch"].cm-people-only-toggle')
+    expect(sw.exists()).toBe(true)
+    expect(sw.attributes('aria-checked')).toBe('false')
+    expect(w.find('.cm-switch-state').text()).toBe('Off')
+  })
+
   it('folds RoomGrantOptions by default and emits updates', async () => {
     const w = mount(RoomGrantOptions, {
       props: { modelValue: { writeMode: 'write', respondPolicy: '' } },

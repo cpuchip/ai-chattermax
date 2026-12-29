@@ -312,10 +312,15 @@ func (s *Store) UpdatePersonaRoomGrant(ctx context.Context, patch RoomGrantPatch
 		}
 	}
 	if patch.RespondPolicySet {
-		curEff := EffectiveRespondPolicy(personaPolicy, curPolicy)
-		nextEff := EffectiveRespondPolicy(personaPolicy, patch.RespondPolicy)
-		if policyByAdmin && curPolicy != nil && !patch.ActorIsAdmin && RespondPolicyRank(nextEff) > RespondPolicyRank(curEff) {
-			return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent responds to here", ErrGrantAdminLocked)
+		if policyByAdmin && curPolicy != nil && !patch.ActorIsAdmin {
+			if patch.RespondPolicy == nil {
+				return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent responds to here", ErrGrantAdminLocked)
+			}
+			curEff := EffectiveRespondPolicy(personaPolicy, curPolicy)
+			nextEff := EffectiveRespondPolicy(personaPolicy, patch.RespondPolicy)
+			if RespondPolicyRank(nextEff) > RespondPolicyRank(curEff) {
+				return PersonaRoomGrant{}, fmt.Errorf("%w: only an owner or admin can widen what this agent responds to here", ErrGrantAdminLocked)
+			}
 		}
 	}
 

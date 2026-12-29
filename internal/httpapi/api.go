@@ -21,6 +21,7 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
 	"github.com/cpuchip/ai-chattermax/internal/filestore"
 	"github.com/cpuchip/ai-chattermax/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 // AccessSyncer propagates persona access, locked-room membership, server roles,
@@ -1241,6 +1242,24 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "no access to this room")
 		return
 	}
+	if in.WriteMode != nil && !store.IsValidWriteMode(*in.WriteMode) {
+		writeErr(w, 400, "writeMode must be write, react, or read")
+		return
+	}
+	var rpSet bool
+	var rpPtr *string
+	if len(in.RespondPolicy) > 0 {
+		rpSet = true
+		raw := strings.TrimSpace(string(in.RespondPolicy))
+		if raw != "null" && raw != `""` {
+			var rp string
+			if json.Unmarshal(in.RespondPolicy, &rp) != nil || !store.IsValidRespondPolicy(rp) {
+				writeErr(w, 400, "respondPolicy must be all, mentioned, judgment, passive, or null")
+				return
+			}
+			rpPtr = &rp
+		}
+	}
 	if room.Visibility == "private" {
 		if role != "owner" && role != "admin" {
 			writeErr(w, 403, "only server owners and admins can add agents to a locked room")
@@ -1249,6 +1268,21 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		if err := a.store.AddPrivateRoomPersona(r.Context(), in.RoomID, u.ID, personaID); err != nil {
 			a.writeRoomMemberErr(w, err)
 			return
+		}
+		if in.WriteMode != nil || rpSet {
+			patch := store.RoomGrantPatch{
+				PersonaID:        personaID,
+				RoomID:           in.RoomID,
+				ActorUserID:      u.ID,
+				ActorName:        u.DisplayName,
+				ActorIsAdmin:     role == "owner" || role == "admin",
+				WriteMode:        in.WriteMode,
+				RespondPolicySet: rpSet,
+				RespondPolicy:    rpPtr,
+			}
+			if grant, uerr := a.store.UpdatePersonaRoomGrant(r.Context(), patch); uerr == nil && a.syncer != nil {
+				a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
+			}
 		}
 		if a.syncer != nil {
 			a.syncer.BroadcastRoomMembersChanged(in.RoomID)
@@ -1260,26 +1294,16 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not grant")
 		return
 	}
-	if in.WriteMode != nil || len(in.RespondPolicy) > 0 {
+	if in.WriteMode != nil || rpSet {
 		patch := store.RoomGrantPatch{
-			PersonaID:    personaID,
-			RoomID:       in.RoomID,
-			ActorUserID:  u.ID,
-			ActorName:    u.DisplayName,
-			ActorIsAdmin: role == "owner" || role == "admin",
-			WriteMode:    in.WriteMode,
-		}
-		if len(in.RespondPolicy) > 0 {
-			patch.RespondPolicySet = true
-			raw := strings.TrimSpace(string(in.RespondPolicy))
-			if raw != "null" && raw != `""` {
-				var rp string
-				if json.Unmarshal(in.RespondPolicy, &rp) != nil || !store.IsValidRespondPolicy(rp) {
-					writeErr(w, 400, "respondPolicy must be all, mentioned, judgment, passive, or null")
-					return
-				}
-				patch.RespondPolicy = &rp
-			}
+			PersonaID:        personaID,
+			RoomID:           in.RoomID,
+			ActorUserID:      u.ID,
+			ActorName:        u.DisplayName,
+			ActorIsAdmin:     role == "owner" || role == "admin",
+			WriteMode:        in.WriteMode,
+			RespondPolicySet: rpSet,
+			RespondPolicy:    rpPtr,
 		}
 		grant, uerr := a.store.UpdatePersonaRoomGrant(r.Context(), patch)
 		if errors.Is(uerr, store.ErrGrantAdminLocked) {
@@ -1290,7 +1314,11 @@ func (a *API) grantPersona(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, strings.TrimPrefix(uerr.Error(), store.ErrRoomWorkInvalid.Error()+": "))
 			return
 		}
-		if uerr == nil && a.syncer != nil {
+		if uerr != nil {
+			writeErr(w, 500, "could not update grant")
+			return
+		}
+		if a.syncer != nil {
 			a.syncer.UpdatePersonaRoomGrant(personaID, in.RoomID, grant)
 		}
 	}
@@ -1314,6 +1342,20 @@ func (a *API) updatePersonaGrant(w http.ResponseWriter, r *http.Request) {
 	if p.OwnerUserID != u.ID && !isAdmin {
 		writeErr(w, 403, "not allowed to manage this persona")
 		return
+	}
+	room, err := a.store.GetRoom(r.Context(), roomID)
+	if err != nil || room.ServerID != p.ServerID {
+		writeErr(w, 404, "grant not found")
+		return
+	}
+	// Locked rooms beat server admin rank: an admin who is not in the locked
+	// room and does not own the agent gets 404 and does not learn it exists.
+	if room.Visibility == "private" && p.OwnerUserID != u.ID {
+		canAccess, aerr := a.store.UserCanAccessRoom(r.Context(), roomID, u.ID)
+		if aerr != nil || !canAccess {
+			writeErr(w, 404, "grant not found")
+			return
+		}
 	}
 	var in struct {
 		WriteMode     *string         `json:"writeMode"`
@@ -1351,8 +1393,12 @@ func (a *API) updatePersonaGrant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, strings.TrimPrefix(err.Error(), store.ErrRoomWorkInvalid.Error()+": "))
 		return
 	}
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeErr(w, 404, "grant not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, "could not update grant")
 		return
 	}
 	if a.syncer != nil {

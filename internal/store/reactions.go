@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ErrReactionLimit is returned when an agent tries to put more than 3
@@ -45,7 +47,11 @@ func (s *Store) AddReaction(ctx context.Context, messageID string, userID, perso
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		var roomID *string
-		if err := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&roomID); err == nil && roomID != nil && *roomID != "" {
+		rerr := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&roomID)
+		if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
+			return fmt.Errorf("lookup reaction room: %w", rerr)
+		}
+		if rerr == nil && roomID != nil && *roomID != "" {
 			if cerr := CheckPersonaCanReactRoomTx(ctx, tx, *roomID, *personaID); cerr != nil {
 				return cerr
 			}
@@ -96,7 +102,11 @@ func (s *Store) RemoveReaction(ctx context.Context, messageID string, userID, pe
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		var roomID *string
-		if err := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&roomID); err == nil && roomID != nil && *roomID != "" {
+		rerr := tx.QueryRow(ctx, `SELECT room_id::text FROM messages WHERE id = $1`, messageID).Scan(&roomID)
+		if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
+			return fmt.Errorf("lookup reaction room: %w", rerr)
+		}
+		if rerr == nil && roomID != nil && *roomID != "" {
 			if cerr := CheckPersonaCanReactRoomTx(ctx, tx, *roomID, *personaID); cerr != nil {
 				return cerr
 			}

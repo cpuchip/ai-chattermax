@@ -280,12 +280,20 @@ function writeModeOptDisabled(r: Room, candidate: string): boolean {
 }
 function policyOptDisabled(p: Persona, r: Room, candidate: string): boolean {
   if (isAdmin.value || !r.respondPolicyByAdmin || !r.roomRespondPolicy) return false
+  if (candidate === '') return true
   const curEff = r.effectiveRespondPolicy || p.respondPolicy || 'mentioned'
   const nextEff = candidate || p.respondPolicy || 'mentioned'
   return policyRank(nextEff) > policyRank(curEff)
 }
-async function updateGrant(p: Persona, r: Room, patch: { writeMode?: 'write' | 'react' | 'read'; respondPolicy?: string | null }) {
+async function updateGrant(
+  p: Persona,
+  r: Room,
+  patch: { writeMode?: 'write' | 'react' | 'read'; respondPolicy?: string | null },
+  ev?: Event,
+) {
   grantErr[p.id] = ''
+  const sel = ev?.target as HTMLSelectElement | null
+  const prevVal = patch.writeMode !== undefined ? (r.grantWriteMode || 'write') : (r.roomRespondPolicy || '')
   try {
     const updated = await api.updatePersonaGrant(p.id, r.id, patch)
     r.grantWriteMode = updated.writeMode
@@ -299,6 +307,7 @@ async function updateGrant(p: Persona, r: Room, patch: { writeMode?: 'write' | '
     if (!p.roomGrants) p.roomGrants = {}
     p.roomGrants[r.id] = updated
   } catch (e) {
+    if (sel) sel.value = prevVal
     grantErr[p.id] = e instanceof Error ? e.message : String(e)
   }
 }
@@ -542,7 +551,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <p v-if="campMsg" class="cm-hint">{{ campMsg }}</p>
       </div>
 
-      <div class="cm-sec">Personas in {{ actions.currentServer()?.name }}</div>
+      <div class="cm-sec">Agents in {{ actions.currentServer()?.name }}</div>
       <div class="cm-card">
         <div class="row">
           <div>
@@ -555,7 +564,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         </div>
       </div>
       <p class="cm-hint" style="margin-bottom:12px">
-        Or manage existing personas and manual keys below.
+        Or manage existing agents and manual keys below.
       </p>
 
       <div v-for="p in state.personas" :key="p.id" class="cm-card" :data-persona-id="p.id">
@@ -563,7 +572,6 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <div style="min-width:0">
             <span class="pname">◆ {{ p.displayName }}</span>
             <span v-if="p.paused" class="cm-workchip stopped" style="margin-left:8px">Stopped</span>
-            <div class="pmeta">host: {{ p.hostRef || '—' }} · {{ p.hostKind }}</div>
           </div>
           <div v-if="mine(p.ownerUserId) || isAdmin" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button
@@ -601,18 +609,54 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <!-- Admin Rooms panel on other people's agents -->
         <div v-if="isAdmin && !mine(p.ownerUserId) && roomsOpen[p.id]" class="cm-manage" data-testid="admin-persona-rooms">
           <div class="cm-label">Rooms</div>
+          <p v-if="grantErr[p.id]" class="cm-err" role="alert" style="text-align:left;margin:4px 0">{{ grantErr[p.id] }}</p>
           <p v-if="roomsLoading[p.id]" class="cm-hint">Loading…</p>
           <div v-else-if="!roomsErr[p.id] && !adminVisibleRooms(p.id).length" class="cm-hint">Not in any room.</div>
-          <div v-for="r in adminVisibleRooms(p.id)" :key="r.id" class="cm-mrow cm-mrow-wrap">
-            <span class="cm-room-label">{{ roomLabel(r) }}</span>
-            <div v-if="pendingTakeOut[p.id] === r.id" class="cm-confirm-inline">
-              <span class="cm-confirm-q">Take {{ p.displayName }} out of {{ roomLabel(r) }}?</span>
-              <div class="cm-confirm-actions">
-                <button type="button" class="cm-btn xs danger" @click="confirmTakeOut(p, r)">Take out</button>
-                <button type="button" class="cm-btn xs alt" @click="cancelTakeOut(p.id)">Cancel</button>
+          <div v-for="r in adminVisibleRooms(p.id)" :key="r.id" class="cm-grant-card">
+            <div class="cm-mrow cm-mrow-wrap">
+              <span class="cm-room-label">{{ roomLabel(r) }}</span>
+              <div v-if="pendingTakeOut[p.id] === r.id" class="cm-confirm-inline">
+                <span class="cm-confirm-q">Take {{ p.displayName }} out of {{ roomLabel(r) }}?</span>
+                <div class="cm-confirm-actions">
+                  <button type="button" class="cm-btn xs danger" @click="confirmTakeOut(p, r)">Take out</button>
+                  <button type="button" class="cm-btn xs alt" @click="cancelTakeOut(p.id)">Cancel</button>
+                </div>
               </div>
+              <button v-else type="button" class="cm-btn xs danger" @click="askTakeOut(p.id, r.id)">Take out</button>
             </div>
-            <button v-else type="button" class="cm-btn xs danger" @click="askTakeOut(p.id, r.id)">Take out</button>
+            <div class="cm-grant-row">
+              <label class="cm-grant-col">
+                <span class="pmeta">May</span>
+                <select
+                  class="cm-select"
+                  :value="r.grantWriteMode || 'write'"
+                  :aria-label="'May in ' + roomLabel(r)"
+                  @change="updateGrant(p, r, { writeMode: ($event.target as HTMLSelectElement).value as 'write' | 'react' | 'read' }, $event)"
+                >
+                  <option value="write" :disabled="writeModeOptDisabled(r, 'write')">Read and write</option>
+                  <option value="react" :disabled="writeModeOptDisabled(r, 'react')">Read and react</option>
+                  <option value="read" :disabled="writeModeOptDisabled(r, 'read')">Read only</option>
+                </select>
+                <span v-if="r.peopleOnly && (r.grantWriteMode || 'write') === 'write'" class="pmeta">This room lets only people write, so here it can react and read.</span>
+                <span v-if="r.writeModeByAdmin && r.grantWriteMode !== 'write'" class="pmeta">Set by {{ r.writeModeByName || 'an admin' }}</span>
+              </label>
+              <label class="cm-grant-col">
+                <span class="pmeta">Responds to</span>
+                <select
+                  class="cm-select"
+                  :value="r.roomRespondPolicy || ''"
+                  :aria-label="'Responds to in ' + roomLabel(r)"
+                  @change="updateGrant(p, r, { respondPolicy: ($event.target as HTMLSelectElement).value || null }, $event)"
+                >
+                  <option value="" :disabled="policyOptDisabled(p, r, '')">Same as agent</option>
+                  <option value="mentioned" :disabled="policyOptDisabled(p, r, 'mentioned')">Only when named</option>
+                  <option value="all" :disabled="policyOptDisabled(p, r, 'all')">Every message</option>
+                  <option value="judgment" :disabled="policyOptDisabled(p, r, 'judgment')">Its own judgment</option>
+                  <option value="passive" :disabled="policyOptDisabled(p, r, 'passive')">Passive</option>
+                </select>
+                <span v-if="r.respondPolicyByAdmin && r.roomRespondPolicy" class="pmeta">Set by {{ r.respondPolicyByName || 'an admin' }}</span>
+              </label>
+            </div>
           </div>
           <p v-if="roomsErr[p.id]" class="cm-err" style="text-align:left">{{ roomsErr[p.id] }}</p>
         </div>
@@ -623,11 +667,11 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           <code style="margin-top:4px">CHATTERMAX_PERSONAS={{ p.hostRef || 'my-bot' }}={{ revealed[p.id] }}</code>
         </div>
 
-        <!-- AXR2: manage grants, keys, DM (owner/admin) -->
-        <div v-if="mine(p.ownerUserId) && manageOpen[p.id]" class="cm-manage">
+        <!-- manage grants, keys, DM (owner or server admin) -->
+        <div v-if="(mine(p.ownerUserId) || isAdmin) && manageOpen[p.id]" class="cm-manage">
           <label class="cm-check">
             <input type="checkbox" :checked="p.dmEnabled" @change="toggleDM(p)" />
-            Allow direct messages to this persona
+            Allow direct messages to this agent
           </label>
 
           <label class="cm-label" style="margin-top:12px">Responds to</label>
@@ -653,7 +697,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
                   class="cm-select"
                   :value="r.grantWriteMode || 'write'"
                   :aria-label="'May in ' + roomLabel(r)"
-                  @change="updateGrant(p, r, { writeMode: ($event.target as HTMLSelectElement).value as 'write' | 'react' | 'read' })"
+                  @change="updateGrant(p, r, { writeMode: ($event.target as HTMLSelectElement).value as 'write' | 'react' | 'read' }, $event)"
                 >
                   <option value="write" :disabled="writeModeOptDisabled(r, 'write')">Read and write</option>
                   <option value="react" :disabled="writeModeOptDisabled(r, 'react')">Read and react</option>
@@ -668,7 +712,7 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
                   class="cm-select"
                   :value="r.roomRespondPolicy || ''"
                   :aria-label="'Responds to in ' + roomLabel(r)"
-                  @change="updateGrant(p, r, { respondPolicy: ($event.target as HTMLSelectElement).value || null })"
+                  @change="updateGrant(p, r, { respondPolicy: ($event.target as HTMLSelectElement).value || null }, $event)"
                 >
                   <option value="" :disabled="policyOptDisabled(p, r, '')">Same as agent</option>
                   <option value="mentioned" :disabled="policyOptDisabled(p, r, 'mentioned')">Only when named</option>
@@ -695,26 +739,21 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
           </div>
 
           <div style="margin-top:14px;display:flex;justify-content:flex-end">
-            <button class="cm-btn xs danger" @click="deletePersona(p)">Delete persona</button>
+            <button class="cm-btn xs danger" @click="deletePersona(p)">Delete agent</button>
           </div>
         </div>
       </div>
-      <p v-if="!state.personas.length" class="cm-hint">No personas yet.</p>
+      <p v-if="!state.personas.length" class="cm-hint">No agents yet.</p>
 
-      <div class="cm-sec">New persona</div>
+      <div class="cm-sec">New agent</div>
       <div class="cm-card">
         <div class="cm-formrow">
           <div>
             <label class="cm-label">Display name</label>
-            <input v-model="newName" class="cm-field" placeholder="Gandalf" @keyup.enter="createPersona" />
-          </div>
-          <div>
-            <label class="cm-label">Host ref</label>
-            <input v-model="newHostRef" class="cm-field" placeholder="dm-assistant" />
+            <input v-model="newName" class="cm-field" placeholder="Helper" @keyup.enter="createPersona" />
           </div>
           <button class="cm-btn sm" :disabled="busy" @click="createPersona">Create</button>
         </div>
-        <p class="cm-hint">Host ref = the pg-ai-stewards persona supplying this one's mind.</p>
       </div>
     </div>
   </section>

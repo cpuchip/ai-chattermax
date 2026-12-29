@@ -583,4 +583,39 @@ func TestGrantMatrixAndAdminLocks(t *testing.T) {
 	if err != nil || g.WriteModeByAdmin {
 		t.Fatalf("admin narrowing own agent should not set by_admin: %+v err=%v", g, err)
 	}
+
+	// Admin-lock bypass check: even when effective rank matches agent default
+	// ("mentioned"), a non-admin owner may NOT clear an admin-locked override via nil.
+	if _, err := st.UpdatePersonaRoomGrant(ctx, RoomGrantPatch{
+		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true,
+		RespondPolicySet: true, RespondPolicy: &mentionedPol,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdatePersonaRoomGrant(ctx, RoomGrantPatch{
+		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: bob.ID, ActorName: "Bob", ActorIsAdmin: false,
+		RespondPolicySet: true, RespondPolicy: nil,
+	}); !errors.Is(err, ErrGrantAdminLocked) {
+		t.Fatalf("owner clearing admin-locked mentioned via nil: got %v, want ErrGrantAdminLocked", err)
+	}
+
+	// PersonaRoomsForUser must mask people_only on private rooms the viewer cannot open.
+	privRoom, err := st.CreateRoom(ctx, sv.ID, uniq("gm-priv"), "secret", "private", "hidden", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, _, err := st.UpdateRoomWork(ctx, privRoom.ID, RoomWorkPatch{ActorUserID: alice.ID, PeopleOnly: &on}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.GrantPersonaRoom(ctx, erin.ID, privRoom.ID, alice.ID)
+	bobView, err := st.PersonaRoomsForUser(ctx, erin.ID, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, vr := range bobView {
+		if vr.ID == privRoom.ID && vr.PeopleOnly {
+			t.Fatalf("PersonaRoomsForUser leaked people_only=true for hidden private room")
+		}
+	}
 }

@@ -524,4 +524,100 @@ func TestPassiveServerEnforcedAndAdminLockHTTP(t *testing.T) {
 	if err != nil || wm != "react" || pol != "passive" {
 		t.Fatalf("attach roomGrants lost: writeMode=%q policy=%q err=%v", wm, pol, err)
 	}
+
+	// grantPersona validates writeMode/respondPolicy BEFORE inserting a grant row.
+	freshRoom, _ := st.CreateRoom(ctx, sv.ID, "psv-rm2-"+tag, "fresh", "public", "", alice.ID)
+	status, _ = doJSONReq(t, http.MethodPost, ts.URL+"/api/personas/"+erin.ID+"/grants",
+		fmt.Sprintf(`{"roomId":%q,"writeMode":"bogus"}`, freshRoom.ID), aliceSess, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("invalid writeMode on grantPersona: status=%d, want 400", status)
+	}
+	if ok, _ := st.PersonaCanAccessRoom(ctx, erin.ID, freshRoom.ID); ok {
+		t.Fatalf("grantPersona inserted grant despite invalid writeMode")
+	}
+}
+
+func TestOldClientPassiveRoomReceivesNoPushOrReconnectHistory(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool)
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+
+	alice, _ := st.UpsertUserBySubject(ctx, "ocp-ali-"+tag, "Alice", "", "")
+	sv, _ := st.CreateServer(ctx, "ocp-sv-"+tag, "Legacy Passive", alice.ID)
+	room, _ := st.CreateRoom(ctx, sv.ID, "ocp-rm-"+tag, "people", "public", "", alice.ID)
+	erin, _ := st.CreatePersona(ctx, sv.ID, alice.ID, "ocp-erin-"+tag, "Erin", "", "host")
+	_ = st.GrantPersonaRoom(ctx, erin.ID, room.ID, alice.ID)
+	passivePol := "passive"
+	if _, err := st.UpdatePersonaRoomGrant(ctx, store.RoomGrantPatch{
+		PersonaID: erin.ID, RoomID: room.ID, ActorUserID: alice.ID, ActorName: "Alice", ActorIsAdmin: true,
+		RespondPolicySet: true, RespondPolicy: &passivePol,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := st.InsertRoomUserMessage(ctx, room.ID, alice.ID, "chat in people room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	erinKey, _ := st.MintPersonaKey(ctx, erin.ID, "legacy")
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	hub := gateway.NewHub()
+	gw := gateway.NewHandler(hub, st, authSvc.UserFromRequest, dnd.New("", ""))
+	root := http.NewServeMux()
+	root.Handle("GET /gateway", gw)
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+
+	ws := dialTestWSWithHeader(t, wsURL, http.Header{"Authorization": {"Bearer " + erinKey}})
+	defer ws.Close()
+	ready := readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	if sess, _ := ready["session"].(map[string]any); sess["respondPolicy"] == "passive" {
+		t.Fatalf("legacy ready frame leaked passive: %+v", sess)
+	}
+
+	// Subscribe sends no history catch-up push.
+	_ = ws.WriteJSON(map[string]any{"type": "subscribe", "channel": room.ID})
+	_ = ws.WriteJSON(map[string]any{"type": "ping"})
+	for {
+		var f map[string]any
+		_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if err := ws.ReadJSON(&f); err != nil {
+			t.Fatalf("expected pong: %v", err)
+		}
+		if f["type"] == "history" {
+			t.Fatalf("subscribe pushed history in passive room: %+v", f)
+		}
+		if f["type"] == "pong" {
+			break
+		}
+	}
+	_ = ws.SetReadDeadline(time.Time{})
+
+	// Cursored reconnect catch-up returns an empty history frame immediately.
+	_ = ws.WriteJSON(map[string]any{"type": "history", "channel": room.ID, "afterNum": seed.Num - 1, "limit": 20})
+	catchup := readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+	if msgs, _ := catchup["messages"].([]any); len(msgs) != 0 {
+		t.Fatalf("cursored catch-up returned messages in passive room: %+v", catchup)
+	}
+
+	// Un-cursored explicit pull (chattermax_recent) DOES return the messages.
+	_ = ws.WriteJSON(map[string]any{"type": "history", "channel": room.ID, "limit": 20})
+	pull := readFrameMatching(t, ws, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" })
+	msgs, _ := pull["messages"].([]any)
+	if len(msgs) == 0 {
+		t.Fatalf("un-cursored explicit pull returned empty in passive room: %+v", pull)
+	}
 }

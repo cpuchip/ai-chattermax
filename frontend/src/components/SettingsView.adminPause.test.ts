@@ -226,7 +226,7 @@ describe('SettingsView admin pause & agent rooms', () => {
     w.unmount()
   })
 
-  it('refuses to leak or show a Take out button for an unseen locked room in admin Rooms panel, while owner Manage keeps masked Revoke', async () => {
+  it('refuses to leak or show a Take out button for an unseen locked room in admin Rooms panel, while owner Manage keeps masked Take out', async () => {
     state.me = { id: 'u-admin', displayName: 'Casey', avatarUrl: '', mood: '' }
     state.personas = [makePersona({ roomIds: ['r-hidden'] })]
     vi.spyOn(api, 'personaGrants').mockResolvedValue([
@@ -247,7 +247,7 @@ describe('SettingsView admin pause & agent rooms', () => {
     expect(panel.text()).toContain('Not in any room.')
     w.unmount()
 
-    // Twin: agent's OWN owner in Manage panel keeps seeing "a room you can't see" and Revoke.
+    // Twin: agent's OWN owner in Manage panel keeps seeing "a room you can't see" and Take out.
     state.me = { id: 'u-member', displayName: 'Morgan', avatarUrl: '', mood: '' }
     vi.spyOn(api, 'personaKeys').mockResolvedValue([])
     const wOwn = mount(SettingsView)
@@ -257,7 +257,7 @@ describe('SettingsView admin pause & agent rooms', () => {
     await flushPromises()
     expect(ownCard.text()).toContain("a room you can't see")
     expect(ownCard.text()).not.toContain('Should Never Appear')
-    expect(ownCard.findAll('button').some((b) => b.text() === 'Revoke')).toBe(true)
+    expect(ownCard.findAll('button').some((b) => b.text() === 'Take out')).toBe(true)
     wOwn.unmount()
   })
 

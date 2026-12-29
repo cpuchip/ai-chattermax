@@ -194,7 +194,22 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 		case "history":
 			if kind, ok := h.channelKind(c, f.Channel, human, persona); ok {
 				if persona != nil && kind == "room" {
-					if _, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, f.Channel); gerr == nil && effPolicy == "passive" {
+					_, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, f.Channel)
+					if gerr != nil {
+						log.Printf("gateway history grant check %s/%s: %v", persona.ID, f.Channel, gerr)
+						continue
+					}
+					isCursored := f.AfterID != "" || f.AfterNum != 0 || f.AfterChangeSeq != nil
+					if effPolicy == "passive" && isCursored {
+						// Complete reconnect catch-up immediately with zero pushed messages.
+						c.enqueue(marshal(historyFrame{
+							Type:        "history",
+							Channel:     f.Channel,
+							ChannelKind: kind,
+							AfterID:     f.AfterID,
+							AfterNum:    f.AfterNum,
+							Messages:    []store.Message{},
+						}))
 						continue
 					}
 				}
@@ -259,9 +274,12 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 	}
 	isPassive := false
 	if persona != nil && kind == "room" {
-		if _, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, channel); gerr == nil {
-			isPassive = effPolicy == "passive"
+		_, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, channel)
+		if gerr != nil {
+			log.Printf("gateway subscribe grant check %s/%s: %v", persona.ID, channel, gerr)
+			return
 		}
+		isPassive = effPolicy == "passive"
 		h.hub.setClientPassiveRoom(c, channel, isPassive)
 	}
 	if !h.hub.subscribe(c, channel) {
@@ -624,7 +642,11 @@ func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, m
 			pausedSet[p.ID] = true
 		}
 	}
-	grants, _ := h.store.EffectiveGrantsForRoom(ctx, channel)
+	grants, gerr := h.store.EffectiveGrantsForRoom(ctx, channel)
+	if gerr != nil {
+		log.Printf("gateway addressedPersonas grants %s: %v", channel, gerr)
+		return nil, nil, true, nil
+	}
 	filtered := make([]string, 0, len(ids))
 	var suppressedIDs []string
 	for _, id := range ids {
@@ -1241,7 +1263,11 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 			pausedSet[p.ID] = true
 		}
 	}
-	grants, _ := h.store.EffectiveGrantsForRoom(ctx, channel)
+	grants, gerr := h.store.EffectiveGrantsForRoom(ctx, channel)
+	if gerr != nil {
+		log.Printf("gateway annotateAddressed grants %s: %v", channel, gerr)
+		return
+	}
 	isSuppressedTarget := func(pid string) bool {
 		if pausedSet[pid] {
 			return true
