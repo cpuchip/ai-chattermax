@@ -339,4 +339,26 @@ describe('Search, Quick Switcher, and Profile Pictures', () => {
     wThread.unmount()
     wRoster.unmount()
   })
+
+  it('uses .cm-switch-btn for sidebar Jump to channel without overriding .cm-jump-btn width', async () => {
+    const wSide = mount(Sidebar)
+    await flushPromises()
+    const switchBtn = wSide.find('button.cm-switch-btn')
+    expect(switchBtn.exists()).toBe(true)
+    expect(switchBtn.text()).toContain('Jump to channel...')
+    expect(wSide.find('.cm-jump-btn').exists()).toBe(false)
+    wSide.unmount()
+
+    // Ensure no .cm-jump-btn rule in ship.css sets width: 100% (keeps Jump to newest pill compact).
+    const fsMod = (await import(/* @vite-ignore */ 'node:fs' as string)) as { readFileSync: (p: string, enc: string) => string }
+    const shipCss = fsMod.readFileSync('src/styles/ship.css', 'utf8')
+    const jumpBlocks = shipCss.match(/\.cm-jump-btn\s*\{[^}]*\}/g) ?? []
+    expect(jumpBlocks.length).toBeGreaterThan(0)
+    for (const block of jumpBlocks) {
+      expect(block).not.toMatch(/\bwidth\s*:\s*100%/i)
+    }
+    const switchBlocks = shipCss.match(/\.cm-switch-btn\s*\{[^}]*\}/g) ?? []
+    expect(switchBlocks.length).toBe(1)
+    expect(switchBlocks[0]).toMatch(/\bwidth\s*:\s*100%/i)
+  })
 })

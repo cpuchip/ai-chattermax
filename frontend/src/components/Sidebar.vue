@@ -95,14 +95,14 @@ async function dmUser(id: string) {
     <div class="cm-nav-scroll">
       <button
         type="button"
-        class="cm-jump-btn"
+        class="cm-switch-btn"
         aria-label="Jump to channel"
         title="Jump to channel (Ctrl+K)"
         @click="actions.openSwitcher()"
       >
         <span class="ico" aria-hidden="true">⚡</span>
-        <span class="cm-jump-label">Jump to channel...</span>
-        <kbd class="cm-jump-kbd">Ctrl+K</kbd>
+        <span class="cm-switch-label">Jump to channel...</span>
+        <kbd class="cm-switch-kbd">Ctrl+K</kbd>
       </button>
 
       <button v-if="state.bridgeEnabled" type="button" class="cm-pill" :class="{ active: state.ui.view === 'bridge' }" @click="actions.openBridge()">

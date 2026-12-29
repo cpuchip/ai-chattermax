@@ -3691,7 +3691,7 @@ input, textarea, select { font-family: inherit; }
 .cm-avatar-remove {
   min-height: var(--ship-touch-min);
 }
-.cm-jump-btn {
+.cm-switch-btn {
   width: 100%;
   min-height: var(--ship-touch-min);
   display: flex;
@@ -3708,19 +3708,19 @@ input, textarea, select { font-family: inherit; }
   cursor: pointer;
   text-align: left;
 }
-.cm-jump-btn:hover {
+.cm-switch-btn:hover {
   background: var(--ship-navy-hover);
   color: var(--ship-text-primary);
   border-color: var(--ship-gold-border-hi);
 }
-.cm-jump-label {
+.cm-switch-label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cm-jump-kbd {
+.cm-switch-kbd {
   font-family: inherit;
   font-size: 11px;
   padding: 2px 6px;
@@ -3730,7 +3730,7 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-muted);
 }
 @media (max-width: 900px) {
-  .cm-jump-kbd { display: none; }
+  .cm-switch-kbd { display: none; }
 }
 .cm-search-modal {
   max-width: 600px;
