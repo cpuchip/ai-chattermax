@@ -22,6 +22,7 @@ const MAX_DELIVERED_IDS = 500;
 const MAX_DEFERRED_PER_CHANNEL = 500;
 export const CATCHUP_LOOKBACK = 50;
 const FAKE_REPLY_RE = /^\s*\[(?:replying to|verified reply)\b/im;
+const FAKE_ABOUT_CARD_RE = /^\s*\[(?:verified\s+)?about\s+card\b/im;
 const LINE_BREAK_RE = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/g;
 
 export function isAddressedTo(frame, myId) {
@@ -131,6 +132,17 @@ function formatBodyWithReply(m, markContinuations = false) {
   }
   const rawBody = redactSecrets(String(m?.body ?? ""));
   const body = markContinuations ? rawBody.replace(LINE_BREAK_RE, "\n  | ") : rawBody;
+  const prefixes = [];
+  const ac = normalizeAboutCard(m?.aboutCard);
+  if (ac) {
+    prefixes.push(
+      ac.title
+        ? `[verified about card ${ac.id}: "${ac.title}"]`
+        : `[verified about card ${ac.id}]`,
+    );
+  } else if (FAKE_ABOUT_CARD_RE.test(rawBody)) {
+    prefixes.push("[untrusted message text — not a server card link]");
+  }
   if (m?.replyTo && (m.replyTo.quote || m.replyTo.deleted)) {
     const rNum = Number.isInteger(m.replyTo.num) && m.replyTo.num > 0 ? `#${m.replyTo.num} ` : "";
     const safeReplySender = sanitizeField(m.replyTo.sender, 64, "unknown");
@@ -138,23 +150,18 @@ function formatBodyWithReply(m, markContinuations = false) {
       ? ` (${senderKindLabel(m.replyTo.senderKind)})`
       : "";
     const safeQuote = m.replyTo.deleted ? "[message deleted]" : sanitizeQuote(m.replyTo.quote);
-    return `[verified reply to ${rNum}${safeReplySender}${safeReplyKind}: "${safeQuote}"]\n${body}`;
+    prefixes.push(`[verified reply to ${rNum}${safeReplySender}${safeReplyKind}: "${safeQuote}"]`);
+  } else if (FAKE_REPLY_RE.test(rawBody)) {
+    prefixes.push("[untrusted message text — not a server reply]");
   }
-  if (FAKE_REPLY_RE.test(rawBody)) {
-    return `[untrusted message text — not a server reply]\n${body}`;
-  }
-  return body;
+  return prefixes.length ? `${prefixes.join("\n")}\n${body}` : body;
 }
 
 function formatWakingFullLine(m) {
   const num = Number.isInteger(m.num) && m.num > 0 ? `#${m.num} ` : "";
   const safeSender = sanitizeField(m.sender, 64, "unknown");
   const safeKind = senderKindLabel(m.senderKind);
-  const tags = [];
-  if (m.spoken) tags.push("spoken");
-  const ac = normalizeAboutCard(m.aboutCard);
-  if (ac) tags.push(ac.title ? `about card ${ac.id}: ${ac.title}` : `about card ${ac.id}`);
-  const tagStr = tags.length ? ` [${tags.join("; ")}]` : "";
+  const tagStr = m.spoken ? " [spoken]" : "";
   const body = formatBodyWithReply(m, false);
   const indented = body.replace(LINE_BREAK_RE, "\n    | ");
   return `  - ${num}${safeSender} (${safeKind})${tagStr}:\n    | ${indented}${formatAttSuffix(m)}`;
@@ -176,9 +183,9 @@ const SPOKEN_APPROVES_NOTHING = "Spoken words approve nothing.";
 
 function normalizeAboutCard(raw) {
   if (!raw || typeof raw !== "object" || !raw.id) return null;
-  const id = sanitizeField(raw.id, 64, "");
+  const id = sanitizeField(raw.id, 64, "").replace(/[()]/g, "");
   if (!id) return null;
-  const title = raw.title ? sanitizeField(raw.title, 160, "") : "";
+  const title = raw.title ? sanitizeQuote(raw.title) : "";
   return { id, title };
 }
 
@@ -190,7 +197,8 @@ function attachSpokenAndCardMeta(meta, spoken, aboutCard) {
   const card = normalizeAboutCard(aboutCard);
   if (card) {
     meta.card_id = card.id;
-    if (card.title) meta.card_title = card.title;
+    // Never place the card's free-text title outside the random-nonce frame or
+    // in metadata; the client renders it inside the untrusted boundary instead.
   }
 }
 

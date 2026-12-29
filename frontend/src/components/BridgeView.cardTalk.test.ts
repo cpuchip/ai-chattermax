@@ -554,4 +554,104 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
 
     w.unmount()
   })
+
+  it('clears restored slow-send words once late confirmation arrives if unchanged, and keeps them if the user edited them', async () => {
+    const card = makeCard('c-slow', 'r-work', 'Slow winch')
+    const board = makeOpenBoard([{ card, roomName: 'workshop', visibility: 'private' }])
+    state.openBoard = board
+    vi.spyOn(api, 'meOpen').mockResolvedValue(board)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-29T18:05:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+    vi.spyOn(actions, 'sendToRoom').mockImplementation((roomId, body) => {
+      ;(state.messages[roomId] ||= []).push({
+        id: 'local-slow-1',
+        roomId,
+        senderId: 'u1',
+        sender: 'Alice',
+        senderKind: 'human',
+        body,
+        ts: '2026-12-29T18:06:00Z',
+      } as never)
+      return true
+    })
+
+    const w = mount(BridgeView)
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w.findAll('.cm-bridge-row').find((b) => b.text().includes('Slow winch'))!.trigger('click')
+    await flushPromises()
+
+    worker.nextText = 'Check the anchor shackle'
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerdown', { button: 0, pointerId: 21 })
+    await flushPromises()
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerup', { pointerId: 21 })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+
+    // Simulate slow send marked as not sent -> words restored into field
+    state.sendError = 'Taking too long.'
+    state.unsentIds['local-slow-1'] = true
+    await nextTick()
+    await flushPromises()
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('Check the anchor shackle')
+
+    // Late server confirmation arrives while user has NOT changed the restored words -> field clears, no double-send!
+    delete state.unsentIds['local-slow-1']
+    state.messages['r-work'] = [
+      {
+        id: 'srv-slow-1',
+        num: 90,
+        roomId: 'r-work',
+        senderId: 'u1',
+        sender: 'Alice',
+        senderKind: 'human',
+        body: 'Check the anchor shackle',
+        spoken: true,
+        aboutCard: { id: 'c-slow', title: 'Slow winch' },
+        ts: '2026-12-29T18:06:05Z',
+      } as never,
+    ]
+    await nextTick()
+    await flushPromises()
+    expect(w.find('.cm-bridge-card-talk-input').exists()).toBe(false)
+    expect(w.find('.cm-bridge-card-talk-status').text()).toContain("Sent. Cora hasn't read it yet.")
+
+    // Now repeat: slow send restored, user EDITS the draft -> late confirmation keeps user's edited draft!
+    worker.nextText = 'First wording'
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerdown', { button: 0, pointerId: 22 })
+    await flushPromises()
+    await w.find('.cm-bridge-card-talk-btn').trigger('pointerup', { pointerId: 22 })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+    state.unsentIds['local-slow-1'] = true
+    await nextTick()
+    await flushPromises()
+    await w.find('.cm-bridge-card-talk-input').setValue('First wording plus follow-up')
+    await nextTick()
+    delete state.unsentIds['local-slow-1']
+    state.messages['r-work'].push({
+      id: 'srv-slow-2',
+      num: 91,
+      roomId: 'r-work',
+      senderId: 'u1',
+      sender: 'Alice',
+      senderKind: 'human',
+      body: 'First wording',
+      spoken: true,
+      aboutCard: { id: 'c-slow', title: 'Slow winch' },
+      ts: '2026-12-29T18:06:15Z',
+    } as never)
+    await nextTick()
+    await flushPromises()
+    expect(w.find<HTMLTextAreaElement>('.cm-bridge-card-talk-input').element.value).toBe('First wording plus follow-up')
+
+    w.unmount()
+  })
 })

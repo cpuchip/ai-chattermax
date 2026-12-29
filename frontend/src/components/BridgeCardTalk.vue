@@ -37,6 +37,7 @@ const lastSent = ref<{
   minNum: number
   agentId: string
   agentName: string
+  restoredOnFailure?: boolean
 } | null>(null)
 
 let voicePointerId: number | null = null
@@ -217,22 +218,27 @@ function sendCardTalk(): boolean {
   return true
 }
 
-// If the server refuses our unconfirmed send (e.g. room paused or permissions
-// changed right before send), restore the spoken words into the field and show
-// the honest error instead of stalling on "Sending…".
+function findConfirmedMessage(s: NonNullable<typeof lastSent.value>) {
+  const msgs = state.messages[s.roomId] ?? []
+  return msgs.find(
+    (m) =>
+      !m.id.startsWith('local-') &&
+      m.senderId === state.me?.id &&
+      m.body === s.body &&
+      ((m.num ?? 0) > s.minNum || Date.parse(m.ts) >= s.sentAtMs - 5000),
+  )
+}
+
+// If a send is refused or slow, restore the spoken words into the field and
+// show the honest error instead of stalling on "Sending…". Keep watching in
+// case a slow send confirms later so unchanged restored words clear instead of
+// being sent twice.
 watch(
   () => {
     const s = lastSent.value
-    if (!s) return ''
+    if (!s || s.restoredOnFailure) return ''
+    if (findConfirmedMessage(s)) return ''
     const msgs = state.messages[s.roomId] ?? []
-    const confirmed = msgs.some(
-      (m) =>
-        !m.id.startsWith('local-') &&
-        m.senderId === state.me?.id &&
-        m.body === s.body &&
-        ((m.num ?? 0) > s.minNum || Date.parse(m.ts) >= s.sentAtMs - 5000),
-    )
-    if (confirmed) return ''
     const failedLocal = msgs.find(
       (m) => m.id.startsWith('local-') && Boolean(state.unsentIds[m.id]) && m.body === s.body,
     )
@@ -241,30 +247,43 @@ watch(
   },
   (errMsg) => {
     const s = lastSent.value
-    if (!errMsg || !s) return
+    if (!errMsg || !s || s.restoredOnFailure) return
     if (!state.cardTalkDrafts[s.cardKey]) {
       state.cardTalkDrafts[s.cardKey] = s.raw
       if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
       recordCardTalkMeta()
     }
     sendErr.value = errMsg
-    lastSent.value = null
+    lastSent.value = { ...s, restoredOnFailure: true }
+  },
+)
+
+// When late confirmation arrives for a slow send whose words were restored,
+// clear the field ONLY if nobody edited those restored words.
+watch(
+  () => {
+    const s = lastSent.value
+    if (!s || !s.restoredOnFailure) return false
+    return Boolean(findConfirmedMessage(s))
+  },
+  (lateConfirmed) => {
+    const s = lastSent.value
+    if (!lateConfirmed || !s || !s.restoredOnFailure) return
+    sendErr.value = ''
+    lastSent.value = { ...s, restoredOnFailure: false }
+    if ((state.cardTalkDrafts[s.cardKey] ?? '') === s.raw) {
+      actions.clearCardTalkDraft(s.cardKey)
+    }
   },
 )
 
 // Honest delivery & read status derived strictly from server state (echoed messages + live presence roster).
 const honestStatus = computed(() => {
-  if (sendErr.value) return sendErr.value
   const s = lastSent.value
+  const confirmed = s ? findConfirmedMessage(s) : undefined
+  if (sendErr.value && !confirmed) return sendErr.value
   if (!s) return ''
   const msgs = state.messages[s.roomId] ?? []
-  const confirmed = msgs.find(
-    (m) =>
-      !m.id.startsWith('local-') &&
-      m.senderId === state.me?.id &&
-      m.body === s.body &&
-      ((m.num ?? 0) > s.minNum || Date.parse(m.ts) >= s.sentAtMs - 5000),
-  )
   if (!confirmed) {
     return state.connected ? 'Sending…' : OFFLINE_SEND_NOTICE
   }

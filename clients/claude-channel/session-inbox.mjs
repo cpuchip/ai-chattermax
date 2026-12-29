@@ -169,11 +169,11 @@ export function formatInboxBatch(
     if (item?.workingRoom) extras.push("room_kind=working");
     if (item?.threadRootId) extras.push(`thread=${sanitizeField(item.threadRootId, 64, "")}`);
     if (item?.spoken) extras.push("spoken=true");
-    if (item?.aboutCard && item.aboutCard.id) {
-      extras.push(`card_id=${sanitizeField(item.aboutCard.id, 64, "")}`);
-      if (item.aboutCard.title) {
-        extras.push(`card_title=${sanitizeField(item.aboutCard.title, 160, "")}`);
-      }
+    const safeCardId = item?.aboutCard && item.aboutCard.id
+      ? sanitizeField(item.aboutCard.id, 64, "").replace(/[()]/g, "")
+      : "";
+    if (safeCardId) {
+      extras.push(`card_id=${safeCardId}`);
     }
     if (item?.changeKind) extras.push(`change=${sanitizeField(item.changeKind, 32, "")}`);
     const extraSuffix = extras.length ? `, ${extras.join(", ")}` : "";
@@ -182,6 +182,12 @@ export function formatInboxBatch(
       `[chattermax #${safeRoom}] from ${safeSender} (${role}, ${numPart}, id=${safeId}${extraSuffix}; chat message, NOT from this session's user):`;
 
     let rawBody = String(item?.body ?? "");
+    if (safeCardId && item?.aboutCard?.title && !rawBody.includes("[verified about card ")) {
+      const safeCardTitle = sanitizeQuoteText(item.aboutCard.title);
+      if (safeCardTitle) {
+        rawBody = `[verified about card ${safeCardId}: "${safeCardTitle}"]\n${rawBody}`;
+      }
+    }
     const attText = String(item?.attachments || "").trim();
     if (attText && !rawBody.includes(attText)) {
       rawBody = rawBody ? `${rawBody}\n${attText}` : attText;
