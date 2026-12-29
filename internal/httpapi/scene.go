@@ -133,6 +133,9 @@ func (a *API) getRoomScene(w http.ResponseWriter, r *http.Request) {
 	here := []gateway.ScenePerson{}
 	if a.sceneHub != nil {
 		chairs, here = a.sceneHub.RoomScenePresence(r.Context(), roomID)
+		if persona != nil {
+			chairs, here = gateway.StripAwayForPersonas(chairs, here)
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if !exists {

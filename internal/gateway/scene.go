@@ -134,6 +134,31 @@ func (h *Hub) refreshRoomPeopleOnly(ctx context.Context, roomID string) {
 	h.setRoomPeopleOnly(roomID, po)
 }
 
+func (h *Hub) hasSubscribedHumanLocked(roomID, userID string) bool {
+	for c := range h.subs[roomID] {
+		if c.who.Kind == "human" && c.who.ID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// StripAwayForPersonas returns shallow copies of chairs and here with Away
+// cleared so agent recipients never receive human tab-away presence state.
+func StripAwayForPersonas(chairs []ChairSeat, here []ScenePerson) ([]ChairSeat, []ScenePerson) {
+	pChairs := make([]ChairSeat, len(chairs))
+	for i, c := range chairs {
+		c.Away = false
+		pChairs[i] = c
+	}
+	pHere := make([]ScenePerson, len(here))
+	for i, p := range here {
+		p.Away = false
+		pHere[i] = p
+	}
+	return pChairs, pHere
+}
+
 func (h *Hub) isUserAwayLocked(roomID, userID string) bool {
 	subs := h.subs[roomID]
 	hasAny := false
@@ -265,6 +290,8 @@ func (h *Hub) RoomScenePresence(ctx context.Context, roomID string) ([]ChairSeat
 // SitChair seats a human user in chairName atomically under Hub.mu.
 // Moving from another chair in the same room frees the old chair atomically.
 // Two concurrent taps on the same chair: one succeeds, the other gets ErrChairTaken.
+// Without an actively subscribed page of who in roomID, the seat starts in the
+// 15 s reconnecting grace window, and only a real subscription clears grace.
 func (h *Hub) SitChair(ctx context.Context, roomID, chairName string, who Participant) ([]ChairSeat, []ScenePerson, error) {
 	if who.Kind != "human" || who.ID == "" {
 		return nil, nil, ErrChairHumanOnly
@@ -277,6 +304,7 @@ func (h *Hub) SitChair(ctx context.Context, roomID, chairName string, who Partic
 	}
 	roomChairs := h.chairs[roomID]
 	now := h.now()
+	subscribed := h.hasSubscribedHumanLocked(roomID, who.ID)
 
 	if existing, ok := roomChairs[chairName]; ok {
 		if !existing.graceUntil.IsZero() && !now.Before(existing.graceUntil) {
@@ -286,10 +314,16 @@ func (h *Hub) SitChair(ctx context.Context, roomID, chairName string, who Partic
 			h.mu.Unlock()
 			return nil, nil, ErrChairTaken
 		} else {
-			// Same user re-sitting in their own chair (or recovering from grace): refresh state.
-			h.clearGraceTimerLocked(existing)
+			// Same user re-sitting in their own chair: only clear grace when
+			// a real subscribed page is connected; without one, keep the
+			// existing grace timer running (or start grace if somehow ungraced).
 			existing.name = who.Name
 			existing.avatar = who.Avatar
+			if subscribed {
+				h.clearGraceTimerLocked(existing)
+			} else if existing.graceUntil.IsZero() {
+				h.startChairGraceLocked(roomID, who.ID)
+			}
 			chairs, here := h.snapshotScenePresenceLocked(roomID)
 			h.mu.Unlock()
 			h.broadcastSceneState(ctx, roomID, chairs, here)
@@ -311,6 +345,9 @@ func (h *Hub) SitChair(ctx context.Context, roomID, chairName string, who Partic
 		name:   who.Name,
 		avatar: who.Avatar,
 		satAt:  now,
+	}
+	if !subscribed {
+		h.startChairGraceLocked(roomID, who.ID)
 	}
 	chairs, here := h.snapshotScenePresenceLocked(roomID)
 	h.mu.Unlock()
@@ -367,9 +404,8 @@ func (h *Hub) SetUserAway(ctx context.Context, c *Client, roomID string, away bo
 		h.mu.Unlock()
 		return
 	}
-	chairs, here := h.snapshotScenePresenceLocked(roomID)
 	h.mu.Unlock()
-	h.broadcastSceneState(ctx, roomID, chairs, here)
+	h.BroadcastRoomSceneStateHumans(ctx, roomID)
 }
 
 // PruneRoomChairs removes any seats whose chair name is no longer in validChairs.
@@ -462,12 +498,7 @@ func (h *Hub) broadcastSceneState(ctx context.Context, roomID string, chairs []C
 	h.mu.Lock()
 	chairs, here = h.snapshotScenePresenceLocked(roomID)
 	h.mu.Unlock()
-	h.broadcast(roomID, marshal(sceneStateFrame{
-		Type:    "scene.state",
-		Channel: roomID,
-		Chairs:  chairs,
-		Here:    here,
-	}), nil)
+	h.broadcastSceneFrame(roomID, chairs, here, nil)
 }
 
 // BroadcastRoomSceneState pushes the latest chairs + live presence for roomID.
@@ -477,7 +508,18 @@ func (h *Hub) BroadcastRoomSceneState(ctx context.Context, roomID string) {
 	h.mu.Lock()
 	chairs, here := h.snapshotScenePresenceLocked(roomID)
 	h.mu.Unlock()
-	h.broadcast(roomID, marshal(sceneStateFrame{
+	h.broadcastSceneFrame(roomID, chairs, here, nil)
+}
+
+// BroadcastRoomSceneStateHumans pushes the latest scene.state only to human
+// subscribers of roomID (used for away-only updates so agents never receive them).
+func (h *Hub) BroadcastRoomSceneStateHumans(ctx context.Context, roomID string) {
+	h.refreshRoomPeopleOnly(ctx, roomID)
+	h.EvictUnauthorizedInRoom(ctx, roomID)
+	h.mu.Lock()
+	chairs, here := h.snapshotScenePresenceLocked(roomID)
+	h.mu.Unlock()
+	h.broadcastHumans(roomID, marshal(sceneStateFrame{
 		Type:    "scene.state",
 		Channel: roomID,
 		Chairs:  chairs,
@@ -550,11 +592,6 @@ func (h *Hub) expireChairGrace(roomID, chairName, userID string, deadline time.T
 	}
 	h.mu.Unlock()
 	if changed {
-		h.broadcast(roomID, marshal(sceneStateFrame{
-			Type:    "scene.state",
-			Channel: roomID,
-			Chairs:  chairs,
-			Here:    here,
-		}), nil)
+		h.broadcastSceneFrame(roomID, chairs, here, nil)
 	}
 }

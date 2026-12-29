@@ -58,11 +58,11 @@ func (h *Hub) register(c *Client) {
 	h.mu.Unlock()
 }
 
-// unregister removes a client from the hub and every channel. It returns the
-// channels where this participant has no remaining live sockets (presence leaves),
-// and the channels whose scene state changed (e.g. chair entered 15 s grace,
-// away state changed, or a connected persona left).
-func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string) {
+// unregister removes a client from the hub and every channel. It returns:
+// - leftChans: channels where this participant has no remaining live sockets (presence leaves)
+// - sceneChans: channels whose participant/chair scene state changed
+// - awayOnlyChans: channels where only a human's away state changed (human-only broadcast)
+func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string, awayOnlyChans []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
@@ -91,7 +91,7 @@ func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string) {
 			}
 			sceneChans = append(sceneChans, ch)
 		} else if c.who.Kind == "human" && h.isUserAwayLocked(ch, c.who.ID) != wasAway {
-			sceneChans = append(sceneChans, ch)
+			awayOnlyChans = append(awayOnlyChans, ch)
 		}
 	}
 	clear(c.subs)
@@ -101,7 +101,7 @@ func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string) {
 	if c.who.Kind == "persona" && !h.hasPersonaConnectionLocked(c.who.ID) {
 		delete(h.statuses, c.who.ID)
 	}
-	return leftChans, sceneChans
+	return leftChans, sceneChans, awayOnlyChans
 }
 
 type disconnectedClient struct {
@@ -160,7 +160,7 @@ func (h *Hub) disconnectMatching(match func(*Client) bool) {
 			h.mu.Lock()
 			chairs, here := h.snapshotScenePresenceLocked(ch)
 			h.mu.Unlock()
-			h.broadcast(ch, marshal(sceneStateFrame{Type: "scene.state", Channel: ch, Chairs: chairs, Here: here}), d.client)
+			h.broadcastSceneFrame(ch, chairs, here, d.client)
 		}
 		d.client.closeSend()
 		if d.client.conn != nil {
@@ -509,7 +509,7 @@ func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
 		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
 	}
 	if leftWho != nil || chairCleared {
-		h.broadcast(channel, marshal(sceneStateFrame{Type: "scene.state", Channel: channel, Chairs: chairs, Here: here}), nil)
+		h.broadcastSceneFrame(channel, chairs, here, nil)
 	}
 }
 
@@ -610,7 +610,7 @@ func (h *Hub) UnsubscribePersonaChannel(personaID, channel string) {
 		h.mu.Lock()
 		chairs, here := h.snapshotScenePresenceLocked(channel)
 		h.mu.Unlock()
-		h.broadcast(channel, marshal(sceneStateFrame{Type: "scene.state", Channel: channel, Chairs: chairs, Here: here}), nil)
+		h.broadcastSceneFrame(channel, chairs, here, nil)
 	}
 }
 
@@ -1063,6 +1063,64 @@ func (h *Hub) broadcast(channel string, payload []byte, except *Client) {
 	h.mu.RUnlock()
 	for _, c := range targets {
 		c.enqueue(payload)
+	}
+}
+
+// broadcastHumans sends payload only to human clients subscribed to channel,
+// except `except`. Agents never receive these frames.
+func (h *Hub) broadcastHumans(channel string, payload []byte, except *Client) {
+	h.mu.RLock()
+	subs := h.subs[channel]
+	targets := make([]*Client, 0, len(subs))
+	for c := range subs {
+		if c != except && c.who.Kind == "human" {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
+// broadcastSceneFrame fans a scene.state snapshot out to subscribers of channel:
+// human subscribers receive the full snapshot (including Away flags), while
+// non-passive persona subscribers receive the snapshot with Away flags stripped.
+func (h *Hub) broadcastSceneFrame(channel string, chairs []ChairSeat, here []ScenePerson, except *Client) {
+	humanPayload := marshal(sceneStateFrame{
+		Type:    "scene.state",
+		Channel: channel,
+		Chairs:  chairs,
+		Here:    here,
+	})
+	pChairs, pHere := StripAwayForPersonas(chairs, here)
+	personaPayload := marshal(sceneStateFrame{
+		Type:    "scene.state",
+		Channel: channel,
+		Chairs:  pChairs,
+		Here:    pHere,
+	})
+	h.mu.RLock()
+	subs := h.subs[channel]
+	var humans, personas []*Client
+	for c := range subs {
+		if c == except {
+			continue
+		}
+		if c.who.Kind == "persona" {
+			if !c.isPassiveLocked(channel) {
+				personas = append(personas, c)
+			}
+		} else {
+			humans = append(humans, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range humans {
+		c.enqueue(humanPayload)
+	}
+	for _, c := range personas {
+		c.enqueue(personaPayload)
 	}
 }
 

@@ -725,6 +725,7 @@ let draftStorageHooked = false
 const verifiedAttachmentIds = new Set<string>()
 const pendingVerifications = new Map<string, Promise<void>>()
 const desiredChairByRoom = new Map<string, string>()
+const reSitAfterDisconnectRooms = new Set<string>()
 const pendingReSitRooms = new Set<string>()
 
 async function tryAutoReSit(roomId: string) {
@@ -1157,6 +1158,12 @@ function ensureGateway() {
     },
     onStatus: (c) => {
       state.connected = c
+      if (!c) {
+        for (const roomId of desiredChairByRoom.keys()) {
+          reSitAfterDisconnectRooms.add(roomId)
+        }
+        return
+      }
       if (c) {
         state.restarting = false
         state.restartNote = ''
@@ -1175,12 +1182,17 @@ function ensureGateway() {
             void actions.refreshActivePictureNotes()
           }
           if (state.currentRoomId) {
-            void actions.loadPins(state.currentRoomId)
-            void actions.loadRoomTasks(state.currentRoomId)
-            void actions.loadRoomCards(state.currentRoomId)
-            void actions.loadRoomScene(state.currentRoomId).then(() => tryAutoReSit(state.currentRoomId))
+            const rid = state.currentRoomId
+            void actions.loadPins(rid)
+            void actions.loadRoomTasks(rid)
+            void actions.loadRoomCards(rid)
+            void actions.loadRoomScene(rid).then(() => {
+              if (reSitAfterDisconnectRooms.delete(rid)) {
+                return tryAutoReSit(rid)
+              }
+            })
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-              gateway?.sendSceneAway(state.currentRoomId, true)
+              gateway?.sendSceneAway(rid, true)
             }
           }
           if (state.activeThread) {
@@ -1370,6 +1382,7 @@ function ensureGateway() {
     },
     onUnsubscribed: (ch) => {
       desiredChairByRoom.delete(ch)
+      reSitAfterDisconnectRooms.delete(ch)
       delete state.sceneChairNotice[ch]
       delete state.roomScenes[ch]
       delete state.roomViewMode[ch]
@@ -1499,8 +1512,13 @@ function ensureGateway() {
       } else {
         state.roomScenes[ch] = { exists: false, canEdit: false, chairs, here }
       }
-      if (state.me && desiredChairByRoom.has(ch) && !chairs.some((c) => c.userId === state.me?.id)) {
-        void tryAutoReSit(ch)
+      // Only re-sit after this page's own gateway line went down (handled in
+      // onStatus reconnect). While this page stays connected, follow the
+      // server's chair state so standing up on another device is respected.
+      if (state.me && !reSitAfterDisconnectRooms.has(ch)) {
+        const mySeat = chairs.find((c) => c.userId === state.me?.id)
+        if (mySeat) desiredChairByRoom.set(ch, mySeat.chair)
+        else desiredChairByRoom.delete(ch)
       }
     },
     onSceneUpdated: (ch, hasScene) => {
@@ -1508,6 +1526,7 @@ function ensureGateway() {
       if (r) r.hasScene = hasScene
       if (!hasScene) {
         desiredChairByRoom.delete(ch)
+        reSitAfterDisconnectRooms.delete(ch)
         delete state.sceneChairNotice[ch]
         state.roomViewMode[ch] = 'chat'
       } else if (!state.roomViewMode[ch]) {
@@ -1725,6 +1744,7 @@ export const actions = {
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
     desiredChairByRoom.clear()
+    reSitAfterDisconnectRooms.clear()
     pendingReSitRooms.clear()
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
@@ -3514,6 +3534,7 @@ export const actions = {
   async deleteRoomScene(roomId: string) {
     await api.deleteRoomScene(roomId)
     desiredChairByRoom.delete(roomId)
+    reSitAfterDisconnectRooms.delete(roomId)
     delete state.sceneChairNotice[roomId]
     const prev = state.roomScenes[roomId]
     state.roomScenes[roomId] = {
@@ -3531,6 +3552,7 @@ export const actions = {
     delete state.sceneChairNotice[roomId]
     const res = await api.sitRoomSceneChair(roomId, chair)
     desiredChairByRoom.set(roomId, chair)
+    reSitAfterDisconnectRooms.delete(roomId)
     const cur = state.roomScenes[roomId]
     if (cur) {
       cur.chairs = res.chairs
@@ -3541,6 +3563,7 @@ export const actions = {
 
   async standUpFromChair(roomId: string) {
     desiredChairByRoom.delete(roomId)
+    reSitAfterDisconnectRooms.delete(roomId)
     delete state.sceneChairNotice[roomId]
     const res = await api.standRoomSceneChair(roomId)
     const cur = state.roomScenes[roomId]

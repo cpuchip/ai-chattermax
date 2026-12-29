@@ -156,13 +156,16 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 // readPump reads frames until the connection closes, then cleans up presence.
 func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona) {
 	defer func() {
-		chans, sceneChans := h.hub.unregister(c)
+		chans, sceneChans, awayOnlyChans := h.hub.unregister(c)
 		who := h.hub.snapshotWho(c)
 		for _, ch := range chans {
 			h.hub.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &who}), c)
 		}
 		for _, ch := range sceneChans {
 			h.hub.BroadcastRoomSceneState(context.Background(), ch)
+		}
+		for _, ch := range awayOnlyChans {
+			h.hub.BroadcastRoomSceneStateHumans(context.Background(), ch)
 		}
 		c.closeSend()
 		c.conn.Close()
@@ -410,6 +413,9 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 			c.enqueue(marshal(castFrame{Type: "cast", Channel: channel, Cast: cast}))
 		}
 		chairs, here := h.hub.RoomScenePresence(context.Background(), channel)
+		if c.who.Kind == "persona" {
+			chairs, here = StripAwayForPersonas(chairs, here)
+		}
 		c.enqueue(marshal(sceneStateFrame{Type: "scene.state", Channel: channel, Chairs: chairs, Here: here}))
 	}
 	if !h.hub.isClientSubscribed(c, channel) {
