@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provi
 import { state, actions, upsertCard, OFFLINE_SEND_NOTICE } from '../store'
 import { api, type Attachment, type CardView, type Message, type Notification, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
+import { LruCache } from '../lib/lruCache'
 import { formatSystemNoticeForPerson } from '../lib/cardWire'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import { useScripturePanel } from '../composables/useScripturePanel'
@@ -215,19 +216,19 @@ watch(
   },
   { immediate: true },
 )
-// Memoize parsed jumbo tokens and rendered message HTML across keystrokes so
-// typing in the composer does not re-parse every visible message.
+// Memoize parsed jumbo tokens and rendered message HTML across renders.
+// Evicts only the oldest entry at capacity instead of clearing all entries.
 const MAX_RENDER_CACHE = 500
-let renderedHtmlCache = new Map<string, string>()
-let jumboCache = new Map<string, StandaloneEmojiToken[] | null>()
+let renderedHtmlCache = new LruCache<string, string>(MAX_RENDER_CACHE)
+let jumboCache = new LruCache<string, StandaloneEmojiToken[] | null>(MAX_RENDER_CACHE)
 let renderCacheEpoch = ''
 
 function syncRenderCaches() {
   const epoch = `${state.currentServerId}|${dm.value ? 1 : 0}|${customEmojiVersion.value}|${useStillEmoji.value ? 1 : 0}|${state.me?.displayName ?? ''}`
   if (epoch !== renderCacheEpoch) {
     renderCacheEpoch = epoch
-    renderedHtmlCache = new Map()
-    jumboCache = new Map()
+    renderedHtmlCache = new LruCache(MAX_RENDER_CACHE)
+    jumboCache = new LruCache(MAX_RENDER_CACHE)
   }
 }
 
@@ -242,7 +243,6 @@ function jumboEmojis(body: string | undefined) {
     const uni = parseEmojiOnlyMessage(body)
     parsed = uni ? uni.map((g) => ({ kind: 'unicode' as const, value: g, custom: undefined })) : null
   }
-  if (jumboCache.size >= MAX_RENDER_CACHE) jumboCache.clear()
   jumboCache.set(body, parsed)
   return parsed
 }
@@ -290,7 +290,6 @@ function renderMessageBody(m: Message): string {
     ? html
     : applyCustomEmojiToHTML(html, customEmojiMap.value, useStillEmoji.value)
   const out = applyAnimatedEmojiToHTML(withCustom, useStillEmoji.value)
-  if (renderedHtmlCache.size >= MAX_RENDER_CACHE) renderedHtmlCache.clear()
   renderedHtmlCache.set(key, out)
   return out
 }
