@@ -531,6 +531,28 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	return out, rows.Err()
 }
 
+// CountUnreadNotifications returns the exact count of unread ringing
+// notifications (excluding quiet notices and room_resting) across rooms the
+// user can currently access.
+func (s *Store) CountUnreadNotifications(ctx context.Context, userID string) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM notifications n
+		LEFT JOIN rooms r ON r.id = n.room_id
+		WHERE n.user_id = $1
+		  AND n.read_at IS NULL
+		  AND NOT n.quiet
+		  AND n.kind <> 'room_resting'
+		  AND (n.room_id IS NULL
+		       OR (r.id IS NOT NULL
+		           AND EXISTS (SELECT 1 FROM server_members sm WHERE sm.server_id = r.server_id AND sm.user_id = $1)
+		           AND (r.visibility = 'public'
+		                OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $1))))`,
+		userID).Scan(&count)
+	return count, err
+}
+
 // MarkNotificationsRead marks the given ids read for the user; with no ids it
 // marks ALL the user's unread notifications read.
 func (s *Store) MarkNotificationsRead(ctx context.Context, userID string, ids []string) error {

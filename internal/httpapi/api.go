@@ -325,6 +325,10 @@ func (a *API) listNotifications(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "could not load notifications")
 		return
 	}
+	if unread, uerr := a.store.CountUnreadNotifications(r.Context(), u.ID); uerr == nil {
+		w.Header().Set("X-Unread-Count", strconv.Itoa(unread))
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, orEmpty(ns))
 }
 

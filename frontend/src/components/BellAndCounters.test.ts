@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import Shell from './Shell.vue'
+import { actions, state } from '../store'
+import { api, type Notification } from '../api'
+
+function resetBaseState() {
+  state.loading = false
+  state.me = { id: 'u-alice', displayName: 'Alice' }
+  state.connected = true
+  state.servers = [{ id: 's1', slug: 'srv-1', name: 'Alpha Server', ownerUserId: 'u-alice' }]
+  state.currentServerId = 's1'
+  state.rooms = [{ id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' }]
+  state.currentRoomId = 'r1'
+  state.dms = []
+  state.currentDMId = ''
+  state.personas = []
+  state.registry = []
+  state.messages = { r1: [] }
+  state.notifications = []
+  state.notificationsCapped = false
+  state.notificationsCappedRooms = {}
+  state.openBoard = null
+  state.openAllWaitingCount = 0
+  state.openScope = 'server'
+  state.bridgeEnabled = false
+  state.sharedPageEnabled = false
+  state.ui = { drawer: false, rosterOpen: false, workPanelOpen: false, membersPanelOpen: false, searchOpen: false, switcherOpen: false, view: 'chat' }
+}
+
+describe('Bell count after reload', () => {
+  const origWS = globalThis.WebSocket
+  beforeEach(() => {
+    resetBaseState()
+    vi.restoreAllMocks()
+    // Minimal inert WebSocket stub so actions.afterAuth() runs cleanly in happy-dom.
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class FakeWS {
+      readyState = 1
+      send() {}
+      close() {}
+    }
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = origWS
+  })
+
+  it('never shows 50+ after reload when 50 notification rows include only 2 ringing unread alerts', async () => {
+    // Mirrors the exact 50-row response from GET /api/notifications when 48 quiet/read rows
+    // and 2 unread mentions are returned (with an unread row sitting at index 49).
+    const rows: Notification[] = [
+      {
+        id: 'n-newest', kind: 'mention', serverId: 's1', roomId: 'r1', roomName: 'general',
+        messageId: 'm-newest', from: 'Bob', snippet: '@Alice newest ping', createdAt: '2026-12-29T05:00:00Z',
+      },
+      ...Array.from({ length: 48 }, (_, i) => ({
+        id: `n-quiet-${i}`, kind: 'room_resting', serverId: 's1', roomId: 'r1', roomName: 'general',
+        messageId: '', from: 'Chattermax', snippet: `quiet rest ${i}`, quiet: true, createdAt: '2026-12-29T04:00:00Z',
+      })),
+      {
+        id: 'n-oldest', kind: 'mention', serverId: 's1', roomId: 'r1', roomName: 'general',
+        messageId: 'm-oldest', from: 'Bob', snippet: '@Alice oldest ping', createdAt: '2026-12-29T03:00:00Z',
+      },
+    ]
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url === '/api/notifications') {
+        return new Response(JSON.stringify(rows), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Unread-Count': '2' },
+        })
+      }
+      if (url === '/api/servers') {
+        return new Response(JSON.stringify(state.servers), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === '/api/commands') {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.startsWith('/api/me/open')) {
+        return new Response(JSON.stringify({ waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '2026-12-29T05:00:00Z' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === '/api/config') {
+        return new Response(JSON.stringify({ authMode: 'dev', filesEnabled: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('/rooms')) {
+        return new Response(JSON.stringify(state.rooms), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    // Simulate reload hydration path
+    await actions.afterAuth()
+    await flushPromises()
+
+    expect(actions.unreadCount()).toBe(2)
+    expect(actions.unreadCountLabel()).toBe('2')
+
+    const w = mount(Shell)
+    await flushPromises()
+    expect(w.find('.cm-bell .cm-bell-badge').text()).toBe('2')
+    w.unmount()
+
+    // When the server genuinely reports 52 unread ringing notifications, the bell shows 50+.
+    fetchSpy.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url === '/api/notifications') {
+        const fifty: Notification[] = Array.from({ length: 50 }, (_, i) => ({
+          id: `n-ring-${i}`, kind: 'mention', serverId: 's1', roomId: 'r1', roomName: 'general',
+          messageId: `m-ring-${i}`, from: 'Bob', snippet: `@Alice ping ${i}`, createdAt: '2026-12-29T05:00:00Z',
+        }))
+        return new Response(JSON.stringify(fifty), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Unread-Count': '52' },
+        })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    await api.notifications()
+    await actions.afterAuth()
+    await flushPromises()
+    expect(actions.unreadCountLabel()).toBe('50+')
+  })
+})

@@ -493,6 +493,13 @@ export interface TaskCheckInput {
 
 export type ApiError = Error & { status?: number; data?: unknown }
 
+let lastNotificationsUnreadCount: number | null = null
+export function takeLastNotificationsUnreadCount(): number | null {
+  const v = lastNotificationsUnreadCount
+  lastNotificationsUnreadCount = null
+  return v
+}
+
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -655,7 +662,22 @@ export const api = {
   commands: () => req<Command[]>('GET', '/api/commands'),
 
   // REM-3 — mention notifications.
-  notifications: () => req<Notification[]>('GET', '/api/notifications'),
+  async notifications(): Promise<Notification[]> {
+    lastNotificationsUnreadCount = null
+    const res = await fetch('/api/notifications', { method: 'GET', credentials: 'include' })
+    if (!res.ok) {
+      const msg = await res.json().catch(() => ({ error: res.statusText }))
+      const err = new Error(msg.error || `request failed (${res.status})`) as ApiError
+      err.status = res.status
+      err.data = msg
+      throw err
+    }
+    const hdr = res.headers.get('X-Unread-Count')
+    if (hdr !== null && /^\d+$/.test(hdr.trim())) {
+      lastNotificationsUnreadCount = Number(hdr.trim())
+    }
+    return res.json() as Promise<Notification[]>
+  },
   readNotifications: (ids?: string[]) =>
     req<void>('POST', '/api/notifications/read', ids?.length ? { ids } : {}),
   roomNotificationPref: (roomId: string) =>

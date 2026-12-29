@@ -4,6 +4,7 @@ import { reactive } from 'vue'
 import { safeAvatarUrl } from './lib/avatar'
 import {
   api,
+  takeLastNotificationsUnreadCount,
   type ApiError,
   type Attachment,
   type Command,
@@ -110,6 +111,7 @@ interface State {
   notifications: Notification[]
   notificationsCapped: boolean
   notificationsCappedRooms: Record<string, boolean>
+  notificationsServerUnread: number | null
   roomNotifPrefs: Record<string, RoomNotificationPref>
   roomNotifOpen: boolean
   openBoard: OpenBoard | null
@@ -194,6 +196,7 @@ export const state = reactive<State>({
   notifications: [],
   notificationsCapped: false,
   notificationsCappedRooms: {},
+  notificationsServerUnread: null,
   roomNotifPrefs: {},
   roomNotifOpen: false,
   openBoard: null,
@@ -276,21 +279,35 @@ let openRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let openFetchSeq = 0
 let notifFetchSeq = 0
 
+function isRingingNotification(n: Notification | undefined): boolean {
+  return Boolean(n && !n.readAt && !n.quiet && n.kind !== 'room_resting')
+}
+
+function applyNotificationList(list: Notification[], serverUnread: number | null) {
+  state.notifications = list
+  const inListUnread = list.filter((n) => isRingingNotification(n)).length
+  const hasServerTotal = typeof serverUnread === 'number' && Number.isFinite(serverUnread) && serverUnread >= 0
+  state.notificationsServerUnread = hasServerTotal ? serverUnread : null
+  const capped = hasServerTotal ? serverUnread > 50 : inListUnread >= 50
+  state.notificationsCapped = capped
+  const cappedRooms: Record<string, boolean> = {}
+  if (capped) {
+    const tail = list[list.length - 1]
+    if (tail?.roomId && isRingingNotification(tail) && tail.kind === 'mention') {
+      cappedRooms[tail.roomId] = true
+    }
+  }
+  state.notificationsCappedRooms = cappedRooms
+}
+
 async function refreshNotificationsQuiet() {
   if (!state.me) return
   const seq = ++notifFetchSeq
   try {
     const list = await api.notifications()
+    const serverUnread = takeLastNotificationsUnreadCount()
     if (!state.me || seq !== notifFetchSeq) return
-    state.notifications = list
-    const capped = list.length >= 50 && !list[list.length - 1]?.readAt
-    state.notificationsCapped = capped
-    const cappedRooms: Record<string, boolean> = {}
-    if (capped) {
-      const tail = list[list.length - 1]
-      if (tail?.roomId) cappedRooms[tail.roomId] = true
-    }
-    state.notificationsCappedRooms = cappedRooms
+    applyNotificationList(list, serverUnread)
   } catch {
     // Non-fatal: keep optimistic notification state until next refresh.
   }
@@ -1199,6 +1216,10 @@ function ensureGateway() {
       if (n.quiet && n.kind !== 'decision_card' && n.kind !== 'room_resting') return
       if (state.notifications.some((x) => x.id === n.id)) return
       state.notifications.unshift(n)
+      if (isRingingNotification(n) && state.notificationsServerUnread !== null) {
+        state.notificationsServerUnread += 1
+        if (state.notificationsServerUnread > 50) state.notificationsCapped = true
+      }
     },
     onInitiative: (ch, round) => {
       if (round.active) state.initiative[ch] = round
@@ -1538,7 +1559,7 @@ export const actions = {
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
     state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roster = {}
-    state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
+    state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
     state.openBoard = null; state.openAllWaitingCount = 0; state.openLoading = false; state.openScope = 'server'
@@ -1556,19 +1577,13 @@ export const actions = {
     state.servers = await api.servers()
     try {
       const list = await api.notifications()
-      state.notifications = list
-      const capped = list.length >= 50 && !list[list.length - 1]?.readAt
-      state.notificationsCapped = capped
-      const cappedRooms: Record<string, boolean> = {}
-      if (capped) {
-        const tail = list[list.length - 1]
-        if (tail?.roomId) cappedRooms[tail.roomId] = true
-      }
-      state.notificationsCappedRooms = cappedRooms
+      const serverUnread = takeLastNotificationsUnreadCount()
+      applyNotificationList(list, serverUnread)
     } catch {
       state.notifications = []
       state.notificationsCapped = false
       state.notificationsCappedRooms = {}
+      state.notificationsServerUnread = null
     }
     try { state.commands = await api.commands() } catch { state.commands = [] }
     this.checkFilesHealth()
@@ -2102,11 +2117,17 @@ export const actions = {
 
   // REM-3 — mention alerts + mood. Quiet notices sit on the alert list
   // without incrementing the bell unread badge.
-  unreadCount(): number { return state.notifications.filter((n) => !n.readAt && !n.quiet && n.kind !== 'room_resting').length },
+  unreadCount(): number {
+    const inList = state.notifications.filter((n) => isRingingNotification(n)).length
+    if (state.notificationsServerUnread !== null) {
+      return Math.max(inList, state.notificationsServerUnread)
+    }
+    return inList
+  },
   unreadCountLabel(): string {
     const c = this.unreadCount()
     if (!c) return ''
-    if (state.notificationsCapped) return c > 50 ? `${c}+` : '50+'
+    if (c > 50 || (state.notificationsCapped && c >= 50)) return '50+'
     return String(c)
   },
   isRoomCallsCapped(roomId: string): boolean {
@@ -2200,8 +2221,16 @@ export const actions = {
     const updated = await api.answerCard(cardId, rev, choice, note)
     if (updated.roomId) upsertCard(updated.roomId, updated)
     const now = new Date().toISOString()
+    let clearedRinging = 0
     for (const n of state.notifications) {
-      if (n.kind === 'decision_card' && n.cardId === cardId && !n.readAt) n.readAt = now
+      if (n.kind === 'decision_card' && n.cardId === cardId && !n.readAt) {
+        if (isRingingNotification(n)) clearedRinging++
+        n.readAt = now
+      }
+    }
+    if (clearedRinging > 0 && state.notificationsServerUnread !== null) {
+      state.notificationsServerUnread = Math.max(0, state.notificationsServerUnread - clearedRinging)
+      if (state.notificationsServerUnread <= 50) state.notificationsCapped = false
     }
     if (this.unreadCount() === 0) {
       state.notificationsCapped = false
@@ -2425,20 +2454,27 @@ export const actions = {
     for (const n of state.notifications) if (!n.readAt) n.readAt = now
     state.notificationsCapped = false
     state.notificationsCappedRooms = {}
+    state.notificationsServerUnread = 0
     try { await api.readNotifications() } catch { /* ignore */ }
   },
   async markNotificationsRead(ids: string[]) {
     if (!ids.length) return
     const idSet = new Set(ids)
     const toMark: string[] = []
+    let clearedRinging = 0
     const now = new Date().toISOString()
     for (const n of state.notifications) {
       if (!n.readAt && idSet.has(n.id)) {
+        if (isRingingNotification(n)) clearedRinging++
         n.readAt = now
         toMark.push(n.id)
       }
     }
     if (!toMark.length) return
+    if (clearedRinging > 0 && state.notificationsServerUnread !== null) {
+      state.notificationsServerUnread = Math.max(0, state.notificationsServerUnread - clearedRinging)
+      if (state.notificationsServerUnread <= 50) state.notificationsCapped = false
+    }
     if (this.unreadCount() === 0) {
       state.notificationsCapped = false
       state.notificationsCappedRooms = {}
