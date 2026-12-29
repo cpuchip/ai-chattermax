@@ -162,14 +162,28 @@ function onEditKeydown(e: KeyboardEvent, m: Message) {
   }
 }
 
+const deletingReplyIds = new Set<string>()
+
 async function deleteReply(m: Message) {
-  if (!active.value) return
+  if (!active.value || deletingReplyIds.has(m.id)) return
+  if (!state.connected) {
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
   if (typeof window !== 'undefined' && !window.confirm('Delete this reply?')) return
+  deletingReplyIds.add(m.id)
   try {
     await actions.deleteMessage(active.value.roomId, false, m.id)
     if (editingId.value === m.id) cancelEditReply()
   } catch (e: unknown) {
+    const live = replies.value.find((x) => x.id === m.id)
+    if (!live || live.deletedAt) {
+      if (editingId.value === m.id) cancelEditReply()
+      return
+    }
     state.sendError = e instanceof Error ? e.message : 'Could not delete reply.'
+  } finally {
+    deletingReplyIds.delete(m.id)
   }
 }
 

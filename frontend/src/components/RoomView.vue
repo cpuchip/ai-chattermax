@@ -783,16 +783,30 @@ function onEditKeydown(e: KeyboardEvent, m: typeof messages.value[number]) {
   }
 }
 
+const deletingIds = new Set<string>()
+
 async function deleteMessageAction(m: typeof messages.value[number]) {
   const ch = activeCh.value
   menuFor.value = ''
-  if (!ch || !canDeleteMessage(m)) return
+  if (!ch || !canDeleteMessage(m) || deletingIds.has(m.id)) return
+  if (!state.connected) {
+    state.sendError = OFFLINE_SEND_NOTICE
+    return
+  }
   if (!confirm('Delete this message? Its text, pictures, and notes will be emptied everywhere.')) return
+  deletingIds.add(m.id)
   try {
     await actions.deleteMessage(ch, !!dm.value, m.id)
     if (editingMsgId.value === m.id) cancelEdit()
   } catch (e: unknown) {
+    const live = messages.value.find((x) => x.id === m.id)
+    if (!live || live.deletedAt) {
+      if (editingMsgId.value === m.id) cancelEdit()
+      return
+    }
     state.sendError = e instanceof Error ? e.message : 'Could not delete message.'
+  } finally {
+    deletingIds.delete(m.id)
   }
 }
 

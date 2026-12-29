@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ThreadPanel from './ThreadPanel.vue'
-import { state, actions } from '../store'
+import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 
 describe('ThreadPanel', () => {
   beforeEach(() => {
@@ -132,6 +132,41 @@ describe('ThreadPanel', () => {
     expect(w.text()).not.toContain('Failed to fetch')
 
     editSpy.mockRestore()
+    w.unmount()
+  })
+
+  it('refuses thread reply delete while offline and suppresses error when live delete confirms after dropped HTTP response', async () => {
+    const deleteSpy = vi.spyOn(actions, 'deleteMessage')
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = mount(ThreadPanel)
+
+    state.connected = false
+    state.sendError = ''
+    await w.find('button[aria-label="Delete reply"]').trigger('click')
+    await nextTick()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(state.sendError).toBe(OFFLINE_SEND_NOTICE)
+
+    state.connected = true
+    state.sendError = ''
+    deleteSpy.mockImplementationOnce(async () => {
+      state.threadMessages['m-root'][0] = {
+        ...state.threadMessages['m-root'][0],
+        body: '',
+        deletedAt: '2026-12-28T07:05:00Z',
+      }
+      throw new TypeError('Failed to fetch')
+    })
+    await w.find('button[aria-label="Delete reply"]').trigger('click')
+    await Promise.resolve()
+    await nextTick()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(deleteSpy).toHaveBeenCalledTimes(1)
+    expect(state.sendError).toBe('')
+
+    deleteSpy.mockRestore()
+    confirmSpy.mockRestore()
     w.unmount()
   })
 })
