@@ -267,12 +267,11 @@ watch(
   (failed) => {
     const s = lastSent.value
     if (!failed || !s || s.restoredOnFailure) return
+    const cur = (state.cardTalkDrafts[s.cardKey] ?? '').trimEnd()
+    state.cardTalkDrafts[s.cardKey] = cur ? `${cur}\n${s.raw}` : s.raw
+    if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
+    recordCardTalkMeta()
     actions.dismissUnsent(failed.localId)
-    if (!state.cardTalkDrafts[s.cardKey]) {
-      state.cardTalkDrafts[s.cardKey] = s.raw
-      if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
-      recordCardTalkMeta()
-    }
     sendErr.value = failed.errMsg
     lastSent.value = { ...s, restoredOnFailure: true }
   },

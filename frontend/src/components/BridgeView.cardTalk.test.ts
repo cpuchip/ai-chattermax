@@ -831,4 +831,55 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
     w.unmount()
     actions.resetPendingSendsForTest()
   })
+
+  it('appends failed words behind newly typed text instead of dropping them when restoring on 10s failure', async () => {
+    actions.resetPendingSendsForTest()
+    const card = makeCard('c-keep-typing', 'r-work', 'Keep typing card')
+    state.messages['r-work'] = []
+    state.cardTalkDrafts['open-card-c-keep-typing'] = 'First unsent thought'
+    const item = {
+      id: 'open-card-c-keep-typing',
+      title: card.title,
+      level: 'needs_answer' as const,
+      owner: 'Cora',
+      waitingOn: 'Alice',
+      updatedAt: card.updatedAt,
+      card,
+    }
+    const w = mount(BridgeCardTalk, {
+      props: { item: item as never, generalRoom: state.rooms[0] },
+    })
+    await flushPromises()
+
+    // Send first thought, then user types new words during the 10s unconfirmed window
+    await w.find('.cm-bridge-card-talk-send').trigger('click')
+    await flushPromises()
+    state.cardTalkDrafts['open-card-c-keep-typing'] = 'New words typed meanwhile'
+    await flushPromises()
+
+    // 10s passes: failed words must be appended behind the new words, and failed local row dismissed
+    await vi.advanceTimersByTimeAsync(10_500)
+    await flushPromises()
+
+    expect(state.cardTalkDrafts['open-card-c-keep-typing']).toBe('New words typed meanwhile\nFirst unsent thought')
+    expect((state.messages['r-work'] ?? []).some((m) => m.id.startsWith('local-'))).toBe(false)
+
+    // If late confirmation arrives now, user's combined draft must stay intact
+    actions.handleIncomingMessageForTest('r-work', {
+      id: 'srv-late-keep',
+      num: 11,
+      roomId: 'r-work',
+      senderId: 'u1',
+      sender: 'Alice',
+      senderKind: 'human',
+      body: 'First unsent thought',
+      ts: new Date().toISOString(),
+      aboutCard: { id: card.id, title: card.title },
+    })
+    await flushPromises()
+    expect(state.cardTalkDrafts['open-card-c-keep-typing']).toBe('New words typed meanwhile\nFirst unsent thought')
+
+    w.unmount()
+    actions.resetPendingSendsForTest()
+  })
 })
