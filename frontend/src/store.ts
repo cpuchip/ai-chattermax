@@ -2496,8 +2496,22 @@ export const actions = {
   },
   async openNotification(n: Notification) {
     if (!n.readAt) {
-      n.readAt = new Date().toISOString()
-      try { await api.readNotifications([n.id]) } catch { /* ignore */ }
+      const inState = state.notifications.some((x) => x.id === n.id && !x.readAt)
+      if (inState) {
+        await this.markNotificationsRead([n.id])
+      } else {
+        const wasRinging = isRingingNotification(n)
+        n.readAt = new Date().toISOString()
+        if (wasRinging && state.notificationsServerUnread !== null) {
+          state.notificationsServerUnread = Math.max(0, state.notificationsServerUnread - 1)
+          if (state.notificationsServerUnread <= 50) state.notificationsCapped = false
+        }
+        if (this.unreadCount() === 0) {
+          state.notificationsCapped = false
+          state.notificationsCappedRooms = {}
+        }
+        try { await api.readNotifications([n.id]) } catch { /* ignore */ }
+      }
     }
     if (n.kind === 'decision_card') {
       state.ui.view = 'waits'

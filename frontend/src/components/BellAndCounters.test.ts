@@ -561,4 +561,61 @@ describe('Bell count after reload', () => {
     expect(w.find('.cm-qcard-conflict').exists()).toBe(false)
     w.unmount()
   })
+
+  it('decrements the server-backed bell unread count when opening an unread alert directly', async () => {
+    const n1 = {
+      id: 'n-open-1',
+      kind: 'decision_card',
+      serverId: 's1',
+      roomId: 'r1',
+      roomName: 'general',
+      cardId: 'c1',
+      cardTitle: 'Pick a time?',
+      messageId: '',
+      from: 'Helper',
+      snippet: 'A decision is waiting for you',
+      createdAt: '2026-12-29T10:00:00Z',
+    }
+    const n2 = {
+      id: 'n-open-2',
+      kind: 'mention',
+      serverId: 's1',
+      roomId: 'r2',
+      roomName: 'workshop',
+      messageId: 'm2',
+      from: 'Bob',
+      snippet: 'hi @Alice',
+      createdAt: '2026-12-29T10:01:00Z',
+    }
+    state.notifications = [n1, n2]
+    state.notificationsServerUnread = 2
+    state.notificationsCapped = false
+    state.rooms = [
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', topic: '' },
+      { id: 'r2', serverId: 's1', slug: 'workshop', name: 'workshop', visibility: 'public', topic: '' },
+    ]
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/me/open')) {
+        return new Response(JSON.stringify({
+          waitingCount: 0,
+          waitsForYou: [],
+          stuck: [],
+          working: [],
+          finishedWeek: [],
+          generatedAt: '2026-12-29T10:02:00Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    expect(actions.unreadCount()).toBe(2)
+    await actions.openNotification(n1)
+    expect(actions.unreadCount()).toBe(1)
+    expect(state.notificationsServerUnread).toBe(1)
+
+    await actions.openNotification(n2)
+    expect(actions.unreadCount()).toBe(0)
+    expect(state.notificationsServerUnread).toBe(0)
+  })
 })
