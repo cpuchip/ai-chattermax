@@ -126,4 +126,39 @@ describe('RoomView render cache and row isolation', () => {
     expect(spy).toHaveBeenCalledTimes(1)
     w.unmount()
   })
+
+  it('keeps attachedTasks array references stable so task-anchored rows do not re-render on unrelated new messages', async () => {
+    state.messages.r1 = Array.from({ length: 10 }, (_, i) => makeMsg(i + 1))
+    state.tasks.r1 = [1, 2, 3].map((n) => ({
+      id: `t-${n}`,
+      serverId: 's1',
+      roomId: 'r1',
+      rev: 1,
+      kind: 'task',
+      sourceMessageId: `m-${n}`,
+      title: `Task ${n}`,
+      state: 'waiting',
+      waitingFor: 'promise',
+      waitingSummary: 'Waiting',
+      goalVersion: 1,
+      handinVersion: 0,
+      checks: [],
+      back: [],
+      builders: [],
+      use: 'live',
+      createdBy: { kind: 'user', id: 'u1', name: 'Alice' },
+      createdAt: new Date(Date.UTC(2026, 11, 29, 10, 1, n)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 11, 29, 10, 1, n)).toISOString(),
+    }))
+    const w = mount(RoomView)
+    await flushPromises()
+    const rows = w.findAllComponents({ name: 'RoomMessageRow' })
+    const beforeTasksRef = rows[0].props('attachedTasks')
+
+    state.messages.r1.push(makeMsg(11))
+    await flushPromises()
+    const rowsAfter = w.findAllComponents({ name: 'RoomMessageRow' })
+    expect(rowsAfter[0].props('attachedTasks')).toBe(beforeTasksRef)
+    w.unmount()
+  })
 })

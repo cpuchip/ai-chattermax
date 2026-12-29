@@ -435,6 +435,20 @@ const isDm = computed(() => Boolean(dm.value))
 const hasAnyFeedItems = computed(() => Boolean(messages.value.length || roomTasks.value.length || roomCards.value.length))
 const giphyKey = computed(() => (state.giphy.enabled ? (state.giphy.apiKey || '') : ''))
 
+const attachedTasksByMsgId = computed(() => {
+  const map = new Map<string, TaskView[]>()
+  for (const t of roomTasks.value) {
+    if (!t.sourceMessageId) continue
+    const arr = map.get(t.sourceMessageId)
+    if (arr) arr.push(t)
+    else map.set(t.sourceMessageId, [t])
+  }
+  for (const arr of map.values()) {
+    arr.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  }
+  return map
+})
+
 const feedItems = computed<RoomFeedItem[]>(() => {
   const msgs = messages.value
   if (dm.value || (!roomTasks.value.length && !roomCards.value.length)) {
@@ -451,22 +465,15 @@ const feedItems = computed<RoomFeedItem[]>(() => {
     })
   }
   const msgIdSet = new Set(msgs.map((m) => m.id))
-  const attached = new Map<string, TaskView[]>()
+  const attached = attachedTasksByMsgId.value
   const unanchored: Array<{ at: number; item: RoomFeedItem }> = []
   for (const t of roomTasks.value) {
-    if (t.sourceMessageId && msgIdSet.has(t.sourceMessageId)) {
-      const arr = attached.get(t.sourceMessageId) ?? []
-      arr.push(t)
-      attached.set(t.sourceMessageId, arr)
-    } else {
+    if (!t.sourceMessageId || !msgIdSet.has(t.sourceMessageId)) {
       unanchored.push({ at: Date.parse(t.createdAt) || 0, item: { kind: 'task', key: `task-${t.id}`, task: t } })
     }
   }
   for (const c of roomCards.value) {
     unanchored.push({ at: Date.parse(c.createdAt) || 0, item: { kind: 'card', key: `card-${c.id}`, card: c } })
-  }
-  for (const arr of attached.values()) {
-    arr.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   }
   unanchored.sort((a, b) => a.at - b.at)
 
@@ -2585,7 +2592,6 @@ function saveLastRead(ch: string) {
   }
 }
 const loadingOlder = ref(false)
-let prependingOlder = false
 
 function canTrimActiveWindow(ch: string): boolean {
   if (!ch || !nearBottom.value) return false
@@ -2600,25 +2606,34 @@ async function maybeLoadOlder() {
   if (!ch || !el || loadingOlder.value) return
   if (nearBottom.value || el.scrollTop > 120) return
   if (!state.hasOlder[ch]) return
-  const prevScrollHeight = el.scrollHeight
-  const prevScrollTop = el.scrollTop
-  const cTop = el.getBoundingClientRect().top
+  loadingOlder.value = true
+  let prevScrollHeight = 0
+  let prevScrollTop = 0
   let anchorId = ''
   let anchorRelTop = 0
-  const rows = el.querySelectorAll('[data-msg-id]')
-  for (const row of rows) {
-    const r = row.getBoundingClientRect()
-    if (r.bottom >= cTop) {
-      anchorId = row.getAttribute('data-msg-id') || ''
-      anchorRelTop = r.top - cTop
-      break
-    }
-  }
-  loadingOlder.value = true
-  prependingOlder = true
+  let didPrepend = false
   try {
-    const added = await actions.loadOlderMessages(ch, !!dm.value)
-    if (added > 0 && activeCh.value === ch && scroller.value === el) {
+    const added = await actions.loadOlderMessages(ch, !!dm.value, () => {
+      if (activeCh.value !== ch || scroller.value !== el || nearBottom.value || state.viewingAround[ch]) {
+        return false
+      }
+      prevScrollHeight = el.scrollHeight
+      prevScrollTop = el.scrollTop
+      const cTop = el.getBoundingClientRect().top
+      const rows = el.querySelectorAll('[data-msg-id]')
+      for (const row of rows) {
+        const r = row.getBoundingClientRect()
+        if (r.bottom >= cTop) {
+          anchorId = row.getAttribute('data-msg-id') || ''
+          anchorRelTop = r.top - cTop
+          break
+        }
+      }
+      loadingOlder.value = false
+      didPrepend = true
+      return true
+    })
+    if (didPrepend && added > 0 && activeCh.value === ch && scroller.value === el) {
       await nextTick()
       const heightDelta = el.scrollHeight - prevScrollHeight
       el.scrollTop = prevScrollTop + heightDelta
@@ -2635,8 +2650,6 @@ async function maybeLoadOlder() {
     }
   } finally {
     loadingOlder.value = false
-    await nextTick()
-    prependingOlder = false
   }
 }
 
@@ -2798,12 +2811,17 @@ const lastServerMsgId = computed(() => {
   return ''
 })
 
+const lastAnyMsgId = computed(() => {
+  const list = messages.value
+  return list.length > 0 ? list[list.length - 1].id : ''
+})
+
 watch(
-  () => [messages.value.length, lastServerMsgId.value] as const,
+  () => [messages.value.length, lastServerMsgId.value, lastAnyMsgId.value] as const,
   async ([newLen, newTailId], prev) => {
     const oldLen = prev?.[0] ?? 0
     const prevTailId = prev?.[1] ?? ''
-    if (prependingOlder) return
+    const prevLastAnyId = prev?.[2] ?? ''
     if (activeCh.value && state.viewingAround[activeCh.value]) return
     if (hasPendingHighlightFor(activeCh.value)) {
       void tryScrollToHighlighted()
@@ -2823,6 +2841,7 @@ watch(
     const isOwnNew = Boolean(
       newLen > oldLen &&
       newest &&
+      newest.id !== prevLastAnyId &&
       actions.isFreshLocalSend(newest.id),
     )
     if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {

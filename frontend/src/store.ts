@@ -2340,7 +2340,11 @@ export const actions = {
     return trimChannelTail(channelId, limit)
   },
 
-  async loadOlderMessages(channelId: string, isDM: boolean): Promise<number> {
+  async loadOlderMessages(
+    channelId: string,
+    isDM: boolean,
+    onBeforePrepend?: () => boolean | void,
+  ): Promise<number> {
     if (!channelId || loadingOlderChannels.has(channelId)) return 0
     if (state.hasOlder[channelId] === false) return 0
     const list = state.messages[channelId]
@@ -2359,6 +2363,9 @@ export const actions = {
       const candidates = anchorIdx > 0 ? returned.slice(0, anchorIdx) : []
       const existingIds = new Set(curList.map((m) => m.id))
       const older = candidates.filter((m) => !m.threadRootId && !existingIds.has(m.id))
+      if (older.length > 0 && onBeforePrepend && onBeforePrepend() === false) {
+        return 0
+      }
       state.hasOlder[channelId] = older.length > 0 && Boolean(res.hasOlder)
       if (older.length > 0) {
         curList.unshift(...older)
