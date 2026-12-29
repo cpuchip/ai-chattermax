@@ -205,7 +205,7 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	scBob, ok := findWaiter(bobWork, sharedCard.ID)
-	if !ok || !scBob.RoomStopped || !scBob.CountsOnBadge || scBob.Group != "waits_for_you" {
+	if !ok || !scBob.RoomStopped || scBob.CountsOnBadge || scBob.Group != "waits_for_you" {
 		t.Fatalf("unexpected sharedCard for bob in stopped work room: %+v ok=%v", scBob, ok)
 	}
 	atBob, ok := findWaiter(bobWork, agTask.ID)
@@ -213,7 +213,7 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 		t.Fatalf("agent-asked task in working room should be in waits_for_you with countsOnBadge=false, got %+v", atBob)
 	}
 
-	// Alice answers sharedCard -> Alice gets pendingUndo (countsOnBadge=false), Bob STILL waits (countsOnBadge=true), Persona sees NO answer!
+	// Alice answers sharedCard -> Alice gets pendingUndo (countsOnBadge=false), Bob STILL waits (countsOnBadge=false while stopped), Persona sees NO answer!
 	if _, err := st.AnswerCard(ctx, alice.ID, sharedCard.ID, sharedCard.Rev, "Now", "my reason"); err != nil {
 		t.Fatal(err)
 	}
@@ -224,8 +224,8 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 	}
 	bobStill, _ := st.ListOpenForUser(ctx, bob.ID, sv.ID)
 	scBobStill, _ := findWaiter(bobStill, sharedCard.ID)
-	if scBobStill.PendingUndo || !scBobStill.CountsOnBadge {
-		t.Fatalf("expected bob still waiting with countsOnBadge=true, got %+v", scBobStill)
+	if scBobStill.PendingUndo || scBobStill.CountsOnBadge {
+		t.Fatalf("expected bob still waiting with countsOnBadge=false while stopped, got %+v", scBobStill)
 	}
 	personaBoard, err := st.ListOpenForPersona(ctx, cora.ID, sv.ID)
 	if err != nil {
@@ -236,14 +236,14 @@ func TestOpenBoardPrivacyAndProofMatrix(t *testing.T) {
 		t.Fatalf("persona must not see pending/partial card answer, got %+v", scPersona)
 	}
 
-	// Alice undoes -> back to countsOnBadge=true!
+	// Alice undoes -> back to waiting (still countsOnBadge=false while stopped)!
 	if _, err := st.UndoCardAnswerWithRev(ctx, alice.ID, sharedCard.ID, sharedCard.Rev, true); err != nil {
 		t.Fatal(err)
 	}
 	aliceUndo, _ := st.ListOpenForUser(ctx, alice.ID, sv.ID)
 	scAliceUndo, _ := findWaiter(aliceUndo, sharedCard.ID)
-	if scAliceUndo.PendingUndo || !scAliceUndo.CountsOnBadge {
-		t.Fatalf("expected alice back to waiting after undo, got %+v", scAliceUndo)
+	if scAliceUndo.PendingUndo || scAliceUndo.CountsOnBadge {
+		t.Fatalf("expected alice back to waiting (quiet while stopped) after undo, got %+v", scAliceUndo)
 	}
 
 	// Silent room parity: card stays in waits_for_you, countsOnBadge=false!
@@ -329,5 +329,44 @@ func TestOpenBoard200RowsUnderOneSecond(t *testing.T) {
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("expected 200 open rows in under 1s, took %s", elapsed)
+	}
+}
+
+func TestOpenStoppedWorkingRoomCardBadge(t *testing.T) {
+	st, ctx := testStore(t)
+
+	alice, _ := st.UpsertUserBySubject(ctx, uniq("ops-a"), "Alice", "", "")
+	sv, _ := st.CreateServer(ctx, uniq("ops-sv"), "Stopped Open", alice.ID)
+	workRoom, _ := st.CreateRoom(ctx, sv.ID, uniq("ops-wrk"), "bench", "public", "", alice.ID)
+	cora, _ := st.CreatePersona(ctx, sv.ID, alice.ID, uniq("ops-c"), "Cora", "", "host")
+	_ = st.GrantPersonaRoom(ctx, cora.ID, workRoom.ID, alice.ID)
+	if _, err := st.pool.Exec(ctx, `UPDATE rooms SET room_kind = 'working', working_paused = true WHERE id = $1`, workRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateCard(ctx, cora, CreateCardInput{
+		RoomID: workRoom.ID, Title: "Stopped question?", Text: "Wait or go", Choices: []string{"Go", "Wait"}, WaitingOnIDs: []string{alice.ID}, Level: "roadblock",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// While stopped, the card sits in WaitsForYou without incrementing WaitingCount.
+	stopped, err := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stopped.WaitsForYou) != 1 || stopped.WaitingCount != 0 || stopped.WaitsForYou[0].CountsOnBadge {
+		t.Fatalf("stopped working room card must not count on badge: count=%d item=%+v", stopped.WaitingCount, stopped.WaitsForYou)
+	}
+
+	// Once the stop lifts, the open card counts normally again.
+	if _, err := st.pool.Exec(ctx, `UPDATE rooms SET working_paused = false WHERE id = $1`, workRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := st.ListOpenForUser(ctx, alice.ID, sv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.WaitingCount != 1 || !resumed.WaitsForYou[0].CountsOnBadge {
+		t.Fatalf("resumed working room card must count on badge: count=%d item=%+v", resumed.WaitingCount, resumed.WaitsForYou)
 	}
 }

@@ -149,6 +149,9 @@ func quietRuleForOpen(rm openRoomMeta, isCard bool, humanInvolved bool) bool {
 		return true
 	}
 	if rm.roomKind == "working" {
+		if rm.stopped && isCard {
+			return true
+		}
 		if isCard {
 			return false
 		}
