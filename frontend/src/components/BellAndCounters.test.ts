@@ -360,4 +360,123 @@ describe('Bell count after reload', () => {
       vi.useRealTimers()
     }
   })
+
+  it('updates bell count and Waits for me live when another device answers or undoes a card', async () => {
+    vi.useFakeTimers()
+    try {
+      await actions.logout().catch(() => {})
+      state.me = { id: 'u-alice', displayName: 'Alice' }
+      state.connected = true
+      state.servers = [{ id: 's1', slug: 'srv-1', name: 'Alpha Server', ownerUserId: 'u-alice' }]
+      state.currentServerId = 's1'
+      state.openScope = 'server'
+
+      let liveWS: { onmessage?: (ev: { data: string }) => void; send: () => void; close: () => void; readyState: number } | null = null
+      ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class CapturingWS {
+        readyState = 1
+        onmessage?: (ev: { data: string }) => void
+        constructor() { liveWS = this }
+        send() {}
+        close() {}
+      }
+
+      let answeredOnPhone = false
+      const makeOpen = (): OpenBoard => ({
+        serverId: 's1',
+        waitingCount: answeredOnPhone ? 0 : 1,
+        waitsForYou: answeredOnPhone ? [] : [{
+          id: 'c-sync',
+          kind: 'card',
+          group: 'waits_for_you',
+          serverId: 's1',
+          serverName: 'Alpha Server',
+          roomId: 'r1',
+          roomName: 'general',
+          roomVisibility: 'public',
+          roomKind: 'working',
+          roomStopped: false,
+          title: 'Pick color',
+          needed: 'needs answer',
+          state: 'open',
+          waiterCount: 1,
+          countsOnBadge: true,
+          createdAt: '2026-12-29T06:00:00Z',
+          updatedAt: '2026-12-29T06:00:00Z',
+        }],
+        stuck: [],
+        working: [],
+        finishedWeek: [],
+        generatedAt: '2026-12-29T06:00:00Z',
+      })
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input)
+        if (url === '/api/servers') return new Response(JSON.stringify(state.servers), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (url === '/api/notifications') {
+          const list: Notification[] = [{
+            id: 'n-card-sync',
+            kind: 'decision_card',
+            serverId: 's1',
+            roomId: 'r1',
+            roomName: 'general',
+            cardId: 'c-sync',
+            cardTitle: 'Pick color',
+            messageId: '',
+            from: 'Helper',
+            snippet: 'A decision is waiting for you',
+            createdAt: '2026-12-29T06:00:00Z',
+            ...(answeredOnPhone ? { readAt: '2026-12-29T06:01:00Z' } : {}),
+          }]
+          return new Response(JSON.stringify(list), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'X-Unread-Count': answeredOnPhone ? '0' : '1' },
+          })
+        }
+        if (url.startsWith('/api/me/open')) return new Response(JSON.stringify(makeOpen()), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (url === '/api/commands') return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (url === '/api/config') return new Response(JSON.stringify({ authMode: 'dev', filesEnabled: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      })
+
+      await actions.afterAuth()
+      await flushPromises()
+      expect(actions.unreadCount()).toBe(1)
+      expect(state.openAllWaitingCount).toBe(1)
+
+      // Phone answers the card -> server pushes card.changed to this computer
+      answeredOnPhone = true
+      liveWS!.onmessage?.({
+        data: JSON.stringify({
+          type: 'card.changed',
+          channel: 'r1',
+          card: {
+            id: 'c-sync',
+            serverId: 's1',
+            roomId: 'r1',
+            rev: 1,
+            kind: 'question',
+            title: 'Pick color',
+            text: 'Which color?',
+            choices: ['Blue', 'Green'],
+            owner: 'Helper',
+            waitingOnIds: ['u-alice'],
+            waitingOn: [{ id: 'u-alice', name: 'Alice' }],
+            level: 'needs_answer',
+            state: 'answered',
+            answers: [{ byId: 'u-alice', by: 'Alice', choice: 'Blue', note: 'from phone', at: '2026-12-29T06:01:00Z' }],
+            createdAt: '2026-12-29T06:00:00Z',
+            updatedAt: '2026-12-29T06:01:00Z',
+          },
+        }),
+      })
+      await vi.advanceTimersByTimeAsync(100)
+      await flushPromises()
+
+      // Immediately: bell drops to 0 and Waits for me count drops to 0 without reload
+      expect(actions.unreadCount()).toBe(0)
+      expect(state.openAllWaitingCount).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

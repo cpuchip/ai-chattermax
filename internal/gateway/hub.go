@@ -829,16 +829,40 @@ func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, pers
 			Card:    *personaCard,
 		})
 	}
+	// Also push to every open human socket belonging to a current waiter or
+	// answerer so an answer or undo on one device reaches their other open
+	// pages live, even when those tabs are in another room or server.
+	targetUsers := make(map[string]bool, len(humanCard.WaitingOn)+len(humanCard.Answers))
+	for _, w := range humanCard.WaitingOn {
+		if w.ID != "" {
+			targetUsers[w.ID] = true
+		}
+	}
+	for _, a := range humanCard.Answers {
+		if a.ByID != "" {
+			targetUsers[a.ByID] = true
+		}
+	}
 	h.mu.RLock()
 	subs := h.subs[roomID]
 	var humans, personas []*Client
+	seenHuman := make(map[*Client]bool, len(subs))
 	for c := range subs {
 		if c.who.Kind == "persona" {
 			if personaPayload != nil && !c.isPassiveLocked(roomID) {
 				personas = append(personas, c)
 			}
 		} else {
+			seenHuman[c] = true
 			humans = append(humans, c)
+		}
+	}
+	if len(targetUsers) > 0 {
+		for c := range h.clients {
+			if c.who.Kind == "human" && targetUsers[c.who.ID] && !seenHuman[c] {
+				seenHuman[c] = true
+				humans = append(humans, c)
+			}
 		}
 	}
 	h.mu.RUnlock()

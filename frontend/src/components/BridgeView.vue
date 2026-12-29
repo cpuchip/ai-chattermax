@@ -758,6 +758,25 @@ watch(generalRoom, (r) => {
   if (r) actions.ensureRoomSubscribed(r.id)
 }, { immediate: true })
 
+watch(() => state.openBoard, (b) => {
+  if (!b || !state.currentServerId) return
+  if (b.serverId && b.serverId !== state.currentServerId) return
+  if (!b.serverId) {
+    const mine = (b.waitsForYou ?? []).filter((o) => o.serverId === state.currentServerId)
+    serverOpen.value = {
+      ...b,
+      serverId: state.currentServerId,
+      waitsForYou: mine,
+      waitingCount: mine.filter((o) => o.countsOnBadge !== false).length,
+      stuck: (b.stuck ?? []).filter((o) => o.serverId === state.currentServerId),
+      working: (b.working ?? []).filter((o) => o.serverId === state.currentServerId),
+      finishedWeek: (b.finishedWeek ?? []).filter((o) => o.serverId === state.currentServerId),
+    }
+  } else {
+    serverOpen.value = b
+  }
+})
+
 let clock: ReturnType<typeof setInterval> | undefined
 let sizes: ResizeObserver | undefined
 onMounted(() => {

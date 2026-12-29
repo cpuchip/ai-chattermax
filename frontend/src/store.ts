@@ -1370,7 +1370,43 @@ function ensureGateway() {
     },
     onCardChanged: (ch, card) => {
       upsertCard(ch, card)
-      scheduleRefreshMeOpen()
+      const meId = state.me?.id
+      if (meId) {
+        const myAns = (card.answers ?? []).some((a) => a.byId === meId)
+        const waitingOnMe = (card.waitingOnIds ?? []).includes(meId)
+        if (myAns || card.state === 'withdrawn') {
+          const nowIso = new Date().toISOString()
+          let clearedRinging = 0
+          for (const n of state.notifications) {
+            if (n.kind === 'decision_card' && n.cardId === card.id && !n.readAt) {
+              if (isRingingNotification(n)) clearedRinging++
+              n.readAt = nowIso
+            }
+          }
+          if (clearedRinging > 0 && state.notificationsServerUnread !== null) {
+            state.notificationsServerUnread = Math.max(0, state.notificationsServerUnread - clearedRinging)
+            if (state.notificationsServerUnread <= 50) state.notificationsCapped = false
+          }
+          if (actions.unreadCount() === 0) {
+            state.notificationsCapped = false
+            state.notificationsCappedRooms = {}
+          }
+          void refreshNotificationsQuiet()
+        } else if (waitingOnMe && card.state === 'open') {
+          let restoredRinging = 0
+          for (const n of state.notifications) {
+            if (n.kind === 'decision_card' && n.cardId === card.id && n.readAt) {
+              n.readAt = undefined
+              if (isRingingNotification(n)) restoredRinging++
+            }
+          }
+          if (restoredRinging > 0 && state.notificationsServerUnread !== null) {
+            state.notificationsServerUnread += restoredRinging
+          }
+          void refreshNotificationsQuiet()
+        }
+      }
+      scheduleRefreshMeOpen(0)
     },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
