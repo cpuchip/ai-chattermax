@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { state, actions } from '../store'
 import { safeAvatarUrl } from '../lib/avatar'
-import { bridgeDoorState, refreshBridgeDoor, resetBridgeDoor } from '../lib/bridge'
+import { bridgeDoorState, refreshBridgeDoor, resetBridgeDoor, syncBridgeDoorWithOpen } from '../lib/bridge'
 import BridgeModal from './BridgeModal.vue'
 
 const avatarErr = ref(false)
@@ -126,6 +126,16 @@ watch(
     if (enabled) refreshBridgeDoor()
   },
   { immediate: true },
+)
+
+watch(
+  () => state.openBoard,
+  (board) => {
+    if (!board || !state.bridgeEnabled || state.ui.view === 'bridge') return
+    if (!syncBridgeDoorWithOpen(state.currentServerId, board)) {
+      void refreshBridgeDoor()
+    }
+  },
 )
 
 onMounted(() => {

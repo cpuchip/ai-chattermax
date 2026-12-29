@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import Sidebar from './Sidebar.vue'
 import { state, actions } from '../store'
-import { api } from '../api'
+import { api, type OpenBoard } from '../api'
 import { refreshBridgeDoor, resetBridgeDoor, waitingForMeCount, type BridgeList } from '../lib/bridge'
 
 describe('Bridge door in sidebar', () => {
@@ -255,5 +255,107 @@ describe('Bridge door in sidebar', () => {
     const door2 = w2.find('button.cm-bridge-door')
     expect(door2.text()).not.toContain('All calm')
     w2.unmount()
+  })
+
+  it('updates the Bridge door in a room immediately when a question arrives or is answered without waiting for the 60s poll', async () => {
+    state.ui.view = 'chat'
+    state.openBoard = null
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      me: 'Alice',
+      has_more: false,
+      items: [],
+    } as never)
+
+    const emptyBoard: OpenBoard = {
+      serverId: 's1',
+      waitingCount: 0,
+      waitsForYou: [],
+      stuck: [],
+      working: [],
+      finishedWeek: [],
+      generatedAt: '2026-12-29T06:00:00Z',
+    }
+    const oneWaitingBoard: OpenBoard = {
+      serverId: 's1',
+      waitingCount: 1,
+      waitsForYou: [
+        {
+          id: 'card-live-1',
+          kind: 'card' as const,
+          group: 'waits_for_you' as const,
+          serverId: 's1',
+          serverName: 'Workshop',
+          roomId: 'r1',
+          roomName: 'general',
+          roomVisibility: 'public' as const,
+          roomKind: 'people' as const,
+          roomStopped: false,
+          title: 'Pick launch time?',
+          needed: 'Waiting for your answer',
+          who: 'Cora',
+          state: 'open',
+          waiterCount: 1,
+          countsOnBadge: true,
+          pendingUndo: false,
+          sourceMessageId: 'm-live-1',
+          createdAt: '2026-12-29T06:01:00Z',
+          updatedAt: '2026-12-29T06:01:00Z',
+          card: {
+            id: 'card-live-1',
+            serverId: 's1',
+            roomId: 'r1',
+            rev: 1,
+            kind: 'question' as const,
+            title: 'Pick launch time?',
+            text: 'Morning or afternoon?',
+            choices: ['Morning', 'Afternoon'],
+            owner: 'Cora',
+            waitingOnIds: ['u1'],
+            waitingOn: [{ id: 'u1', name: 'Alice' }],
+            level: 'needs_answer' as const,
+            state: 'open' as const,
+            answers: [],
+            disclaimer: 'A tap decides about the work.',
+            createdAt: '2026-12-29T06:01:00Z',
+            updatedAt: '2026-12-29T06:01:00Z',
+          },
+        },
+      ],
+      stuck: [],
+      working: [],
+      finishedWeek: [],
+      generatedAt: '2026-12-29T06:01:00Z',
+    }
+
+    let currentBoard: OpenBoard = emptyBoard
+    vi.spyOn(api, 'meOpen').mockImplementation(async () => currentBoard)
+
+    const w = mount(Sidebar)
+    await flushPromises()
+    const door = w.find('button.cm-bridge-door')
+    expect(door.text()).toContain('All calm')
+    expect(door.find('.cm-door-count').exists()).toBe(false)
+
+    // New question arrives while standing in a room: loadMeOpen updates state.openBoard.
+    currentBoard = oneWaitingBoard
+    await actions.loadMeOpen('server')
+    await flushPromises()
+    expect(door.classes()).toContain('waiting')
+    expect(door.find('.cm-door-count').text()).toBe('1')
+    expect(door.text()).toContain('1 waiting for you')
+    expect(door.text()).not.toContain('All calm')
+
+    // Question is answered (here or on another device): loadMeOpen updates state.openBoard.
+    currentBoard = emptyBoard
+    await actions.loadMeOpen('server')
+    await flushPromises()
+    expect(door.classes()).not.toContain('waiting')
+    expect(door.find('.cm-door-count').exists()).toBe(false)
+    expect(door.text()).toContain('All calm')
+
+    w.unmount()
   })
 })

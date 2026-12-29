@@ -286,14 +286,23 @@ export const bridgeDoorState = reactive({
   readable: false,
 })
 
+let lastDoorServerId = ''
+let lastDoorTickets: BridgeList | null = null
+
 export function resetBridgeDoor() {
+  lastDoorServerId = ''
+  lastDoorTickets = null
   bridgeDoorState.serverId = ''
   bridgeDoorState.waitingCount = 0
   bridgeDoorState.calm = false
   bridgeDoorState.readable = false
 }
 
-export function syncBridgeDoor(serverId: string, list: BridgeList | null) {
+export function syncBridgeDoor(serverId: string, list: BridgeList | null, ticketList?: BridgeList | null) {
+  if (ticketList !== undefined && serverId && state.currentServerId === serverId) {
+    lastDoorServerId = serverId
+    lastDoorTickets = ticketList
+  }
   if (!serverId || state.currentServerId !== serverId || !list || list.status === 'unknown') {
     bridgeDoorState.serverId = serverId
     bridgeDoorState.waitingCount = 0
@@ -305,6 +314,16 @@ export function syncBridgeDoor(serverId: string, list: BridgeList | null) {
   bridgeDoorState.waitingCount = waitingForMeCount(list)
   bridgeDoorState.calm = isCalm(list)
   bridgeDoorState.readable = true
+}
+
+/** Re-merges a live /api/me/open update into the Bridge door without waiting for the 60s poll. */
+export function syncBridgeDoorWithOpen(serverId: string, openBoard: OpenBoard | null): boolean {
+  if (!serverId || state.currentServerId !== serverId || !state.bridgeEnabled) return false
+  if (lastDoorServerId !== serverId || !lastDoorTickets) return false
+  if (state.me && !openBoard) return false
+  const merged = mergeBridgeWithOpen(lastDoorTickets, openBoard, serverId, state.me?.displayName ?? '', true)
+  syncBridgeDoor(serverId, merged)
+  return true
 }
 
 let doorReads = 0
@@ -330,7 +349,7 @@ export async function refreshBridgeDoor(): Promise<void> {
   if (mine !== doorReads || state.currentServerId !== serverId || !state.bridgeEnabled) return
   const openKnown = !state.me || openBoard !== null
   const merged = mergeBridgeWithOpen(next, openBoard, serverId, state.me?.displayName ?? '', openKnown)
-  syncBridgeDoor(serverId, merged)
+  syncBridgeDoor(serverId, merged, next)
 }
 
 /** Reads the signed, plain-text Bridge list from Chattermax for the active server. */

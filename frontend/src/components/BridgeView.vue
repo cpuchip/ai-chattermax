@@ -103,7 +103,7 @@ const list = computed<BridgeList | null>(() =>
 )
 
 watch(list, (next) => {
-  syncBridgeDoor(state.currentServerId, next)
+  syncBridgeDoor(state.currentServerId, next, rawList.value)
   if (crewName.value || waiterName.value) camera()
 })
 
