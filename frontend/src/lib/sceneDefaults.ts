@@ -29,7 +29,7 @@ export function defaultRoomScene(): SceneDefinition {
       { name: 'figure-4', kind: 'figure', x: 1165, y: 312, w: 140, h: 222, z: 18, label: 'Figure 4' },
       { name: 'figure-5', kind: 'figure', x: 1375, y: 372, w: 192, h: 350, z: 18, label: 'Figure 5' },
       { name: 'chair-3', kind: 'chair', x: 430, y: 443, w: 178, h: 205, z: 22, label: 'Chair 3' },
-      { name: 'chair-4', kind: 'chair', x: 996, y: 443, w: 172, h: 205, z: 22, label: 'Chair 4' },
+      { name: 'chair-4', kind: 'chair', x: 996, y: 463, w: 172, h: 205, z: 22, label: 'Chair 4' },
       { name: 'chair-1', kind: 'chair', x: 353, y: 588, w: 235, h: 245, z: 24, label: 'Chair 1' },
       { name: 'chair-2', kind: 'chair', x: 1012, y: 588, w: 235, h: 245, z: 24, label: 'Chair 2' },
     ],

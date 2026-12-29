@@ -232,4 +232,88 @@ describe('SceneRoomView', () => {
     expect(wPeople.find('[data-testid="scene-figure-agent-2"]').exists()).toBe(false)
     expect(wPeople.text()).toContain('People-only')
   })
+
+  it('Stop button only ever stops; Resume lives in a separate place and double-tapping Stop never resumes', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      media: '',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const workSpy = vi.spyOn(actions, 'updateRoomWork').mockResolvedValue(makeRoom({ workingPaused: true }))
+    state.roomScenes['room-1'] = {
+      exists: true,
+      canEdit: true,
+      scene: makeScene(),
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom({ workingPaused: false, stops: [] }) } })
+    const stopBtn = wrapper.find('[data-testid="scene-stop-btn"]')
+    expect(stopBtn.text()).toBe('Stop agents')
+    expect(wrapper.find('[data-testid="scene-resume-btn"]').exists()).toBe(false)
+
+    // First tap stops agents
+    await stopBtn.trigger('click')
+    expect(workSpy).toHaveBeenCalledTimes(1)
+    expect(workSpy).toHaveBeenLastCalledWith('room-1', { workingPaused: true })
+
+    // Once stopped by Alice, Stop button stays stopped and disabled; clicking it again NEVER sends workingPaused: false
+    await wrapper.setProps({
+      room: makeRoom({
+        workingPaused: true,
+        stops: [{ userId: 'u-alice', name: 'Alice', stoppedAt: '2026-12-28T00:00:00Z' }],
+      }),
+    })
+    expect(stopBtn.text()).toBe('Stopped')
+    expect((stopBtn.element as HTMLButtonElement).disabled).toBe(true)
+    await stopBtn.trigger('click')
+    await stopBtn.trigger('click')
+    expect(workSpy).toHaveBeenCalledTimes(1)
+
+    // Separate Resume button inside the STOP banner resumes agents
+    const resumeBtn = wrapper.find('[data-testid="scene-resume-btn"]')
+    expect(resumeBtn.exists()).toBe(true)
+    expect(resumeBtn.text()).toBe('Resume agents')
+    await resumeBtn.trigger('click')
+    expect(workSpy).toHaveBeenCalledTimes(2)
+    expect(workSpy).toHaveBeenLastCalledWith('room-1', { workingPaused: false })
+  })
+
+  it('uses a single-row phone bar, floating zoom pill in room view, and Edit scene at the bottom of the phone list', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width: 820px'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    state.roomScenes['room-1'] = {
+      exists: true,
+      canEdit: true,
+      scene: makeScene(),
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await wrapper.vm.$nextTick()
+
+    // Single phone bar holds only 3 buttons (Show room, Stop agents, Chat) and no duplicate #room title
+    const header = wrapper.find('.cm-scene-bar')
+    expect(header.classes()).toContain('is-phone')
+    expect(header.find('.cm-scene-title').exists()).toBe(false)
+    expect(header.findAll('button').map((b) => b.text())).toEqual(['Show room', 'Stop agents', 'Chat'])
+
+    // Edit scene sits quietly inside the list on phone, not in the top header
+    expect(header.find('[data-testid="scene-edit-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="scene-list"] [data-testid="scene-edit-btn"]').exists()).toBe(true)
+
+    // Switching to room view shows the floating zoom pill inside the viewport
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="scene-viewport"] [data-testid="scene-zoom-pill"]').exists()).toBe(true)
+    expect(header.findAll('button').map((b) => b.text())).toEqual(['Back to list', 'Stop agents', 'Chat'])
+  })
 })

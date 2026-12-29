@@ -117,19 +117,16 @@ const isRoomAdmin = computed(() => {
 const canLiftOrphanStop = computed(() =>
   Boolean(isWorkingStopped.value && !myStop.value && roomStops.value.length === 0 && props.room.workingPausedOrphan && isRoomAdmin.value),
 )
-const stopActionNextPaused = computed(() => {
-  if (myStop.value) return false
-  if (canLiftOrphanStop.value) return false
-  return true
-})
+const canResumeAgents = computed(() => Boolean(myStop.value || canLiftOrphanStop.value))
+const canPressStop = computed(() => Boolean(state.me && !myStop.value && !canLiftOrphanStop.value))
 const stopActionLabel = computed(() => {
-  if (myStop.value) {
-    if (roomStops.value.length > 1 || props.room.workingPausedOrphan) return 'Lift my stop'
-    return 'Resume agents'
-  }
-  if (canLiftOrphanStop.value) return 'Resume agents'
+  if (myStop.value || canLiftOrphanStop.value) return 'Stopped'
   if (isWorkingStopped.value) return 'Stop too'
   return 'Stop agents'
+})
+const resumeActionLabel = computed(() => {
+  if (myStop.value && (roomStops.value.length > 1 || props.room.workingPausedOrphan)) return 'Lift my stop'
+  return 'Resume agents'
 })
 const stopBannerText = computed(() => {
   if (!isWorkingStopped.value) return ''
@@ -138,14 +135,28 @@ const stopBannerText = computed(() => {
   return 'Agents stopped'
 })
 
-async function toggleStop() {
-  if (!state.me || workBusy.value) return
+// Stop only ever stops: repeated taps on Stop can never resume agents.
+async function stopAgents() {
+  if (!state.me || workBusy.value || !canPressStop.value) return
   workBusy.value = true
   workErr.value = ''
   try {
-    await actions.updateRoomWork(props.room.id, { workingPaused: stopActionNextPaused.value })
+    await actions.updateRoomWork(props.room.id, { workingPaused: true })
   } catch (err) {
-    workErr.value = (err as Error).message || 'Could not update stop state'
+    workErr.value = (err as Error).message || 'Could not stop agents'
+  } finally {
+    workBusy.value = false
+  }
+}
+
+async function resumeAgents() {
+  if (!state.me || workBusy.value || !canResumeAgents.value) return
+  workBusy.value = true
+  workErr.value = ''
+  try {
+    await actions.updateRoomWork(props.room.id, { workingPaused: false })
+  } catch (err) {
+    workErr.value = (err as Error).message || 'Could not resume agents'
   } finally {
     workBusy.value = false
   }
@@ -236,7 +247,7 @@ function attachStageObserver() {
   stageRO = null
   if (typeof ResizeObserver !== 'undefined' && stageWrapRef.value) {
     stageRO = new ResizeObserver(() => {
-      camCtrl?.setViewportSize(stageSize(), true)
+      camCtrl?.setViewportSize(stageSize(), !isPhoneLayout.value)
     })
     stageRO.observe(stageWrapRef.value)
   }
@@ -246,14 +257,23 @@ function initCamera() {
   camCtrl?.destroy()
   camCtrl = null
   if (!stageWrapRef.value) return
+  const w = sceneDef.value.width
+  const h = sceneDef.value.height
   camCtrl = new SceneCameraController(
-    sceneDef.value.width,
-    sceneDef.value.height,
+    w,
+    h,
     stageSize(),
     (next) => {
       camState.value = next
     },
   )
+  // On narrow phones, open zoomed into the central active area (chairs, console, window)
+  // so place labels are legible right away; Fit zooms out to the whole room.
+  if (isPhoneLayout.value) {
+    // focusRectCamera targets 55% of the viewport, so framing the central ~24% width
+    // yields ~0.5x scale on 360px phones (showing ~720px of the center chairs/tables legibly).
+    camCtrl.focusRect({ x: w * 0.38, y: h * 0.34, w: w * 0.24, h: h * 0.32 })
+  }
   attachStageObserver()
 }
 
@@ -498,47 +518,65 @@ const stageTransform = computed(() =>
 
 <template>
   <section class="cm-scene-shell" aria-label="Channel room view">
-    <header class="cm-scene-bar">
-      <div class="cm-scene-bar-left">
-        <span class="cm-scene-title">{{ room.visibility === 'private' ? '🔒' : '#' }} {{ room.name }}</span>
-        <span v-if="room.peopleOnly" class="cm-workchip people-only static">People-only</span>
-        <button
-          type="button"
-          class="cm-scene-btn"
-          data-testid="scene-switch-chat"
-          @click="emit('switch-chat')"
-        >Chat</button>
-      </div>
-      <div class="cm-scene-bar-acts">
-        <button
-          v-if="state.me"
-          type="button"
-          class="cm-scene-btn cm-scene-stop-btn"
-          :class="stopActionNextPaused ? 'danger' : 'resume'"
-          data-testid="scene-stop-btn"
-          :disabled="workBusy"
-          @click="toggleStop"
-        >{{ stopActionLabel }}</button>
-        <button
-          v-if="isPhoneLayout"
-          type="button"
-          class="cm-scene-btn"
-          data-testid="scene-phone-toggle"
-          @click="togglePhoneRoom"
-        >{{ phoneShowRoom ? 'Back to list' : 'Show room' }}</button>
-        <template v-if="showViewport">
-          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-in" aria-label="Zoom in" @click="zoomIn">+</button>
-          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-out" aria-label="Zoom out" @click="zoomOut">−</button>
-          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-reset" @click="resetView">Fit</button>
-        </template>
-        <button
-          v-if="canEdit"
-          type="button"
-          class="cm-scene-btn"
-          data-testid="scene-edit-btn"
-          @click="openEditor"
-        >Edit scene</button>
-      </div>
+    <header class="cm-scene-bar" :class="{ 'is-phone': isPhoneLayout }">
+      <template v-if="isPhoneLayout">
+        <div class="cm-scene-bar-phone">
+          <button
+            type="button"
+            class="cm-scene-btn"
+            data-testid="scene-phone-toggle"
+            @click="togglePhoneRoom"
+          >{{ phoneShowRoom ? 'Back to list' : 'Show room' }}</button>
+          <button
+            v-if="state.me"
+            type="button"
+            class="cm-scene-btn cm-scene-stop-btn danger"
+            data-testid="scene-stop-btn"
+            :disabled="workBusy || !canPressStop"
+            @click="stopAgents"
+          >{{ stopActionLabel }}</button>
+          <button
+            type="button"
+            class="cm-scene-btn"
+            data-testid="scene-switch-chat"
+            @click="emit('switch-chat')"
+          >Chat</button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="cm-scene-bar-left">
+          <span class="cm-scene-title">{{ room.visibility === 'private' ? '🔒' : '#' }} {{ room.name }}</span>
+          <span v-if="room.peopleOnly" class="cm-workchip people-only static">People-only</span>
+          <button
+            type="button"
+            class="cm-scene-btn"
+            data-testid="scene-switch-chat"
+            @click="emit('switch-chat')"
+          >Chat</button>
+        </div>
+        <div class="cm-scene-bar-acts">
+          <button
+            v-if="state.me"
+            type="button"
+            class="cm-scene-btn cm-scene-stop-btn danger"
+            data-testid="scene-stop-btn"
+            :disabled="workBusy || !canPressStop"
+            @click="stopAgents"
+          >{{ stopActionLabel }}</button>
+          <template v-if="showViewport">
+            <button type="button" class="cm-scene-btn" data-testid="scene-zoom-in" aria-label="Zoom in" @click="zoomIn">+</button>
+            <button type="button" class="cm-scene-btn" data-testid="scene-zoom-out" aria-label="Zoom out" @click="zoomOut">−</button>
+            <button type="button" class="cm-scene-btn" data-testid="scene-zoom-reset" @click="resetView">Fit</button>
+          </template>
+          <button
+            v-if="canEdit"
+            type="button"
+            class="cm-scene-btn"
+            data-testid="scene-edit-btn"
+            @click="openEditor"
+          >Edit scene</button>
+        </div>
+      </template>
     </header>
 
     <div v-if="workErr || chairNotice" class="cm-scene-alerts" role="status" aria-live="polite">
@@ -547,8 +585,18 @@ const stageTransform = computed(() =>
     </div>
 
     <div v-if="isWorkingStopped && !showViewport" class="cm-scene-list-stop" data-testid="scene-list-stop" role="status">
-      <strong>STOP</strong>
-      <span>{{ stopBannerText }}</span>
+      <div class="cm-scene-stop-copy">
+        <strong>STOP</strong>
+        <span class="cm-scene-picture-stop-txt">{{ stopBannerText }}</span>
+      </div>
+      <button
+        v-if="canResumeAgents"
+        type="button"
+        class="cm-scene-btn resume cm-scene-resume-btn"
+        data-testid="scene-resume-btn"
+        :disabled="workBusy"
+        @click="resumeAgents"
+      >{{ resumeActionLabel }}</button>
     </div>
 
     <div class="cm-scene-body" :class="{ 'phone-list-only': isPhoneLayout && !phoneShowRoom, 'phone-room-only': isPhoneLayout && phoneShowRoom }">
@@ -566,8 +614,24 @@ const stageTransform = computed(() =>
         @wheel="onStageWheel"
       >
         <div v-if="isWorkingStopped" class="cm-scene-picture-stop" data-testid="scene-picture-stop" role="status">
-          <strong>STOP</strong>
-          <span>{{ stopBannerText }}</span>
+          <div class="cm-scene-stop-copy">
+            <strong>STOP</strong>
+            <span class="cm-scene-picture-stop-txt">{{ stopBannerText }}</span>
+          </div>
+          <button
+            v-if="canResumeAgents"
+            type="button"
+            class="cm-scene-btn resume cm-scene-resume-btn"
+            data-testid="scene-resume-btn"
+            :disabled="workBusy"
+            @click="resumeAgents"
+          >{{ resumeActionLabel }}</button>
+        </div>
+
+        <div v-if="isPhoneLayout" class="cm-scene-zoom-pill" data-testid="scene-zoom-pill" role="group" aria-label="Room zoom controls">
+          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-in" aria-label="Zoom in" @click="zoomIn">+</button>
+          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-out" aria-label="Zoom out" @click="zoomOut">−</button>
+          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-reset" @click="resetView">Fit</button>
         </div>
 
         <div
@@ -773,6 +837,15 @@ const stageTransform = computed(() =>
             </li>
           </ul>
         </section>
+
+        <div v-if="canEdit && isPhoneLayout" class="cm-scene-phone-edit-wrap">
+          <button
+            type="button"
+            class="cm-scene-list-btn"
+            data-testid="scene-edit-btn"
+            @click="openEditor"
+          >Edit scene</button>
+        </div>
       </aside>
     </div>
 
