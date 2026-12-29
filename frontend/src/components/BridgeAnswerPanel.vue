@@ -25,7 +25,6 @@ const props = withDefaults(defineProps<{
   showTitle?: boolean
   autoFocus?: boolean
   hideBodyWhenWorking?: boolean
-  answerConflict?: { label: string; kind: 'answer' | 'undo' } | null
 }>(), {
   showKeyHints: true,
   showTitle: true,
@@ -41,8 +40,6 @@ const emit = defineEmits<{
   close: []
   'see-in-chat': [item: BridgeItem]
   'jump-source': [messageId: string]
-  'confirm-conflict': []
-  'dismiss-conflict': []
 }>()
 
 const rootEl = ref<HTMLElement | null>(null)
@@ -188,25 +185,6 @@ defineExpose({ focusFirst, onPanelKeydown })
 <template>
   <div ref="rootEl" class="cm-bridge-answer-panel" @keydown="onPanelKeydown">
     <h3 v-if="showTitle !== false && !item.taskId" class="cm-bridge-pop-title">{{ item.title }}</h3>
-
-    <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
-      <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
-      <div class="cm-qcard-conflict-actions">
-        <button
-          v-if="answerConflict.kind === 'answer'"
-          type="button"
-          class="cm-btn xs cm-qcard-conflict-change"
-          :disabled="busy"
-          @click="emit('confirm-conflict')"
-        >Change</button>
-        <button
-          type="button"
-          class="cm-btn xs alt cm-qcard-conflict-keep"
-          :disabled="busy"
-          @click="emit('dismiss-conflict')"
-        >Keep it</button>
-      </div>
-    </div>
 
     <!-- Case A: Real question card (same QuestionCard used in room and Waits for me) -->
     <template v-if="item.card">

@@ -279,6 +279,7 @@ function stepGroupCard(delta: number) {
   itemId.value = list[nextIdx].id
   replySentNote.value = ''
   answerErr.value = ''
+  answerConflict.value = null
 }
 const activePopCard = computed<BridgeItem | null>(() => {
   if (!popCards.value.length) return null
@@ -429,6 +430,7 @@ function stepPopCard(delta: number) {
   cardIndex.value = (cardIndex.value + delta + popCards.value.length) % popCards.value.length
   replySentNote.value = ''
   answerErr.value = ''
+  answerConflict.value = null
 }
 
 function applyCardLocally(updated: CardView) {
@@ -496,16 +498,6 @@ const answerConflict = ref<{
   kind: 'answer' | 'undo'
   done?: () => void
 } | null>(null)
-
-function conflictFor(item: BridgeItem | null | undefined): { label: string; kind: 'answer' | 'undo' } | null {
-  const c = answerConflict.value
-  if (!c || !item?.card || c.freshCard.id !== item.card.id) return null
-  return { label: c.label, kind: c.kind }
-}
-
-watch(() => activePopCard.value?.id, () => {
-  answerConflict.value = null
-})
 
 function formatOtherDeviceAnswer(card: CardView): string {
   const ans = (card.answers ?? []).find((a) => a.byId === state.me?.id)
@@ -762,6 +754,7 @@ async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: 
   cardIndex.value = 0
   replySentNote.value = ''
   answerErr.value = ''
+  answerConflict.value = null
   const phone = isPhoneViewport()
   // On desktop (> 700px), clicking a chair, crew figure, or board opens in the
   // right column so the room picture, screen, and raised hands stay visible.
@@ -1057,8 +1050,27 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
+              <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+              <div class="cm-qcard-conflict-actions">
+                <button
+                  v-if="answerConflict.kind === 'answer'"
+                  type="button"
+                  class="cm-btn xs cm-qcard-conflict-change"
+                  :disabled="answerBusy"
+                  @click="confirmBridgeChange"
+                >Change</button>
+                <button
+                  type="button"
+                  class="cm-btn xs alt cm-qcard-conflict-keep"
+                  :disabled="answerBusy"
+                  @click="answerConflict = null"
+                >Keep it</button>
+              </div>
+            </div>
+
             <!-- Case 1: Specific card (question card, task, or shared-list item) -->
-            <template v-if="activePopCard && !notingPause">
+            <template v-if="activePopCard && !notingPause && !answerConflict">
               <BridgeAnswerPanel
                 ref="popPanelRef"
                 :item="activePopCard"
@@ -1068,7 +1080,6 @@ onBeforeUnmount(() => {
                 :remaining-count="remainingWaitingForMe"
                 :busy="answerBusy"
                 :error="answerErr"
-                :answer-conflict="conflictFor(activePopCard)"
                 :task="displayTaskFor(activePopCard)"
                 :task-loading="Boolean(activePopCard.taskId && taskLoading[activePopCard.taskId])"
                 :task-error="activePopCard.taskId ? taskErrors[activePopCard.taskId] : ''"
@@ -1082,14 +1093,12 @@ onBeforeUnmount(() => {
                 @close="closeCard"
                 @see-in-chat="seeInChat"
                 @jump-source="(mid) => activePopCard && onTaskJumpSource(activePopCard, mid)"
-                @confirm-conflict="confirmBridgeChange"
-                @dismiss-conflict="answerConflict = null"
               />
               <p v-if="waiter && !waiter.me && !activePopCard.card" class="cm-bridge-pop-sub">Waiting for {{ waiter.name }}.</p>
             </template>
 
             <!-- Case 2: Your own chair with nothing waiting -->
-            <template v-else-if="waiter?.me && !notingPause">
+            <template v-else-if="waiter?.me && !notingPause && !answerConflict">
               <p class="cm-bridge-pop-calm">Nothing is waiting for you right now.</p>
               <p class="cm-bridge-pop-sub">Click anyone at a desk to see what they're working on.</p>
             </template>
@@ -1170,8 +1179,28 @@ onBeforeUnmount(() => {
 
         <button v-if="placeId || crewName" type="button" class="cm-btn xs alt" @click="back">{{ itemId ? 'Back' : 'Step back' }}</button>
 
-        <template v-if="item || (notingPause && lastNoted && (placeId || crewName || waiterName || itemId))">
-          <template v-if="notingPause && lastNoted">
+        <template v-if="item || ((answerConflict || (notingPause && lastNoted)) && (placeId || crewName || waiterName || itemId))">
+          <template v-if="answerConflict">
+            <div class="cm-qcard-conflict" role="alert">
+              <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+              <div class="cm-qcard-conflict-actions">
+                <button
+                  v-if="answerConflict.kind === 'answer'"
+                  type="button"
+                  class="cm-btn xs cm-qcard-conflict-change"
+                  :disabled="answerBusy"
+                  @click="confirmBridgeChange"
+                >Change</button>
+                <button
+                  type="button"
+                  class="cm-btn xs alt cm-qcard-conflict-keep"
+                  :disabled="answerBusy"
+                  @click="answerConflict = null"
+                >Keep it</button>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="notingPause && lastNoted">
             <div class="cm-bridge-noted cm-bridge-panel-noted" role="status">
               <div class="cm-bridge-noted-copy">
                 <strong>Noted:</strong>
@@ -1219,7 +1248,6 @@ onBeforeUnmount(() => {
               :remaining-count="remainingWaitingForMe"
               :busy="answerBusy"
               :error="answerErr"
-              :answer-conflict="conflictFor(item)"
               :task="displayTaskFor(item)"
               :task-loading="Boolean(item.taskId && taskLoading[item.taskId])"
               :task-error="item.taskId ? taskErrors[item.taskId] : ''"
@@ -1234,8 +1262,6 @@ onBeforeUnmount(() => {
               @close="back"
               @see-in-chat="seeInChat"
               @jump-source="(mid) => item && onTaskJumpSource(item, mid)"
-              @confirm-conflict="confirmBridgeChange"
-              @dismiss-conflict="answerConflict = null"
             />
             <dl>
               <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
@@ -1254,13 +1280,31 @@ onBeforeUnmount(() => {
           <p v-if="placeId === 'screen'"><strong>{{ headline }}.</strong> {{ footnote }}</p>
 
           <template v-if="!placeId && !crewName">
-            <!-- Phone essentials: answer what waits for you right here with one tap; stays in place during Noted -->
-            <div v-if="(waitingForMeItems.length || (notingPause && lastNoted)) && !cardOpen" class="cm-bridge-mobile-lead">
+            <!-- Phone essentials: answer what waits for you right here with one tap; stays in place during Noted or 409 conflict -->
+            <div v-if="(waitingForMeItems.length || (notingPause && lastNoted) || answerConflict) && !cardOpen" class="cm-bridge-mobile-lead">
               <h3 class="cm-bridge-mobile-lead-h">
                 {{ waitingForMeItems.length ? `Waiting for you (${waitingForMeItems.length})` : 'Waiting for you' }}
               </h3>
               <div class="cm-bridge-mobile-lead-card">
-                <div v-if="notingPause && lastNoted" class="cm-bridge-noted" role="status">
+                <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
+                  <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
+                  <div class="cm-qcard-conflict-actions">
+                    <button
+                      v-if="answerConflict.kind === 'answer'"
+                      type="button"
+                      class="cm-btn xs cm-qcard-conflict-change"
+                      :disabled="answerBusy"
+                      @click="confirmBridgeChange"
+                    >Change</button>
+                    <button
+                      type="button"
+                      class="cm-btn xs alt cm-qcard-conflict-keep"
+                      :disabled="answerBusy"
+                      @click="answerConflict = null"
+                    >Keep it</button>
+                  </div>
+                </div>
+                <div v-else-if="notingPause && lastNoted" class="cm-bridge-noted" role="status">
                   <div class="cm-bridge-noted-copy">
                     <strong>Noted:</strong>
                     <span>{{ lastNoted.choice || lastNoted.note }}</span>
@@ -1295,7 +1339,6 @@ onBeforeUnmount(() => {
                   :remaining-count="remainingWaitingForMe - 1"
                   :busy="answerBusy"
                   :error="answerErr"
-                  :answer-conflict="conflictFor(waitingForMeItems[0])"
                   :task="displayTaskFor(waitingForMeItems[0])"
                   :task-loading="Boolean(waitingForMeItems[0].taskId && taskLoading[waitingForMeItems[0].taskId])"
                   :task-error="waitingForMeItems[0].taskId ? taskErrors[waitingForMeItems[0].taskId] : ''"
@@ -1307,8 +1350,6 @@ onBeforeUnmount(() => {
                   @send-list="onSendListReply"
                   @see-in-chat="seeInChat"
                   @jump-source="(mid) => onTaskJumpSource(waitingForMeItems[0], mid)"
-                  @confirm-conflict="confirmBridgeChange"
-                  @dismiss-conflict="answerConflict = null"
                 />
               </div>
               <button

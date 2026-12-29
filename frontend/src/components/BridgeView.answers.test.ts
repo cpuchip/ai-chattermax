@@ -1080,7 +1080,7 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     wClosed.unmount()
   })
 
-  it('shows the 409 conflict prompt and deliberate Change button on the 360px phone lead card too', async () => {
+  it('shows the 409 conflict prompt and deliberate Change button on both 360px phone lead card and desktop popover even when the answered card drops off /api/me/open', async () => {
     const card = makeCard({ id: 'card-phone-409', title: 'Phone lead conflict?' })
     vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
       enabled: true,
@@ -1090,45 +1090,79 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
       me: 'Alice',
       items: [],
     })
-    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([card]))
-
     const freshCard = {
       ...card,
       rev: 1,
+      state: 'answered' as const,
       answers: [{ by: 'Alice', byId: 'u1', choice: 'Keep it', note: 'from desktop', at: '2026-12-29T06:01:00Z' }],
     }
     const conflictErr = Object.assign(new Error('already answered'), {
       status: 409,
       data: { code: 'answer_changed', card: freshCard },
     })
-    const ansSpy = vi.spyOn(api, 'answerCard')
-      .mockRejectedValueOnce(conflictErr)
-      .mockResolvedValueOnce({
-        ...card,
-        rev: 1,
-        state: 'answered',
-        waitingOnIds: [],
-        waitingOn: [],
-        answers: [{ by: 'Alice', byId: 'u1', choice: 'Change one', note: '', at: '2026-12-29T06:02:00Z' }],
-      })
+    const changedCard = {
+      ...card,
+      rev: 1,
+      state: 'answered' as const,
+      waitingOnIds: [],
+      waitingOn: [],
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Change one', note: '', at: '2026-12-29T06:02:00Z' }],
+    }
 
-    const w = track(mount(BridgeView))
+    // (a) 360px phone lead card (!cardOpen): after 409, /api/me/open drops the answered card
+    const openSpy1 = vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([card]))
+      .mockResolvedValue(makeOpenBoard([]))
+    const ansSpy1 = vi.spyOn(api, 'answerCard')
+      .mockRejectedValueOnce(conflictErr)
+      .mockResolvedValueOnce(changedCard)
+
+    const w1 = track(mount(BridgeView))
     await flushPromises()
 
-    // Tap "Change one" directly on the phone lead card (cardOpen === false).
-    const leadChoice = w.findAll('.cm-bridge-mobile-lead-card .cm-qcard-choice').find((b) => b.text().includes('Change one'))
+    const leadChoice = w1.findAll('.cm-bridge-mobile-lead-card .cm-qcard-choice').find((b) => b.text().includes('Change one'))
     expect(leadChoice?.exists()).toBe(true)
     await leadChoice!.trigger('click')
     await flushPromises()
+    expect(openSpy1.mock.calls.length).toBeGreaterThanOrEqual(2)
 
-    const banner = w.find('.cm-bridge-mobile-lead-card .cm-qcard-conflict')
-    expect(banner.exists()).toBe(true)
-    expect(banner.text()).toContain('You already answered this on another device: Keep it ("from desktop")')
+    const phoneBanner = w1.find('.cm-bridge-mobile-lead-card .cm-qcard-conflict')
+    expect(phoneBanner.exists()).toBe(true)
+    expect(phoneBanner.text()).toContain('You already answered this on another device: Keep it ("from desktop")')
 
-    await banner.find('button').trigger('click')
+    await phoneBanner.find('.cm-qcard-conflict-change').trigger('click')
     await flushPromises()
-    expect(ansSpy).toHaveBeenCalledTimes(2)
-    expect(ansSpy).toHaveBeenLastCalledWith('card-phone-409', 1, 'Change one', '', '2026-12-29T06:01:00Z')
-    w.unmount()
+    expect(ansSpy1).toHaveBeenCalledTimes(2)
+    expect(ansSpy1).toHaveBeenLastCalledWith('card-phone-409', 1, 'Change one', '', '2026-12-29T06:01:00Z')
+    w1.unmount()
+
+    // (b) 1280px desktop Bridge popover (cardOpen): after 409, /api/me/open drops the answered card
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
+    vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([card]))
+      .mockResolvedValue(makeOpenBoard([]))
+    const ansSpy2 = vi.spyOn(api, 'answerCard')
+      .mockRejectedValueOnce(conflictErr)
+      .mockResolvedValueOnce(changedCard)
+
+    const w2 = track(mount(BridgeView))
+    await flushPromises()
+    await w2.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+
+    const popChoice = w2.findAll('.cm-bridge-panel .cm-qcard-choice').find((b) => b.text().includes('Change one'))
+    expect(popChoice?.exists()).toBe(true)
+    await popChoice!.trigger('click')
+    await flushPromises()
+
+    const popBanner = w2.find('.cm-bridge-panel .cm-qcard-conflict')
+    expect(popBanner.exists()).toBe(true)
+    expect(popBanner.text()).toContain('You already answered this on another device: Keep it ("from desktop")')
+
+    await popBanner.find('.cm-qcard-conflict-change').trigger('click')
+    await flushPromises()
+    expect(ansSpy2).toHaveBeenCalledTimes(2)
+    expect(ansSpy2).toHaveBeenLastCalledWith('card-phone-409', 1, 'Change one', '', '2026-12-29T06:01:00Z')
+    w2.unmount()
   })
 })
