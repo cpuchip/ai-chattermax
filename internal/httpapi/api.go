@@ -1656,7 +1656,7 @@ func (a *API) revokePersonaGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	roomID := r.PathValue("roomId")
 	room, err := a.store.GetRoom(r.Context(), roomID)
-	if err != nil {
+	if err != nil || room.ServerID != p.ServerID {
 		writeErr(w, 404, "room not found")
 		return
 	}
