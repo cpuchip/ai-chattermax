@@ -699,6 +699,28 @@ func (h *Hub) broadcast(channel string, payload []byte, except *Client) {
 	}
 }
 
+// broadcastMessage fans out a room message using two marshaled frames so only
+// explicitly mentioned human recipients receive CallsMe=true while other humans
+// and personas receive the plain frame without mention recipient metadata.
+func (h *Hub) broadcastMessage(channel string, basePayload, calledPayload []byte, calledUserIDs map[string]bool, except *Client) {
+	h.mu.RLock()
+	subs := h.subs[channel]
+	targets := make([]*Client, 0, len(subs))
+	for c := range subs {
+		if c != except {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		if len(calledUserIDs) > 0 && c.who.Kind == "human" && calledUserIDs[c.who.ID] {
+			c.enqueue(calledPayload)
+		} else {
+			c.enqueue(basePayload)
+		}
+	}
+}
+
 // sendToUser enqueues a payload to every live connection of one user (used for
 // notification pushes, which target a person rather than a channel).
 func (h *Hub) sendToUser(userID string, payload []byte) {

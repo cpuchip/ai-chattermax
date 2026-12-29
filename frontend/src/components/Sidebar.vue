@@ -13,6 +13,13 @@ const unreadCallsByRoom = computed(() => {
   return counts
 })
 
+function roomCallsLabel(roomId: string): string {
+  const c = unreadCallsByRoom.value.get(roomId) ?? 0
+  if (!c) return ''
+  if (actions.isRoomCallsCapped(roomId)) return c > 50 ? `${c}+` : '50+'
+  return String(c)
+}
+
 function initials(s: string) {
   return s.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('')
 }
@@ -100,8 +107,8 @@ async function dmUser(id: string) {
         <span
           v-if="unreadCallsByRoom.get(r.id)"
           class="cm-room-calls-badge"
-          :aria-label="`${unreadCallsByRoom.get(r.id)} unread ${unreadCallsByRoom.get(r.id) === 1 ? 'message calls' : 'messages call'} you`"
-        >{{ unreadCallsByRoom.get(r.id) }}</span>
+          :aria-label="`${roomCallsLabel(r.id)} unread ${unreadCallsByRoom.get(r.id) === 1 && !actions.isRoomCallsCapped(r.id) ? 'message calls' : 'messages call'} you`"
+        >{{ roomCallsLabel(r.id) }}</span>
       </button>
 
       <!-- personas (click to DM a dm-enabled persona) -->

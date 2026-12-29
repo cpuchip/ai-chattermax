@@ -3,6 +3,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import type { Message } from '../api'
 import { messageCallsMe, renderThreadMentions } from '../lib/markdown'
+import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import AttachmentList from './AttachmentList.vue'
 
 const active = computed(() => state.activeThread)
@@ -205,12 +206,20 @@ function initial(name: string) {
 const jumpedInThread = ref(false)
 
 let threadCallReadTimer: ReturnType<typeof setTimeout> | undefined
+let stopThreadAttention: (() => void) | null = null
+
+function cancelThreadCallRead() {
+  if (threadCallReadTimer !== undefined) {
+    clearTimeout(threadCallReadTimer)
+    threadCallReadTimer = undefined
+  }
+}
 
 function checkVisibleThreadCalls() {
   const act = active.value
   const container = listRef.value
   if (!act || !container || state.highlightThreadMessageId) return
-  if (typeof document !== 'undefined' && document.hidden) return
+  if (!isUserAttending()) return
   const cRect = container.getBoundingClientRect()
   if (cRect.height <= 0) return
   const unread = state.notifications.filter(
@@ -229,8 +238,7 @@ function checkVisibleThreadCalls() {
         : container.querySelector(`[data-thread-msg-id="${CSS.escape(n.messageId)}"]`)
     ) as HTMLElement | null
     if (!el) continue
-    const eRect = el.getBoundingClientRect()
-    if (eRect.bottom > cRect.top + 8 && eRect.top < cRect.bottom - 8) {
+    if (isElementUncovered(el, cRect)) {
       seenIds.push(n.id)
     }
   }
@@ -240,7 +248,7 @@ function checkVisibleThreadCalls() {
 }
 
 function scheduleThreadCallRead() {
-  if (threadCallReadTimer !== undefined) clearTimeout(threadCallReadTimer)
+  cancelThreadCallRead()
   threadCallReadTimer = setTimeout(() => {
     threadCallReadTimer = undefined
     checkVisibleThreadCalls()
@@ -414,14 +422,12 @@ function onDocKeydown(e: KeyboardEvent) {
   }
 }
 
-function onVisibilityChange() {
-  if (!document.hidden) scheduleThreadCallRead()
-}
-
 watch(
   () => [
     active.value?.rootId ?? '',
     replies.value.length,
+    state.ui.drawer,
+    state.activePicture?.attachment?.id ?? '',
     state.notifications.map((n) => `${n.id}:${n.readAt ? 1 : 0}`).join(','),
   ] as const,
   () => {
@@ -432,15 +438,16 @@ watch(
 
 onMounted(() => {
   document.addEventListener('keydown', onDocKeydown)
-  document.addEventListener('visibilitychange', onVisibilityChange)
+  stopThreadAttention = subscribeAttention(
+    () => scheduleThreadCallRead(),
+    () => cancelThreadCallRead(),
+  )
 })
 onUnmounted(() => {
-  if (threadCallReadTimer !== undefined) {
-    clearTimeout(threadCallReadTimer)
-    threadCallReadTimer = undefined
-  }
+  stopThreadAttention?.()
+  stopThreadAttention = null
+  cancelThreadCallRead()
   document.removeEventListener('keydown', onDocKeydown)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 

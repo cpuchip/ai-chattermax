@@ -5,6 +5,7 @@ import ThreadPanel from './ThreadPanel.vue'
 import Sidebar from './Sidebar.vue'
 import { state, actions } from '../store'
 import { api, type Message, type Notification } from '../api'
+import { isElementUncovered, isUserAttending, resetAttentionForTest } from '../lib/attention'
 
 function makeMsg(id: string, roomId: string, body: string, extra: Partial<Message> = {}): Message {
   return {
@@ -45,6 +46,9 @@ describe('Called by name highlight, sidebar/room call indicators, reload New mes
     state.threadDrafts = {}
     state.pendingAttachments = {}
     state.notifications = []
+    state.notificationsCapped = false
+    state.notificationsCappedRooms = {}
+    resetAttentionForTest()
     state.replyTarget = null
     state.channelNotice = {}
     state.unsentThreadNotice = {}
@@ -269,5 +273,53 @@ describe('Called by name highlight, sidebar/room call indicators, reload New mes
     expect(cd.find('.cm-calls-me-badge').exists()).toBe(true)
     expect(cd.find('code').text()).toBe('@Alice')
     rw.unmount()
+  })
+
+  it('shows 50+ in bell, sidebar, and offscreen button when notifications hit the 50-row cap, and enforces focus/idle/cover attention rules', async () => {
+    const fifty: Notification[] = Array.from({ length: 50 }, (_, i) => ({
+      id: `n-${i}`, kind: 'mention', serverId: 's1', roomId: 'r1', roomName: 'general',
+      messageId: `m-old-${i}`, from: 'Bob', snippet: `@Alice call ${i}`, createdAt: '2026-12-28T23:00:00Z',
+    }))
+    state.notifications = fifty
+    state.notificationsCapped = true
+    state.notificationsCappedRooms = { r1: true }
+
+    expect(actions.unreadCountLabel()).toBe('50+')
+    const sb = mount(Sidebar)
+    await flushPromises()
+    const r1Pill = sb.findAll('.cm-nav-scroll .cm-pill').find((p) => p.text().includes('general'))!
+    expect(r1Pill.find('.cm-room-calls-badge').text()).toBe('50+')
+    sb.unmount()
+
+    state.messages.r1 = [makeMsg('m-recent', 'r1', 'recent', { num: 999 })]
+    const rw = mount(RoomView)
+    await flushPromises()
+    expect(rw.find('button.cm-calls-jump-btn').text()).toContain('50+ messages call you')
+    rw.unmount()
+
+    // Focus guard: without document focus, isUserAttending() is false
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    resetAttentionForTest(Date.now())
+    expect(isUserAttending()).toBe(false)
+    hasFocusSpy.mockReturnValue(true)
+    expect(isUserAttending()).toBe(true)
+
+    // Idle guard: 70 s with no user activity -> isUserAttending() is false; activity wakes it
+    resetAttentionForTest(Date.now() - 70_000)
+    expect(isUserAttending()).toBe(false)
+    window.dispatchEvent(new MouseEvent('mousemove'))
+    expect(isUserAttending()).toBe(true)
+
+    // Cover guard: elementFromPoint returning an overlay outside el -> uncovered is false
+    const el = document.createElement('div')
+    const cover = document.createElement('div')
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 10, right: 300, width: 290, height: 60, x: 10, y: 100, toJSON: () => ({}) }) as DOMRect
+    const cRect = { top: 0, bottom: 500, left: 0, right: 360, width: 360, height: 500, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    const origEfp = document.elementFromPoint
+    document.elementFromPoint = () => cover
+    expect(isElementUncovered(el, cRect)).toBe(false)
+    document.elementFromPoint = () => el
+    expect(isElementUncovered(el, cRect)).toBe(true)
+    document.elementFromPoint = origEfp
   })
 })

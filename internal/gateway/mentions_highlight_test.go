@@ -120,13 +120,32 @@ func TestGatewayMentions_BellAndHighlightNeverContradict(t *testing.T) {
 	// 6. Agent message calling @Alice: belled and highlighted for Alice
 	h.handleMessage(cPersona, clientFrame{Type: "message", Channel: room.ID, Body: "Ready for review, @Alice."}, nil, &persona)
 
-	// Drain live broadcast frames received by Bob/Alice/Sam1/Sam2.
-	liveByID := map[string]store.Message{}
-	for _, m := range append(drainMessages(cAlice), drainMessages(cBob)...) {
-		liveByID[m.ID] = m
+	// Record each client's own live broadcast frames so we verify per-recipient CallsMe
+	// parity (and that personas never receive CallsMe=true).
+	liveForClient := map[string]map[string]store.Message{
+		alice.ID:   {},
+		bob.ID:     {},
+		sam1.ID:    {},
+		sam2.ID:    {},
+		persona.ID: {},
 	}
-	_ = drainMessages(cSam1)
-	_ = drainMessages(cSam2)
+	collectLive := func() {
+		for _, pair := range []struct {
+			id string
+			c  *Client
+		}{
+			{alice.ID, cAlice},
+			{bob.ID, cBob},
+			{sam1.ID, cSam1},
+			{sam2.ID, cSam2},
+			{persona.ID, cPersona},
+		} {
+			for _, m := range drainMessages(pair.c) {
+				liveForClient[pair.id][m.ID] = m
+			}
+		}
+	}
+	collectLive()
 
 	// 7. Thread replies: one plain thread reply (rings 'thread' bell for Alice as root author, NOT 'mention'),
 	//    and one thread reply calling @SamTwo (rings 'mention' bell for SamTwo, 'thread' bell for Alice).
@@ -146,9 +165,7 @@ func TestGatewayMentions_BellAndHighlightNeverContradict(t *testing.T) {
 	}
 	h.handleMessage(cBob, clientFrame{Type: "message", Channel: room.ID, ThreadRootID: aliceRoot.ID, Body: "Plain thread reply without naming anyone"}, &bob, nil)
 	h.handleMessage(cBob, clientFrame{Type: "message", Channel: room.ID, ThreadRootID: aliceRoot.ID, Body: "Thread call for @SamTwo"}, &bob, nil)
-	for _, m := range append(drainMessages(cAlice), drainMessages(cSam2)...) {
-		liveByID[m.ID] = m
-	}
+	collectLive()
 
 	users := []struct {
 		u store.User
@@ -190,17 +207,10 @@ func TestGatewayMentions_BellAndHighlightNeverContradict(t *testing.T) {
 			if m.CallsMe != want {
 				t.Errorf("user=%s msg=%q: MarkCallsMe=%v, bell(kind=mention)=%v (must never contradict)", entry.u.DisplayName, m.Body, m.CallsMe, want)
 			}
-			// B. Live broadcast MentionedUserIDs must ALSO match bellMention.
-			if live, ok := liveByID[m.ID]; ok {
-				inLive := false
-				for _, uid := range live.MentionedUserIDs {
-					if uid == entry.u.ID {
-						inLive = true
-						break
-					}
-				}
-				if inLive != want {
-					t.Errorf("user=%s msg=%q: live MentionedUserIDs has user=%v, bell(kind=mention)=%v", entry.u.DisplayName, m.Body, inLive, want)
+			// B. Live broadcast CallsMe on this user's own frame must ALSO match bellMention.
+			if live, ok := liveForClient[entry.u.ID][m.ID]; ok {
+				if live.CallsMe != want {
+					t.Errorf("user=%s msg=%q: live CallsMe=%v, bell(kind=mention)=%v", entry.u.DisplayName, m.Body, live.CallsMe, want)
 				}
 			}
 		}
@@ -232,6 +242,13 @@ func TestGatewayMentions_BellAndHighlightNeverContradict(t *testing.T) {
 			if m.CallsMe != want {
 				t.Errorf("sendHistory user=%s msg=%q: CallsMe=%v, bell(kind=mention)=%v", entry.u.DisplayName, m.Body, m.CallsMe, want)
 			}
+		}
+	}
+
+	// Personas must never receive CallsMe=true on live frames.
+	for _, pm := range liveForClient[persona.ID] {
+		if pm.CallsMe {
+			t.Errorf("persona connection received CallsMe=true on msg=%q", pm.Body)
 		}
 	}
 

@@ -410,22 +410,43 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 	if kind == "room" && (human != nil || isSubstantiveRoomMessage(msg)) {
 		_ = h.store.ClearRoomResting(ctx, f.Channel)
 	}
-	var notifFrames []pendingUserFrame
+	var (
+		calledUserIDs map[string]bool
+		notifFrames   []pendingUserFrame
+	)
 	if kind == "room" {
+		mentionCtx, cancelMentions := context.WithTimeout(ctx, 2*time.Second)
 		var mentioned []string
-		mentioned, notifFrames = h.prepareMentions(f.Channel, msg)
+		mentioned, notifFrames = h.prepareMentions(mentionCtx, f.Channel, msg)
+		cancelMentions()
 		if len(mentioned) > 0 {
-			msg.MentionedUserIDs = mentioned
+			calledUserIDs = make(map[string]bool, len(mentioned))
+			for _, uid := range mentioned {
+				calledUserIDs[uid] = true
+			}
 		}
 	}
 	msg.Addressed = addressed
-	h.hub.broadcast(f.Channel, marshal(messageFrame{
+	basePayload := marshal(messageFrame{
 		Type:        "message",
 		Channel:     f.Channel,
 		ChannelKind: kind,
 		Message:     msg,
 		Addressed:   addressed,
-	}), broadcastExcept(c, transformed, f.Echo))
+	})
+	var calledPayload []byte
+	if len(calledUserIDs) > 0 {
+		calledMsg := msg
+		calledMsg.CallsMe = true
+		calledPayload = marshal(messageFrame{
+			Type:        "message",
+			Channel:     f.Channel,
+			ChannelKind: kind,
+			Message:     calledMsg,
+			Addressed:   addressed,
+		})
+	}
+	h.hub.broadcastMessage(f.Channel, basePayload, calledPayload, calledUserIDs, broadcastExcept(c, transformed, f.Echo))
 	for _, nf := range notifFrames {
 		h.hub.sendToUser(nf.uid, nf.frame)
 	}
@@ -757,15 +778,13 @@ type pendingUserFrame struct {
 	frame []byte
 }
 
-// prepareMentions resolves @tokens in a room message against the server's
+// prepareMentions resolves @tokens in a room message against the room's
 // members, persists a notification per mentioned user, and returns the exact
-// mentioned user IDs (for live highlight parity with the bell) plus queued
-// notification frames to send right after the message broadcast. For thread
-// replies, also queues the bell for current room members who wrote in that
-// thread (kind="thread", which does not set MentionedUserIDs). Best-effort:
-// failures log only.
-func (h *Handler) prepareMentions(roomID string, msg store.Message) ([]string, []pendingUserFrame) {
-	ctx := context.Background()
+// mentioned user IDs (for live CallsMe parity with the bell) plus queued
+// notification frames to send right after the message broadcast. Bounded by
+// ctx so a slow database never stalls message delivery. Best-effort: failures
+// log only.
+func (h *Handler) prepareMentions(ctx context.Context, roomID string, msg store.Message) ([]string, []pendingUserFrame) {
 	members, err := h.store.MembersForRoom(ctx, roomID)
 	if err != nil {
 		log.Printf("gateway mentions: members: %v", err)

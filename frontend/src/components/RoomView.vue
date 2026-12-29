@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provi
 import { state, actions, OFFLINE_SEND_NOTICE } from '../store'
 import { api, type Attachment, type Message, type Notification, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
+import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import { useScripturePanel } from '../composables/useScripturePanel'
 import { getTapToLoadGifs, lookupGiphyByIds, type GifSelection, type ResolvedGif } from '../lib/giphy'
 import AnimatedEmoji from './AnimatedEmoji.vue'
@@ -991,8 +992,12 @@ onMounted(() => {
     mainRO = new ResizeObserver(() => {
       updateNarrowCol()
       resizeComposer()
+      if (scroller.value && nearBottom.value) {
+        scroller.value.scrollTop = scroller.value.scrollHeight
+      }
     })
     mainRO.observe(mainRef.value)
+    if (scroller.value) mainRO.observe(scroller.value)
   }
   nextTick(attachLastRowObserver)
   updateNarrowCol()
@@ -1627,9 +1632,31 @@ const firstUnreadId = ref('')
 let pendingUnreadCh = ''
 let pendingUnreadSavedId = ''
 
-const offscreenCalls = ref<{ count: number; direction: 'up' | 'down'; target: Notification } | null>(null)
+const offscreenCalls = ref<{ count: number; capped: boolean; direction: 'up' | 'down'; target: Notification } | null>(null)
 let callCheckTimer: ReturnType<typeof setTimeout> | undefined
 let callReadTimer: ReturnType<typeof setTimeout> | undefined
+let stopAttention: (() => void) | null = null
+
+function pinToBottomIfNear() {
+  if (!nearBottom.value || jumpedInRoom.value || hasPendingHighlightFor(activeCh.value)) return
+  const snap = () => {
+    if (!nearBottom.value || jumpedInRoom.value || hasPendingHighlightFor(activeCh.value)) return
+    const el = scroller.value
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 0) {
+      el.scrollTop = el.scrollHeight
+    }
+  }
+  void nextTick(() => {
+    snap()
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(snap)
+  })
+}
+function cancelCallReadTimer() {
+  if (callReadTimer !== undefined) {
+    clearTimeout(callReadTimer)
+    callReadTimer = undefined
+  }
+}
 
 function refreshCallIndicators(allowMarkRead = false) {
   if (dm.value || !state.currentRoomId || state.ui.view !== 'chat') {
@@ -1649,7 +1676,7 @@ function refreshCallIndicators(allowMarkRead = false) {
   const hasLayout = Boolean(cRect && cRect.height > 0)
   const seenIds: string[] = []
   const offscreen: { n: Notification; direction: 'up' | 'down' }[] = []
-  const tabVisible = typeof document === 'undefined' || !document.hidden
+  const attending = allowMarkRead && isUserAttending() && !hasPendingHighlightFor(roomId)
 
   for (const n of unread) {
     if (n.threadRootId) {
@@ -1688,7 +1715,7 @@ function refreshCallIndicators(allowMarkRead = false) {
       offscreen.push({ n, direction: 'up' })
     } else if (eRect.top >= cRect.bottom - 8) {
       offscreen.push({ n, direction: 'down' })
-    } else if (allowMarkRead && tabVisible && !hasPendingHighlightFor(roomId)) {
+    } else if (attending && isElementUncovered(el, cRect)) {
       seenIds.push(n.id)
     }
   }
@@ -1696,10 +1723,20 @@ function refreshCallIndicators(allowMarkRead = false) {
   if (seenIds.length > 0) {
     void actions.markNotificationsRead(seenIds)
   }
+  const prevExists = Boolean(offscreenCalls.value)
   if (offscreen.length > 0) {
     // Notifications are newest-first; jump to the oldest unread call first.
     const pick = offscreen[offscreen.length - 1]
-    offscreenCalls.value = { count: offscreen.length, direction: pick.direction, target: pick.n }
+    offscreenCalls.value = {
+      count: offscreen.length,
+      capped: actions.isRoomCallsCapped(roomId),
+      direction: pick.direction,
+      target: pick.n,
+    }
+    // Keep the last message (and any "Put it back" button) visible above the pill.
+    if (!prevExists || nearBottom.value) {
+      pinToBottomIfNear()
+    }
   } else {
     offscreenCalls.value = null
   }
@@ -1707,7 +1744,7 @@ function refreshCallIndicators(allowMarkRead = false) {
 
 function scheduleCallIndicatorCheck() {
   if (callCheckTimer !== undefined) clearTimeout(callCheckTimer)
-  if (callReadTimer !== undefined) clearTimeout(callReadTimer)
+  cancelCallReadTimer()
   void nextTick(() => {
     refreshCallIndicators(false)
   })
@@ -1715,8 +1752,8 @@ function scheduleCallIndicatorCheck() {
     callCheckTimer = undefined
     refreshCallIndicators(false)
   }, 120)
-  // Mark visible calls read only after initial/jump scroll settles so a message
-  // at scrollTop=0 is never marked seen before scroll-to-bottom runs.
+  // Mark visible calls read only after scroll settles AND the user is actively
+  // focused, not idle, and the message is not covered by any overlay.
   callReadTimer = setTimeout(() => {
     callReadTimer = undefined
     refreshCallIndicators(true)
@@ -1734,22 +1771,35 @@ watch(
     activeCh.value,
     messages.value.length,
     state.ui.view,
+    state.ui.drawer,
+    state.ui.rosterOpen,
     state.activeThread?.rootId ?? '',
+    state.activePicture?.attachment?.id ?? '',
+    state.pinsOpen,
+    sheetMsg.value?.id ?? '',
+    makeTaskSource.value?.id ?? '',
+    plusOpen.value,
     state.notifications.map((n) => `${n.id}:${n.readAt ? 1 : 0}`).join(','),
   ] as const,
   () => scheduleCallIndicatorCheck(),
   { immediate: true },
 )
 
+onMounted(() => {
+  stopAttention = subscribeAttention(
+    () => scheduleCallIndicatorCheck(),
+    () => cancelCallReadTimer(),
+  )
+})
+
 onUnmounted(() => {
+  stopAttention?.()
+  stopAttention = null
   if (callCheckTimer !== undefined) {
     clearTimeout(callCheckTimer)
     callCheckTimer = undefined
   }
-  if (callReadTimer !== undefined) {
-    clearTimeout(callReadTimer)
-    callReadTimer = undefined
-  }
+  cancelCallReadTimer()
 })
 
 function hasPendingHighlightFor(ch: string): boolean {
@@ -2416,7 +2466,7 @@ watch(
     <div v-if="offscreenCalls || !nearBottom || unreadBelow > 0 || viewingOlder" class="cm-jump-wrap">
       <button v-if="offscreenCalls" type="button" class="cm-calls-jump-btn" @click="jumpToOffscreenCall">
         <span aria-hidden="true">{{ offscreenCalls.direction === 'down' ? '↓' : '↑' }}</span>
-        {{ offscreenCalls.count === 1 ? '1 message calls you' : `${offscreenCalls.count} messages call you` }}
+        {{ offscreenCalls.capped ? `${offscreenCalls.count > 50 ? offscreenCalls.count : 50}+ messages call you` : (offscreenCalls.count === 1 ? '1 message calls you' : `${offscreenCalls.count} messages call you`) }}
       </button>
       <button v-if="!nearBottom || unreadBelow > 0 || viewingOlder" type="button" class="cm-jump-btn" @click="jumpToNewest">
         ↓ {{ viewingOlder ? 'Viewing older messages · Jump to newest' : (unreadBelow > 0 ? `${unreadBelow} new · Jump to newest` : 'Jump to newest') }}

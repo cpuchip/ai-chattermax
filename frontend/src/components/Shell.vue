@@ -99,7 +99,7 @@ const reloadPage = () => window.location.reload()
         📌<span v-if="roomPinCount" class="cm-bell-badge">{{ roomPinCount }}</span>
       </button>
       <button type="button" class="cm-iconbtn cm-bell" @click="actions.openAlerts()" aria-label="Alerts" title="Alerts">
-        🔔<span v-if="actions.unreadCount()" class="cm-bell-badge">{{ actions.unreadCount() }}</span>
+        🔔<span v-if="actions.unreadCount()" class="cm-bell-badge">{{ actions.unreadCountLabel() }}</span>
       </button>
       <button type="button" class="cm-iconbtn cm-mobile-roster" @click="actions.toggleRoster()" aria-label="Roster" title="Roster">👥</button>
     </header>

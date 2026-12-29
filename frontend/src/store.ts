@@ -81,6 +81,8 @@ interface State {
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
   typingPersonas: Record<string, Record<string, number>> // channel → personaId → expiry ms
   notifications: Notification[]
+  notificationsCapped: boolean
+  notificationsCappedRooms: Record<string, boolean>
   commands: Command[]
   initiative: Record<string, InitiativeRound | undefined> // channel → active round
   cast: Record<string, SubPersona[]> // channel → cast members (DH-2)
@@ -144,6 +146,8 @@ export const state = reactive<State>({
   typing: {},
   typingPersonas: {},
   notifications: [],
+  notificationsCapped: false,
+  notificationsCappedRooms: {},
   commands: [],
   initiative: {},
   cast: {},
@@ -670,7 +674,6 @@ function applyMessageEditToState(ch: string, updated: Message) {
     ...next,
     thread: next.thread ?? prev?.thread,
     callsMe: next.callsMe ?? prev?.callsMe,
-    mentionedUserIds: next.mentionedUserIds ?? prev?.mentionedUserIds,
   })
   const list = state.messages[ch]
   if (list) {
@@ -1246,6 +1249,7 @@ export const actions = {
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
     state.messages = {}; state.tasks = {}; state.roster = {}
+    state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
@@ -1254,7 +1258,22 @@ export const actions = {
     ensureGateway()
     this.hydrateDrafts()
     state.servers = await api.servers()
-    try { state.notifications = await api.notifications() } catch { state.notifications = [] }
+    try {
+      const list = await api.notifications()
+      state.notifications = list
+      const capped = list.length >= 50 && !list[list.length - 1]?.readAt
+      state.notificationsCapped = capped
+      const cappedRooms: Record<string, boolean> = {}
+      if (capped) {
+        const tail = list[list.length - 1]
+        if (tail?.roomId) cappedRooms[tail.roomId] = true
+      }
+      state.notificationsCappedRooms = cappedRooms
+    } catch {
+      state.notifications = []
+      state.notificationsCapped = false
+      state.notificationsCappedRooms = {}
+    }
     try { state.commands = await api.commands() } catch { state.commands = [] }
     this.checkFilesHealth()
     // Invite link: chat.ibeco.me/?join=<token> auto-joins that server.
@@ -1723,6 +1742,17 @@ export const actions = {
   // REM-3 — mention alerts + mood. Quiet room-resting notices sit on the
   // owner's alert list without incrementing the mention-buzz unread badge.
   unreadCount(): number { return state.notifications.filter((n) => !n.readAt && n.kind !== 'room_resting').length },
+  unreadCountLabel(): string {
+    const c = this.unreadCount()
+    if (!c) return ''
+    if (state.notificationsCapped) return c > 50 ? `${c}+` : '50+'
+    return String(c)
+  },
+  isRoomCallsCapped(roomId: string): boolean {
+    if (!roomId || !state.notificationsCapped) return false
+    const hasUnread = state.notifications.some((n) => !n.readAt && n.kind === 'mention' && n.roomId === roomId)
+    return hasUnread && Boolean(state.notificationsCappedRooms[roomId])
+  },
   openAlerts() { state.ui.view = 'alerts'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
   async openNotification(n: Notification) {
     if (!n.readAt) {
@@ -1895,6 +1925,8 @@ export const actions = {
   async markAllAlertsRead() {
     const now = new Date().toISOString()
     for (const n of state.notifications) if (!n.readAt) n.readAt = now
+    state.notificationsCapped = false
+    state.notificationsCappedRooms = {}
     try { await api.readNotifications() } catch { /* ignore */ }
   },
   async markNotificationsRead(ids: string[]) {
@@ -1909,6 +1941,10 @@ export const actions = {
       }
     }
     if (!toMark.length) return
+    if (this.unreadCount() === 0) {
+      state.notificationsCapped = false
+      state.notificationsCappedRooms = {}
+    }
     try { await api.readNotifications(toMark) } catch { /* ignore */ }
   },
   setMood(mood: string) {

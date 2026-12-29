@@ -8,18 +8,17 @@ export interface MentionRenderOptions {
 }
 
 // Single client predicate for whether a message calls the signed-in user.
-// Driven strictly by the server's mention resolution (callsMe on history/HTTP,
-// mentionedUserIds on live broadcasts, or a kind='mention' alert id) so the
-// bell and the highlight never contradict each other. Own messages never match.
+// Driven strictly by the server's mention resolution (callsMe on history/HTTP
+// and live frames, or a kind='mention' alert id) so the bell and the highlight
+// never contradict each other. Own messages never match.
 export function messageCallsMe(
-  m: Pick<Message, 'id' | 'senderId' | 'senderKind' | 'deletedAt' | 'systemNotice' | 'callsMe' | 'mentionedUserIds'> | null | undefined,
+  m: Pick<Message, 'id' | 'senderId' | 'senderKind' | 'deletedAt' | 'systemNotice' | 'callsMe'> | null | undefined,
   meId: string,
   mentionMsgIds?: ReadonlySet<string>,
 ): boolean {
   if (!m || !meId || m.deletedAt || m.systemNotice || m.senderKind === 'system') return false
   if (m.senderId === meId) return false
   if (m.callsMe) return true
-  if (m.mentionedUserIds?.includes(meId)) return true
   if (mentionMsgIds?.has(m.id)) return true
   return false
 }
@@ -112,11 +111,18 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
 }
 
 // Highlight @mentions in plain text tokens outside links (code_inline, fence,
-// and code_block have separate rules and are never touched here).
+// and code_block have separate rules and are never touched here). Check for "@"
+// first so text without mentions avoids scanning earlier tokens.
 md.renderer.rules.text = (tokens, idx, _options, env) => {
   const raw = tokens[idx].content || ''
-  const inLink = tokens.slice(0, idx).reduce((n, t) => n + (t.type === 'link_open' ? 1 : t.type === 'link_close' ? -1 : 0), 0) > 0
-  if (inLink) return md.utils.escapeHtml(raw)
+  if (!raw.includes('@')) return md.utils.escapeHtml(raw)
+  let linkDepth = 0
+  for (let i = 0; i < idx; i++) {
+    const t = tokens[i].type
+    if (t === 'link_open') linkDepth++
+    else if (t === 'link_close') linkDepth--
+  }
+  if (linkDepth > 0) return md.utils.escapeHtml(raw)
   return highlightMentionsInText(raw, env as MentionRenderOptions | undefined)
 }
 
