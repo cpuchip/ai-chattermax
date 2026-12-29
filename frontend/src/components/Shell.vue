@@ -20,11 +20,12 @@ import QuickSwitcher from './QuickSwitcher.vue'
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
 const bridgeOpen = computed(() => state.ui.view === 'bridge' && state.bridgeEnabled)
+const sharedOpen = computed(() => state.ui.view === 'shared' && state.sharedPageEnabled)
 const roomPinCount = computed(() => (state.currentRoomId && !state.currentDMId ? (state.pins[state.currentRoomId]?.length ?? 0) : 0))
 const roomIsSilent = computed(() => (state.currentRoomId && !state.currentDMId ? actions.roomNotifMode(state.currentRoomId) === 'silent' : false))
 const activeLabel = computed(() => {
   if (state.ui.view === 'waits') return 'Waits for me'
-  if (state.ui.view === 'shared') return "What we're building"
+  if (sharedOpen.value) return "What we're building"
   if (bridgeOpen.value) return 'Bridge'
   if (dm.value) return dm.value.otherName
   if (room.value) return (room.value.visibility === 'private' ? '🔒 ' : '#') + room.value.name
@@ -112,7 +113,7 @@ onUnmounted(() => {
           <span class="ship-berry" :class="state.connected ? 'teal' : (state.restarting ? 'lit' : 'off')" aria-hidden="true" />
           <span>{{ state.connected ? 'LINK OK' : (state.restarting ? (state.restartNote || 'Back in a minute') + ' · RECONNECTING' : 'LINK LOST · RECONNECTING') }}</span>
           <template v-if="state.ui.view === 'waits'"> · Waits for me</template>
-          <template v-else-if="state.ui.view === 'shared'"> · What we're building</template>
+          <template v-else-if="sharedOpen"> · What we're building</template>
           <template v-else-if="bridgeOpen"> · Bridge</template>
           <template v-else-if="room"> · {{ room.visibility === 'private' ? '🔒 ' : '#' }}{{ room.name }}</template>
         </span>
@@ -234,7 +235,7 @@ onUnmounted(() => {
     <AttachAgentView v-else-if="state.ui.view === 'attach'" />
     <AlertsView v-else-if="state.ui.view === 'alerts'" />
     <WaitsForMeView v-else-if="state.ui.view === 'waits'" />
-    <SharedPageView v-else-if="state.ui.view === 'shared'" />
+    <SharedPageView v-else-if="sharedOpen" />
     <BridgeView v-else-if="bridgeOpen" />
     <section v-else class="cm-main">
       <p class="cm-empty" style="margin:auto">Pick a channel to begin.</p>

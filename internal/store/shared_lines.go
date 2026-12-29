@@ -31,17 +31,18 @@ const (
 	MaxSharedNoteRunes      = 500
 	MaxSharedTeamNameRunes  = 60
 	SharedTrialReviewAfter  = 7 * 24 * time.Hour
-	SharedTrialAutoEndAfter = 8 * 24 * time.Hour
+	SharedTrialAutoEndAfter = 10 * 24 * time.Hour
 	SharedNoLongerKeepFor   = 24 * time.Hour
 	SharedCopyTodayWindow   = 24 * time.Hour
 )
 
 var (
-	ErrSharedLineBadInput   = errors.New("invalid shared lines payload")
-	ErrSharedKeyNotFound    = errors.New("shared-lines key not found")
-	ErrSharedTrialEnded     = errors.New("this trial has ended")
-	ErrSharedTrialNotReview = errors.New("trial review has not started yet")
-	sharedRefRe             = regexp.MustCompile(`^[A-Za-z0-9_-]{16}$`)
+	ErrSharedLineBadInput    = errors.New("invalid shared lines payload")
+	ErrSharedKeyNotFound     = errors.New("shared-lines key not found")
+	ErrSharedTrialEnded      = errors.New("this trial has ended")
+	ErrSharedTrialNotReview  = errors.New("trial review has not started yet")
+	ErrSharedTrialAlreadyKept = errors.New("trial has already been kept")
+	sharedRefRe              = regexp.MustCompile(`^[A-Za-z0-9_-]{16}$`)
 )
 
 // SharedLineQuestion is the contract v1 question object.
@@ -75,14 +76,21 @@ type SharedLinesPayload struct {
 
 // SharedLineKey is a server-scoped, team-scoped ingest key record (never carries the secret).
 type SharedLineKey struct {
-	ID         string     `json:"id"`
-	ServerID   string     `json:"serverId"`
-	TeamName   string     `json:"teamName"`
-	KeyPrefix  string     `json:"keyPrefix"`
-	CreatedBy  string     `json:"createdBy"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
-	CopyAge    string     `json:"copyAge"` // "none" | "today" | "older"
+	ID           string     `json:"id"`
+	ServerID     string     `json:"serverId"`
+	TeamName     string     `json:"teamName"`
+	KeyPrefix    string     `json:"keyPrefix"`
+	CreatedBy    string     `json:"createdBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
+	CopyAge      string     `json:"copyAge"` // "none" | "today" | "older"
+	TrialBlocked bool       `json:"trialBlocked,omitempty"`
+}
+
+// SharedTeamCopy carries strictly coarse per-team freshness (no exact timestamps).
+type SharedTeamCopy struct {
+	TeamName string `json:"teamName"`
+	CopyAge  string `json:"copyAge"` // "none" | "today" | "older"
 }
 
 // SharedLineView is one line returned to signed-in server members on the shared page.
@@ -101,12 +109,16 @@ type SharedLineView struct {
 // SharedPageView is the human-facing read model for "What we're building".
 // Freshness is strictly coarse ("none" | "today" | "older") with no exact times.
 type SharedPageView struct {
-	ServerID   string           `json:"serverId"`
-	CopyAge    string           `json:"copyAge"`    // "none" | "today" | "older"
-	TrialState string           `json:"trialState"` // "not_started" | "active" | "review" | "kept" | "ended"
-	MyVote     string           `json:"myVote,omitempty"`
-	KeepCount  int              `json:"keepCount,omitempty"`
-	Lines      []SharedLineView `json:"lines"`
+	ServerID           string           `json:"serverId"`
+	Enabled            bool             `json:"enabled"`
+	CopyAge            string           `json:"copyAge"` // "none" | "today" | "older"
+	Teams              []SharedTeamCopy `json:"teams"`
+	TrialState         string           `json:"trialState"` // "not_started" | "active" | "review" | "kept" | "ended"
+	CanDecideTrial     bool             `json:"canDecideTrial"`
+	ReviewUntilWeekday string           `json:"reviewUntilWeekday,omitempty"`
+	MyVote             string           `json:"myVote,omitempty"`
+	KeepCount          int              `json:"keepCount,omitempty"`
+	Lines              []SharedLineView `json:"lines"`
 }
 
 func sharedLineErr(format string, args ...any) error {
@@ -278,7 +290,7 @@ func (s *Store) ListSharedLineKeys(ctx context.Context, serverID, actorUserID st
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, server_id::text, team_name, key_prefix, created_by::text, created_at, last_sync_at
+		SELECT id::text, server_id::text, team_name, key_prefix, created_by::text, created_at, last_sync_at, trial_blocked
 		FROM shared_line_keys
 		WHERE server_id = $1::uuid AND revoked_at IS NULL
 		ORDER BY created_at DESC`, serverID)
@@ -290,7 +302,7 @@ func (s *Store) ListSharedLineKeys(ctx context.Context, serverID, actorUserID st
 	for rows.Next() {
 		var k SharedLineKey
 		var lastSync *time.Time
-		if err := rows.Scan(&k.ID, &k.ServerID, &k.TeamName, &k.KeyPrefix, &k.CreatedBy, &k.CreatedAt, &lastSync); err != nil {
+		if err := rows.Scan(&k.ID, &k.ServerID, &k.TeamName, &k.KeyPrefix, &k.CreatedBy, &k.CreatedAt, &lastSync, &k.TrialBlocked); err != nil {
 			return nil, err
 		}
 		k.CopyAge = coarseCopyAge(lastSync, now)
@@ -343,10 +355,10 @@ func (s *Store) ValidateSharedLineKey(ctx context.Context, raw string) (SharedLi
 	h := hashKey(raw)
 	var k SharedLineKey
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, server_id::text, team_name, key_prefix, created_by::text, created_at
+		SELECT id::text, server_id::text, team_name, key_prefix, created_by::text, created_at, trial_blocked
 		FROM shared_line_keys
 		WHERE key_hash = $1 AND revoked_at IS NULL`, h,
-	).Scan(&k.ID, &k.ServerID, &k.TeamName, &k.KeyPrefix, &k.CreatedBy, &k.CreatedAt)
+	).Scan(&k.ID, &k.ServerID, &k.TeamName, &k.KeyPrefix, &k.CreatedBy, &k.CreatedAt, &k.TrialBlocked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SharedLineKey{}, false, nil
 	}
@@ -356,9 +368,115 @@ func (s *Store) ValidateSharedLineKey(ctx context.Context, raw string) (SharedLi
 	return k, true, nil
 }
 
+type sharedTrialEval struct {
+	hasTrial           bool
+	state              string // "not_started" | "active" | "review" | "kept" | "ended"
+	justEnded          bool
+	keepCount          int
+	myVote             string
+	reviewUntilWeekday string
+}
+
+// evaluateSharedTrialTx is the single clock and state-machine check called by
+// PUT, GET, and trial votes so day-10 auto-end and durable kept_at never depend
+// on a human opening the page.
+func (s *Store) evaluateSharedTrialTx(ctx context.Context, tx pgx.Tx, serverID, viewerUserID string, now time.Time) (sharedTrialEval, error) {
+	ev := sharedTrialEval{state: "not_started"}
+
+	var startedAt time.Time
+	var keptAt, endedAt *time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT started_at, kept_at, ended_at
+		FROM shared_line_trials
+		WHERE server_id = $1::uuid
+		FOR UPDATE`, serverID).Scan(&startedAt, &keptAt, &endedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ev, nil
+	}
+	if err != nil {
+		return ev, err
+	}
+	ev.hasTrial = true
+
+	if endedAt != nil {
+		ev.state = "ended"
+		_, _ = tx.Exec(ctx, `DELETE FROM shared_lines WHERE server_id = $1::uuid`, serverID)
+		_, _ = tx.Exec(ctx, `DELETE FROM shared_line_retired WHERE key_id IN (SELECT id FROM shared_line_keys WHERE server_id = $1::uuid)`, serverID)
+		return ev, nil
+	}
+	if keptAt != nil {
+		ev.state = "kept"
+		return ev, nil
+	}
+
+	// Load keep votes from current server owners/admins only.
+	vRows, verr := tx.Query(ctx, `
+		SELECT v.user_id::text, v.choice
+		FROM shared_line_trial_votes v
+		JOIN server_members sm ON sm.server_id = v.server_id AND sm.user_id = v.user_id
+		WHERE v.server_id = $1::uuid
+		  AND sm.role IN ('owner', 'admin')`, serverID)
+	if verr != nil {
+		return ev, verr
+	}
+	keepCount := 0
+	for vRows.Next() {
+		var uid, choice string
+		if err := vRows.Scan(&uid, &choice); err != nil {
+			vRows.Close()
+			return ev, err
+		}
+		if viewerUserID != "" && uid == viewerUserID {
+			ev.myVote = choice
+		}
+		if choice == "keep" {
+			keepCount++
+		}
+	}
+	if err := vRows.Err(); err != nil {
+		vRows.Close()
+		return ev, err
+	}
+	vRows.Close()
+	ev.keepCount = keepCount
+
+	elapsed := now.Sub(startedAt)
+	if elapsed >= SharedTrialReviewAfter && keepCount >= 2 {
+		if _, err := tx.Exec(ctx, `UPDATE shared_line_trials SET kept_at = $2 WHERE server_id = $1::uuid`, serverID, now); err != nil {
+			return ev, err
+		}
+		ev.state = "kept"
+		return ev, nil
+	}
+	if elapsed >= SharedTrialAutoEndAfter && keepCount < 2 {
+		if _, err := tx.Exec(ctx, `UPDATE shared_line_trials SET ended_at = $2 WHERE server_id = $1::uuid`, serverID, now); err != nil {
+			return ev, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE shared_line_keys SET trial_blocked = true WHERE server_id = $1::uuid`, serverID); err != nil {
+			return ev, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM shared_lines WHERE server_id = $1::uuid`, serverID); err != nil {
+			return ev, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM shared_line_retired WHERE key_id IN (SELECT id FROM shared_line_keys WHERE server_id = $1::uuid)`, serverID); err != nil {
+			return ev, err
+		}
+		ev.state = "ended"
+		ev.justEnded = true
+		return ev, nil
+	}
+	if elapsed >= SharedTrialReviewAfter {
+		ev.state = "review"
+		ev.reviewUntilWeekday = startedAt.Add(SharedTrialAutoEndAfter).UTC().Weekday().String()
+		return ev, nil
+	}
+	ev.state = "active"
+	return ev, nil
+}
+
 // ReplaceSharedLines atomically replaces one team key's stored lines on its
-// server. If the server's 7-day trial has ended, returns ErrSharedTrialEnded
-// without storing new lines.
+// server. Uses the single shared clock check so day-10 expiry closes and wipes
+// lines even when nobody opens GET.
 func (s *Store) ReplaceSharedLines(ctx context.Context, key SharedLineKey, payload SharedLinesPayload, now time.Time) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -366,13 +484,14 @@ func (s *Store) ReplaceSharedLines(ctx context.Context, key SharedLineKey, paylo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Confirm the key is still active under lock.
+	// Confirm the key is still active under lock and check if it belonged to an ended trial.
 	var active bool
+	var trialBlocked bool
 	if err := tx.QueryRow(ctx, `
-		SELECT revoked_at IS NULL
+		SELECT revoked_at IS NULL, trial_blocked
 		FROM shared_line_keys
 		WHERE id = $1::uuid AND server_id = $2::uuid
-		FOR UPDATE`, key.ID, key.ServerID).Scan(&active); err != nil {
+		FOR UPDATE`, key.ID, key.ServerID).Scan(&active, &trialBlocked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, ErrSharedKeyNotFound
 		}
@@ -381,23 +500,38 @@ func (s *Store) ReplaceSharedLines(ctx context.Context, key SharedLineKey, paylo
 	if !active {
 		return 0, ErrSharedKeyNotFound
 	}
-
-	// Check trial status; once ended, lines stay deleted and new pushes do not reopen it.
-	var startedAt time.Time
-	var endedAt *time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT started_at, ended_at
-		FROM shared_line_trials
-		WHERE server_id = $1::uuid
-		FOR UPDATE`, key.ServerID).Scan(&startedAt, &endedAt)
-	hasTrial := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-	if hasTrial && endedAt != nil {
+	if trialBlocked {
 		return 0, ErrSharedTrialEnded
 	}
-	if !hasTrial && len(payload.Lines) > 0 {
+
+	ev, err := s.evaluateSharedTrialTx(ctx, tx, key.ServerID, "", now)
+	if err != nil {
+		return 0, err
+	}
+	if ev.justEnded {
+		// Commit the day-10 auto-end cleanup (ended_at, trial_blocked, deleted lines)
+		// before refusing this PUT with 409.
+		if cerr := tx.Commit(ctx); cerr != nil {
+			return 0, cerr
+		}
+		return 0, ErrSharedTrialEnded
+	}
+	if ev.state == "ended" {
+		// Trial had already ended earlier, and this is a brand-new non-blocked key
+		// created by the owner after the end. Only non-empty lines start a fresh week.
+		if len(payload.Lines) == 0 {
+			return 0, ErrSharedTrialEnded
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM shared_line_trial_votes WHERE server_id = $1::uuid`, key.ServerID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE shared_line_trials
+			SET started_at = $2, kept_at = NULL, ended_at = NULL
+			WHERE server_id = $1::uuid`, key.ServerID, now); err != nil {
+			return 0, err
+		}
+	} else if ev.state == "not_started" && len(payload.Lines) > 0 {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO shared_line_trials (server_id, started_at)
 			VALUES ($1::uuid, $2)
@@ -522,15 +656,15 @@ func (s *Store) GetSharedPage(ctx context.Context, serverID, userID string, now 
 	if !IsValidUUID(serverID) || !IsValidUUID(userID) {
 		return SharedPageView{}, ErrRoomNotFound
 	}
-	var isMember bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM server_members WHERE server_id = $1::uuid AND user_id = $2::uuid
-		)`, serverID, userID).Scan(&isMember); err != nil {
-		return SharedPageView{}, err
-	}
-	if !isMember {
+	var role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM server_members
+		WHERE server_id = $1::uuid AND user_id = $2::uuid`, serverID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return SharedPageView{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return SharedPageView{}, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -539,7 +673,7 @@ func (s *Store) GetSharedPage(ctx context.Context, serverID, userID string, now 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	view, err := s.buildSharedPageTx(ctx, tx, serverID, userID, now)
+	view, err := s.buildSharedPageTx(ctx, tx, serverID, userID, role, now)
 	if err != nil {
 		return SharedPageView{}, err
 	}
@@ -549,92 +683,40 @@ func (s *Store) GetSharedPage(ctx context.Context, serverID, userID string, now 
 	return view, nil
 }
 
-func (s *Store) buildSharedPageTx(ctx context.Context, tx pgx.Tx, serverID, userID string, now time.Time) (SharedPageView, error) {
+func (s *Store) buildSharedPageTx(ctx context.Context, tx pgx.Tx, serverID, userID, role string, now time.Time) (SharedPageView, error) {
+	canDecide := role == "owner" || role == "admin"
 	view := SharedPageView{
-		ServerID:   serverID,
-		CopyAge:    "none",
-		TrialState: "not_started",
-		Lines:      []SharedLineView{},
+		ServerID:       serverID,
+		Enabled:        false,
+		CopyAge:        "none",
+		Teams:          []SharedTeamCopy{},
+		TrialState:     "not_started",
+		CanDecideTrial: canDecide,
+		Lines:          []SharedLineView{},
 	}
 
-	var startedAt time.Time
-	var endedAt *time.Time
-	err := tx.QueryRow(ctx, `
-		SELECT started_at, ended_at
-		FROM shared_line_trials
-		WHERE server_id = $1::uuid
-		FOR UPDATE`, serverID).Scan(&startedAt, &endedAt)
-	hasTrial := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var hasActiveKey bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM shared_line_keys
+			WHERE server_id = $1::uuid AND revoked_at IS NULL
+		)`, serverID).Scan(&hasActiveKey); err != nil {
 		return SharedPageView{}, err
 	}
 
-	if hasTrial {
-		if endedAt != nil {
-			view.TrialState = "ended"
-			_, _ = tx.Exec(ctx, `DELETE FROM shared_lines WHERE server_id = $1::uuid`, serverID)
-			_, _ = tx.Exec(ctx, `DELETE FROM shared_line_retired WHERE key_id IN (SELECT id FROM shared_line_keys WHERE server_id = $1::uuid)`, serverID)
-			return view, nil
-		}
-
-		// Load votes cast by current server members.
-		vRows, verr := tx.Query(ctx, `
-			SELECT v.user_id::text, v.choice
-			FROM shared_line_trial_votes v
-			JOIN server_members sm ON sm.server_id = v.server_id AND sm.user_id = v.user_id
-			WHERE v.server_id = $1::uuid`, serverID)
-		if verr != nil {
-			return SharedPageView{}, verr
-		}
-		keepCount := 0
-		letGoCount := 0
-		myVote := ""
-		for vRows.Next() {
-			var uid, choice string
-			if err := vRows.Scan(&uid, &choice); err != nil {
-				vRows.Close()
-				return SharedPageView{}, err
-			}
-			if uid == userID {
-				myVote = choice
-			}
-			if choice == "keep" {
-				keepCount++
-			} else if choice == "let_go" {
-				letGoCount++
-			}
-		}
-		if err := vRows.Err(); err != nil {
-			vRows.Close()
-			return SharedPageView{}, err
-		}
-		vRows.Close()
-
-		elapsed := now.Sub(startedAt)
-		if letGoCount > 0 || (elapsed >= SharedTrialAutoEndAfter && keepCount < 2) {
-			if _, err := tx.Exec(ctx, `UPDATE shared_line_trials SET ended_at = $2 WHERE server_id = $1::uuid`, serverID, now); err != nil {
-				return SharedPageView{}, err
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM shared_lines WHERE server_id = $1::uuid`, serverID); err != nil {
-				return SharedPageView{}, err
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM shared_line_retired WHERE key_id IN (SELECT id FROM shared_line_keys WHERE server_id = $1::uuid)`, serverID); err != nil {
-				return SharedPageView{}, err
-			}
-			view.TrialState = "ended"
-			return view, nil
-		}
-		if elapsed >= SharedTrialReviewAfter {
-			if keepCount >= 2 {
-				view.TrialState = "kept"
-			} else {
-				view.TrialState = "review"
-				view.MyVote = myVote
-				view.KeepCount = keepCount
-			}
-		} else {
-			view.TrialState = "active"
-		}
+	ev, err := s.evaluateSharedTrialTx(ctx, tx, serverID, userID, now)
+	if err != nil {
+		return SharedPageView{}, err
+	}
+	view.Enabled = hasActiveKey || ev.hasTrial
+	view.TrialState = ev.state
+	if ev.state == "ended" {
+		return view, nil
+	}
+	if ev.state == "review" && canDecide {
+		view.MyVote = ev.myVote
+		view.KeepCount = ev.keepCount
+		view.ReviewUntilWeekday = ev.reviewUntilWeekday
 	}
 
 	// Expire any no_longer_shared lines older than 24 hours.
@@ -648,13 +730,40 @@ func (s *Store) buildSharedPageTx(ctx context.Context, tx pgx.Tx, serverID, user
 		return SharedPageView{}, err
 	}
 
-	var latestSync *time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT MAX(last_sync_at)
+	// Per-team coarse freshness (never exposes timestamps).
+	tRows, err := tx.Query(ctx, `
+		SELECT team_name, MAX(last_sync_at)
 		FROM shared_line_keys
-		WHERE server_id = $1::uuid AND revoked_at IS NULL`, serverID).Scan(&latestSync); err != nil {
+		WHERE server_id = $1::uuid AND revoked_at IS NULL AND NOT trial_blocked
+		GROUP BY team_name
+		ORDER BY team_name ASC`, serverID)
+	if err != nil {
 		return SharedPageView{}, err
 	}
+	var latestSync *time.Time
+	teams := make([]SharedTeamCopy, 0)
+	for tRows.Next() {
+		var teamName string
+		var ts *time.Time
+		if err := tRows.Scan(&teamName, &ts); err != nil {
+			tRows.Close()
+			return SharedPageView{}, err
+		}
+		if ts != nil && (latestSync == nil || ts.After(*latestSync)) {
+			cp := *ts
+			latestSync = &cp
+		}
+		teams = append(teams, SharedTeamCopy{
+			TeamName: teamName,
+			CopyAge:  coarseCopyAge(ts, now),
+		})
+	}
+	if err := tRows.Err(); err != nil {
+		tRows.Close()
+		return SharedPageView{}, err
+	}
+	tRows.Close()
+	view.Teams = teams
 	view.CopyAge = coarseCopyAge(latestSync, now)
 
 	rows, err := tx.Query(ctx, `
@@ -662,7 +771,8 @@ func (s *Store) buildSharedPageTx(ctx context.Context, tx pgx.Tx, serverID, user
 		FROM shared_lines l
 		JOIN shared_line_keys k ON k.id = l.key_id
 		WHERE l.server_id = $1::uuid
-		  AND k.revoked_at IS NULL`, serverID)
+		  AND k.revoked_at IS NULL
+		  AND NOT k.trial_blocked`, serverID)
 	if err != nil {
 		return SharedPageView{}, err
 	}
@@ -702,25 +812,26 @@ func (s *Store) buildSharedPageTx(ctx context.Context, tx pgx.Tx, serverID, user
 	return view, nil
 }
 
-// VoteSharedLineTrial records a server member's "keep" or "let_go" choice after
-// the 7-day trial period. Choosing "let_go" ends the trial and deletes all
-// shared lines on that server immediately.
+// VoteSharedLineTrial records a server owner's or admin's "keep" choice during
+// the day 7 to day 10 trial review. Plain members get ErrRoomForbidden (403);
+// non-members get ErrRoomNotFound (404). Once kept or ended, further votes on
+// /trial return 409; owners/admins stop sharing via StopSharedPage.
 func (s *Store) VoteSharedLineTrial(ctx context.Context, serverID, userID, choice string, now time.Time) (SharedPageView, error) {
-	if choice != "keep" && choice != "let_go" {
-		return SharedPageView{}, sharedLineErr("choice must be keep or let_go")
-	}
 	if !IsValidUUID(serverID) || !IsValidUUID(userID) {
 		return SharedPageView{}, ErrRoomNotFound
 	}
-	var isMember bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM server_members WHERE server_id = $1::uuid AND user_id = $2::uuid
-		)`, serverID, userID).Scan(&isMember); err != nil {
+	var role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM server_members
+		WHERE server_id = $1::uuid AND user_id = $2::uuid`, serverID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SharedPageView{}, ErrRoomNotFound
+	}
+	if err != nil {
 		return SharedPageView{}, err
 	}
-	if !isMember {
-		return SharedPageView{}, ErrRoomNotFound
+	if role != "owner" && role != "admin" {
+		return SharedPageView{}, ErrRoomForbidden
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -729,36 +840,97 @@ func (s *Store) VoteSharedLineTrial(ctx context.Context, serverID, userID, choic
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var startedAt time.Time
-	var endedAt *time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT started_at, ended_at
-		FROM shared_line_trials
-		WHERE server_id = $1::uuid
-		FOR UPDATE`, serverID).Scan(&startedAt, &endedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return SharedPageView{}, ErrSharedTrialNotReview
-	}
+	ev, err := s.evaluateSharedTrialTx(ctx, tx, serverID, userID, now)
 	if err != nil {
 		return SharedPageView{}, err
 	}
-	if endedAt != nil {
+	if ev.justEnded {
+		if cerr := tx.Commit(ctx); cerr != nil {
+			return SharedPageView{}, cerr
+		}
 		return SharedPageView{}, ErrSharedTrialEnded
 	}
-	if now.Sub(startedAt) < SharedTrialReviewAfter {
+	switch ev.state {
+	case "ended":
+		return SharedPageView{}, ErrSharedTrialEnded
+	case "kept":
+		return SharedPageView{}, ErrSharedTrialAlreadyKept
+	case "review":
+	default:
 		return SharedPageView{}, ErrSharedTrialNotReview
+	}
+
+	if choice != "keep" {
+		return SharedPageView{}, sharedLineErr("choice must be keep; use stop to stop sharing")
 	}
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO shared_line_trial_votes (server_id, user_id, choice, voted_at)
-		VALUES ($1::uuid, $2::uuid, $3, $4)
+		VALUES ($1::uuid, $2::uuid, 'keep', $3)
 		ON CONFLICT (server_id, user_id)
-		DO UPDATE SET choice = EXCLUDED.choice, voted_at = EXCLUDED.voted_at`,
-		serverID, userID, choice, now); err != nil {
+		DO UPDATE SET choice = 'keep', voted_at = EXCLUDED.voted_at`,
+		serverID, userID, now); err != nil {
 		return SharedPageView{}, err
 	}
 
-	view, err := s.buildSharedPageTx(ctx, tx, serverID, userID, now)
+	view, err := s.buildSharedPageTx(ctx, tx, serverID, userID, role, now)
+	if err != nil {
+		return SharedPageView{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SharedPageView{}, err
+	}
+	return view, nil
+}
+
+// StopSharedPage ends sharing on a server at any time (day 1, day 7, or after
+// kept), deletes all shared lines, and blocks existing keys. Server owner or
+// admin only (plain member -> ErrRoomForbidden, non-member -> ErrRoomNotFound).
+func (s *Store) StopSharedPage(ctx context.Context, serverID, userID string, now time.Time) (SharedPageView, error) {
+	if !IsValidUUID(serverID) || !IsValidUUID(userID) {
+		return SharedPageView{}, ErrRoomNotFound
+	}
+	var role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM server_members
+		WHERE server_id = $1::uuid AND user_id = $2::uuid`, serverID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SharedPageView{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return SharedPageView{}, err
+	}
+	if role != "owner" && role != "admin" {
+		return SharedPageView{}, ErrRoomForbidden
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return SharedPageView{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO shared_line_trials (server_id, started_at, kept_at, ended_at)
+		VALUES ($1::uuid, $2, NULL, $2)
+		ON CONFLICT (server_id)
+		DO UPDATE SET kept_at = NULL, ended_at = $2`, serverID, now); err != nil {
+		return SharedPageView{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE shared_line_keys SET trial_blocked = true WHERE server_id = $1::uuid`, serverID); err != nil {
+		return SharedPageView{}, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM shared_lines WHERE server_id = $1::uuid`, serverID); err != nil {
+		return SharedPageView{}, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM shared_line_retired WHERE key_id IN (SELECT id FROM shared_line_keys WHERE server_id = $1::uuid)`, serverID); err != nil {
+		return SharedPageView{}, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM shared_line_trial_votes WHERE server_id = $1::uuid`, serverID); err != nil {
+		return SharedPageView{}, err
+	}
+
+	view, err := s.buildSharedPageTx(ctx, tx, serverID, userID, role, now)
 	if err != nil {
 		return SharedPageView{}, err
 	}

@@ -3,15 +3,16 @@
 -- older server binaries continue to start and read unaffected tables cleanly.
 
 CREATE TABLE IF NOT EXISTS shared_line_keys (
-    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    server_id    uuid NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
-    team_name    text NOT NULL,
-    key_hash     text NOT NULL UNIQUE,
-    key_prefix   text NOT NULL,
-    created_by   uuid NOT NULL REFERENCES users(id),
-    created_at   timestamptz NOT NULL DEFAULT now(),
-    revoked_at   timestamptz,
-    last_sync_at timestamptz
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    server_id     uuid NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    team_name     text NOT NULL,
+    key_hash      text NOT NULL UNIQUE,
+    key_prefix    text NOT NULL,
+    created_by    uuid NOT NULL REFERENCES users(id),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    revoked_at    timestamptz,
+    last_sync_at  timestamptz,
+    trial_blocked boolean NOT NULL DEFAULT false
 );
 
 CREATE INDEX IF NOT EXISTS idx_shared_line_keys_server
@@ -40,6 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_shared_lines_server
 CREATE TABLE IF NOT EXISTS shared_line_trials (
     server_id  uuid PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
     started_at timestamptz NOT NULL,
+    kept_at    timestamptz,
     ended_at   timestamptz
 );
 

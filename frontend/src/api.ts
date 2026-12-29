@@ -241,11 +241,19 @@ export interface SharedLineView {
   question: SharedLineQuestion | null
   notes: SharedLineNote[]
 }
+export interface SharedTeamCopy {
+  teamName: string
+  copyAge: 'none' | 'today' | 'older' | string
+}
 export interface SharedPageView {
   serverId: string
+  enabled: boolean
   copyAge: 'none' | 'today' | 'older' | string
+  teams: SharedTeamCopy[]
   trialState: 'not_started' | 'active' | 'review' | 'kept' | 'ended' | string
-  myVote?: 'keep' | 'let_go' | string
+  canDecideTrial: boolean
+  reviewUntilWeekday?: string
+  myVote?: 'keep' | string
   keepCount?: number
   lines: SharedLineView[]
 }
@@ -257,6 +265,7 @@ export interface SharedLineKey {
   createdBy: string
   createdAt: string
   copyAge: 'none' | 'today' | 'older' | string
+  trialBlocked?: boolean
 }
 export interface CustomEmoji {
   id: string
@@ -821,8 +830,10 @@ export const api = {
   // Shared page ("What we're building") — linked boards step 1.
   sharedPage: (serverId: string) =>
     req<SharedPageView>('GET', `/api/servers/${serverId}/shared-lines`),
-  voteSharedTrial: (serverId: string, choice: 'keep' | 'let_go') =>
+  voteSharedTrial: (serverId: string, choice: 'keep') =>
     req<SharedPageView>('POST', `/api/servers/${serverId}/shared-lines/trial`, { choice }),
+  stopSharedPage: (serverId: string) =>
+    req<SharedPageView>('POST', `/api/servers/${serverId}/shared-lines/stop`, {}),
   listSharedLineKeys: (serverId: string) =>
     req<{ keys: SharedLineKey[] }>('GET', `/api/servers/${serverId}/shared-lines/keys`),
   createSharedLineKey: (serverId: string, teamName: string) =>

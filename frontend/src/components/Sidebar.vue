@@ -165,7 +165,7 @@ onBeforeUnmount(() => {
           :aria-label="`${totalWaitingCount} waiting for you`"
         >{{ totalWaitingCount }}</span>
       </button>
-      <button type="button" class="cm-pill cm-shared-nav" :class="{ active: state.ui.view === 'shared' }" @click="actions.openShared()">
+      <button v-if="state.sharedPageEnabled" type="button" class="cm-pill cm-shared-nav" :class="{ active: state.ui.view === 'shared' }" @click="actions.openShared()">
         <span class="ico" aria-hidden="true">◈</span>
         <span class="cm-pill-label">What we're building</span>
       </button>

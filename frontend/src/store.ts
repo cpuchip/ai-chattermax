@@ -119,6 +119,7 @@ interface State {
   openFocusCardId: string
   openFocusNotice: string
   sharedPage: SharedPageView | null
+  sharedPageEnabled: boolean
   sharedLoading: boolean
   sharedError: string
   commands: Command[]
@@ -202,6 +203,7 @@ export const state = reactive<State>({
   openFocusCardId: '',
   openFocusNotice: '',
   sharedPage: null,
+  sharedPageEnabled: false,
   sharedLoading: false,
   sharedError: '',
   commands: [],
@@ -246,6 +248,7 @@ export const state = reactive<State>({
 
 let gateway: Gateway | null = null
 let sendErrorTimer: ReturnType<typeof setTimeout> | undefined
+let sharedFetchSeq = 0
 
 interface PendingSendRecord {
   localId: string
@@ -1536,6 +1539,9 @@ export const actions = {
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
     state.openBoard = null; state.openAllWaitingCount = 0; state.openLoading = false; state.openScope = 'server'
     state.openFocusCardId = ''; state.openFocusNotice = ''
+    sharedFetchSeq++
+    state.sharedPage = null; state.sharedPageEnabled = false; state.sharedLoading = false; state.sharedError = ''
+    if (state.ui.view === 'shared') state.ui.view = 'chat'
     state.bridgeEnabled = false
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
@@ -1605,11 +1611,13 @@ export const actions = {
     state.currentServerToken = ''
     state.currentDMId = ''
     state.bridgeEnabled = false
+    sharedFetchSeq++
     state.sharedPage = null
+    state.sharedPageEnabled = false
+    state.sharedLoading = false
     state.sharedError = ''
     state.pinsOpen = false
-    if (state.ui.view === 'bridge') state.ui.view = 'chat'
-    if (state.ui.view === 'shared') void this.loadSharedPage(id)
+    if (state.ui.view === 'bridge' || state.ui.view === 'shared') state.ui.view = 'chat'
     const fetchedRooms = await api.rooms(id)
     if (!state.me || state.currentServerId !== id) return
     const prevById = new Map(state.rooms.map((r) => [r.id, r]))
@@ -1621,6 +1629,19 @@ export const actions = {
     void api.bridgeConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.bridgeEnabled = !!cfg.enabled })
       .catch(() => { if (state.currentServerId === id) state.bridgeEnabled = false })
+    const sharedSeq = ++sharedFetchSeq
+    void api.sharedPage(id)
+      .then((page) => {
+        if (state.currentServerId === id && sharedSeq === sharedFetchSeq) {
+          state.sharedPageEnabled = !!page.enabled
+          state.sharedPage = page
+        }
+      })
+      .catch(() => {
+        if (state.currentServerId === id && sharedSeq === sharedFetchSeq) {
+          state.sharedPageEnabled = false
+        }
+      })
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
     void api.giphyConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.giphy = cfg })
@@ -2444,6 +2465,7 @@ export const actions = {
     state.activeThread = null
   },
   openShared() {
+    if (!state.sharedPageEnabled) return
     state.ui.view = 'shared'
     state.ui.drawer = false
     state.activePicture = null
@@ -2454,36 +2476,59 @@ export const actions = {
     const id = serverId || state.currentServerId
     if (!id) {
       state.sharedPage = null
+      state.sharedPageEnabled = false
       return
     }
+    const seq = ++sharedFetchSeq
     state.sharedLoading = true
     state.sharedError = ''
     try {
       const page = await api.sharedPage(id)
-      if (state.currentServerId === id) {
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
+        state.sharedPageEnabled = !!page.enabled
         state.sharedPage = page
+        if (!page.enabled && state.ui.view === 'shared') state.ui.view = 'chat'
       }
     } catch (e) {
-      if (state.currentServerId === id) {
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
         state.sharedError = e instanceof Error ? e.message : String(e)
       }
     } finally {
-      if (state.currentServerId === id) {
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
         state.sharedLoading = false
       }
     }
   },
-  async voteSharedTrial(choice: 'keep' | 'let_go') {
+  async voteSharedTrial(choice: 'keep') {
     const id = state.currentServerId
     if (!id) return
+    const seq = ++sharedFetchSeq
     state.sharedError = ''
     try {
       const page = await api.voteSharedTrial(id, choice)
-      if (state.currentServerId === id) {
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
+        state.sharedPageEnabled = !!page.enabled
         state.sharedPage = page
       }
     } catch (e) {
-      if (state.currentServerId === id) {
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
+        state.sharedError = e instanceof Error ? e.message : String(e)
+      }
+    }
+  },
+  async stopSharedPage() {
+    const id = state.currentServerId
+    if (!id) return
+    const seq = ++sharedFetchSeq
+    state.sharedError = ''
+    try {
+      const page = await api.stopSharedPage(id)
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
+        state.sharedPageEnabled = !!page.enabled
+        state.sharedPage = page
+      }
+    } catch (e) {
+      if (state.currentServerId === id && seq === sharedFetchSeq) {
         state.sharedError = e instanceof Error ? e.message : String(e)
       }
     }

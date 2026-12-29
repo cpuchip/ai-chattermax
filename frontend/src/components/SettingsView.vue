@@ -143,9 +143,10 @@ watch([() => state.currentServerId, isOwner], () => {
   void loadGiphy()
   void loadSharedKeys()
 })
-function sharedCopyAgeLabel(age: string): string {
-  if (age === 'today') return 'Our copy is from today'
-  if (age === 'older') return 'Our copy is older than a day'
+function sharedKeyStatusLabel(k: SharedLineKey): string {
+  if (k.trialBlocked) return 'Trial ended'
+  if (k.copyAge === 'today') return `${k.teamName}'s copy is from today`
+  if (k.copyAge === 'older') return `${k.teamName}'s copy is older than a day`
   return 'No copy yet'
 }
 async function createSharedKey() {
@@ -158,6 +159,7 @@ async function createSharedKey() {
     sharedKeySecret.value = res.secret
     sharedTeamName.value = ''
     await loadSharedKeys()
+    void actions.loadSharedPage(state.currentServerId)
   } catch (e) {
     sharedKeyErr.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -178,9 +180,7 @@ async function revokeSharedKey(keyId: string) {
   try {
     await api.revokeSharedLineKey(state.currentServerId, keyId)
     await loadSharedKeys()
-    if (state.sharedPage?.serverId === state.currentServerId) {
-      void actions.loadSharedPage(state.currentServerId)
-    }
+    void actions.loadSharedPage(state.currentServerId)
   } catch (e) {
     sharedKeyErr.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -890,7 +890,7 @@ function clearVoiceStats() {
           <div v-for="k in sharedKeys" :key="k.id" class="cm-mrow cm-shared-key-row">
             <div style="flex:1;min-width:0">
               <span class="cm-shared-key-team">{{ k.teamName }}</span>
-              <span class="pmeta"> · {{ k.keyPrefix }}… · {{ sharedCopyAgeLabel(k.copyAge) }}</span>
+              <span class="pmeta"> · {{ k.keyPrefix }}… · {{ sharedKeyStatusLabel(k) }}</span>
             </div>
             <button
               type="button"

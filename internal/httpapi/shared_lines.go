@@ -49,28 +49,33 @@ func extractBearerOrQueryToken(r *http.Request) (bearer string, query string) {
 
 // SharedLineKeyGuard wraps the root HTTP mux so that any request presenting a
 // shared-lines key (cmsl_...) anywhere other than PUT /api/servers/{id}/shared-lines
-// (with Bearer header, never ?key=) is immediately refused with 403.
+// (with an Authorization: Bearer cmsl_... header, never raw Authorization or ?key=)
+// is immediately refused with 403.
 func (a *API) SharedLineKeyGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
 		bearer, qkey := extractBearerOrQueryToken(r)
-		if strings.HasPrefix(qkey, store.SharedLineKeyPrefix) {
+		if strings.Contains(qkey, store.SharedLineKeyPrefix) {
 			writeErr(w, http.StatusForbidden, "shared-lines key must be sent in Authorization header on its own route")
 			return
 		}
-		if strings.HasPrefix(bearer, store.SharedLineKeyPrefix) && !isSharedLinesPutPath(r) {
-			writeErr(w, http.StatusForbidden, "shared-lines key is only allowed on PUT /api/servers/{id}/shared-lines")
-			return
+		if strings.Contains(rawAuth, store.SharedLineKeyPrefix) {
+			if !isSharedLinesPutPath(r) || !strings.HasPrefix(bearer, store.SharedLineKeyPrefix) {
+				writeErr(w, http.StatusForbidden, "shared-lines key is only allowed as Bearer on PUT /api/servers/{id}/shared-lines")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
 // rejectPersonaOnSharedPage returns true (and writes 403) if the request
-// carries an agent/persona key, ensuring agents never read or touch the shared
-// page in step 1 (returning 403 rather than falling through to 401).
+// carries any Authorization header or ?key= query param, ensuring agents never
+// read or touch the shared page in step 1 (returning 403 rather than 401).
 func (a *API) rejectPersonaOnSharedPage(w http.ResponseWriter, r *http.Request) bool {
-	bearer, qkey := extractBearerOrQueryToken(r)
-	if bearer != "" || qkey != "" {
+	rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+	qkey := strings.TrimSpace(r.URL.Query().Get("key"))
+	if rawAuth != "" || qkey != "" {
 		writeErr(w, http.StatusForbidden, "agents cannot access the shared page")
 		return true
 	}
@@ -82,9 +87,14 @@ func (a *API) rejectPersonaOnSharedPage(w http.ResponseWriter, r *http.Request) 
 // to {id}. Persona keys and human cookies get 403; wrong server gets 404.
 func (a *API) PutSharedLinesHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
 	bearer, qkey := extractBearerOrQueryToken(r)
 	if qkey != "" {
 		writeErr(w, http.StatusForbidden, "shared-lines key must be sent in Authorization header")
+		return
+	}
+	if rawAuth != "" && bearer == "" {
+		writeErr(w, http.StatusForbidden, "only a Bearer shared-lines key can update shared lines")
 		return
 	}
 	if bearer == "" {
@@ -212,12 +222,35 @@ func (a *API) VoteSharedTrialHandler(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, store.ErrRoomNotFound):
 		writeErr(w, http.StatusNotFound, "server not found")
+	case errors.Is(err, store.ErrRoomForbidden):
+		writeErr(w, http.StatusForbidden, "only the server owner or an admin can decide the trial")
 	case errors.Is(err, store.ErrSharedLineBadInput):
 		writeErr(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, store.ErrSharedTrialNotReview), errors.Is(err, store.ErrSharedTrialEnded):
+	case errors.Is(err, store.ErrSharedTrialNotReview), errors.Is(err, store.ErrSharedTrialEnded), errors.Is(err, store.ErrSharedTrialAlreadyKept):
 		writeErr(w, http.StatusConflict, err.Error())
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "could not save trial choice")
+	default:
+		writeJSON(w, http.StatusOK, view)
+	}
+}
+
+// StopSharedPageHandler handles POST /api/servers/{id}/shared-lines/stop (owner or admin only).
+func (a *API) StopSharedPageHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	u, ok := a.resolveHumanForSharedPage(w, r, true)
+	if !ok {
+		return
+	}
+	serverID := strings.TrimSpace(r.PathValue("id"))
+	view, err := a.store.StopSharedPage(r.Context(), serverID, u.ID, a.sharedNow())
+	switch {
+	case errors.Is(err, store.ErrRoomNotFound):
+		writeErr(w, http.StatusNotFound, "server not found")
+	case errors.Is(err, store.ErrRoomForbidden):
+		writeErr(w, http.StatusForbidden, "only the server owner or an admin can stop sharing")
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "could not stop sharing")
 	default:
 		writeJSON(w, http.StatusOK, view)
 	}
@@ -303,6 +336,7 @@ func (a *API) RegisterSharedLines(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/servers/{id}/shared-lines", a.PutSharedLinesHandler)
 	mux.HandleFunc("GET /api/servers/{id}/shared-lines", a.GetSharedLinesHandler)
 	mux.HandleFunc("POST /api/servers/{id}/shared-lines/trial", a.VoteSharedTrialHandler)
+	mux.HandleFunc("POST /api/servers/{id}/shared-lines/stop", a.StopSharedPageHandler)
 	mux.HandleFunc("GET /api/servers/{id}/shared-lines/keys", a.ListSharedLineKeysHandler)
 	mux.HandleFunc("POST /api/servers/{id}/shared-lines/keys", a.CreateSharedLineKeyHandler)
 	mux.HandleFunc("DELETE /api/servers/{id}/shared-lines/keys/{keyId}", a.RevokeSharedLineKeyHandler)

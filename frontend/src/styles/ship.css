@@ -5608,11 +5608,34 @@ input, textarea, select { font-family: inherit; }
   line-height: 1.25;
   color: var(--ship-gold-bright);
 }
+.cm-shared-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .cm-shared-back,
+.cm-shared-stop-btn,
 .cm-shared-ask,
 .cm-shared-vote-btn,
 .cm-shared-key-btn {
   min-height: var(--ship-touch-min);
+}
+.cm-shared-stop-confirm {
+  padding: 14px 16px;
+  border-radius: var(--ship-radius-md);
+  background: rgba(185, 28, 28, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cm-shared-stop-warn {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ship-text-primary);
 }
 .cm-shared-banner {
   padding: 14px 16px;
@@ -5817,6 +5840,7 @@ input, textarea, select { font-family: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .cm-shared-card,
   .cm-shared-back,
+  .cm-shared-stop-btn,
   .cm-shared-ask,
   .cm-shared-vote-btn,
   .cm-shared-key-btn {

@@ -18,12 +18,14 @@ function resetStore() {
   state.currentDMId = ''
   state.registry = [
     { userId: 'u-alice', displayName: 'Alice', role: 'owner', personas: [] },
-    { userId: 'u-bob', displayName: 'Bob', role: 'member', personas: [] },
+    { userId: 'u-bob', displayName: 'Bob', role: 'admin', personas: [] },
+    { userId: 'u-cora', displayName: 'Cora', role: 'member', personas: [] },
   ]
   state.personas = []
   state.dms = []
   state.drafts = {}
   state.sharedPage = null
+  state.sharedPageEnabled = true
   state.sharedLoading = false
   state.sharedError = ''
   state.ui.view = 'shared'
@@ -32,8 +34,14 @@ function resetStore() {
 
 const samplePage: SharedPageData = {
   serverId: 's-1',
+  enabled: true,
   copyAge: 'today',
+  teams: [
+    { teamName: 'Alpha Team', copyAge: 'today' },
+    { teamName: 'Beta Team', copyAge: 'older' },
+  ],
   trialState: 'active',
+  canDecideTrial: true,
   lines: [
     {
       ref: 'ref0000000000001',
@@ -55,7 +63,7 @@ const samplePage: SharedPageData = {
       ref: 'ref0000000000002',
       teamName: 'Alpha Team',
       title: 'Faster start on ordinary laptops',
-      with: 'us',
+      with: 'them',
       state: 'working',
       waits: 'nobody',
       question: null,
@@ -70,13 +78,18 @@ describe('SharedPageView ("What we\'re building")', () => {
     resetStore()
   })
 
-  it('shows sidebar navigation entry right beside Waits for me', async () => {
+  it('hides sidebar link when server has no key or trial, and shows it when enabled', async () => {
+    state.sharedPageEnabled = false
+    const hiddenWrap = mount(Sidebar)
+    expect(hiddenWrap.find('.cm-shared-nav').exists()).toBe(false)
+
+    state.sharedPageEnabled = true
     const openSharedSpy = vi.spyOn(actions, 'openShared').mockImplementation(() => {
       state.ui.view = 'shared'
     })
-    const wrapper = mount(Sidebar)
-    const waitsBtn = wrapper.find('.cm-waits-nav')
-    const sharedBtn = wrapper.find('.cm-shared-nav')
+    const shownWrap = mount(Sidebar)
+    const waitsBtn = shownWrap.find('.cm-waits-nav')
+    const sharedBtn = shownWrap.find('.cm-shared-nav')
     expect(waitsBtn.exists()).toBe(true)
     expect(sharedBtn.exists()).toBe(true)
     expect(sharedBtn.text()).toContain("What we're building")
@@ -84,14 +97,20 @@ describe('SharedPageView ("What we\'re building")', () => {
     expect(openSharedSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('renders banner, coarse freshness, always-open against, read-only choices, and plain text only', async () => {
+  it('renders per-team freshness, backup notice, sender-named cards, always-open against, and plain text only', async () => {
     state.sharedPage = samplePage
     const wrapper = mount(SharedPageView)
     await flushPromises()
 
     expect(wrapper.text()).toContain('Everybody on this server can read this page.')
-    expect(wrapper.text()).toContain('Our copy is from today')
-    expect(wrapper.text()).toContain('What was read stays read. Chat backups are kept for 30 days.')
+    expect(wrapper.text()).toContain("Alpha Team's copy is from today")
+    expect(wrapper.text()).toContain("Beta Team's copy is older than a day")
+    expect(wrapper.text()).toContain('What was read stays read. Our backups keep a copy, and there is no end date for that yet.')
+    expect(wrapper.text()).not.toContain('Our copy')
+
+    // Sender team name is shown alongside with-who so "the other team" is never ambiguous.
+    expect(wrapper.text()).toContain('From Alpha Team · Both teams')
+    expect(wrapper.text()).toContain('From Alpha Team · With the other team')
 
     // Question choices are plain list items (not answer buttons) and against is always open (no <details>).
     const choices = wrapper.findAll('.cm-shared-choice')
@@ -108,11 +127,6 @@ describe('SharedPageView ("What we\'re building")', () => {
     expect(wrapper.find('a').exists()).toBe(false)
     expect(wrapper.text()).toContain('<img src=x onerror=alert(1)>')
     expect(wrapper.text()).toContain('https://example.org/notes')
-
-    // Older copy renders coarse "older than a day" message.
-    state.sharedPage = { ...samplePage, copyAge: 'older' }
-    await flushPromises()
-    expect(wrapper.text()).toContain('Our copy is older than a day')
   })
 
   it('Ask about it puts the line title into #general draft and never sends', async () => {
@@ -135,34 +149,87 @@ describe('SharedPageView ("What we\'re building")', () => {
     expect(sendSpy).not.toHaveBeenCalled()
   })
 
-  it('shows 7-day Keep it / Let it go review and closes cleanly when trial ends', async () => {
-    state.sharedPage = { ...samplePage, trialState: 'review', keepCount: 0 }
-    const voteSpy = vi.spyOn(api, 'voteSharedTrial').mockResolvedValue({
+  it('shows weekday, Keep it, and two-step Stop sharing only to owner/admin, never plain members', async () => {
+    // Plain member sees no Keep it and no Stop sharing buttons.
+    state.sharedPage = { ...samplePage, trialState: 'review', canDecideTrial: false, reviewUntilWeekday: '' }
+    const memberWrap = mount(SharedPageView)
+    await flushPromises()
+    expect(memberWrap.find('.cm-shared-trial').exists()).toBe(false)
+    expect(memberWrap.find('.cm-shared-stop-btn').exists()).toBe(false)
+
+    // Owner/admin sees weekday, Keep it, and two-step Stop sharing confirmation.
+    state.sharedPage = { ...samplePage, trialState: 'review', canDecideTrial: true, reviewUntilWeekday: 'Thursday', keepCount: 0 }
+    const stopSpy = vi.spyOn(api, 'stopSharedPage').mockResolvedValue({
       serverId: 's-1',
+      enabled: true,
       copyAge: 'none',
+      teams: [],
       trialState: 'ended',
+      canDecideTrial: true,
       lines: [],
     })
-    const wrapper = mount(SharedPageView)
+    const ownerWrap = mount(SharedPageView)
     await flushPromises()
 
-    const voteBtns = wrapper.findAll('.cm-shared-vote-btn')
-    expect(voteBtns.map((b) => b.text())).toEqual(['Keep it', 'Let it go'])
+    expect(ownerWrap.text()).toContain('Open until Thursday.')
+    const btns = ownerWrap.findAll('.cm-shared-trial-acts button')
+    expect(btns.map((b) => b.text())).toEqual(['Keep it', 'Stop sharing'])
 
-    await voteBtns[1].trigger('click')
+    // Step 1: tapping Stop sharing opens confirmation without calling the API yet.
+    await btns[1].trigger('click')
+    expect(stopSpy).not.toHaveBeenCalled()
+    expect(ownerWrap.find('.cm-shared-stop-warn').text()).toBe("The lines go away for everybody. This can't be taken back.")
+
+    // Cancel ("Not now") closes confirmation with 0 API calls.
+    await ownerWrap.find('.cm-shared-confirm-cancel').trigger('click')
+    expect(stopSpy).not.toHaveBeenCalled()
+    expect(ownerWrap.find('.cm-shared-stop-confirm').exists()).toBe(false)
+
+    // Step 2: confirm ("Let it go") stops sharing and renders only "This trial has ended".
+    await ownerWrap.findAll('.cm-shared-trial-acts button')[1].trigger('click')
+    await ownerWrap.find('.cm-shared-confirm-go').trigger('click')
     await flushPromises()
 
-    expect(voteSpy).toHaveBeenCalledWith('s-1', 'let_go')
-    expect(wrapper.find('.cm-shared-ended').text()).toBe('This trial has ended')
-    expect(wrapper.find('.cm-shared-banner').exists()).toBe(false)
-    expect(wrapper.find('.cm-shared-list').exists()).toBe(false)
-    expect(wrapper.find('.cm-shared-trial').exists()).toBe(false)
+    expect(stopSpy).toHaveBeenCalledWith('s-1')
+    expect(ownerWrap.find('.cm-shared-ended').text()).toBe('This trial has ended')
+    expect(ownerWrap.find('.cm-shared-banner').exists()).toBe(false)
+    expect(ownerWrap.find('.cm-shared-list').exists()).toBe(false)
+    expect(ownerWrap.find('.cm-shared-trial').exists()).toBe(false)
+  })
+
+  it('shows Stop sharing for owner/admin even after trial is kept, and clears state on logout + sequence guard', async () => {
+    state.sharedPage = { ...samplePage, trialState: 'kept', canDecideTrial: true }
+    const keptWrap = mount(SharedPageView)
+    await flushPromises()
+    expect(keptWrap.find('.cm-shared-stop-btn').exists()).toBe(true)
+    expect(keptWrap.find('.cm-shared-stop-btn').text()).toBe('Stop sharing')
+
+    // Sequence guard: a slow GET resolving after a newer vote does not overwrite it.
+    let resolveSlow!: (v: SharedPageData) => void
+    const slowGet = new Promise<SharedPageData>((r) => { resolveSlow = r })
+    vi.spyOn(api, 'sharedPage').mockReturnValueOnce(slowGet)
+    vi.spyOn(api, 'voteSharedTrial').mockResolvedValueOnce({ ...samplePage, trialState: 'kept' })
+
+    const pGet = actions.loadSharedPage('s-1')
+    await actions.voteSharedTrial('keep')
+    expect(state.sharedPage?.trialState).toBe('kept')
+    resolveSlow({ ...samplePage, trialState: 'review' })
+    await pGet
+    expect(state.sharedPage?.trialState).toBe('kept')
+
+    // Logout clears shared page state and exits shared view.
+    vi.spyOn(api, 'logout').mockResolvedValueOnce(undefined)
+    await actions.logout()
+    expect(state.sharedPage).toBeNull()
+    expect(state.sharedPageEnabled).toBe(false)
+    expect(state.ui.view).toBe('chat')
   })
 
   it('shows owner-only key management in Settings and hides it for plain members', async () => {
     vi.spyOn(api, 'listInvites').mockResolvedValue([])
     vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, rating: 'g' })
     vi.spyOn(api, 'dndCampaigns').mockResolvedValue([])
+    vi.spyOn(api, 'sharedPage').mockResolvedValue(samplePage)
     const listSpy = vi.spyOn(api, 'listSharedLineKeys').mockResolvedValue({
       keys: [
         {
@@ -194,7 +261,7 @@ describe('SharedPageView ("What we\'re building")', () => {
     await flushPromises()
     expect(listSpy).toHaveBeenCalledWith('s-1')
     expect(ownerWrap.find('.cm-shared-keys-card').exists()).toBe(true)
-    expect(ownerWrap.text()).toContain('Alpha Team')
+    expect(ownerWrap.text()).toContain("Alpha Team's copy is from today")
 
     await ownerWrap.find('#cm-shared-team-input').setValue('Beta Team')
     await ownerWrap.find('.cm-shared-keys-card .cm-shared-key-btn').trigger('click')
@@ -208,8 +275,8 @@ describe('SharedPageView ("What we\'re building")', () => {
     await flushPromises()
     expect(revokeSpy).toHaveBeenCalledWith('s-1', 'k-1')
 
-    // Twin: plain member Bob does NOT see the owner key card.
-    state.me = { id: 'u-bob', displayName: 'Bob' }
+    // Twin: plain member Cora does NOT see the owner key card.
+    state.me = { id: 'u-cora', displayName: 'Cora' }
     const memberWrap = mount(SettingsView)
     await flushPromises()
     expect(memberWrap.find('.cm-shared-keys-card').exists()).toBe(false)
@@ -221,6 +288,7 @@ describe('SharedPageView ("What we\'re building")', () => {
     }
     const css = fsMod.readFileSync('src/styles/ship.css', 'utf8')
     expect(css).toContain('.cm-shared-nav')
+    expect(css).toContain('.cm-shared-stop-btn')
     expect(css).toContain('.cm-shared-ask')
     expect(css).toContain('min-height: var(--ship-touch-min)')
     expect(css).toContain('@media (prefers-reduced-motion: reduce)')

@@ -82,7 +82,7 @@ func setupSharedLinesEnv(t *testing.T) *sharedTestEnv {
 	env := &sharedTestEnv{
 		st:  st,
 		api: api,
-		now: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+		now: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), // Monday
 	}
 	api.SetSharedClock(func() time.Time { return env.now })
 
@@ -210,7 +210,6 @@ func TestSharedLinesRefusedFieldsKeepOldLines(t *testing.T) {
 		t.Fatalf("seed PUT failed: %d %s", resp.StatusCode, string(raw))
 	}
 
-	// Build 41 valid lines for max-lines test.
 	var fortyOne []map[string]any
 	for i := 0; i < 41; i++ {
 		fortyOne = append(fortyOne, map[string]any{
@@ -264,7 +263,6 @@ func TestSharedLinesRefusedFieldsKeepOldLines(t *testing.T) {
 			if r.StatusCode != http.StatusBadRequest {
 				t.Fatalf("%s: want 400, got %d (%s)", tc.name, r.StatusCode, string(b))
 			}
-			// Verify the original line stayed intact.
 			gr, gb := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
 			if gr.StatusCode != http.StatusOK {
 				t.Fatalf("GET after %s: want 200, got %d", tc.name, gr.StatusCode)
@@ -279,7 +277,7 @@ func TestSharedLinesRefusedFieldsKeepOldLines(t *testing.T) {
 		})
 	}
 
-	// Positive twin: exact boundary lengths (120 title, 200 question, 60 choice, 160 against, 500 note, 5 notes) pass.
+	// Positive twin: exact boundary lengths pass.
 	boundaryBody := fmt.Sprintf(`{
 		"v": 1,
 		"lines": [{
@@ -317,7 +315,14 @@ func TestSharedLinesAccessAndKeyIsolation(t *testing.T) {
 		t.Fatalf("add bob: %v", err)
 	}
 
-	// Mint a persona key on Server A.
+	// Before any key or trial exists, Enabled is false (menu hidden).
+	_, rawInit := doSharedReq(t, env.srv, "GET", "/api/servers/"+svA.ID+"/shared-lines", aliceTok, "", "", "")
+	var vInit store.SharedPageView
+	_ = json.Unmarshal(rawInit, &vInit)
+	if vInit.Enabled {
+		t.Fatalf("expected enabled=false before any key or trial exists")
+	}
+
 	persona, err := env.st.CreatePersona(ctx, svA.ID, alice.ID, "helper", "Helper", "host", "helper-1")
 	if err != nil {
 		t.Fatalf("create persona: %v", err)
@@ -327,24 +332,33 @@ func TestSharedLinesAccessAndKeyIsolation(t *testing.T) {
 		t.Fatalf("mint persona key: %v", err)
 	}
 
-	// Owner mints a shared-lines key; non-owner Bob gets 403; stranger Cora gets 404.
+	// Non-owner Bob -> 403 on keys; stranger Cora -> 404 on everything.
 	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svA.ID+"/shared-lines/keys", bobTok, "", "", `{"teamName":"Bob Team"}`); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("member mint key: want 403, got %d", r.StatusCode)
 	}
 	if r, _ := doSharedReq(t, env.srv, "GET", "/api/servers/"+svA.ID+"/shared-lines/keys", bobTok, "", "", ""); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("member list keys: want 403, got %d", r.StatusCode)
 	}
-	if r, _ := doSharedReq(t, env.srv, "GET", "/api/servers/"+svA.ID+"/shared-lines", coraTok, "", "", ""); r.StatusCode != http.StatusNotFound {
-		t.Fatalf("stranger GET shared page: want 404, got %d", r.StatusCode)
-	}
-	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svA.ID+"/shared-lines/trial", coraTok, "", "", `{"choice":"keep"}`); r.StatusCode != http.StatusNotFound {
-		t.Fatalf("stranger POST trial: want 404, got %d", r.StatusCode)
-	}
-	if r, _ := doSharedReq(t, env.srv, "GET", "/api/servers/"+svA.ID+"/shared-lines/keys", coraTok, "", "", ""); r.StatusCode != http.StatusNotFound {
-		t.Fatalf("stranger GET keys: want 404, got %d", r.StatusCode)
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/servers/" + svA.ID + "/shared-lines", ""},
+		{"POST", "/api/servers/" + svA.ID + "/shared-lines/trial", `{"choice":"keep"}`},
+		{"POST", "/api/servers/" + svA.ID + "/shared-lines/stop", `{}`},
+		{"GET", "/api/servers/" + svA.ID + "/shared-lines/keys", ""},
+	} {
+		if r, _ := doSharedReq(t, env.srv, tc.method, tc.path, coraTok, "", "", tc.body); r.StatusCode != http.StatusNotFound {
+			t.Fatalf("stranger %s %s: want 404, got %d", tc.method, tc.path, r.StatusCode)
+		}
 	}
 
 	keyID, secret := mintSharedKeyViaAPI(t, env.srv, svA.ID, aliceTok, "Alpha Team")
+
+	// With an active key, Enabled becomes true.
+	_, rawAfterKey := doSharedReq(t, env.srv, "GET", "/api/servers/"+svA.ID+"/shared-lines", aliceTok, "", "", "")
+	var vAfterKey store.SharedPageView
+	_ = json.Unmarshal(rawAfterKey, &vAfterKey)
+	if !vAfterKey.Enabled {
+		t.Fatalf("expected enabled=true once a key exists")
+	}
 
 	// Listing keys never returns the plaintext secret again.
 	listResp, listRaw := doSharedReq(t, env.srv, "GET", "/api/servers/"+svA.ID+"/shared-lines/keys", aliceTok, "", "", "")
@@ -355,19 +369,22 @@ func TestSharedLinesAccessAndKeyIsolation(t *testing.T) {
 		t.Fatalf("key list leaked raw secret!")
 	}
 
-	// Persona key gets 403 on every shared-lines endpoint (both Bearer and ?key=).
+	// Persona key (Bearer, raw Authorization, or ?key=) gets 403 on every shared-lines endpoint.
 	validPayload := `{"v":1,"lines":[{"ref":"ref0000000000001","title":"Ship speed","with":"us","state":"working","waits":"nobody","question":null,"notes":[]}]}`
 	for _, tc := range []struct{ method, path, authHdr, qKey, body string }{
 		{"GET", "/api/servers/" + svA.ID + "/shared-lines", "Bearer " + personaKey, "", ""},
+		{"GET", "/api/servers/" + svA.ID + "/shared-lines", personaKey, "", ""},
 		{"GET", "/api/servers/" + svA.ID + "/shared-lines", "", personaKey, ""},
 		{"PUT", "/api/servers/" + svA.ID + "/shared-lines", "Bearer " + personaKey, "", validPayload},
+		{"PUT", "/api/servers/" + svA.ID + "/shared-lines", personaKey, "", validPayload},
 		{"POST", "/api/servers/" + svA.ID + "/shared-lines/trial", "Bearer " + personaKey, "", `{"choice":"keep"}`},
+		{"POST", "/api/servers/" + svA.ID + "/shared-lines/stop", "Bearer " + personaKey, "", `{}`},
 		{"GET", "/api/servers/" + svA.ID + "/shared-lines/keys", "Bearer " + personaKey, "", ""},
 		{"POST", "/api/servers/" + svA.ID + "/shared-lines/keys", "Bearer " + personaKey, "", `{"teamName":"X"}`},
 	} {
 		r, b := doSharedReq(t, env.srv, tc.method, tc.path, "", tc.authHdr, tc.qKey, tc.body)
 		if r.StatusCode != http.StatusForbidden {
-			t.Fatalf("persona %s %s: want 403, got %d (%s)", tc.method, tc.path, r.StatusCode, string(b))
+			t.Fatalf("persona %s %s (auth=%q): want 403, got %d (%s)", tc.method, tc.path, tc.authHdr, r.StatusCode, string(b))
 		}
 	}
 
@@ -376,24 +393,28 @@ func TestSharedLinesAccessAndKeyIsolation(t *testing.T) {
 		t.Fatalf("human cookie PUT: want 403, got %d", r.StatusCode)
 	}
 
-	// Shared-lines key gets 403 everywhere else (including lowercase bearer, ?key=, and another server).
+	// Shared-lines key (Bearer, lowercase bearer, raw Authorization without Bearer, or ?key=) gets 403 everywhere else.
 	for _, tc := range []struct{ method, path, authHdr, qKey, body string }{
 		{"GET", "/api/me", "Bearer " + secret, "", ""},
 		{"GET", "/api/me", "bearer " + secret, "", ""},
+		{"GET", "/api/me", secret, "", ""},
 		{"GET", "/api/servers", "Bearer " + secret, "", ""},
 		{"GET", "/api/servers/" + svA.ID + "/shared-lines", "Bearer " + secret, "", ""},
 		{"POST", "/api/servers/" + svA.ID + "/shared-lines/trial", "Bearer " + secret, "", `{"choice":"keep"}`},
+		{"POST", "/api/servers/" + svA.ID + "/shared-lines/stop", "Bearer " + secret, "", `{}`},
 		{"GET", "/api/servers/" + svA.ID + "/shared-lines/keys", "Bearer " + secret, "", ""},
 		{"GET", "/api/persona/rooms", "Bearer " + secret, "", ""},
+		{"GET", "/api/persona/rooms", secret, "", ""},
 		{"GET", "/api/persona/rooms", "", secret, ""},
 		{"GET", "/gateway", "Bearer " + secret, "", ""},
 		{"GET", "/gateway", "", secret, ""},
+		{"PUT", "/api/servers/" + svA.ID + "/shared-lines", secret, "", validPayload},
 		{"PUT", "/api/servers/" + svA.ID + "/shared-lines", "", secret, validPayload},
 		{"PUT", "/api/servers/" + svB.ID + "/shared-lines", "Bearer " + secret, "", validPayload},
 	} {
 		r, b := doSharedReq(t, env.srv, tc.method, tc.path, "", tc.authHdr, tc.qKey, tc.body)
 		if r.StatusCode != http.StatusForbidden {
-			t.Fatalf("shared-lines key %s %s: want 403, got %d (%s)", tc.method, tc.path, r.StatusCode, string(b))
+			t.Fatalf("shared-lines key %s %s (auth=%q q=%q): want 403, got %d (%s)", tc.method, tc.path, tc.authHdr, tc.qKey, r.StatusCode, string(b))
 		}
 	}
 
@@ -407,8 +428,8 @@ func TestSharedLinesAccessAndKeyIsolation(t *testing.T) {
 	}
 	var view store.SharedPageView
 	_ = json.Unmarshal(gb, &view)
-	if len(view.Lines) != 1 || view.Lines[0].TeamName != "Alpha Team" {
-		t.Fatalf("unexpected view for Bob: %+v", view)
+	if len(view.Lines) != 1 || view.Lines[0].TeamName != "Alpha Team" || view.CanDecideTrial {
+		t.Fatalf("unexpected view for member Bob: %+v", view)
 	}
 
 	// Non-owner Bob cannot revoke; owner Alice revokes in one tap -> lines gone, key returns 401.
@@ -430,6 +451,17 @@ func TestSharedLinesAccessAndKeyIsolation(t *testing.T) {
 	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svA.ID+"/shared-lines", "", "Bearer "+secret, "", validPayload); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked key PUT: want 401, got %d", r.StatusCode)
 	}
+
+	// Revoking a key before any trial started makes Enabled false again.
+	svNoTrial := makeSharedServer(t, env.st, alice, "notrial")
+	kTmp, _ := mintSharedKeyViaAPI(t, env.srv, svNoTrial.ID, aliceTok, "Temp Team")
+	_, _ = doSharedReq(t, env.srv, "DELETE", "/api/servers/"+svNoTrial.ID+"/shared-lines/keys/"+kTmp, aliceTok, "", "", "")
+	_, rawGone := doSharedReq(t, env.srv, "GET", "/api/servers/"+svNoTrial.ID+"/shared-lines", aliceTok, "", "", "")
+	var vGone store.SharedPageView
+	_ = json.Unmarshal(rawGone, &vGone)
+	if vGone.Enabled {
+		t.Fatalf("expected enabled=false after revoking only key when no trial exists")
+	}
 }
 
 func TestSharedLinesOrderingFreshnessAndNoLongerShared(t *testing.T) {
@@ -438,9 +470,9 @@ func TestSharedLinesOrderingFreshnessAndNoLongerShared(t *testing.T) {
 
 	alice, aliceTok := makeSharedUser(t, env.st, "Alice")
 	sv := makeSharedServer(t, env.st, alice, "order")
-	_, secret := mintSharedKeyViaAPI(t, env.srv, sv.ID, aliceTok, "Alpha Team")
+	_, secAlpha := mintSharedKeyViaAPI(t, env.srv, sv.ID, aliceTok, "Alpha Team")
+	_, secBeta := mintSharedKeyViaAPI(t, env.srv, sv.ID, aliceTok, "Beta Team")
 
-	// Before any sync: copyAge is "none".
 	_, raw0 := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
 	var v0 store.SharedPageView
 	_ = json.Unmarshal(raw0, &v0)
@@ -448,7 +480,7 @@ func TestSharedLinesOrderingFreshnessAndNoLongerShared(t *testing.T) {
 		t.Fatalf("before sync: want none/not_started, got %s/%s", v0.CopyAge, v0.TrialState)
 	}
 
-	payload := `{
+	payloadAlpha := `{
 		"v": 1,
 		"lines": [
 			{"ref":"ref0000000000005","title":"Retired task","with":"us","state":"no_longer_shared","waits":"nobody","question":null,"notes":[]},
@@ -458,12 +490,16 @@ func TestSharedLinesOrderingFreshnessAndNoLongerShared(t *testing.T) {
 			{"ref":"ref0000000000001","title":"Needs a person","with":"both","state":"waiting","waits":"a_person","question":{"text":"Pick a color","choices":["Blue","Gold"],"against":"Gold is brighter at night"},"notes":[{"text":"Ready for input"}]}
 		]
 	}`
-	if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secret, "", payload); r.StatusCode != http.StatusOK {
-		t.Fatalf("PUT failed: %d %s", r.StatusCode, string(b))
+	payloadBeta := `{"v":1,"lines":[{"ref":"refb000000000001","title":"Beta work","with":"us","state":"working","waits":"nobody","question":null,"notes":[]}]}`
+
+	if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secAlpha, "", payloadAlpha); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT alpha failed: %d %s", r.StatusCode, string(b))
+	}
+	if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secBeta, "", payloadBeta); r.StatusCode != http.StatusOK {
+		t.Fatalf("PUT beta failed: %d %s", r.StatusCode, string(b))
 	}
 
 	_, raw1 := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
-	// Ensure no exact timestamps or date strings leak in the human-facing JSON.
 	rawStr := string(raw1)
 	for _, forbidden := range []string{"2026-", "updatedAt", "createdAt", "lastSyncAt", "noLongerSharedSince"} {
 		if strings.Contains(rawStr, forbidden) {
@@ -472,10 +508,10 @@ func TestSharedLinesOrderingFreshnessAndNoLongerShared(t *testing.T) {
 	}
 	var v1 store.SharedPageView
 	_ = json.Unmarshal(raw1, &v1)
-	if v1.CopyAge != "today" {
-		t.Fatalf("want copyAge=today, got %q", v1.CopyAge)
+	if v1.CopyAge != "today" || len(v1.Teams) != 2 || v1.Teams[0].TeamName != "Alpha Team" || v1.Teams[0].CopyAge != "today" || v1.Teams[1].TeamName != "Beta Team" || v1.Teams[1].CopyAge != "today" {
+		t.Fatalf("unexpected per-team freshness: %+v", v1.Teams)
 	}
-	wantOrder := []string{"ref0000000000001", "ref0000000000002", "ref0000000000003", "ref0000000000004", "ref0000000000005"}
+	wantOrder := []string{"ref0000000000001", "ref0000000000002", "refb000000000001", "ref0000000000003", "ref0000000000004", "ref0000000000005"}
 	if len(v1.Lines) != len(wantOrder) {
 		t.Fatalf("want %d lines, got %d", len(wantOrder), len(v1.Lines))
 	}
@@ -485,66 +521,62 @@ func TestSharedLinesOrderingFreshnessAndNoLongerShared(t *testing.T) {
 		}
 	}
 
-	// At +12h, resend the same payload: no_longer_shared still visible at +23h (original timer preserved).
+	// At +12h resend Alpha only: at +23h no_longer_shared still visible.
 	env.now = env.now.Add(12 * time.Hour)
-	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secret, "", payload); r.StatusCode != http.StatusOK {
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secAlpha, "", payloadAlpha); r.StatusCode != http.StatusOK {
 		t.Fatalf("resend +12h failed: %d", r.StatusCode)
 	}
 	env.now = env.now.Add(11 * time.Hour) // +23h total
 	_, raw23 := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
 	var v23 store.SharedPageView
 	_ = json.Unmarshal(raw23, &v23)
-	if len(v23.Lines) != 5 {
-		t.Fatalf("at +23h: want 5 lines (no_longer_shared still visible), got %d", len(v23.Lines))
+	if len(v23.Lines) != 6 {
+		t.Fatalf("at +23h: want 6 lines, got %d", len(v23.Lines))
 	}
 
-	// At +24h01m: no_longer_shared is gone!
+	// At +24h01m: no_longer_shared is gone; Alpha is "today" (+12h01m ago), Beta is "older" (+24h01m ago).
 	env.now = env.now.Add(61 * time.Minute)
 	_, raw24 := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
 	var v24 store.SharedPageView
 	_ = json.Unmarshal(raw24, &v24)
-	if len(v24.Lines) != 4 {
-		t.Fatalf("at +24h01m: want 4 lines (no_longer_shared expired), got %d", len(v24.Lines))
+	if len(v24.Lines) != 5 {
+		t.Fatalf("at +24h01m: want 5 lines (no_longer_shared expired), got %d", len(v24.Lines))
+	}
+	if v24.Teams[0].CopyAge != "today" || v24.Teams[1].CopyAge != "older" {
+		t.Fatalf("at +24h01m: want Alpha=today, Beta=older; got %+v", v24.Teams)
 	}
 
-	// At +27h: resending the same payload does NOT resurrect the expired no_longer_shared line.
+	// At +27h: resending Alpha does NOT resurrect the retired no_longer_shared line.
 	env.now = env.now.Add(3 * time.Hour)
-	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secret, "", payload); r.StatusCode != http.StatusOK {
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+secAlpha, "", payloadAlpha); r.StatusCode != http.StatusOK {
 		t.Fatalf("resend +27h failed: %d", r.StatusCode)
 	}
 	_, raw27 := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
 	var v27 store.SharedPageView
 	_ = json.Unmarshal(raw27, &v27)
-	if len(v27.Lines) != 4 {
+	if len(v27.Lines) != 5 {
 		t.Fatalf("at +27h after resend: retired line must stay gone, got %d lines", len(v27.Lines))
-	}
-
-	// Advance +25h without syncing: copyAge becomes "older".
-	env.now = env.now.Add(25 * time.Hour)
-	_, rawOld := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
-	var vOld store.SharedPageView
-	_ = json.Unmarshal(rawOld, &vOld)
-	if vOld.CopyAge != "older" {
-		t.Fatalf("after 25h without sync: want copyAge=older, got %q", vOld.CopyAge)
 	}
 }
 
-func TestSharedLinesSevenDayTrial(t *testing.T) {
+func TestSharedLinesSevenDayTrialAndStopAndRestart(t *testing.T) {
 	env := setupSharedLinesEnv(t)
 	defer env.cleanup()
 	ctx := context.Background()
 
-	alice, aliceTok := makeSharedUser(t, env.st, "Alice")
-	bob, bobTok := makeSharedUser(t, env.st, "Bob")
+	alice, aliceTok := makeSharedUser(t, env.st, "Alice") // owner
+	bob, bobTok := makeSharedUser(t, env.st, "Bob")       // admin
+	cora, coraTok := makeSharedUser(t, env.st, "Cora")    // plain member
 	oneLine := `{"v":1,"lines":[{"ref":"ref0000000000001","title":"Shared goal","with":"both","state":"working","waits":"nobody","question":null,"notes":[]}]}`
 
-	// Scenario 1: Both keep after 7 days.
+	// Scenario 1: Owner + Admin keep (durable kept_at), Member Cora gets 403, voter leaves after kept, then owner stops, then new key restarts.
 	svKeep := makeSharedServer(t, env.st, alice, "keep")
-	_ = env.st.AddServerMember(ctx, svKeep.ID, bob.ID, "member")
-	_, secKeep := mintSharedKeyViaAPI(t, env.srv, svKeep.ID, aliceTok, "Alpha Team")
+	_ = env.st.AddServerMember(ctx, svKeep.ID, bob.ID, "admin")
+	_ = env.st.AddServerMember(ctx, svKeep.ID, cora.ID, "member")
+	_, secOld := mintSharedKeyViaAPI(t, env.srv, svKeep.ID, aliceTok, "Alpha Team")
 
 	// Empty PUT does NOT start the 7-day clock.
-	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secKeep, "", `{"v":1,"lines":[]}`); r.StatusCode != http.StatusOK {
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secOld, "", `{"v":1,"lines":[]}`); r.StatusCode != http.StatusOK {
 		t.Fatalf("empty PUT failed: %d", r.StatusCode)
 	}
 	_, rawEmpty := doSharedReq(t, env.srv, "GET", "/api/servers/"+svKeep.ID+"/shared-lines", aliceTok, "", "", "")
@@ -554,30 +586,49 @@ func TestSharedLinesSevenDayTrial(t *testing.T) {
 		t.Fatalf("empty PUT must not start trial, got %q", vEmpty.TrialState)
 	}
 
-	// First real line starts the 7-day clock.
-	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secKeep, "", oneLine); r.StatusCode != http.StatusOK {
+	// First real line starts the clock on Monday June 1, 2026 (day 10 = Thursday June 11).
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secOld, "", oneLine); r.StatusCode != http.StatusOK {
 		t.Fatalf("first real PUT failed: %d", r.StatusCode)
 	}
 	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/trial", aliceTok, "", "", `{"choice":"keep"}`); r.StatusCode != http.StatusConflict {
 		t.Fatalf("vote before day 7: want 409, got %d", r.StatusCode)
 	}
 
-	// Scenario 2: One says let_go on day 7 -> ended immediately, lines deleted, PUT refused.
-	svLetGo := makeSharedServer(t, env.st, alice, "letgo")
-	_ = env.st.AddServerMember(ctx, svLetGo.ID, bob.ID, "member")
-	_, secLetGo := mintSharedKeyViaAPI(t, env.srv, svLetGo.ID, aliceTok, "Alpha Team")
-	_, _ = doSharedReq(t, env.srv, "PUT", "/api/servers/"+svLetGo.ID+"/shared-lines", "", "Bearer "+secLetGo, "", oneLine)
+	// Scenario 2: Day-10 auto-end via PUT BEFORE ANY GET.
+	svPutAutoEnd := makeSharedServer(t, env.st, alice, "putautoend")
+	_ = env.st.AddServerMember(ctx, svPutAutoEnd.ID, bob.ID, "admin")
+	_, secAuto := mintSharedKeyViaAPI(t, env.srv, svPutAutoEnd.ID, aliceTok, "Alpha Team")
+	_, _ = doSharedReq(t, env.srv, "PUT", "/api/servers/"+svPutAutoEnd.ID+"/shared-lines", "", "Bearer "+secAuto, "", oneLine)
 
-	// Scenario 3: Only one person keeps before day 8 -> auto-ended on day 8.
-	svExpire := makeSharedServer(t, env.st, alice, "expire")
-	_ = env.st.AddServerMember(ctx, svExpire.ID, bob.ID, "member")
-	_, secExpire := mintSharedKeyViaAPI(t, env.srv, svExpire.ID, aliceTok, "Alpha Team")
-	_, _ = doSharedReq(t, env.srv, "PUT", "/api/servers/"+svExpire.ID+"/shared-lines", "", "Bearer "+secExpire, "", oneLine)
-
-	// Jump to day 7 + 1 minute.
+	// Jump to day 7 + 1 minute (Monday June 8).
 	env.now = env.now.Add(7*24*time.Hour + time.Minute)
 
-	// svKeep: Alice votes keep -> still review (keepCount=1); Bob votes keep -> kept!
+	// Plain member Cora gets 403 on /trial and /stop, and sees canDecideTrial=false.
+	_, rawCora := doSharedReq(t, env.srv, "GET", "/api/servers/"+svKeep.ID+"/shared-lines", coraTok, "", "", "")
+	var vCora store.SharedPageView
+	_ = json.Unmarshal(rawCora, &vCora)
+	if vCora.TrialState != "review" || vCora.CanDecideTrial || vCora.ReviewUntilWeekday != "" {
+		t.Fatalf("member Cora should not see trial controls: %+v", vCora)
+	}
+	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/trial", coraTok, "", "", `{"choice":"keep"}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("member Cora vote: want 403, got %d", r.StatusCode)
+	}
+	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/stop", coraTok, "", "", `{}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("member Cora stop: want 403, got %d", r.StatusCode)
+	}
+
+	// Owner Alice sees review + weekday "Thursday" (day 10 = June 11, 2026) with no timestamps in JSON.
+	_, rawAliceRev := doSharedReq(t, env.srv, "GET", "/api/servers/"+svKeep.ID+"/shared-lines", aliceTok, "", "", "")
+	if strings.Contains(string(rawAliceRev), "2026-") {
+		t.Fatalf("review GET leaked timestamp: %s", string(rawAliceRev))
+	}
+	var vAliceRev store.SharedPageView
+	_ = json.Unmarshal(rawAliceRev, &vAliceRev)
+	if vAliceRev.TrialState != "review" || !vAliceRev.CanDecideTrial || vAliceRev.ReviewUntilWeekday != "Thursday" {
+		t.Fatalf("owner Alice review view unexpected: %+v", vAliceRev)
+	}
+
+	// Alice votes keep on svKeep and svPutAutoEnd.
 	rA, bA := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/trial", aliceTok, "", "", `{"choice":"keep"}`)
 	if rA.StatusCode != http.StatusOK {
 		t.Fatalf("Alice keep vote: want 200, got %d (%s)", rA.StatusCode, string(bA))
@@ -587,39 +638,108 @@ func TestSharedLinesSevenDayTrial(t *testing.T) {
 	if vA.TrialState != "review" || vA.KeepCount != 1 || vA.MyVote != "keep" {
 		t.Fatalf("after 1 keep: want review/1/keep, got %+v", vA)
 	}
+	_, _ = doSharedReq(t, env.srv, "POST", "/api/servers/"+svPutAutoEnd.ID+"/shared-lines/trial", aliceTok, "", "", `{"choice":"keep"}`)
+
+	// At day 9 + 12h (inside 3-day window), svPutAutoEnd is STILL in review (not auto-ended at day 8!).
+	env.now = env.now.Add(2*24*time.Hour + 12*time.Hour)
+	_, rawDay9 := doSharedReq(t, env.srv, "GET", "/api/servers/"+svPutAutoEnd.ID+"/shared-lines", aliceTok, "", "", "")
+	var vDay9 store.SharedPageView
+	_ = json.Unmarshal(rawDay9, &vDay9)
+	if vDay9.TrialState != "review" || len(vDay9.Lines) != 1 {
+		t.Fatalf("at day 9.5: want still review with 1 line, got %+v", vDay9)
+	}
+
+	// Admin Bob votes keep on svKeep -> kept (kept_at persisted)!
 	rB, bB := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/trial", bobTok, "", "", `{"choice":"keep"}`)
 	if rB.StatusCode != http.StatusOK {
-		t.Fatalf("Bob keep vote: want 200, got %d (%s)", rB.StatusCode, string(bB))
+		t.Fatalf("Admin Bob keep vote: want 200, got %d (%s)", rB.StatusCode, string(bB))
 	}
 	var vB store.SharedPageView
 	_ = json.Unmarshal(bB, &vB)
 	if vB.TrialState != "kept" || len(vB.Lines) != 1 {
-		t.Fatalf("after 2 keeps: want kept with 1 line, got %+v", vB)
+		t.Fatalf("after owner+admin keep: want kept with 1 line, got %+v", vB)
 	}
 
-	// svLetGo: Alice says keep, Bob says let_go -> immediately ended & lines deleted.
-	_, _ = doSharedReq(t, env.srv, "POST", "/api/servers/"+svLetGo.ID+"/shared-lines/trial", aliceTok, "", "", `{"choice":"keep"}`)
-	rLG, bLG := doSharedReq(t, env.srv, "POST", "/api/servers/"+svLetGo.ID+"/shared-lines/trial", bobTok, "", "", `{"choice":"let_go"}`)
-	if rLG.StatusCode != http.StatusOK {
-		t.Fatalf("Bob let_go: want 200, got %d (%s)", rLG.StatusCode, string(bLG))
+	// Post-kept: any vote on /trial (including let_go) returns 409 and lines stay!
+	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/trial", bobTok, "", "", `{"choice":"let_go"}`); r.StatusCode != http.StatusConflict {
+		t.Fatalf("post-kept let_go on /trial: want 409, got %d", r.StatusCode)
 	}
-	var vLG store.SharedPageView
-	_ = json.Unmarshal(bLG, &vLG)
-	if vLG.TrialState != "ended" || len(vLG.Lines) != 0 {
-		t.Fatalf("after let_go: want ended with 0 lines, got %+v", vLG)
-	}
-	// Further PUT after trial ended must be refused (409) and keep 0 lines.
-	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svLetGo.ID+"/shared-lines", "", "Bearer "+secLetGo, "", oneLine); r.StatusCode != http.StatusConflict {
-		t.Fatalf("PUT after trial ended: want 409, got %d", r.StatusCode)
+	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/trial", aliceTok, "", "", `{"choice":"keep"}`); r.StatusCode != http.StatusConflict {
+		t.Fatalf("post-kept keep on /trial: want 409, got %d", r.StatusCode)
 	}
 
-	// svExpire: only Alice votes keep on day 7; jump past day 8 -> auto-ended & lines deleted.
-	_, _ = doSharedReq(t, env.srv, "POST", "/api/servers/"+svExpire.ID+"/shared-lines/trial", aliceTok, "", "", `{"choice":"keep"}`)
-	env.now = env.now.Add(24 * time.Hour) // day 8 + 1m
-	_, bExp := doSharedReq(t, env.srv, "GET", "/api/servers/"+svExpire.ID+"/shared-lines", bobTok, "", "", "")
-	var vExp store.SharedPageView
-	_ = json.Unmarshal(bExp, &vExp)
-	if vExp.TrialState != "ended" || len(vExp.Lines) != 0 {
-		t.Fatalf("after day 8 with <2 keeps: want ended with 0 lines, got %+v", vExp)
+	// Jump past day 10 (now = day 10 + 1h):
+	env.now = env.now.Add(13 * time.Hour)
+
+	// Voter Bob is demoted to member AFTER kept -> svKeep stays kept and lines STAY!
+	if _, err := env.st.UpdateServerMemberRole(ctx, svKeep.ID, alice.ID, bob.ID, "member"); err != nil {
+		t.Fatalf("demote bob: %v", err)
+	}
+	_, rawAfterLeave := doSharedReq(t, env.srv, "GET", "/api/servers/"+svKeep.ID+"/shared-lines", aliceTok, "", "", "")
+	var vAfterLeave store.SharedPageView
+	_ = json.Unmarshal(rawAfterLeave, &vAfterLeave)
+	if vAfterLeave.TrialState != "kept" || len(vAfterLeave.Lines) != 1 {
+		t.Fatalf("after kept voter demotion past day 10: want kept with 1 line, got %+v", vAfterLeave)
+	}
+
+	// svPutAutoEnd: day 10 passed with only 1 keep; PUT runs BEFORE any GET -> 409 AND 0 lines in DB!
+	rAutoPut, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svPutAutoEnd.ID+"/shared-lines", "", "Bearer "+secAuto, "", oneLine)
+	if rAutoPut.StatusCode != http.StatusConflict {
+		t.Fatalf("day 10 PUT before GET: want 409, got %d", rAutoPut.StatusCode)
+	}
+	_, rawAutoAfter := doSharedReq(t, env.srv, "GET", "/api/servers/"+svPutAutoEnd.ID+"/shared-lines", aliceTok, "", "", "")
+	var vAutoAfter store.SharedPageView
+	_ = json.Unmarshal(rawAutoAfter, &vAutoAfter)
+	if vAutoAfter.TrialState != "ended" || len(vAutoAfter.Lines) != 0 {
+		t.Fatalf("after day-10 PUT auto-end: want ended with 0 lines, got %+v", vAutoAfter)
+	}
+
+	// Post-kept Stop sharing: member Cora -> 403; demoted Bob -> 403; owner Alice -> 200 (ended, 0 lines, old key PUT 409).
+	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/stop", coraTok, "", "", `{}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("post-kept member Cora stop: want 403, got %d", r.StatusCode)
+	}
+	if r, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/stop", bobTok, "", "", `{}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("post-kept demoted Bob stop: want 403, got %d", r.StatusCode)
+	}
+	rStop, bStop := doSharedReq(t, env.srv, "POST", "/api/servers/"+svKeep.ID+"/shared-lines/stop", aliceTok, "", "", `{}`)
+	if rStop.StatusCode != http.StatusOK {
+		t.Fatalf("post-kept owner stop: want 200, got %d (%s)", rStop.StatusCode, string(bStop))
+	}
+	var vStop store.SharedPageView
+	_ = json.Unmarshal(bStop, &vStop)
+	if vStop.TrialState != "ended" || len(vStop.Lines) != 0 || !vStop.Enabled {
+		t.Fatalf("after owner stop: want ended/0 lines/enabled=true, got %+v", vStop)
+	}
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secOld, "", oneLine); r.StatusCode != http.StatusConflict {
+		t.Fatalf("old key PUT after stop: want 409, got %d", r.StatusCode)
+	}
+
+	// After the end: a NEW key made by the owner starts a fresh week on its first non-empty lines, with old votes gone; old key stays 409.
+	_, secNew := mintSharedKeyViaAPI(t, env.srv, svKeep.ID, aliceTok, "Alpha Team")
+	// Empty PUT with new key does NOT restart.
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secNew, "", `{"v":1,"lines":[]}`); r.StatusCode != http.StatusConflict {
+		t.Fatalf("empty PUT with new key after end: want 409, got %d", r.StatusCode)
+	}
+	// First non-empty PUT with new key starts a brand-new week!
+	if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secNew, "", oneLine); r.StatusCode != http.StatusOK {
+		t.Fatalf("new key non-empty PUT after end: want 200, got %d (%s)", r.StatusCode, string(b))
+	}
+	// Old key STILL stays refused (409) even during the new week.
+	if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+svKeep.ID+"/shared-lines", "", "Bearer "+secOld, "", oneLine); r.StatusCode != http.StatusConflict {
+		t.Fatalf("old key PUT during new week: want 409, got %d", r.StatusCode)
+	}
+	// New week is active with 1 line, and 7 days later opens fresh review with keepCount=0 (old votes cleared!).
+	_, rawNewActive := doSharedReq(t, env.srv, "GET", "/api/servers/"+svKeep.ID+"/shared-lines", aliceTok, "", "", "")
+	var vNewActive store.SharedPageView
+	_ = json.Unmarshal(rawNewActive, &vNewActive)
+	if vNewActive.TrialState != "active" || len(vNewActive.Lines) != 1 {
+		t.Fatalf("new week active state unexpected: %+v", vNewActive)
+	}
+	env.now = env.now.Add(7*24*time.Hour + time.Minute)
+	_, rawNewRev := doSharedReq(t, env.srv, "GET", "/api/servers/"+svKeep.ID+"/shared-lines", aliceTok, "", "", "")
+	var vNewRev store.SharedPageView
+	_ = json.Unmarshal(rawNewRev, &vNewRev)
+	if vNewRev.TrialState != "review" || vNewRev.KeepCount != 0 || vNewRev.MyVote != "" {
+		t.Fatalf("new week day 7 must have 0 old votes, got %+v", vNewRev)
 	}
 }
