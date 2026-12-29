@@ -1070,6 +1070,7 @@ input, textarea, select { font-family: inherit; }
 .cm-mobile-usage { display: none; }
 @media (max-width: 760px) {
   .cm-roomhead.cm-mobile-hide { display: none; }
+  .cm-roomhead .cm-mobile-hide { display: none; }
   .cm-mobile-usage { display: none; }
 }
 .cm-topbar .cm-iconbtn.cm-mobile-pins { display: none; }
@@ -2984,10 +2985,6 @@ input, textarea, select { font-family: inherit; }
     align-items: center;
     justify-content: center;
     padding: 16px;
-  }
-  .cm-roomhead.is-working-mobile .cm-notif-btn {
-    min-height: 44px;
-    padding: 0 10px;
   }
 }
 

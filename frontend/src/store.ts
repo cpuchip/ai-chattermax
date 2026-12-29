@@ -1403,6 +1403,7 @@ export const actions = {
       void this.loadDndRoster(preserveRoomId)
       void this.loadPins(preserveRoomId)
       void this.loadRoomTasks(preserveRoomId)
+      void this.loadRoomNotifPref(preserveRoomId)
     } else if (state.rooms.length && !state.rooms.some((r) => r.id === state.currentRoomId)) {
       this.selectRoom(state.rooms[0].id)
     } else if (!state.rooms.length) {

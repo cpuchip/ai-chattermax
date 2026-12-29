@@ -807,6 +807,7 @@ func (h *Handler) prepareMentions(ctx context.Context, roomID string, msg store.
 		quiet, qerr := h.store.IsRoomNotifQuiet(ctx, uid, roomID, kind, msg.SenderKind)
 		if qerr != nil {
 			log.Printf("gateway mentions: quiet check: %v", qerr)
+			return
 		}
 		id, createdAt, err := h.store.CreateNotificationWithQuiet(ctx, uid, kind, msg.ID, roomID, quiet)
 		if err != nil {
