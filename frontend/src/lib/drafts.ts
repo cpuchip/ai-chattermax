@@ -352,11 +352,11 @@ export function cardDraftKeyFor(userId: string, cardKey: string): string {
 export function parseCardDraftKey(key: string): { userId: string; cardKey: string } | null {
   if (!key || !key.startsWith(CARD_DRAFT_KEY_PREFIX)) return null
   const rest = key.slice(CARD_DRAFT_KEY_PREFIX.length)
-  const parts = rest.split('.')
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null
+  const dot = rest.indexOf('.')
+  if (dot <= 0 || dot >= rest.length - 1) return null
   try {
-    const userId = decodeURIComponent(parts[0])
-    const cardKey = decodeURIComponent(parts[1])
+    const userId = decodeURIComponent(rest.slice(0, dot))
+    const cardKey = decodeURIComponent(rest.slice(dot + 1))
     if (!userId || !cardKey) return null
     return { userId, cardKey }
   } catch {

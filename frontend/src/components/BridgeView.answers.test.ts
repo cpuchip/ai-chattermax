@@ -1079,4 +1079,56 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     qc.unmount()
     wClosed.unmount()
   })
+
+  it('shows the 409 conflict prompt and deliberate Change button on the 360px phone lead card too', async () => {
+    const card = makeCard({ id: 'card-phone-409', title: 'Phone lead conflict?' })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([card]))
+
+    const freshCard = {
+      ...card,
+      rev: 1,
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Keep it', note: 'from desktop', at: '2026-12-29T06:01:00Z' }],
+    }
+    const conflictErr = Object.assign(new Error('already answered'), {
+      status: 409,
+      data: { code: 'answer_changed', card: freshCard },
+    })
+    const ansSpy = vi.spyOn(api, 'answerCard')
+      .mockRejectedValueOnce(conflictErr)
+      .mockResolvedValueOnce({
+        ...card,
+        rev: 1,
+        state: 'answered',
+        waitingOnIds: [],
+        waitingOn: [],
+        answers: [{ by: 'Alice', byId: 'u1', choice: 'Change one', note: '', at: '2026-12-29T06:02:00Z' }],
+      })
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    // Tap "Change one" directly on the phone lead card (cardOpen === false).
+    const leadChoice = w.findAll('.cm-bridge-mobile-lead-card .cm-qcard-choice').find((b) => b.text().includes('Change one'))
+    expect(leadChoice?.exists()).toBe(true)
+    await leadChoice!.trigger('click')
+    await flushPromises()
+
+    const banner = w.find('.cm-bridge-mobile-lead-card .cm-qcard-conflict')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('You already answered this on another device: Keep it ("from desktop")')
+
+    await banner.find('button').trigger('click')
+    await flushPromises()
+    expect(ansSpy).toHaveBeenCalledTimes(2)
+    expect(ansSpy).toHaveBeenLastCalledWith('card-phone-409', 1, 'Change one', '', '2026-12-29T06:01:00Z')
+    w.unmount()
+  })
 })

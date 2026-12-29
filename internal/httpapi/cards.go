@@ -13,9 +13,17 @@ import (
 
 // CardBroadcaster pushes room-scoped card updates and committed wake notices.
 type CardBroadcaster interface {
-	BroadcastCardChanged(roomID string, humanCard store.CardView, personaCard *store.CardView)
+	BroadcastCardChanged(roomID string, humanCard store.CardView, personaCard *store.CardView, extraHumanUserIDs []string)
 	BroadcastRoomMessage(roomID string, msg store.Message, addressed []string)
 	SendNotification(userID string, n store.Notification)
+}
+
+func (a *API) broadcastCardChanged(ctx context.Context, roomID string, humanCard store.CardView, personaCard *store.CardView) {
+	if a.cardBroadcaster == nil {
+		return
+	}
+	extraUsers := a.store.CardBroadcastUserIDs(ctx, roomID, humanCard)
+	a.cardBroadcaster.BroadcastCardChanged(roomID, humanCard, personaCard, extraUsers)
 }
 
 // SetCardBroadcaster attaches the live gateway hub for card events.
@@ -179,10 +187,8 @@ func (a *API) AnswerCardHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not save answer")
 		return
 	}
-	if a.cardBroadcaster != nil {
-		// Never send pending/partial taps to persona sockets.
-		a.cardBroadcaster.BroadcastCardChanged(card.RoomID, card, nil)
-	}
+	// Never send pending/partial taps to persona sockets.
+	a.broadcastCardChanged(r.Context(), card.RoomID, card, nil)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, card)
 }
@@ -283,10 +289,8 @@ func (a *API) UndoCardAnswerHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not undo answer")
 		return
 	}
-	if a.cardBroadcaster != nil {
-		// Never leak undo activity to persona sockets.
-		a.cardBroadcaster.BroadcastCardChanged(card.RoomID, card, nil)
-	}
+	// Never leak undo activity to persona sockets.
+	a.broadcastCardChanged(r.Context(), card.RoomID, card, nil)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, card)
 }
@@ -348,7 +352,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.cardBroadcaster != nil {
-		a.cardBroadcaster.BroadcastCardChanged(hv.RoomID, hv, &pv)
+		a.broadcastCardChanged(r.Context(), hv.RoomID, hv, &pv)
 		for _, cn := range notifs {
 			a.cardBroadcaster.SendNotification(cn.UserID, cn.Notification)
 		}
@@ -408,9 +412,7 @@ func (a *API) PersonaUpdateCardHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not update card")
 		return
 	}
-	if a.cardBroadcaster != nil {
-		a.cardBroadcaster.BroadcastCardChanged(hv.RoomID, hv, &pv)
-	}
+	a.broadcastCardChanged(r.Context(), hv.RoomID, hv, &pv)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, pv)
 }
@@ -471,6 +473,6 @@ func (a *API) BroadcastCardWakes(ctx context.Context, results []store.CardWakeRe
 			a.cardBroadcaster.BroadcastRoomMessage(res.RoomID, *res.WakeMessage, []string{res.PersonaID})
 		}
 		pc := res.PersonaCard
-		a.cardBroadcaster.BroadcastCardChanged(res.RoomID, res.HumanCard, &pc)
+		a.broadcastCardChanged(ctx, res.RoomID, res.HumanCard, &pc)
 	}
 }

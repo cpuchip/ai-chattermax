@@ -393,3 +393,265 @@ func TestCardStaleAnswerAndUndoRefused409(t *testing.T) {
 		t.Fatalf("expected empty answers after fresh undo, got %+v", ansList)
 	}
 }
+
+func openCardSyncTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CHATTERMAX_TEST_DSN to run card sync/conflict test")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	files, _ := filepath.Glob("../../migrations/*.sql")
+	sort.Strings(files)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7384001)`); err != nil {
+		conn.Release()
+		t.Fatalf("lock: %v", err)
+	}
+	for _, f := range files {
+		sqlBytes, rerr := os.ReadFile(f)
+		if rerr != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
+			t.Fatalf("read %s: %v", f, rerr)
+		}
+		if _, err := conn.Exec(ctx, string(sqlBytes)); err != nil {
+			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+			conn.Release()
+			t.Fatalf("migration %s: %v", filepath.Base(f), err)
+		}
+	}
+	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(7384001)`)
+	conn.Release()
+	return store.New(pool)
+}
+
+func TestCardRemovedPrivateRoomMemberGetsNoCardBroadcast(t *testing.T) {
+	ctx := context.Background()
+	st := openCardSyncTestStore(t)
+	suf := fmt.Sprintf("%d", time.Now().UnixNano())
+	alice, err := st.UpsertUserBySubject(ctx, "priv-alice-"+suf, "Alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, "priv-bob-"+suf, "Bob", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, "priv-card-sv-"+suf, "Private Card Server", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	privRoom, err := st.CreateRoom(ctx, sv.ID, "vault-"+suf, "vault", "private", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, privRoom.ID, alice.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRoomMember(ctx, privRoom.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	pubRoom, err := st.CreateRoom(ctx, sv.ID, "lobby-"+suf, "lobby", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persona, err := st.CreatePersona(ctx, sv.ID, alice.ID, "helper-priv-"+suf, "Helper", "", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pKey, err := st.MintPersonaKey(ctx, persona.ID, "priv-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantPersonaRoom(ctx, persona.ID, privRoom.ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	aliceTok, err := st.CreateSession(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobTok, err := st.CreateSession(ctx, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hub := gateway.NewHub()
+	authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+	api := New(st, "dev", dnd.New("", ""))
+	api.SetAccessSyncer(hub)
+	api.SetCardBroadcaster(hub)
+	api.SetCardUserResolver(authSvc.UserFromRequest)
+
+	regMux := http.NewServeMux()
+	api.Register(regMux)
+	root := http.NewServeMux()
+	root.Handle("/gateway", gateway.NewHandler(hub, st, authSvc.UserFromRequest, dnd.New("", "")))
+	root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)
+	root.HandleFunc("PATCH /api/persona/cards/{id}", api.PersonaUpdateCardHandler)
+	root.HandleFunc("POST /api/cards/{id}/answer", api.AnswerCardHandler)
+	root.HandleFunc("DELETE /api/cards/{id}/answer", api.UndoCardAnswerHandler)
+	root.Handle("/", authSvc.Required(regMux))
+	ts := httptest.NewServer(root)
+	defer ts.Close()
+
+	// Bob holds an open WebSocket on the public lobby room (never subscribed to privRoom).
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/gateway"
+	bobConn := dialTestWS(t, wsURL, &http.Cookie{Name: "chattermax_session", Value: bobTok})
+	readFrameMatching(t, bobConn, 3*time.Second, func(f map[string]any) bool { return f["type"] == "ready" })
+	if err := bobConn.WriteJSON(map[string]any{"type": "subscribe", "channels": []string{pubRoom.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	readFrameMatching(t, bobConn, 3*time.Second, func(f map[string]any) bool { return f["type"] == "history" && f["channel"] == pubRoom.ID })
+
+	// Persona creates a private-room card waiting on Alice and Bob.
+	cardBody, _ := json.Marshal(map[string]any{
+		"roomId":       privRoom.ID,
+		"kind":         "question",
+		"title":        "Vault secret",
+		"text":         "Private details",
+		"choices":      []string{"Approve", "Hold"},
+		"waitingOnIds": []string{alice.ID, bob.ID},
+	})
+	req, _ := http.NewRequest("POST", ts.URL+"/api/persona/cards", bytes.NewReader(cardBody))
+	req.Header.Set("Authorization", "Bearer "+pKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("create card: %v", err)
+	}
+	if resp.StatusCode != 201 {
+		var errBody map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		t.Fatalf("create card: status=%d body=%v", resp.StatusCode, errBody)
+	}
+	var created store.CardView
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	resp.Body.Close()
+
+	// Bob answers once before being removed so Bob is in both WaitingOn AND Answers.
+	bobAnsBody, _ := json.Marshal(map[string]any{"rev": created.Rev, "choice": "Approve", "note": "before removal"})
+	req2, _ := http.NewRequest("POST", ts.URL+"/api/cards/"+created.ID+"/answer", bytes.NewReader(bobAnsBody))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.AddCookie(&http.Cookie{Name: "chattermax_session", Value: bobTok})
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil || resp2.StatusCode != 200 {
+		t.Fatalf("bob answer: status=%v err=%v", resp2.StatusCode, err)
+	}
+	resp2.Body.Close()
+
+	// Read Bob's pre-removal card.changed frame cleanly (without timing out the websocket).
+	readFrameMatching(t, bobConn, 3*time.Second, func(f map[string]any) bool {
+		if f["type"] != "card.changed" {
+			return false
+		}
+		card, _ := f["card"].(map[string]any)
+		ans, _ := card["answers"].([]any)
+		return len(ans) == 1
+	})
+
+	// Remove Bob from the private room.
+	if _, err := st.RemovePrivateRoomMember(ctx, privRoom.ID, alice.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice answers the private card. Bob must receive ZERO card.changed frames!
+	aliceAnsBody, _ := json.Marshal(map[string]any{"rev": created.Rev, "choice": "Hold", "note": "confidential note"})
+	req3, _ := http.NewRequest("POST", ts.URL+"/api/cards/"+created.ID+"/answer", bytes.NewReader(aliceAnsBody))
+	req3.Header.Set("Content-Type", "application/json")
+	req3.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil || resp3.StatusCode != 200 {
+		t.Fatalf("alice answer: status=%v err=%v", resp3.StatusCode, err)
+	}
+	resp3.Body.Close()
+
+	_ = bobConn.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+	for {
+		_, raw, rerr := bobConn.ReadMessage()
+		if rerr != nil {
+			break
+		}
+		var frame map[string]any
+		if json.Unmarshal(raw, &frame) == nil && frame["type"] == "card.changed" {
+			t.Fatalf("removed private-room member received leaked card.changed frame: %s", string(raw))
+		}
+	}
+}
+
+func TestCardSeenAnswerAtNonUTCOffset(t *testing.T) {
+	ctx := context.Background()
+	st := openCardSyncTestStore(t)
+	suf := fmt.Sprintf("%d", time.Now().UnixNano())
+	alice, err := st.UpsertUserBySubject(ctx, "tz-alice-"+suf, "Alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, "tz-card-sv-"+suf, "TZ Server", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoom(ctx, sv.ID, "general-"+suf, "general", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persona, err := st.CreatePersona(ctx, sv.ID, alice.ID, "helper-tz-"+suf, "Helper", "", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantPersonaRoom(ctx, persona.ID, room.ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	hv, _, _, err := st.CreateCardWithNotifications(ctx, persona, store.CreateCardInput{
+		RoomID:       room.ID,
+		Title:        "Timezone check?",
+		Choices:      []string{"Morning", "Evening"},
+		WaitingOnIDs: []string{alice.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First answer.
+	empty := ""
+	c1, err := st.AnswerCardWithSeen(ctx, alice.ID, hv.ID, hv.Rev, "Morning", "first", &empty)
+	if err != nil {
+		t.Fatalf("first answer: %v", err)
+	}
+	if len(c1.Answers) != 1 {
+		t.Fatalf("expected 1 answer, got %d", len(c1.Answers))
+	}
+	if c1.Answers[0].AnsweredAt.Location() != time.UTC {
+		t.Fatalf("expected AnsweredAt in UTC, got %v", c1.Answers[0].AnsweredAt.Location())
+	}
+
+	// Reformat timestamp in a non-UTC offset (-06:00) and verify Change succeeds!
+	cst := time.FixedZone("CST", -6*3600)
+	nonUTC1 := c1.Answers[0].AnsweredAt.In(cst).Format(time.RFC3339Nano)
+	c2, err := st.AnswerCardWithSeen(ctx, alice.ID, hv.ID, c1.Rev, "Evening", "changed", &nonUTC1)
+	if err != nil {
+		t.Fatalf("deliberate change with -06:00 seenAnswerAt failed: %v (token=%s)", err, nonUTC1)
+	}
+
+	// Reformat second timestamp in +05:30 offset and verify Undo succeeds!
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	nonUTC2 := c2.Answers[0].AnsweredAt.In(ist).Format(time.RFC3339Nano)
+	c3, err := st.UndoCardAnswerWithCheck(ctx, alice.ID, hv.ID, c2.Rev, false, &nonUTC2)
+	if err != nil {
+		t.Fatalf("undo with +05:30 seenAnswerAt failed: %v (token=%s)", err, nonUTC2)
+	}
+	if len(c3.Answers) != 0 {
+		t.Fatalf("expected 0 answers after undo, got %d", len(c3.Answers))
+	}
+}

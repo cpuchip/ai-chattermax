@@ -815,7 +815,7 @@ func (h *Hub) SendNotice(userID, channel, code, message string, names []string) 
 // roomID, delivering distinct human vs persona views so pending or partial
 // answers are never pushed to agent connections before the 60 s undo window
 // passes. Passing personaCard == nil sends NOTHING to persona subscribers.
-func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, personaCard *store.CardView) {
+func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, personaCard *store.CardView, extraHumanUserIDs []string) {
 	humanPayload := marshal(cardChangedFrame{
 		Type:    "card.changed",
 		Channel: roomID,
@@ -829,18 +829,14 @@ func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, pers
 			Card:    *personaCard,
 		})
 	}
-	// Also push to every open human socket belonging to a current waiter or
-	// answerer so an answer or undo on one device reaches their other open
-	// pages live, even when those tabs are in another room or server.
-	targetUsers := make(map[string]bool, len(humanCard.WaitingOn)+len(humanCard.Answers))
-	for _, w := range humanCard.WaitingOn {
-		if w.ID != "" {
-			targetUsers[w.ID] = true
-		}
-	}
-	for _, a := range humanCard.Answers {
-		if a.ByID != "" {
-			targetUsers[a.ByID] = true
+	// Also push to open human sockets belonging to authorized extraHumanUserIDs
+	// (caller-verified current room access) so an answer or undo on one device
+	// reaches their other open pages live without leaking removed private-room
+	// members' updates.
+	targetUsers := make(map[string]bool, len(extraHumanUserIDs))
+	for _, uid := range extraHumanUserIDs {
+		if uid != "" {
+			targetUsers[uid] = true
 		}
 	}
 	h.mu.RLock()

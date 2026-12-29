@@ -26,7 +26,7 @@ type spyNotifBroadcaster struct {
 	notifs []store.CreatedNotification
 }
 
-func (s *spyNotifBroadcaster) BroadcastCardChanged(string, store.CardView, *store.CardView) {}
+func (s *spyNotifBroadcaster) BroadcastCardChanged(string, store.CardView, *store.CardView, []string) {}
 func (s *spyNotifBroadcaster) BroadcastTaskChanged(string, store.TaskView)                 {}
 func (s *spyNotifBroadcaster) BroadcastRoomMessage(string, store.Message, []string)        {}
 func (s *spyNotifBroadcaster) SendNotification(userID string, n store.Notification) {

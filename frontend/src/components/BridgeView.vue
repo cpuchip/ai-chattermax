@@ -497,6 +497,16 @@ const answerConflict = ref<{
   done?: () => void
 } | null>(null)
 
+function conflictFor(item: BridgeItem | null | undefined): { label: string; kind: 'answer' | 'undo' } | null {
+  const c = answerConflict.value
+  if (!c || !item?.card || c.freshCard.id !== item.card.id) return null
+  return { label: c.label, kind: c.kind }
+}
+
+watch(() => activePopCard.value?.id, () => {
+  answerConflict.value = null
+})
+
 function formatOtherDeviceAnswer(card: CardView): string {
   const ans = (card.answers ?? []).find((a) => a.byId === state.me?.id)
   if (!ans) return 'another choice'
@@ -1047,25 +1057,6 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="answerConflict" class="cm-qcard-conflict" role="alert">
-              <div class="cm-qcard-conflict-txt">You already answered this on another device: {{ answerConflict.label }}</div>
-              <div class="cm-qcard-conflict-actions">
-                <button
-                  v-if="answerConflict.kind === 'answer'"
-                  type="button"
-                  class="cm-btn xs cm-qcard-conflict-change"
-                  :disabled="answerBusy"
-                  @click="confirmBridgeChange"
-                >Change</button>
-                <button
-                  type="button"
-                  class="cm-btn xs alt cm-qcard-conflict-keep"
-                  :disabled="answerBusy"
-                  @click="answerConflict = null"
-                >Keep it</button>
-              </div>
-            </div>
-
             <!-- Case 1: Specific card (question card, task, or shared-list item) -->
             <template v-if="activePopCard && !notingPause">
               <BridgeAnswerPanel
@@ -1077,6 +1068,7 @@ onBeforeUnmount(() => {
                 :remaining-count="remainingWaitingForMe"
                 :busy="answerBusy"
                 :error="answerErr"
+                :answer-conflict="conflictFor(activePopCard)"
                 :task="displayTaskFor(activePopCard)"
                 :task-loading="Boolean(activePopCard.taskId && taskLoading[activePopCard.taskId])"
                 :task-error="activePopCard.taskId ? taskErrors[activePopCard.taskId] : ''"
@@ -1090,6 +1082,8 @@ onBeforeUnmount(() => {
                 @close="closeCard"
                 @see-in-chat="seeInChat"
                 @jump-source="(mid) => activePopCard && onTaskJumpSource(activePopCard, mid)"
+                @confirm-conflict="confirmBridgeChange"
+                @dismiss-conflict="answerConflict = null"
               />
               <p v-if="waiter && !waiter.me && !activePopCard.card" class="cm-bridge-pop-sub">Waiting for {{ waiter.name }}.</p>
             </template>
@@ -1225,6 +1219,7 @@ onBeforeUnmount(() => {
               :remaining-count="remainingWaitingForMe"
               :busy="answerBusy"
               :error="answerErr"
+              :answer-conflict="conflictFor(item)"
               :task="displayTaskFor(item)"
               :task-loading="Boolean(item.taskId && taskLoading[item.taskId])"
               :task-error="item.taskId ? taskErrors[item.taskId] : ''"
@@ -1239,6 +1234,8 @@ onBeforeUnmount(() => {
               @close="back"
               @see-in-chat="seeInChat"
               @jump-source="(mid) => item && onTaskJumpSource(item, mid)"
+              @confirm-conflict="confirmBridgeChange"
+              @dismiss-conflict="answerConflict = null"
             />
             <dl>
               <dt>Whose it is</dt><dd>{{ item.owner || 'Nobody has taken it yet' }}</dd>
@@ -1298,6 +1295,7 @@ onBeforeUnmount(() => {
                   :remaining-count="remainingWaitingForMe - 1"
                   :busy="answerBusy"
                   :error="answerErr"
+                  :answer-conflict="conflictFor(waitingForMeItems[0])"
                   :task="displayTaskFor(waitingForMeItems[0])"
                   :task-loading="Boolean(waitingForMeItems[0].taskId && taskLoading[waitingForMeItems[0].taskId])"
                   :task-error="waitingForMeItems[0].taskId ? taskErrors[waitingForMeItems[0].taskId] : ''"
@@ -1309,6 +1307,8 @@ onBeforeUnmount(() => {
                   @send-list="onSendListReply"
                   @see-in-chat="seeInChat"
                   @jump-source="(mid) => onTaskJumpSource(waitingForMeItems[0], mid)"
+                  @confirm-conflict="confirmBridgeChange"
+                  @dismiss-conflict="answerConflict = null"
                 />
               </div>
               <button

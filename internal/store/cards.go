@@ -405,9 +405,82 @@ func loadCardAnswers(ctx context.Context, q cardQueryer, cardID string) ([]CardA
 		if err := rows.Scan(&a.ByID, &a.By, &a.Choice, &a.PieceID, &a.PieceVersion, &a.Note, &a.AnsweredAt); err != nil {
 			return nil, err
 		}
+		a.AnsweredAt = a.AnsweredAt.UTC()
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// CardBroadcastUserIDs returns the subset of user IDs named in card.WaitingOn
+// or card.Answers who currently have access to roomID. Fails closed (returns
+// nil) on error so removed private-room or server members never receive
+// out-of-room card.changed frames.
+func (s *Store) CardBroadcastUserIDs(ctx context.Context, roomID string, card CardView) []string {
+	if roomID == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(card.WaitingOn)+len(card.Answers))
+	candidates := make([]string, 0, len(card.WaitingOn)+len(card.Answers))
+	for _, w := range card.WaitingOn {
+		if w.ID != "" {
+			if _, ok := seen[w.ID]; !ok {
+				seen[w.ID] = struct{}{}
+				candidates = append(candidates, w.ID)
+			}
+		}
+	}
+	for _, a := range card.Answers {
+		if a.ByID != "" {
+			if _, ok := seen[a.ByID]; !ok {
+				seen[a.ByID] = struct{}{}
+				candidates = append(candidates, a.ByID)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT sm.user_id
+		FROM rooms r
+		JOIN server_members sm ON sm.server_id = r.server_id
+		WHERE r.id = $1
+		  AND sm.user_id = ANY($2)
+		  AND (r.visibility = 'public'
+		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = sm.user_id))`,
+		roomID, candidates,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := make([]string, 0, len(candidates))
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil
+		}
+		out = append(out, uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	return out
+}
+
+func matchesSeenAnswerAt(seen string, existing *CardAnswer) bool {
+	s := strings.TrimSpace(seen)
+	if existing == nil {
+		return s == ""
+	}
+	if s == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return false
+	}
+	return t.Equal(existing.AnsweredAt)
 }
 
 func resolveWaiters(ctx context.Context, q cardQueryer, roomID string, ids []string) (waiters []CardWaiter, gone []CardWaiter, err error) {
@@ -1035,10 +1108,6 @@ func (s *Store) AnswerCardWithSeen(ctx context.Context, userID, cardID string, r
 			break
 		}
 	}
-	existingToken := ""
-	if existingAns != nil {
-		existingToken = existingAns.AnsweredAt.UTC().Format(time.RFC3339Nano)
-	}
 	if seenAnswerAt == nil {
 		if existingAns != nil {
 			hv, berr := buildCardView(ctx, tx, c, answers, false, now)
@@ -1047,7 +1116,7 @@ func (s *Store) AnswerCardWithSeen(ctx context.Context, userID, cardID string, r
 			}
 			return hv, ErrCardAnswerChanged
 		}
-	} else if strings.TrimSpace(*seenAnswerAt) != existingToken {
+	} else if !matchesSeenAnswerAt(*seenAnswerAt, existingAns) {
 		hv, berr := buildCardView(ctx, tx, c, answers, false, now)
 		if berr != nil {
 			return CardView{}, berr
@@ -1277,7 +1346,7 @@ func (s *Store) UndoCardAnswerWithCheck(ctx context.Context, userID, cardID stri
 			}
 			return hv, ErrCardNoAnswer
 		}
-		if strings.TrimSpace(*seenAnswerAt) != existingAns.AnsweredAt.UTC().Format(time.RFC3339Nano) {
+		if !matchesSeenAnswerAt(*seenAnswerAt, existingAns) {
 			hv, berr := currentView()
 			if berr != nil {
 				return CardView{}, berr

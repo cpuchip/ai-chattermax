@@ -4,7 +4,7 @@ import { reactive } from 'vue'
 import { safeAvatarUrl } from './lib/avatar'
 import {
   api,
-  takeLastNotificationsUnreadCount,
+  takeNotificationsUnreadCount,
   type ApiError,
   type Attachment,
   type Command,
@@ -308,7 +308,7 @@ async function refreshNotificationsQuiet() {
   const seq = ++notifFetchSeq
   try {
     const list = await api.notifications()
-    const serverUnread = takeLastNotificationsUnreadCount()
+    const serverUnread = takeNotificationsUnreadCount(list)
     if (!state.me || seq !== notifFetchSeq) return
     applyNotificationList(list, serverUnread)
   } catch {
@@ -1642,7 +1642,7 @@ export const actions = {
     state.servers = await api.servers()
     try {
       const list = await api.notifications()
-      const serverUnread = takeLastNotificationsUnreadCount()
+      const serverUnread = takeNotificationsUnreadCount(list)
       applyNotificationList(list, serverUnread)
     } catch {
       state.notifications = []

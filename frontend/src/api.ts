@@ -493,10 +493,10 @@ export interface TaskCheckInput {
 
 export type ApiError = Error & { status?: number; data?: unknown }
 
-let lastNotificationsUnreadCount: number | null = null
-export function takeLastNotificationsUnreadCount(): number | null {
-  const v = lastNotificationsUnreadCount
-  lastNotificationsUnreadCount = null
+const notificationsUnreadByList = new WeakMap<Notification[], number | null>()
+export function takeNotificationsUnreadCount(list: Notification[]): number | null {
+  const v = notificationsUnreadByList.get(list) ?? null
+  notificationsUnreadByList.delete(list)
   return v
 }
 
@@ -663,7 +663,6 @@ export const api = {
 
   // REM-3 — mention notifications.
   async notifications(): Promise<Notification[]> {
-    lastNotificationsUnreadCount = null
     const res = await fetch('/api/notifications', { method: 'GET', credentials: 'include' })
     if (!res.ok) {
       const msg = await res.json().catch(() => ({ error: res.statusText }))
@@ -673,10 +672,12 @@ export const api = {
       throw err
     }
     const hdr = res.headers.get('X-Unread-Count')
-    if (hdr !== null && /^\d+$/.test(hdr.trim())) {
-      lastNotificationsUnreadCount = Number(hdr.trim())
+    const count = hdr !== null && /^\d+$/.test(hdr.trim()) ? Number(hdr.trim()) : null
+    const list = (await res.json()) as Notification[]
+    if (Array.isArray(list)) {
+      notificationsUnreadByList.set(list, count)
     }
-    return res.json() as Promise<Notification[]>
+    return list
   },
   readNotifications: (ids?: string[]) =>
     req<void>('POST', '/api/notifications/read', ids?.length ? { ids } : {}),
