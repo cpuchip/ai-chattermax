@@ -909,4 +909,22 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     expect(state.rooms[0].workingPaused).toBe(false)
     w.unmount()
   })
+
+  it('BridgeView never says All calm when /api/me/open fails (503) with an empty ticket list', async () => {
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen').mockRejectedValue(new Error('503 service unavailable'))
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+    expect(w.text()).not.toContain('All calm')
+    expect(w.text()).toContain("We can't read the list")
+    w.unmount()
+  })
 })

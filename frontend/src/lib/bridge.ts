@@ -175,7 +175,12 @@ export function mergeBridgeWithOpen(
   board: OpenBoard | null,
   serverId: string,
   meName: string,
+  openKnown = true,
 ): BridgeList | null {
+  if (!openKnown) {
+    if (!list || list.sample) return list
+    return { ...list, status: 'unknown' }
+  }
   if (!board) return list
   const scoped = (items: OpenItem[]) => items.filter((o) => !serverId || !o.serverId || o.serverId === serverId)
   const openRows = [
@@ -321,7 +326,8 @@ export async function refreshBridgeDoor(): Promise<void> {
     state.me ? api.meOpen(serverId).catch(() => null) : Promise.resolve(null),
   ])
   if (mine !== doorReads || state.currentServerId !== serverId || !state.bridgeEnabled) return
-  const merged = mergeBridgeWithOpen(next, openBoard, serverId, state.me?.displayName ?? '')
+  const openKnown = !state.me || openBoard !== null
+  const merged = mergeBridgeWithOpen(next, openBoard, serverId, state.me?.displayName ?? '', openKnown)
   syncBridgeDoor(serverId, merged)
 }
 

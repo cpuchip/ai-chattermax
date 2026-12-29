@@ -71,6 +71,7 @@ const LEVEL_NAME: Record<BridgeLevel, string> = { roadblock: 'Roadblock', needs_
 
 const rawList = ref<BridgeList | null>(null)
 const serverOpen = ref<OpenBoard | null>(null)
+const openReadOk = ref(false)
 const placeId = ref<PlaceId | ''>('')
 const crewName = ref('')
 const waiterName = ref('')
@@ -98,7 +99,7 @@ let advanceTimer: ReturnType<typeof setTimeout> | undefined
 let undoTickTimer: ReturnType<typeof setInterval> | undefined
 
 const list = computed<BridgeList | null>(() =>
-  mergeBridgeWithOpen(rawList.value, serverOpen.value, state.currentServerId, state.me?.displayName ?? ''),
+  mergeBridgeWithOpen(rawList.value, serverOpen.value, state.currentServerId, state.me?.displayName ?? '', !state.me || openReadOk.value),
 )
 
 watch(list, (next) => {
@@ -705,11 +706,13 @@ async function readOpen() {
     const board = await api.meOpen(serverId)
     if (mine !== openReads || state.currentServerId !== serverId) return
     serverOpen.value = board
+    openReadOk.value = true
     if (state.openScope === 'server') {
       state.openBoard = board
     }
   } catch {
-    // Non-fatal: keep last known open board.
+    if (mine !== openReads || state.currentServerId !== serverId) return
+    openReadOk.value = false
   }
 }
 
@@ -738,6 +741,7 @@ const readOnFocus = () => { void read() }
 watch(() => state.currentServerId, () => {
   rawList.value = null
   serverOpen.value = null
+  openReadOk.value = false
   placeId.value = ''
   crewName.value = ''
   waiterName.value = ''

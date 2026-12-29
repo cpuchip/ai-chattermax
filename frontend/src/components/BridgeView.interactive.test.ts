@@ -31,6 +31,15 @@ describe('BridgeView anchored cards, inline Send answer, and #General talking st
   beforeEach(() => {
     vi.restoreAllMocks()
     setupBaseState()
+    vi.spyOn(api, 'meOpen').mockResolvedValue({
+      serverId: 's1',
+      waitingCount: 0,
+      waitsForYou: [],
+      stuck: [],
+      working: [],
+      finishedWeek: [],
+      generatedAt: '2026-12-28T09:05:00Z',
+    })
   })
 
   it('shows "<Name> asks you" for a raised hand waiting on you, opens an inline card with Send answer, and sends only on submit', async () => {

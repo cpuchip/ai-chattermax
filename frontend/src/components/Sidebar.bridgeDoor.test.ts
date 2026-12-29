@@ -210,4 +210,50 @@ describe('Bridge door in sidebar', () => {
     expect(door.text()).toContain('1 waiting for you')
     expect(door.text()).not.toContain('All calm')
   })
+
+  it('never says All calm when /api/me/open fails (503) or when the ticket list is unreadable', async () => {
+    // 1. Empty ticket list + /api/me/open fails (503) -> must NOT say "All calm"
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T06:00:00Z',
+      status: 'ok',
+      me: 'Alice',
+      has_more: false,
+      items: [],
+    } as never)
+    vi.spyOn(api, 'meOpen').mockRejectedValue(new Error('503 service unavailable'))
+
+    const w1 = mount(Sidebar)
+    await flushPromises()
+    const door1 = w1.find('button.cm-bridge-door')
+    expect(door1.text()).not.toContain('All calm')
+    expect(door1.find('.cm-door-count').exists()).toBe(false)
+    w1.unmount()
+
+    // 2. Ticket list unreadable + /api/me/open empty -> must NOT say "All calm"
+    resetBridgeDoor()
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '',
+      status: 'unknown',
+      me: 'Alice',
+      has_more: false,
+      items: [],
+    } as never)
+    vi.spyOn(api, 'meOpen').mockResolvedValue({
+      serverId: 's1',
+      waitingCount: 0,
+      waitsForYou: [],
+      stuck: [],
+      working: [],
+      finishedWeek: [],
+      generatedAt: '2026-12-29T06:00:00Z',
+    })
+
+    const w2 = mount(Sidebar)
+    await flushPromises()
+    const door2 = w2.find('button.cm-bridge-door')
+    expect(door2.text()).not.toContain('All calm')
+    w2.unmount()
+  })
 })
