@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import RoomView from './RoomView.vue'
 import SettingsView from './SettingsView.vue'
-import { state } from '../store'
+import { actions, state } from '../store'
 import { api } from '../api'
 
 describe('Locked room members panel & server role controls', () => {
@@ -268,5 +268,92 @@ describe('Locked room members panel & server role controls', () => {
     await flushPromises()
     expect(wBob.findAll('select.cm-role-sel')).toHaveLength(0)
     wBob.unmount()
+  })
+
+  it('onUnsubscribed clears openBoard and roomNotifPrefs for the removed room and refreshes open items while keeping sibling rooms intact', async () => {
+    vi.useFakeTimers()
+    try {
+      state.me = { id: 'u-erin', displayName: 'Erin' }
+      state.currentServerId = 's1'
+      state.currentRoomId = 'r-pub'
+      state.rooms = [
+        { id: 'r-pub', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' },
+        { id: 'r-priv', serverId: 's1', slug: 'vault', name: 'vault', visibility: 'private' },
+      ]
+      state.roomNotifPrefs = {
+        'r-pub': { roomId: 'r-pub', roomKind: 'people', mode: 'called', summary: 'called' },
+        'r-priv': { roomId: 'r-priv', roomKind: 'people', mode: 'silent', summary: 'silent' },
+      }
+      state.notifications = [
+        { id: 'n-pub', kind: 'mention', roomId: 'r-pub', roomName: 'general', messageId: 'm1', from: 'Alice', snippet: 'hi', createdAt: '2026-12-29T00:00:00Z' },
+        { id: 'n-priv', kind: 'mention', roomId: 'r-priv', roomName: 'vault', messageId: 'm2', from: 'Alice', snippet: 'secret', createdAt: '2026-12-29T00:00:00Z' },
+      ]
+      const makeOpenItem = (id: string, roomId: string, group: 'waits_for_you' | 'stuck' | 'working' | 'finished_week', countsOnBadge: boolean) => ({
+        id,
+        kind: 'card' as const,
+        group,
+        serverId: 's1',
+        serverName: 'Harbor',
+        roomId,
+        roomName: roomId === 'r-priv' ? 'vault' : 'general',
+        roomVisibility: roomId === 'r-priv' ? 'private' : 'public',
+        roomKind: 'people' as const,
+        roomStopped: false,
+        title: `Item ${id}`,
+        needed: 'Waiting',
+        state: 'open',
+        waiterCount: 0,
+        countsOnBadge,
+        createdAt: '2026-12-29T00:00:00Z',
+        updatedAt: '2026-12-29T00:00:00Z',
+      })
+      state.openBoard = {
+        serverId: 's1',
+        waitingCount: 2,
+        waitsForYou: [
+          makeOpenItem('c-pub', 'r-pub', 'waits_for_you', true),
+          makeOpenItem('c-priv', 'r-priv', 'waits_for_you', true),
+        ],
+        stuck: [makeOpenItem('t-priv-stuck', 'r-priv', 'stuck', false)],
+        working: [
+          makeOpenItem('t-pub-work', 'r-pub', 'working', false),
+          makeOpenItem('t-priv-work', 'r-priv', 'working', false),
+        ],
+        finishedWeek: [makeOpenItem('c-priv-done', 'r-priv', 'finished_week', false)],
+        generatedAt: '2026-12-29T00:00:00Z',
+      }
+
+      const refreshedBoard = {
+        serverId: 's1',
+        waitingCount: 1,
+        waitsForYou: [makeOpenItem('c-pub', 'r-pub', 'waits_for_you', true)],
+        stuck: [],
+        working: [makeOpenItem('t-pub-work', 'r-pub', 'working', false)],
+        finishedWeek: [],
+        generatedAt: '2026-12-29T00:00:01Z',
+      }
+      const meOpenSpy = vi.spyOn(api, 'meOpen').mockResolvedValue(refreshedBoard)
+
+      // MUST: removed room disappears synchronously from openBoard, roomNotifPrefs, rooms, and notifications.
+      actions.handleUnsubscribedForTest('r-priv')
+
+      expect(state.rooms.map((r) => r.id)).toEqual(['r-pub'])
+      expect(state.roomNotifPrefs['r-priv']).toBeUndefined()
+      expect(state.openBoard?.waitingCount).toBe(1)
+      expect(state.openBoard?.waitsForYou.map((i) => i.id)).toEqual(['c-pub'])
+      expect(state.openBoard?.stuck).toEqual([])
+      expect(state.openBoard?.working.map((i) => i.id)).toEqual(['t-pub-work'])
+      expect(state.openBoard?.finishedWeek).toEqual([])
+      expect(state.notifications.map((n) => n.id)).toEqual(['n-pub'])
+
+      // TWIN: sibling room pref and items stay intact, and authoritative refresh fires at once.
+      expect(state.roomNotifPrefs['r-pub']?.mode).toBe('called')
+      vi.advanceTimersByTime(10)
+      await flushPromises()
+      expect(meOpenSpy).toHaveBeenCalledTimes(1)
+      expect(meOpenSpy).toHaveBeenCalledWith('s1')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

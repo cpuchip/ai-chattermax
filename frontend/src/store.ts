@@ -955,6 +955,66 @@ export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room)
   return incoming
 }
 
+function pruneRoomFromOpenBoard(ch: string) {
+  const board = state.openBoard
+  if (!board || !ch) return
+  const waitsForYou = board.waitsForYou.filter((item) => item.roomId !== ch)
+  const stuck = board.stuck.filter((item) => item.roomId !== ch)
+  const working = board.working.filter((item) => item.roomId !== ch)
+  const finishedWeek = board.finishedWeek.filter((item) => item.roomId !== ch)
+  let waitingCount = 0
+  for (const item of waitsForYou) {
+    if (item.countsOnBadge) waitingCount++
+  }
+  state.openBoard = {
+    ...board,
+    waitsForYou,
+    stuck,
+    working,
+    finishedWeek,
+    waitingCount,
+  }
+}
+
+function handleUnsubscribed(ch: string) {
+  const existed = state.rooms.some((r) => r.id === ch)
+  if (existed) {
+    state.rooms = state.rooms.filter((r) => r.id !== ch)
+  }
+  delete state.messages[ch]
+  delete state.pins[ch]
+  delete state.tasks[ch]
+  delete state.roster[ch]
+  delete state.roomMembers[ch]
+  delete state.roomNotifPrefs[ch]
+  delete state.typing[ch]
+  delete state.typingPersonas[ch]
+  delete state.channelNotice[ch]
+  delete state.unsentThreadNotice[ch]
+  delete state.viewingAround[ch]
+  if (state.replyTarget?.channel === ch) state.replyTarget = null
+  if (state.activeThread?.roomId === ch) {
+    const rootId = state.activeThread.rootId
+    state.activeThread = null
+    delete state.threadRoots[rootId]
+    delete state.threadMessages[rootId]
+  }
+  if (state.activePicture?.roomId === ch) state.activePicture = null
+  state.notifications = state.notifications.filter((n) => n.roomId !== ch)
+  pruneRoomFromOpenBoard(ch)
+  scheduleRefreshMeOpen(0)
+  if (state.currentRoomId === ch) {
+    state.ui.membersPanelOpen = false
+    state.pinsOpen = false
+    state.roomNotifOpen = false
+    if (state.rooms.length) {
+      actions.selectRoom(state.rooms[0].id)
+    } else {
+      state.currentRoomId = ''
+    }
+  }
+}
+
 function ensureGateway() {
   if (gateway) return
   if (!visibilityHooked && typeof document !== 'undefined') {
@@ -1155,40 +1215,10 @@ function ensureGateway() {
         state.rooms.push(room)
       }
       void actions.refreshServerState(state.currentServerId)
+      scheduleRefreshMeOpen(0)
     },
     onUnsubscribed: (ch) => {
-      const existed = state.rooms.some((r) => r.id === ch)
-      if (existed) {
-        state.rooms = state.rooms.filter((r) => r.id !== ch)
-      }
-      delete state.messages[ch]
-      delete state.pins[ch]
-      delete state.tasks[ch]
-      delete state.roster[ch]
-      delete state.roomMembers[ch]
-      delete state.typing[ch]
-      delete state.typingPersonas[ch]
-      delete state.channelNotice[ch]
-      delete state.unsentThreadNotice[ch]
-      delete state.viewingAround[ch]
-      if (state.replyTarget?.channel === ch) state.replyTarget = null
-      if (state.activeThread?.roomId === ch) {
-        const rootId = state.activeThread.rootId
-        state.activeThread = null
-        delete state.threadRoots[rootId]
-        delete state.threadMessages[rootId]
-      }
-      if (state.activePicture?.roomId === ch) state.activePicture = null
-      state.notifications = state.notifications.filter((n) => n.roomId !== ch)
-      if (state.currentRoomId === ch) {
-        state.ui.membersPanelOpen = false
-        state.pinsOpen = false
-        if (state.rooms.length) {
-          actions.selectRoom(state.rooms[0].id)
-        } else {
-          state.currentRoomId = ''
-        }
-      }
+      handleUnsubscribed(ch)
     },
     onRoomMembersChanged: (ch) => {
       if (state.currentRoomId === ch || state.roomMembers[ch]) {
@@ -2517,6 +2547,9 @@ export const actions = {
   handleErrorForTest(msg: string) {
     handleGatewayError(msg)
   },
+  handleUnsubscribedForTest(ch: string) {
+    handleUnsubscribed(ch)
+  },
   resetPendingInMemoryForTest() {
     resetPendingInMemory()
   },
@@ -2752,13 +2785,7 @@ export const actions = {
   async removeRoomMember(roomId: string, userId: string) {
     await api.removeRoomMember(roomId, userId)
     if (state.me && userId === state.me.id) {
-      state.rooms = state.rooms.filter((r) => r.id !== roomId)
-      delete state.roomMembers[roomId]
-      state.ui.membersPanelOpen = false
-      if (state.currentRoomId === roomId) {
-        if (state.rooms.length) this.selectRoom(state.rooms[0].id)
-        else state.currentRoomId = ''
-      }
+      handleUnsubscribed(roomId)
       return
     }
     await this.loadRoomMembers(roomId)

@@ -257,6 +257,7 @@ func (s *Store) UpdateServerMemberRole(ctx context.Context, serverID, actorUserI
 	if err != nil {
 		return Member{}, err
 	}
+	updated.AvatarURL = SanitizeAvatarURL(updated.AvatarURL)
 	if err := tx.Commit(ctx); err != nil {
 		return Member{}, err
 	}

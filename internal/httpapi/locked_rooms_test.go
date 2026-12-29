@@ -1139,3 +1139,69 @@ func TestLockedRoomSubscribeVsRemovalLeavesZeroStaleEars(t *testing.T) {
 		t.Fatalf("twin subscribe did not receive live message: human=%+v persona=%+v", mB, mP)
 	}
 }
+
+func TestUpdateServerMemberRoleSanitizesAvatarURL(t *testing.T) {
+	st, srv, _, cleanup := setupLockedRoomsEnv(t)
+	defer cleanup()
+	ctx := context.Background()
+	pool, err := db.Open(ctx, os.Getenv("CHATTERMAX_TEST_DSN"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer pool.Close()
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("dev:alice"), "Alice", "", "")
+	if err != nil {
+		t.Fatalf("alice: %v", err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, uniq("dev:bob"), "Bob", "", "")
+	if err != nil {
+		t.Fatalf("bob: %v", err)
+	}
+	erin, err := st.UpsertUserBySubject(ctx, uniq("dev:erin"), "Erin", "", "")
+	if err != nil {
+		t.Fatalf("erin: %v", err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("srv-role-ava"), "Role Avatar Test", alice.ID)
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	_ = st.AddServerMember(ctx, sv.ID, bob.ID, "member")
+	_ = st.AddServerMember(ctx, sv.ID, erin.ID, "member")
+	aliceTok, _ := st.CreateSession(ctx, alice.ID)
+
+	// Seed a legacy foreign URL on Bob and a server-managed URL on Erin.
+	const foreignURL = "https://lh3.googleusercontent.com/foreign-avatar.jpg"
+	const managedURL = "/api/avatars/av_0123456789abcdef0123456789abcdef.jpg"
+	if _, err := pool.Exec(ctx, `UPDATE users SET avatar_url = $1 WHERE id = $2`, foreignURL, bob.ID); err != nil {
+		t.Fatalf("seed bob foreign avatar: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET avatar_url = $1 WHERE id = $2`, managedURL, erin.ID); err != nil {
+		t.Fatalf("seed erin managed avatar: %v", err)
+	}
+
+	// MUST NOT: role update response strips foreign/Google avatar URLs.
+	rBob := doLockedReq(t, srv, "PATCH", "/api/servers/"+sv.ID+"/members/"+bob.ID+"/role", aliceTok, "", "", "", `{"role":"moderator"}`)
+	if rBob.StatusCode != 200 {
+		t.Fatalf("update bob role: status=%d, want 200", rBob.StatusCode)
+	}
+	var updatedBob store.Member
+	_ = json.NewDecoder(rBob.Body).Decode(&updatedBob)
+	rBob.Body.Close()
+	if updatedBob.AvatarURL != "" {
+		t.Fatalf("UpdateServerMemberRole leaked foreign avatarUrl=%q, want empty", updatedBob.AvatarURL)
+	}
+
+	// TWIN MAY: role update response preserves valid server-managed /api/avatars URLs.
+	rErin := doLockedReq(t, srv, "PATCH", "/api/servers/"+sv.ID+"/members/"+erin.ID+"/role", aliceTok, "", "", "", `{"role":"moderator"}`)
+	if rErin.StatusCode != 200 {
+		t.Fatalf("update erin role: status=%d, want 200", rErin.StatusCode)
+	}
+	var updatedErin store.Member
+	_ = json.NewDecoder(rErin.Body).Decode(&updatedErin)
+	rErin.Body.Close()
+	if updatedErin.AvatarURL != managedURL {
+		t.Fatalf("UpdateServerMemberRole managed avatarUrl=%q, want %q", updatedErin.AvatarURL, managedURL)
+	}
+}
