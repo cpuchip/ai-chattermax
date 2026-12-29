@@ -192,6 +192,17 @@ async function submitAnswer(choice: string | null) {
   } catch (e) {
     const freshCard = extractAnswerConflict(e)
     if (freshCard) {
+      const freshMine = (freshCard.answers ?? []).find((a) => a.byId === props.me?.id)
+      if (freshMine && (freshMine.choice ?? '').trim() === (choice ?? '').trim() && (freshMine.note ?? '').trim() === trimmedNote) {
+        clearCurrentCardDraft()
+        hydratingDraft = true
+        try { noteText.value = '' } finally { hydratingDraft = false }
+        noteOpen.value = false
+        conflict.value = null
+        internalErr.value = ''
+        emit('updated', freshCard)
+        return
+      }
       conflict.value = {
         freshCard,
         choice,
@@ -367,8 +378,10 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
           @click="submitAnswer(ch)"
         >
           <kbd v-if="showKeyHints && idx < 4" class="cm-qcard-kbd">{{ idx + 1 }}</kbd>
-          <span>{{ ch }}</span>
-          <span v-if="card.suggest && ch === card.suggest" class="cm-qcard-suggest-tag">suggested</span>
+          <span class="cm-qcard-choice-body">
+            <span class="cm-qcard-choice-label">{{ ch }}</span>
+            <span v-if="card.suggest && ch === card.suggest" class="cm-qcard-suggest-tag">suggested</span>
+          </span>
         </button>
         <button
           v-if="!directInput"

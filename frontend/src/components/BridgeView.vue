@@ -82,7 +82,13 @@ const cardOpen = ref(false)
 const mobileShowRoom = ref(false)
 const replySentNote = ref('')
 const answerBusy = ref(false)
-const answerErr = ref('')
+const answerErr = ref<{ itemId: string; message: string } | null>(null)
+const pendingAttempt = ref<{
+  cardId: string
+  choice: string
+  note: string
+  done?: () => void
+} | null>(null)
 const stopBusy = ref(false)
 const stopErr = ref('')
 const lastNoted = ref<NotedAnswer | null>(null)
@@ -90,6 +96,29 @@ const notingPause = ref(false)
 const nowMs = ref(Date.now())
 const talkText = ref('')
 const talkErr = ref('')
+
+function setAnswerErr(targetItemId: string, message: string) {
+  answerErr.value = message ? { itemId: targetItemId, message } : null
+}
+
+function clearAnswerErr() {
+  answerErr.value = null
+}
+
+function answerErrFor(i: BridgeItem | null | undefined): string {
+  if (!i || !answerErr.value) return ''
+  const cid = i.card?.id ? `open-card-${i.card.id}` : ''
+  if (answerErr.value.itemId === i.id || (cid && answerErr.value.itemId === cid)) {
+    return answerErr.value.message
+  }
+  return ''
+}
+
+const overviewAnswerErr = computed(() => {
+  if (!answerErr.value) return ''
+  if (activePanelItem.value && answerErrFor(activePanelItem.value)) return ''
+  return answerErr.value.message
+})
 
 const loadedTasks = reactive<Record<string, TaskView>>({})
 const taskLoading = reactive<Record<string, boolean>>({})
@@ -143,6 +172,11 @@ const hint = computed(() => {
 const crew = computed(() => crewOf(items.value))
 const asksMe = (name: string) =>
   items.value.some((i) => i.owner === name && includesName(i.waitingOn, list.value?.me ?? ''))
+function seatedLabel(m: { name: string; asksMe: boolean }): string {
+  if (!m.asksMe) return m.name
+  if (sameName(m.name, list.value?.me ?? '')) return 'Your task'
+  return `${m.name} asks you`
+}
 const seated = computed(() => crew.value.slice(0, SPOTS.length).map((m, i) => {
   const spot = SPOTS[i]
   const pose = POSES[spot.side][m.handUp ? 'up' : 'work']
@@ -278,7 +312,7 @@ function stepGroupCard(delta: number) {
   cardIndex.value = nextIdx
   itemId.value = list[nextIdx].id
   replySentNote.value = ''
-  answerErr.value = ''
+  clearAnswerErr()
   answerConflict.value = null
   clearPinnedEdit()
 }
@@ -291,7 +325,30 @@ const pinnedEdit = ref<{
 } | null>(null)
 
 function clearPinnedEdit() {
+  const prev = pinnedEdit.value
   pinnedEdit.value = null
+  if (prev && answerErrFor(prev.item)) {
+    clearAnswerErr()
+  }
+}
+
+function moveOnFromPinned() {
+  pendingAttempt.value = null
+  clearPinnedEdit()
+  clearAnswerErr()
+}
+
+function isCardAnsweredByMe(i: BridgeItem | null | undefined): boolean {
+  const meId = state.me?.id
+  if (!meId || !i?.card) return false
+  return (i.card.answers ?? []).some((a) => a.byId === meId)
+}
+
+function pinnedCardLostMyTurn(pin: NonNullable<typeof pinnedEdit.value>, live: BridgeItem | undefined): boolean {
+  if (!live) return true
+  if (pin.item.card && !isCardAnsweredByMe(pin.item) && isCardAnsweredByMe(live)) return true
+  if (pin.item.card && pin.item.card.state === 'open' && live.card && live.card.state !== 'open') return true
+  return false
 }
 
 function onEditFocusIn(surface: BridgeEditSurface, current: BridgeItem | null, e: FocusEvent) {
@@ -311,6 +368,9 @@ function onEditInput(surface: BridgeEditSurface, current: BridgeItem | null, e: 
   const el = e.target as HTMLElement | null
   if (!current || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return
   const val = 'value' in el ? String((el as HTMLInputElement).value ?? '') : ''
+  if (pendingAttempt.value && current.card?.id === pendingAttempt.value.cardId && val.trim() !== pendingAttempt.value.note) {
+    pendingAttempt.value = null
+  }
   const cur = pinnedEdit.value
   if (cur && cur.surface === surface && cur.item.id === current.id) {
     cur.hasWords = val.length > 0
@@ -334,7 +394,8 @@ function onEditFocusOut(surface: BridgeEditSurface, e: FocusEvent) {
 const activePopCard = computed<BridgeItem | null>(() => {
   const pin = pinnedEdit.value
   if (pin && pin.surface === 'pop' && (pin.hasFocus || pin.hasWords)) {
-    return popCards.value.find((c) => c.id === pin.item.id) ?? pin.item
+    const live = popCards.value.find((c) => c.id === pin.item.id)
+    return pinnedCardLostMyTurn(pin, live) ? pin.item : (live ?? pin.item)
   }
   if (!popCards.value.length) return null
   const idx = Math.max(0, Math.min(cardIndex.value, popCards.value.length - 1))
@@ -342,17 +403,21 @@ const activePopCard = computed<BridgeItem | null>(() => {
 })
 const popPinnedAnsweredElsewhere = computed(() => {
   const pin = pinnedEdit.value
-  return Boolean(pin && pin.surface === 'pop' && (pin.hasFocus || pin.hasWords) && !popCards.value.some((c) => c.id === pin.item.id))
+  if (!pin || pin.surface !== 'pop' || !(pin.hasFocus || pin.hasWords)) return false
+  return pinnedCardLostMyTurn(pin, popCards.value.find((c) => c.id === pin.item.id))
 })
 const activePanelItem = computed<BridgeItem | null>(() => {
-  if (item.value) return item.value
   const pin = pinnedEdit.value
-  if (pin && pin.surface === 'panel' && (pin.hasFocus || pin.hasWords)) return pin.item
-  return null
+  if (pin && pin.surface === 'panel' && (pin.hasFocus || pin.hasWords)) {
+    const live = items.value.find((c) => c.id === pin.item.id)
+    return pinnedCardLostMyTurn(pin, live) ? pin.item : (live ?? pin.item)
+  }
+  return item.value ?? null
 })
 const panelPinnedAnsweredElsewhere = computed(() => {
   const pin = pinnedEdit.value
-  return Boolean(pin && pin.surface === 'panel' && (pin.hasFocus || pin.hasWords) && !items.value.some((c) => c.id === pin.item.id))
+  if (!pin || pin.surface !== 'panel' || !(pin.hasFocus || pin.hasWords)) return false
+  return pinnedCardLostMyTurn(pin, items.value.find((c) => c.id === pin.item.id))
 })
 const popCanReplyList = computed(() => {
   const c = activePopCard.value
@@ -376,13 +441,15 @@ const waitingForMeItems = computed(() =>
 const activeLeadItem = computed<BridgeItem | null>(() => {
   const pin = pinnedEdit.value
   if (pin && pin.surface === 'lead' && (pin.hasFocus || pin.hasWords)) {
-    return waitingForMeItems.value.find((i) => i.id === pin.item.id) ?? pin.item
+    const live = waitingForMeItems.value.find((i) => i.id === pin.item.id)
+    return pinnedCardLostMyTurn(pin, live) ? pin.item : (live ?? pin.item)
   }
   return waitingForMeItems.value[0] ?? null
 })
 const leadPinnedAnsweredElsewhere = computed(() => {
   const pin = pinnedEdit.value
-  return Boolean(pin && pin.surface === 'lead' && (pin.hasFocus || pin.hasWords) && !waitingForMeItems.value.some((i) => i.id === pin.item.id))
+  if (!pin || pin.surface !== 'lead' || !(pin.hasFocus || pin.hasWords)) return false
+  return pinnedCardLostMyTurn(pin, waitingForMeItems.value.find((i) => i.id === pin.item.id))
 })
 const extraLeadItems = computed(() => {
   if (notingPause.value) return waitingForMeItems.value
@@ -514,10 +581,106 @@ function stepPopCard(delta: number) {
   notingPause.value = false
   cardIndex.value = (cardIndex.value + delta + popCards.value.length) % popCards.value.length
   replySentNote.value = ''
-  answerErr.value = ''
+  clearAnswerErr()
   answerConflict.value = null
   clearPinnedEdit()
 }
+
+function findLiveCard(cardId: string): CardView | null {
+  if (!cardId) return null
+  let best: CardView | null = null
+  const consider = (c?: CardView | null) => {
+    if (!c || c.id !== cardId) return
+    if (!best || (c.rev ?? 0) >= (best.rev ?? 0)) best = c
+  }
+  const board = serverOpen.value
+  if (board) {
+    for (const group of [board.waitsForYou, board.stuck, board.working, board.finishedWeek]) {
+      for (const o of group ?? []) {
+        if (o.kind === 'card' && o.id === cardId && o.card) consider(o.card)
+      }
+    }
+  }
+  for (const list of Object.values(state.cards)) {
+    for (const c of list ?? []) {
+      if (c.id === cardId) consider(c)
+    }
+  }
+  return best
+}
+
+function matchesMySavedAnswer(card: CardView, choice: string, note: string): boolean {
+  const meId = state.me?.id
+  if (!meId) return false
+  const myAns = (card.answers ?? []).find((a) => a.byId === meId)
+  if (!myAns) return false
+  return (myAns.choice ?? '').trim() === choice.trim() && (myAns.note ?? '').trim() === note.trim()
+}
+
+function syncNotedWithFreshCard(fresh: CardView | null) {
+  const noted = lastNoted.value
+  if (!noted || !fresh || fresh.id !== noted.card.id) return
+  if ((fresh.rev ?? 0) < (noted.card.rev ?? 0)) return
+  const meId = state.me?.id
+  const myAns = meId ? (fresh.answers ?? []).find((a) => a.byId === meId) : undefined
+  const sameAnswer = Boolean(
+    myAns
+    && (myAns.choice ?? '') === (noted.choice ?? '')
+    && (myAns.note ?? '') === (noted.note ?? '')
+    && (!noted.at || !myAns.at || myAns.at === noted.at),
+  )
+  if (!sameAnswer || fresh.state === 'withdrawn' || fresh.notifiedAt) {
+    clearAdvanceTimer()
+    notingPause.value = false
+    lastNoted.value = null
+  }
+}
+
+function completeAsNoted(updated: CardView, fallbackChoice: string, fallbackNote: string, done?: () => void) {
+  pendingAttempt.value = null
+  done?.()
+  clearPinnedEdit()
+  clearAnswerErr()
+  answerConflict.value = null
+  applyCardLocally(updated)
+  const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
+  lastNoted.value = {
+    card: updated,
+    choice: myAns?.choice ?? fallbackChoice,
+    note: myAns?.note ?? fallbackNote,
+    at: myAns?.at || new Date().toISOString(),
+    owner: updated.owner,
+  }
+  notingPause.value = true
+  void readOpen()
+  advanceTimer = setTimeout(() => {
+    advanceAfterNoted()
+  }, 1500)
+}
+
+function reconcilePendingAttempt() {
+  const att = pendingAttempt.value
+  if (!att) return
+  const fresh = findLiveCard(att.cardId)
+  if (!fresh) return
+  if (matchesMySavedAnswer(fresh, att.choice, att.note)) {
+    completeAsNoted(fresh, att.choice, att.note, att.done)
+  }
+}
+
+watch(
+  () => (lastNoted.value ? findLiveCard(lastNoted.value.card.id) : null),
+  (fresh) => {
+    if (fresh) syncNotedWithFreshCard(fresh)
+  },
+)
+
+watch(
+  () => (pendingAttempt.value ? findLiveCard(pendingAttempt.value.cardId) : null),
+  (fresh) => {
+    if (fresh && !answerBusy.value) reconcilePendingAttempt()
+  },
+)
 
 function applyCardLocally(updated: CardView) {
   if (!serverOpen.value) return
@@ -605,33 +768,30 @@ function conflictCardFromError(e: unknown): CardView | null {
 async function onAnswerCard(payload: { card: CardView; choice: string; note: string; done?: () => void }) {
   if (answerBusy.value) return
   answerBusy.value = true
-  answerErr.value = ''
+  clearAnswerErr()
   answerConflict.value = null
   clearAdvanceTimer()
+  pendingAttempt.value = {
+    cardId: payload.card.id,
+    choice: payload.choice.trim(),
+    note: payload.note.trim(),
+    done: payload.done,
+  }
   try {
     const existing = (payload.card.answers ?? []).find((a) => a.byId === state.me?.id)
     const updated = await actions.answerCard(payload.card.id, payload.card.rev, payload.choice, payload.note, existing?.at ?? '')
-    payload.done?.()
-    clearPinnedEdit()
-    applyCardLocally(updated)
-    const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
-    lastNoted.value = {
-      card: updated,
-      choice: myAns?.choice ?? payload.choice,
-      note: myAns?.note ?? payload.note,
-      at: myAns?.at || new Date().toISOString(),
-      owner: updated.owner,
-    }
-    notingPause.value = true
-    void readOpen()
-    advanceTimer = setTimeout(() => {
-      advanceAfterNoted()
-    }, 1500)
+    completeAsNoted(updated, payload.choice, payload.note, payload.done)
   } catch (e) {
     const freshCard = conflictCardFromError(e)
     if (freshCard) {
+      if (matchesMySavedAnswer(freshCard, payload.choice, payload.note)) {
+        completeAsNoted(freshCard, payload.choice, payload.note, payload.done)
+        return
+      }
+      pendingAttempt.value = null
       clearPinnedEdit()
       applyCardLocally(freshCard)
+      syncNotedWithFreshCard(freshCard)
       answerConflict.value = {
         freshCard,
         choice: payload.choice,
@@ -642,7 +802,12 @@ async function onAnswerCard(payload: { card: CardView; choice: string; note: str
       }
       void readOpen()
     } else {
-      answerErr.value = (e as Error).message || 'Could not save answer.'
+      const alreadySaved = findLiveCard(payload.card.id)
+      if (alreadySaved && matchesMySavedAnswer(alreadySaved, payload.choice, payload.note)) {
+        completeAsNoted(alreadySaved, payload.choice, payload.note, payload.done)
+        return
+      }
+      setAnswerErr(`open-card-${payload.card.id}`, (e as Error).message || 'Could not save answer.')
       void readOpen()
     }
   } finally {
@@ -655,33 +820,30 @@ async function confirmBridgeChange() {
   if (!cur || answerBusy.value) return
   const existing = (cur.freshCard.answers ?? []).find((a) => a.byId === state.me?.id)
   answerBusy.value = true
-  answerErr.value = ''
+  clearAnswerErr()
+  pendingAttempt.value = {
+    cardId: cur.freshCard.id,
+    choice: cur.choice.trim(),
+    note: cur.note.trim(),
+    done: cur.done,
+  }
   try {
     const updated = await actions.answerCard(cur.freshCard.id, cur.freshCard.rev, cur.choice, cur.note, existing?.at ?? '')
-    cur.done?.()
-    answerConflict.value = null
-    applyCardLocally(updated)
-    const myAns = (updated.answers ?? []).find((a) => a.byId === state.me?.id)
-    lastNoted.value = {
-      card: updated,
-      choice: myAns?.choice ?? cur.choice,
-      note: myAns?.note ?? cur.note,
-      at: myAns?.at || new Date().toISOString(),
-      owner: updated.owner,
-    }
-    notingPause.value = true
-    void readOpen()
-    advanceTimer = setTimeout(() => {
-      advanceAfterNoted()
-    }, 1500)
+    completeAsNoted(updated, cur.choice, cur.note, cur.done)
   } catch (e) {
     const newer = conflictCardFromError(e)
     if (newer) {
+      if (matchesMySavedAnswer(newer, cur.choice, cur.note)) {
+        completeAsNoted(newer, cur.choice, cur.note, cur.done)
+        return
+      }
+      pendingAttempt.value = null
       applyCardLocally(newer)
+      syncNotedWithFreshCard(newer)
       answerConflict.value = { ...cur, freshCard: newer, label: formatOtherDeviceAnswer(newer) }
     } else {
       answerConflict.value = null
-      answerErr.value = (e as Error).message || 'Could not save answer.'
+      setAnswerErr(`open-card-${cur.freshCard.id}`, (e as Error).message || 'Could not save answer.')
     }
     void readOpen()
   } finally {
@@ -692,7 +854,7 @@ async function confirmBridgeChange() {
 async function onUndoCard(card: CardView) {
   if (answerBusy.value) return
   answerBusy.value = true
-  answerErr.value = ''
+  clearAnswerErr()
   answerConflict.value = null
   clearAdvanceTimer()
   notingPause.value = false
@@ -703,15 +865,21 @@ async function onUndoCard(card: CardView) {
     lastNoted.value = null
     await readOpen()
     // Re-open the restored card so the person can pick again.
+    // On a phone when the room picture is hidden, stay in the list/panel view so the card never opens inside the hidden room.
     const restoredId = `open-card-${updated.id}`
     if (items.value.some((i) => i.id === restoredId)) {
-      await go({ item: restoredId, pop: true })
+      await go({ item: restoredId, pop: !isPhoneViewport() || mobileShowRoom.value })
     }
   } catch (e) {
     const freshCard = conflictCardFromError(e)
     if (freshCard) {
       clearPinnedEdit()
       applyCardLocally(freshCard)
+      if (lastNoted.value?.card.id === card.id) {
+        clearAdvanceTimer()
+        notingPause.value = false
+        lastNoted.value = null
+      }
       answerConflict.value = {
         freshCard,
         choice: '',
@@ -721,7 +889,7 @@ async function onUndoCard(card: CardView) {
       }
       void readOpen()
     } else {
-      answerErr.value = (e as Error).message || 'Could not undo answer.'
+      setAnswerErr(`open-card-${card.id}`, (e as Error).message || 'Could not undo answer.')
       void readOpen()
     }
   } finally {
@@ -733,6 +901,8 @@ function onLater() {
   // "Later" sends nothing. Move to next item if there is one, otherwise close.
   clearAdvanceTimer()
   notingPause.value = false
+  clearAnswerErr()
+  pendingAttempt.value = null
   if (popCards.value.length > 1) {
     stepPopCard(1)
   } else {
@@ -749,6 +919,7 @@ function onSendListReply(payload: { item: BridgeItem; text: string; done?: () =>
   const ok = actions.sendToRoom(r.id, body)
   if (ok) {
     payload.done?.()
+    clearPinnedEdit()
     // Never say "answered" when only a chat message went out.
     replySentNote.value = 'Sent, waiting for the list.'
   } else {
@@ -846,14 +1017,16 @@ async function go(to: { place?: PlaceId; crew?: string; waiter?: string; item?: 
   itemId.value = to.item ?? ''
   cardIndex.value = 0
   replySentNote.value = ''
-  answerErr.value = ''
+  clearAnswerErr()
   answerConflict.value = null
+  pendingAttempt.value = null
   clearPinnedEdit()
   const phone = isPhoneViewport()
   // On desktop (> 700px), clicking a chair, crew figure, or board opens in the
   // right column so the room picture, screen, and raised hands stay visible.
-  // On phone (<= 700px), tapping inside "Show room" uses the bottom sheet.
-  cardOpen.value = Boolean(to.pop && phone && (to.place || to.crew || to.waiter || to.item))
+  // On phone (<= 700px), the bottom sheet lives inside the room picture, so
+  // open it only while "Show room" is active.
+  cardOpen.value = Boolean(to.pop && phone && mobileShowRoom.value && (to.place || to.crew || to.waiter || to.item))
   if (!cardOpen.value && to.pop && !itemId.value && (to.waiter || to.crew) && popCards.value.length > 0) {
     itemId.value = popCards.value[0].id
   }
@@ -880,10 +1053,13 @@ function back() {
     closeCard()
     return
   }
-  if (item.value) go({ place: placeId.value || undefined, crew: crewName.value, waiter: waiterName.value })
+  if (item.value || itemId.value) go({ place: placeId.value || undefined, crew: crewName.value, waiter: waiterName.value })
   else if (waiterName.value) go({ place: 'waiting' })
   else if (placeId.value || crewName.value) go()
 }
+watch(mobileShowRoom, (showing) => {
+  if (!showing && cardOpen.value) cardOpen.value = false
+})
 function onRoomBackdropClick(e: MouseEvent) {
   const t = e.target as HTMLElement | null
   if (!t) return
@@ -909,6 +1085,8 @@ async function readOpen() {
     if (state.openScope === 'server') {
       state.openBoard = board
     }
+    if (lastNoted.value) syncNotedWithFreshCard(findLiveCard(lastNoted.value.card.id))
+    if (!answerBusy.value) reconcilePendingAttempt()
   } catch {
     if (mine !== openReads || state.currentServerId !== serverId) return
     openReadOk.value = false
@@ -1082,7 +1260,7 @@ onBeforeUnmount(() => {
             </div>
 
             <img v-for="m in seated" :key="m.name" class="cm-bridge-who" :src="m.src" alt="" :style="{ left: m.x + 'px', top: m.y + 'px' }" @click.stop="go({ crew: m.name, pop: true })" />
-            <span v-for="m in seated" :key="'n' + m.name" class="cm-bridge-name" :class="{ up: m.handUp }" :style="{ left: m.at[0] + 'px', top: m.at[1] + 'px' }">{{ m.asksMe ? `${m.name} asks you` : m.name }}</span>
+            <span v-for="m in seated" :key="'n' + m.name" class="cm-bridge-name" :class="{ up: m.handUp }" :style="{ left: m.at[0] + 'px', top: m.at[1] + 'px' }">{{ seatedLabel(m) }}</span>
             <span v-if="crew.length > SPOTS.length" class="cm-bridge-name" :style="{ left: '820px', top: '930px' }">+{{ crew.length - SPOTS.length }} more</span>
             <span v-for="(w, n) in waiters.slice(0, CHAIRS.length)" :key="'w' + w.name" class="cm-bridge-name" :class="{ up: w.count }" :style="{ left: CHAIRS[n].tag[0] + 'px', top: CHAIRS[n].tag[1] + 'px' }">{{ w.me ? (w.count ? `you · ${w.count}` : 'you') : w.name }}</span>
             <button v-for="p in PLACES" :key="'t' + p.id" type="button" tabindex="-1" class="cm-bridge-tag" :class="[p.id, { some: flag(p.id) }]" :style="{ left: p.tag[0] + 'px', top: p.tag[1] + 'px' }" @click.stop="go({ place: p.id, pop: true })">
@@ -1174,7 +1352,7 @@ onBeforeUnmount(() => {
               <div v-if="popPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
                 <div class="cm-qcard-conflict-txt">This question was answered on another device. Your typed words are still below.</div>
                 <div class="cm-qcard-conflict-actions">
-                  <button type="button" class="cm-btn xs alt" @click="clearPinnedEdit">Move on</button>
+                  <button type="button" class="cm-btn xs alt" @click="moveOnFromPinned">Move on</button>
                 </div>
               </div>
               <BridgeAnswerPanel
@@ -1186,7 +1364,7 @@ onBeforeUnmount(() => {
                 :can-reply-list="popCanReplyList"
                 :remaining-count="remainingWaitingForMe"
                 :busy="answerBusy"
-                :error="answerErr"
+                :error="answerErrFor(activePopCard)"
                 :task="displayTaskFor(activePopCard)"
                 :task-loading="Boolean(activePopCard.taskId && taskLoading[activePopCard.taskId])"
                 :task-error="activePopCard.taskId ? taskErrors[activePopCard.taskId] : ''"
@@ -1284,7 +1462,36 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <button v-if="placeId || crewName" type="button" class="cm-btn xs alt" @click="back">{{ itemId ? 'Back' : 'Step back' }}</button>
+        <div
+          v-if="!cardOpen && answerConflict && !placeId && !crewName && !waiterName && !itemId"
+          class="cm-qcard-conflict cm-bridge-overview-conflict"
+          role="alert"
+        >
+          <div v-if="answerConflict.freshCard.title" class="cm-qcard-conflict-title"><strong>{{ answerConflict.freshCard.title }}</strong></div>
+          <div class="cm-qcard-conflict-txt">{{ answerConflict.label }}</div>
+          <div class="cm-qcard-conflict-actions">
+            <button
+              v-if="answerConflict.kind === 'answer'"
+              type="button"
+              class="cm-btn xs cm-qcard-conflict-change"
+              :disabled="answerBusy"
+              @click="confirmBridgeChange"
+            >Change</button>
+            <button
+              type="button"
+              class="cm-btn xs alt cm-qcard-conflict-keep"
+              :disabled="answerBusy"
+              @click="answerConflict = null"
+            >Keep it</button>
+          </div>
+        </div>
+        <p
+          v-if="!cardOpen && overviewAnswerErr && !placeId && !crewName && !waiterName && !itemId"
+          class="cm-err cm-bridge-overview-conflict"
+          role="alert"
+        >{{ overviewAnswerErr }}</p>
+
+        <button v-if="placeId || crewName || waiterName || itemId" type="button" class="cm-btn xs alt" @click="back">{{ itemId ? 'Back' : 'Step back' }}</button>
 
         <template v-if="activePanelItem || ((answerConflict || (notingPause && lastNoted)) && (placeId || crewName || waiterName || itemId))">
           <template v-if="answerConflict">
@@ -1355,7 +1562,7 @@ onBeforeUnmount(() => {
               <div v-if="panelPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
                 <div class="cm-qcard-conflict-txt">This question was answered on another device. Your typed words are still below.</div>
                 <div class="cm-qcard-conflict-actions">
-                  <button type="button" class="cm-btn xs alt" @click="clearPinnedEdit">Move on</button>
+                  <button type="button" class="cm-btn xs alt" @click="moveOnFromPinned">Move on</button>
                 </div>
               </div>
               <BridgeAnswerPanel
@@ -1367,7 +1574,7 @@ onBeforeUnmount(() => {
                 :can-reply-list="panelCanReplyList"
                 :remaining-count="remainingWaitingForMe"
                 :busy="answerBusy"
-                :error="answerErr"
+                :error="answerErrFor(activePanelItem)"
                 :task="displayTaskFor(activePanelItem)"
                 :task-loading="Boolean(activePanelItem.taskId && taskLoading[activePanelItem.taskId])"
                 :task-error="activePanelItem.taskId ? taskErrors[activePanelItem.taskId] : ''"
@@ -1461,7 +1668,7 @@ onBeforeUnmount(() => {
                   <div v-if="leadPinnedAnsweredElsewhere" class="cm-qcard-conflict" role="status">
                     <div class="cm-qcard-conflict-txt">This question was answered on another device. Your typed words are still below.</div>
                     <div class="cm-qcard-conflict-actions">
-                      <button type="button" class="cm-btn xs alt" @click="clearPinnedEdit">Move on</button>
+                      <button type="button" class="cm-btn xs alt" @click="moveOnFromPinned">Move on</button>
                     </div>
                   </div>
                   <BridgeAnswerPanel
@@ -1472,7 +1679,7 @@ onBeforeUnmount(() => {
                     :can-reply-list="Boolean(!activeLeadItem.card && !activeLeadItem.taskId && canAnswerInChat(activeLeadItem))"
                     :remaining-count="Math.max(0, remainingWaitingForMe - 1)"
                     :busy="answerBusy"
-                    :error="answerErr"
+                    :error="answerErrFor(activeLeadItem)"
                     :task="displayTaskFor(activeLeadItem)"
                     :task-loading="Boolean(activeLeadItem.taskId && taskLoading[activeLeadItem.taskId])"
                     :task-error="activeLeadItem.taskId ? taskErrors[activeLeadItem.taskId] : ''"
@@ -1480,7 +1687,7 @@ onBeforeUnmount(() => {
                     :show-key-hints="false"
                     @answer="onAnswerCard"
                     @undo="(p) => onUndoCard(p.card)"
-                    @later="() => { clearPinnedEdit(); if (extraLeadItems.length > 0) open(extraLeadItems[0], false) }"
+                    @later="() => { moveOnFromPinned(); if (extraLeadItems.length > 0) open(extraLeadItems[0], false) }"
                     @send-list="onSendListReply"
                     @see-in-chat="seeInChat"
                     @jump-source="(mid) => activeLeadItem && onTaskJumpSource(activeLeadItem, mid)"

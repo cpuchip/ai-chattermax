@@ -188,7 +188,7 @@ onUnmounted(() => {
               class="cm-btn sm danger cm-shared-vote-btn cm-shared-confirm-go"
               :disabled="busy"
               @click="confirmStopNow"
-            >Let it go</button>
+            >Stop sharing</button>
             <button
               type="button"
               class="cm-btn sm alt cm-shared-vote-btn cm-shared-confirm-cancel"

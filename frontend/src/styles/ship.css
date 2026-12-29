@@ -3267,7 +3267,8 @@ input, textarea, select { font-family: inherit; }
   border: 1.5px solid rgba(240, 201, 107, 0.72);
   margin-bottom: 10px;
 }
-.cm-bridge-panel-noted {
+.cm-bridge-panel-noted,
+.cm-bridge-overview-conflict {
   margin-bottom: 10px;
 }
 .cm-bridge-stopped-strip {
@@ -3318,6 +3319,9 @@ input, textarea, select { font-family: inherit; }
   justify-content: flex-end;
 }
 @media (max-width: 700px) {
+  .cm-bridge-overview-conflict {
+    display: none;
+  }
   .cm-bridge-mobile-toggle {
     display: inline-flex;
     min-height: 36px;
@@ -3325,6 +3329,21 @@ input, textarea, select { font-family: inherit; }
   .cm-bridge-mobile-lead {
     display: block;
     margin-bottom: 12px;
+  }
+  .cm-bridge-panel .cm-qcard-choice {
+    flex: 1 0 auto;
+    max-width: 100%;
+    padding: 6px 13px;
+  }
+  .cm-qcard-choice:has(.cm-qcard-suggest-tag) {
+    flex: 1 1 100%;
+    padding: 6px 13px;
+  }
+  .cm-qcard-choice-body {
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    line-height: 1.2;
   }
   .cm-bridge-grid {
     grid-template-columns: 1fr;
@@ -4262,12 +4281,23 @@ input, textarea, select { font-family: inherit; }
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.cm-qcard-choice-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cm-qcard-choice-label {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
 .cm-qcard-suggest-tag {
   font-size: 11px;
   font-weight: 600;
   opacity: 0.8;
-  margin-left: 4px;
+  margin-left: 0;
   text-transform: lowercase;
+  white-space: nowrap;
 }
 .cm-qcard-meta {
   font-size: 12px;

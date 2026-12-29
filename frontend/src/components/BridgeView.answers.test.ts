@@ -1203,6 +1203,9 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
         await flushPromises()
         let box = '.cm-bridge-mobile-lead-card'
         if (where !== 'lead') {
+          if (where === 'chair-popover') {
+            await w.find('.cm-bridge-mobile-toggle').trigger('click')
+          }
           const vm = w.vm as unknown as { $: { setupState: Record<string, (x: unknown) => Promise<void>> } }
           await vm.$.setupState.go({ waiter: 'Alice', pop: true })
           await flushPromises()
@@ -1273,5 +1276,489 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     expect(bannerText).toContain('taken back on another device')
     expect(bannerText).not.toContain('another choice')
     wWording.unmount()
+  })
+
+  it('keeps phone list-view Undo out of a dead end with answer choices and Back reachable', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    })
+    const openCard = makeCard({ id: 'card-phone-undo', title: 'Phone undo question' })
+    const answeredCard = {
+      ...openCard,
+      rev: 1,
+      state: 'answered' as const,
+      waitingOnIds: [],
+      waitingOn: [],
+      pendingUntil: new Date(Date.now() + 55_000).toISOString(),
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Yes, agree', note: '', at: '2026-12-29T12:00:00Z' }],
+    }
+    const restoredCard = { ...openCard, rev: 2 }
+
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    const openSpy = vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([openCard]))
+      .mockResolvedValue(makeOpenBoard([]))
+    vi.spyOn(api, 'answerCard').mockResolvedValueOnce(answeredCard)
+    vi.spyOn(api, 'undoCardAnswer').mockResolvedValueOnce(restoredCard)
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    // Answer on the phone list view (room is hidden)
+    const choice = w.findAll('.cm-bridge-mobile-lead-card .cm-qcard-choice')[0]
+    expect(choice.exists()).toBe(true)
+    await choice.trigger('click')
+    await flushPromises()
+
+    // Tap Undo right from the Noted banner
+    const undoBtn = w.find('.cm-bridge-mobile-lead-card .cm-bridge-noted-undo')
+    expect(undoBtn.exists()).toBe(true)
+    openSpy.mockResolvedValue(makeOpenBoard([restoredCard]))
+    await undoBtn.trigger('click')
+    await flushPromises()
+    expect(openSpy.mock.calls.length).toBeGreaterThanOrEqual(3)
+
+    // The panel MUST show answer choices (not hidden by cardOpen) AND a Back button
+    expect(w.find('.cm-bridge-pop').exists()).toBe(false)
+    expect(w.findAll('.cm-bridge-panel .cm-qcard-choice').length).toBe(3)
+    const backBtn = w.findAll('.cm-bridge-panel > button').find((b) => b.text() === 'Back')
+    expect(backBtn?.exists()).toBe(true)
+
+    await backBtn!.trigger('click')
+    await flushPromises()
+    expect(w.find('.cm-bridge-mobile-lead-card').exists()).toBe(true)
+  })
+
+  it('shows refused Undo visibly on desktop overview and removes stale Noted when the answer changes', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    })
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
+
+    const openCard = makeCard({ id: 'card-pc-undo', title: 'Six principles check' })
+    const answeredCard = {
+      ...openCard,
+      rev: 1,
+      state: 'answered' as const,
+      waitingOnIds: [],
+      waitingOn: [],
+      pendingUntil: new Date(Date.now() + 55_000).toISOString(),
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Yes, agree', note: '', at: '2026-12-29T12:00:00Z' }],
+    }
+    const otherDeviceCard = {
+      ...answeredCard,
+      rev: 2,
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'No, hold', note: '', at: '2026-12-29T12:00:10Z' }],
+    }
+
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([openCard]))
+      .mockResolvedValue(makeOpenBoard([]))
+    vi.spyOn(api, 'answerCard').mockResolvedValueOnce(answeredCard)
+    vi.spyOn(api, 'undoCardAnswer').mockRejectedValueOnce(
+      Object.assign(new Error('answer changed'), {
+        status: 409,
+        data: { code: 'answer_changed', card: otherDeviceCard },
+      }),
+    )
+
+    const w = track(mount(BridgeView))
+    await flushPromises()
+
+    // Open chair on desktop, answer, and return to overview after the Noted pause
+    await w.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+    vi.useFakeTimers()
+    await w.findAll('.cm-bridge-panel .cm-qcard-choice')[0].trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(1600)
+    vi.useRealTimers()
+    await flushPromises()
+
+    // Overview shows the panel-level Noted banner with Undo
+    const notedBar = w.find('.cm-bridge-panel-noted')
+    expect(notedBar.exists()).toBe(true)
+    expect(notedBar.text()).toContain('Yes, agree')
+
+    // Click Undo -> 409 refused
+    await notedBar.find('.cm-bridge-noted-undo').trigger('click')
+    await flushPromises()
+
+    // Desktop overview conflict banner must be visible OUTSIDE the phone-only block, and stale Noted must be gone
+    const overviewConflict = w.find('.cm-bridge-overview-conflict')
+    expect(overviewConflict.exists()).toBe(true)
+    expect(overviewConflict.text()).toContain('Six principles check')
+    expect(overviewConflict.text()).toContain('No, hold')
+    expect(w.find('.cm-bridge-panel-noted').exists()).toBe(false)
+    w.unmount()
+
+    // Live update from another device also clears stale Noted without even clicking Undo
+    vi.restoreAllMocks()
+    localStorage.clear()
+    setupState()
+    state.cards = {}
+    const liveCard = makeCard({ id: 'card-pc-undo-live', title: 'Live clear check' })
+    const liveAnswered = {
+      ...liveCard,
+      rev: 1,
+      state: 'answered' as const,
+      waitingOnIds: [],
+      waitingOn: [],
+      pendingUntil: new Date(Date.now() + 55_000).toISOString(),
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'Yes, agree', note: '', at: '2026-12-29T12:00:00Z' }],
+    }
+    const liveChanged = {
+      ...liveAnswered,
+      rev: 2,
+      answers: [{ by: 'Alice', byId: 'u1', choice: 'No, hold', note: '', at: '2026-12-29T12:00:10Z' }],
+    }
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([liveCard]))
+      .mockResolvedValue(makeOpenBoard([]))
+    vi.spyOn(api, 'answerCard').mockResolvedValueOnce(liveAnswered)
+    const wLive = track(mount(BridgeView))
+    await flushPromises()
+    await wLive.find('[data-chair="Alice"]').trigger('click')
+    await flushPromises()
+    vi.useFakeTimers()
+    await wLive.findAll('.cm-bridge-panel .cm-qcard-choice')[0].trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(1600)
+    vi.useRealTimers()
+    await flushPromises()
+    expect(wLive.find('.cm-bridge-panel-noted').text()).toContain('Yes, agree')
+    state.cards['r-gen'] = [liveChanged]
+    await flushPromises()
+    expect(wLive.find('.cm-bridge-panel-noted').exists()).toBe(false)
+    wLive.unmount()
+  })
+
+  it('scopes answer errors to the card they happened on so Move on clears Failed to fetch', async () => {
+    const cardA = makeCard({ id: 'card-err-a', title: 'Question A' })
+    const cardB = makeCard({ id: 'card-err-b', title: 'Question B' })
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    const openSpy = vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([cardA, cardB]))
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+
+    const input = w.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').element as HTMLInputElement
+    input.focus()
+    input.value = 'Draft on A'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(w.find('.cm-bridge-mobile-lead-card').text()).toContain('Failed to fetch')
+
+    // Card A is answered elsewhere -> Move on appears -> click Move on -> Card B is shown WITHOUT Failed to fetch
+    openSpy.mockResolvedValue(makeOpenBoard([cardB]))
+    state.openBoard = makeOpenBoard([cardB])
+    await flushPromises()
+
+    const moveOn = w.findAll('.cm-bridge-mobile-lead-card button').find((b) => b.text() === 'Move on')
+    expect(moveOn?.exists()).toBe(true)
+    await moveOn!.trigger('click')
+    await flushPromises()
+
+    expect(w.find('.cm-bridge-mobile-lead-card').text()).toContain('Question B')
+    expect(w.find('.cm-bridge-mobile-lead-card').text()).not.toContain('Failed to fetch')
+    w.unmount()
+  })
+
+  it('treats a lost reply whose saved words match the typed words as Noted instead of answered on another device', async () => {
+    const cardA = makeCard({ id: 'card-lost-a', title: 'Lost reply question' })
+    const savedCard = {
+      ...cardA,
+      rev: 1,
+      state: 'answered' as const,
+      waitingOnIds: [],
+      waitingOn: [],
+      pendingUntil: new Date(Date.now() + 55_000).toISOString(),
+      answers: [{ by: 'Alice', byId: 'u1', choice: '', note: 'Ship Friday morning', at: '2026-12-29T12:01:00Z' }],
+    }
+    const boardAfterSave: OpenBoard = {
+      ...makeOpenBoard([]),
+      finishedWeek: [
+        {
+          id: savedCard.id,
+          kind: 'card',
+          group: 'finished_week',
+          serverId: 's1',
+          serverName: 'Alpha',
+          roomId: 'r1',
+          roomName: 'general',
+          roomVisibility: 'public',
+          roomKind: 'people',
+          roomStopped: false,
+          title: savedCard.title,
+          needed: '',
+          who: savedCard.owner,
+          state: 'answered',
+          waiterCount: 0,
+          countsOnBadge: false,
+          pendingUndo: true,
+          createdAt: savedCard.createdAt,
+          updatedAt: savedCard.updatedAt,
+          card: savedCard,
+        },
+      ],
+    }
+
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    // (a) Lost HTTP reply followed by meOpen returning the saved answer matching our typed words
+    vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([cardA]))
+      .mockResolvedValue(boardAfterSave)
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w1 = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+    const input1 = w1.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').element as HTMLInputElement
+    input1.focus()
+    input1.value = 'Ship Friday morning'
+    input1.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    input1.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    const lead1 = w1.find('.cm-bridge-mobile-lead-card')
+    expect(lead1.text()).toContain('Noted:')
+    expect(lead1.text()).toContain('Ship Friday morning')
+    expect(lead1.text()).not.toContain('answered on another device')
+    expect(lead1.text()).not.toContain('Failed to fetch')
+    w1.unmount()
+
+    // (b) Retry after lost reply gets 409 whose saved answer matches the typed words -> Noted, not conflict
+    vi.restoreAllMocks()
+    localStorage.clear()
+    setupState()
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [],
+    })
+    vi.spyOn(api, 'meOpen')
+      .mockResolvedValueOnce(makeOpenBoard([cardA]))
+      .mockResolvedValue(boardAfterSave)
+    vi.spyOn(api, 'answerCard').mockRejectedValueOnce(
+      Object.assign(new Error('answer changed'), {
+        status: 409,
+        data: { code: 'answer_changed', card: savedCard },
+      }),
+    )
+
+    const w2 = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+    const input2 = w2.find('.cm-bridge-mobile-lead-card .cm-qcard-words-input').element as HTMLInputElement
+    input2.focus()
+    input2.value = 'Ship Friday morning'
+    input2.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    input2.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    const lead2 = w2.find('.cm-bridge-mobile-lead-card')
+    expect(lead2.text()).toContain('Noted:')
+    expect(lead2.text()).toContain('Ship Friday morning')
+    expect(lead2.find('.cm-qcard-conflict').exists()).toBe(false)
+    w2.unmount()
+  })
+
+  it('labels self-assigned tasks as "Your task", releases held list entries after sending, and keeps words on two-person questions', async () => {
+    // (a) Self-assigned task label says "Your task" to Alice, never "Alice asks you"
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok',
+      has_more: false,
+      me: 'Alice',
+      items: [
+        {
+          id: 'self-task',
+          title: 'Review release notes',
+          level: 'needs_answer',
+          text: 'Check before noon',
+          owner: 'Alice',
+          owner_slug: 'alice',
+          owner_room_id: 'r1',
+          waiting_on: 'Alice',
+          waiting_known: true,
+          updated_at: '2026-12-29T12:00:00Z',
+        },
+        {
+          id: 'mira-item',
+          title: 'Pick theme color',
+          level: 'needs_answer',
+          text: 'Blue or gold?',
+          owner: 'Mira',
+          owner_slug: 'mira',
+          owner_room_id: 'r1',
+          waiting_on: 'Alice',
+          waiting_known: true,
+          updated_at: '2026-12-29T12:00:00Z',
+        },
+      ],
+    })
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([]))
+
+    const wSelf = track(mount(BridgeView))
+    await flushPromises()
+    const labels = wSelf.findAll('.cm-bridge-name').map((n) => n.text())
+    expect(labels).toContain('Your task')
+    expect(labels).toContain('Mira asks you')
+    expect(labels).not.toContain('Alice asks you')
+    wSelf.unmount()
+
+    // (b) List entry reply releases pinnedEdit when sent so dropping it while focused never says "answered on another device"
+    vi.restoreAllMocks()
+    localStorage.clear()
+    setupState()
+    const listResp = {
+      enabled: true,
+      as_of: '2026-12-29T12:00:00Z',
+      status: 'ok' as const,
+      has_more: false,
+      me: 'Alice',
+      items: [
+        {
+          id: 'list-42',
+          title: 'Approve build step',
+          level: 'needs_answer',
+          text: 'Ready to go?',
+          owner: 'Mira',
+          owner_slug: 'mira',
+          owner_room_id: 'r1',
+          waiting_on: 'Alice',
+          waiting_known: true,
+          updated_at: '2026-12-29T12:00:00Z',
+        },
+      ],
+    }
+    const cfgSpy = vi.spyOn(api, 'bridgeConfig').mockResolvedValue(listResp)
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([]))
+    vi.spyOn(actions, 'sendToRoom').mockReturnValue(true)
+
+    const wList = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+    const listInput = wList.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-input').element as HTMLInputElement
+    listInput.focus()
+    listInput.value = 'Go ahead'
+    listInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    listInput.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    // Entry leaves the list while the box still had focus
+    cfgSpy.mockResolvedValue({ ...listResp, items: [] })
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wList.text()).not.toContain('answered on another device')
+    wList.unmount()
+
+    // (c) Two-person question answered by Alice elsewhere while typing: PC right-hand panel AND crew popover keep words in sight
+    for (const surface of ['right-panel', 'crew-popover'] as const) {
+      vi.restoreAllMocks()
+      localStorage.clear()
+      setupState()
+      const twoPersonOpen = makeCard({
+        id: 'card-two',
+        title: 'Two-person decision',
+        owner: 'Mira',
+        waitingOnIds: ['u1', 'u2'],
+        waitingOn: [{ id: 'u1', name: 'Alice' }, { id: 'u2', name: 'Bob' }],
+      })
+      const twoPersonAliceAnswered = {
+        ...twoPersonOpen,
+        rev: 1,
+        state: 'open' as const,
+        answers: [{ by: 'Alice', byId: 'u1', choice: 'Yes, agree', note: '', at: '2026-12-29T12:02:00Z' }],
+      }
+      vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+        enabled: true,
+        as_of: '2026-12-29T12:00:00Z',
+        status: 'ok',
+        has_more: false,
+        me: 'Alice',
+        items: [],
+      })
+      const openSpy = vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([twoPersonOpen]))
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: () => ({ matches: surface === 'crew-popover', addEventListener() {}, removeEventListener() {} }),
+      })
+
+      const wTwo = track(mount(BridgeView, { attachTo: document.body }))
+      await flushPromises()
+      if (surface === 'crew-popover') {
+        await wTwo.find('.cm-bridge-mobile-toggle').trigger('click')
+      }
+      const vm = wTwo.vm as unknown as { $: { setupState: Record<string, (x: unknown) => Promise<void>> } }
+      await vm.$.setupState.go({ crew: 'Mira', pop: true })
+      await flushPromises()
+
+      const box = surface === 'crew-popover' ? '.cm-bridge-pop' : '.cm-bridge-panel'
+      const inp = wTwo.find(`${box} .cm-qcard-words-input`).element as HTMLInputElement
+      inp.focus()
+      inp.value = 'Half typed thought'
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+
+      // Alice answers on another device; card stays OPEN because Bob still hasn't answered
+      openSpy.mockResolvedValue(makeOpenBoard([twoPersonAliceAnswered]))
+      state.openBoard = makeOpenBoard([twoPersonAliceAnswered])
+      await flushPromises()
+
+      expect(inp.isConnected, `${surface}: input must stay mounted`).toBe(true)
+      expect(inp.value, `${surface}: half-typed words must stay in sight`).toBe('Half typed thought')
+      expect(wTwo.find(box).text(), `${surface}: must explain answered elsewhere`).toContain('answered on another device')
+      wTwo.unmount()
+    }
   })
 })

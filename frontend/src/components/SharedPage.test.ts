@@ -185,8 +185,9 @@ describe('SharedPageView ("What we\'re building")', () => {
     expect(stopSpy).not.toHaveBeenCalled()
     expect(ownerWrap.find('.cm-shared-stop-confirm').exists()).toBe(false)
 
-    // Step 2: confirm ("Let it go") stops sharing and renders only "This trial has ended".
+    // Step 2: confirm ("Stop sharing") stops sharing and renders only "This trial has ended".
     await ownerWrap.findAll('.cm-shared-trial-acts button')[1].trigger('click')
+    expect(ownerWrap.find('.cm-shared-confirm-go').text()).toBe('Stop sharing')
     await ownerWrap.find('.cm-shared-confirm-go').trigger('click')
     await flushPromises()
 
