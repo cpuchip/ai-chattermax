@@ -618,4 +618,67 @@ describe('Bell count after reload', () => {
     expect(actions.unreadCount()).toBe(0)
     expect(state.notificationsServerUnread).toBe(0)
   })
+
+  it('decrements the server-backed bell unread count when unsubscribed from a private room', async () => {
+    state.me = { id: 'u-alice', displayName: 'Alice' }
+    state.rooms = [
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', topic: '' },
+      { id: 'r-priv', serverId: 's1', slug: 'backroom', name: 'backroom', visibility: 'private', topic: '' },
+    ]
+    state.currentRoomId = 'r1'
+    state.notifications = [
+      {
+        id: 'n-priv-1',
+        kind: 'mention',
+        serverId: 's1',
+        roomId: 'r-priv',
+        roomName: 'backroom',
+        messageId: 'm1',
+        from: 'Bob',
+        snippet: 'private ping 1 @Alice',
+        createdAt: '2026-12-29T10:00:00Z',
+      },
+      {
+        id: 'n-priv-2',
+        kind: 'mention',
+        serverId: 's1',
+        roomId: 'r-priv',
+        roomName: 'backroom',
+        messageId: 'm2',
+        from: 'Bob',
+        snippet: 'private ping 2 @Alice',
+        createdAt: '2026-12-29T10:01:00Z',
+      },
+    ]
+    state.notificationsServerUnread = 2
+    state.notificationsCapped = false
+    state.notificationsCappedRooms = { 'r-priv': true }
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url === '/api/rooms/r-priv/members/u-alice' && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
+      if (url === '/api/notifications') {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json', 'X-Unread-Count': '0' } })
+      }
+      if (url.startsWith('/api/me/open')) {
+        return new Response(JSON.stringify({
+          waitingCount: 0,
+          waitsForYou: [],
+          stuck: [],
+          working: [],
+          finishedWeek: [],
+          generatedAt: '2026-12-29T10:02:00Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    expect(actions.unreadCount()).toBe(2)
+    await actions.removeRoomMember('r-priv', 'u-alice')
+    expect(actions.unreadCount()).toBe(0)
+    expect(state.notificationsServerUnread).toBe(0)
+    expect(state.notificationsCappedRooms['r-priv']).toBeUndefined()
+  })
 })

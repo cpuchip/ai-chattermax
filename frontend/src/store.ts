@@ -1114,7 +1114,25 @@ function handleUnsubscribed(ch: string) {
     delete state.threadMessages[rootId]
   }
   if (state.activePicture?.roomId === ch) state.activePicture = null
-  state.notifications = state.notifications.filter((n) => n.roomId !== ch)
+  let removedRinging = 0
+  state.notifications = state.notifications.filter((n) => {
+    if (n.roomId !== ch) return true
+    if (isRingingNotification(n)) removedRinging++
+    return false
+  })
+  const wasCapped = state.notificationsCapped || Boolean(state.notificationsCappedRooms[ch])
+  delete state.notificationsCappedRooms[ch]
+  if (removedRinging > 0 && state.notificationsServerUnread !== null) {
+    state.notificationsServerUnread = Math.max(0, state.notificationsServerUnread - removedRinging)
+    if (state.notificationsServerUnread <= 50) state.notificationsCapped = false
+  }
+  if (actions.unreadCount() === 0) {
+    state.notificationsCapped = false
+    state.notificationsCappedRooms = {}
+  }
+  if (wasCapped) {
+    void refreshNotificationsQuiet()
+  }
   pruneRoomFromOpenBoard(ch)
   scheduleRefreshMeOpen(0)
   if (state.currentRoomId === ch) {
