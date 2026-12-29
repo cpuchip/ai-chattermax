@@ -311,6 +311,11 @@ func (s *Store) ListSharedLineKeys(ctx context.Context, serverID, actorUserID st
 	return out, rows.Err()
 }
 
+func (s *Store) lockSharedServerTx(ctx context.Context, tx pgx.Tx, serverID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('shared_lines:' || $1, 0))`, serverID)
+	return err
+}
+
 // RevokeSharedLineKey revokes one shared-lines key and deletes its lines in the
 // same transaction. Server owner only.
 func (s *Store) RevokeSharedLineKey(ctx context.Context, serverID, actorUserID, keyID string) error {
@@ -325,6 +330,10 @@ func (s *Store) RevokeSharedLineKey(ctx context.Context, serverID, actorUserID, 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.lockSharedServerTx(ctx, tx, serverID); err != nil {
+		return err
+	}
 
 	tag, err := tx.Exec(ctx, `
 		UPDATE shared_line_keys
@@ -485,6 +494,10 @@ func (s *Store) ReplaceSharedLines(ctx context.Context, key SharedLineKey, paylo
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.lockSharedServerTx(ctx, tx, key.ServerID); err != nil {
+		return 0, err
+	}
 
 	// Confirm the key is still active under lock and check if it belonged to an ended trial.
 	var active bool
@@ -675,6 +688,10 @@ func (s *Store) GetSharedPage(ctx context.Context, serverID, userID string, now 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := s.lockSharedServerTx(ctx, tx, serverID); err != nil {
+		return SharedPageView{}, err
+	}
+
 	view, err := s.buildSharedPageTx(ctx, tx, serverID, userID, role, now)
 	if err != nil {
 		return SharedPageView{}, err
@@ -842,6 +859,10 @@ func (s *Store) VoteSharedLineTrial(ctx context.Context, serverID, userID, choic
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := s.lockSharedServerTx(ctx, tx, serverID); err != nil {
+		return SharedPageView{}, err
+	}
+
 	ev, err := s.evaluateSharedTrialTx(ctx, tx, serverID, userID, now)
 	if err != nil {
 		return SharedPageView{}, err
@@ -911,6 +932,10 @@ func (s *Store) StopSharedPage(ctx context.Context, serverID, userID string, now
 		return SharedPageView{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.lockSharedServerTx(ctx, tx, serverID); err != nil {
+		return SharedPageView{}, err
+	}
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO shared_line_trials (server_id, started_at, kept_at, ended_at)

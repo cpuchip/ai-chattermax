@@ -1283,6 +1283,10 @@ function ensureGateway() {
       if (state.currentServerId !== serverId) return
       void actions.refreshServerRoles(serverId)
     },
+    onSharedLinesChanged: (serverId) => {
+      if (state.currentServerId !== serverId) return
+      void actions.loadSharedPage(serverId)
+    },
     onPersonaPaused: (personaId, paused, pausedByUserId, pausedByName, pausedByAdmin) => {
       const applyPause = (target: Persona | undefined) => {
         if (!target) return

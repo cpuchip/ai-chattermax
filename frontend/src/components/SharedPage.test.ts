@@ -282,6 +282,48 @@ describe('SharedPageView ("What we\'re building")', () => {
     expect(memberWrap.find('.cm-shared-keys-card').exists()).toBe(false)
   })
 
+  it('clears lines immediately on a second open page when shared.lines arrives after Stop sharing', async () => {
+    const { Gateway } = await import('../gateway')
+    state.sharedPage = { ...samplePage, trialState: 'active', canDecideTrial: true }
+    state.sharedPageEnabled = true
+    state.ui.view = 'shared'
+
+    const wrap = mount(SharedPageView)
+    await flushPromises()
+    expect(wrap.findAll('.cm-shared-card')).toHaveLength(2)
+
+    // Open stop confirm dialog on the second tab, then simulate the server pushing shared.lines after another tab stopped sharing.
+    await wrap.find('.cm-shared-stop-btn').trigger('click')
+    expect(wrap.find('.cm-shared-stop-confirm').exists()).toBe(true)
+
+    const endedPage: SharedPageData = {
+      ...samplePage,
+      enabled: true,
+      trialState: 'ended',
+      lines: [],
+      teams: [],
+      copyAge: 'none',
+    }
+    const spy = vi.spyOn(api, 'sharedPage').mockResolvedValueOnce(endedPage)
+
+    const gw = new Gateway({
+      onSharedLinesChanged: (serverId) => {
+        if (state.currentServerId !== serverId) return
+        void actions.loadSharedPage(serverId)
+      },
+    })
+    ;(gw as unknown as { handle: (data: string) => void }).handle(JSON.stringify({
+      type: 'shared.lines',
+      serverId: 's-1',
+    }))
+    await flushPromises()
+
+    expect(spy).toHaveBeenCalledWith('s-1')
+    expect(wrap.findAll('.cm-shared-card')).toHaveLength(0)
+    expect(wrap.find('.cm-shared-stop-confirm').exists()).toBe(false)
+    expect(wrap.text()).toContain('This trial has ended')
+  })
+
   it('defines 44px touch targets and reduced-motion rules in ship.css', async () => {
     const fsMod = (await import(/* @vite-ignore */ ('node:fs' as string))) as {
       readFileSync: (p: string, enc: string) => string

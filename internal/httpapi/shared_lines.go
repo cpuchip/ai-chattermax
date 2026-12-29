@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -23,6 +24,21 @@ func (a *API) sharedNow() time.Time {
 // SetSharedClock overrides the clock used by shared-lines handlers (for tests).
 func (a *API) SetSharedClock(fn func() time.Time) {
 	a.sharedClock = fn
+}
+
+func (a *API) broadcastSharedLinesChanged(ctx context.Context, serverID string) {
+	if a.syncer == nil || serverID == "" {
+		return
+	}
+	members, err := a.store.ListServerMembers(ctx, serverID)
+	if err != nil || len(members) == 0 {
+		return
+	}
+	uids := make([]string, 0, len(members))
+	for _, m := range members {
+		uids = append(uids, m.UserID)
+	}
+	a.syncer.BroadcastSharedLinesChanged(serverID, uids)
 }
 
 // isSharedLinesPutPath reports whether r is a PUT to /api/servers/{id}/shared-lines.
@@ -149,6 +165,7 @@ func (a *API) PutSharedLinesHandler(w http.ResponseWriter, r *http.Request) {
 
 	count, err := a.store.ReplaceSharedLines(r.Context(), key, payload, a.sharedNow())
 	if errors.Is(err, store.ErrSharedTrialEnded) {
+		a.broadcastSharedLinesChanged(r.Context(), serverID)
 		writeErr(w, http.StatusConflict, store.ErrSharedTrialEnded.Error())
 		return
 	}
@@ -160,6 +177,7 @@ func (a *API) PutSharedLinesHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not store shared lines")
 		return
 	}
+	a.broadcastSharedLinesChanged(r.Context(), serverID)
 	writeJSON(w, http.StatusOK, map[string]any{"stored": count})
 }
 
@@ -231,6 +249,7 @@ func (a *API) VoteSharedTrialHandler(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "could not save trial choice")
 	default:
+		a.broadcastSharedLinesChanged(r.Context(), serverID)
 		writeJSON(w, http.StatusOK, view)
 	}
 }
@@ -252,6 +271,7 @@ func (a *API) StopSharedPageHandler(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "could not stop sharing")
 	default:
+		a.broadcastSharedLinesChanged(r.Context(), serverID)
 		writeJSON(w, http.StatusOK, view)
 	}
 }
@@ -302,6 +322,7 @@ func (a *API) CreateSharedLineKeyHandler(w http.ResponseWriter, r *http.Request)
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "could not create shared-lines key")
 	default:
+		a.broadcastSharedLinesChanged(r.Context(), serverID)
 		writeJSON(w, http.StatusCreated, map[string]any{"key": k, "secret": rawSecret})
 	}
 }
@@ -326,6 +347,7 @@ func (a *API) RevokeSharedLineKeyHandler(w http.ResponseWriter, r *http.Request)
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "could not revoke shared-lines key")
 	default:
+		a.broadcastSharedLinesChanged(r.Context(), serverID)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -34,6 +34,7 @@ type AccessSyncer interface {
 	SendRoomAdded(userID string, room store.Room)
 	BroadcastRoomMembersChanged(roomID string)
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
+	BroadcastSharedLinesChanged(serverID string, userIDs []string)
 	UpdatePersonaPolicy(personaID, policy string)
 	UpdatePersonaPaused(persona store.Persona)
 	UpdatePersonaRoomGrant(personaID, roomID string, grant store.PersonaRoomGrant)

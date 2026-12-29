@@ -38,6 +38,7 @@ export interface GatewayHandlers {
   onUnsubscribed?: (channel: string) => void
   onRoomMembersChanged?: (channel: string) => void
   onServerRolesChanged?: (serverId: string) => void
+  onSharedLinesChanged?: (serverId: string) => void
   onPersonaPaused?: (
     personaId: string,
     paused: boolean,
@@ -386,6 +387,11 @@ export class Gateway {
       case 'server.roles':
         if (typeof f.serverId === 'string' && f.serverId) {
           this.handlers.onServerRolesChanged?.(f.serverId)
+        }
+        break
+      case 'shared.lines':
+        if (typeof f.serverId === 'string' && f.serverId) {
+          this.handlers.onSharedLinesChanged?.(f.serverId)
         }
         break
       case 'persona.paused':

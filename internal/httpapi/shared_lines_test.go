@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
 	"github.com/cpuchip/ai-chattermax/internal/gateway"
 	"github.com/cpuchip/ai-chattermax/internal/store"
+	"github.com/gorilla/websocket"
 )
 
 type sharedTestEnv struct {
@@ -77,6 +79,7 @@ func setupSharedLinesEnv(t *testing.T) *sharedTestEnv {
 	api := New(st, "dev", dnd.New("", ""))
 	api.SetCardUserResolver(authSvc.UserFromRequest)
 	hub := gateway.NewHub()
+	api.SetAccessSyncer(hub)
 	gw := gateway.NewHandler(hub, st, authSvc.UserFromRequest, dnd.New("", ""))
 
 	env := &sharedTestEnv{
@@ -801,5 +804,147 @@ func TestSharedLinesReviewUntilWeekdayConservative(t *testing.T) {
 				t.Fatalf("%s (end=%s): want review/%s, got %s/%q", tc.name, tc.endUTC.Format(time.RFC3339), tc.wantDay, view.TrialState, view.ReviewUntilWeekday)
 			}
 		})
+	}
+}
+
+func TestSharedLinesConcurrentPutAndStopNo500(t *testing.T) {
+	env := setupSharedLinesEnv(t)
+	defer env.cleanup()
+
+	alice, aliceTok := makeSharedUser(t, env.st, "Alice")
+	oneLine := `{"v":1,"lines":[{"ref":"ref0000000000001","title":"Shared goal","with":"both","state":"working","waits":"nobody","question":null,"notes":[]}]}`
+
+	for round := 0; round < 3; round++ {
+		sv := makeSharedServer(t, env.st, alice, fmt.Sprintf("race-%d", round))
+		_, sec := mintSharedKeyViaAPI(t, env.srv, sv.ID, aliceTok, "Alpha Team")
+		if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+sec, "", oneLine); r.StatusCode != http.StatusOK {
+			t.Fatalf("round %d seed PUT: %d %s", round, r.StatusCode, string(b))
+		}
+
+		const writers = 10
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		putStatuses := make([]int, writers)
+		var stopStatus int
+
+		for i := 0; i < writers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				body := fmt.Sprintf(`{"v":1,"lines":[{"ref":"ref00000000000%02d","title":"Line %d","with":"both","state":"working","waits":"nobody","question":null,"notes":[]}]}`, idx, idx)
+				resp, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+sec, "", body)
+				putStatuses[idx] = resp.StatusCode
+			}(i)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			resp, _ := doSharedReq(t, env.srv, "POST", "/api/servers/"+sv.ID+"/shared-lines/stop", aliceTok, "", "", `{}`)
+			stopStatus = resp.StatusCode
+		}()
+
+		close(start)
+		wg.Wait()
+
+		if stopStatus != http.StatusOK {
+			t.Fatalf("round %d stop: want 200, got %d", round, stopStatus)
+		}
+		for i, code := range putStatuses {
+			if code != http.StatusOK && code != http.StatusConflict {
+				t.Fatalf("round %d concurrent PUT %d: want 200 or 409 (never 500), got %d", round, i, code)
+			}
+		}
+
+		_, rawAfter := doSharedReq(t, env.srv, "GET", "/api/servers/"+sv.ID+"/shared-lines", aliceTok, "", "", "")
+		var after store.SharedPageView
+		_ = json.Unmarshal(rawAfter, &after)
+		if after.TrialState != "ended" || len(after.Lines) != 0 {
+			t.Fatalf("round %d after stop: want ended with 0 lines, got %+v", round, after)
+		}
+		if r, _ := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+sec, "", oneLine); r.StatusCode != http.StatusConflict {
+			t.Fatalf("round %d post-stop PUT: want 409, got %d", round, r.StatusCode)
+		}
+	}
+}
+
+func TestSharedLinesStopBroadcastsToHumanNotPersona(t *testing.T) {
+	env := setupSharedLinesEnv(t)
+	defer env.cleanup()
+
+	ctx := context.Background()
+	alice, aliceTok := makeSharedUser(t, env.st, "Alice")
+	bob, bobTok := makeSharedUser(t, env.st, "Bob")
+	sv := makeSharedServer(t, env.st, alice, "live-stop")
+	if err := env.st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	persona, err := env.st.CreatePersona(ctx, sv.ID, alice.ID, "bot", "Bot", "host", "bot-1")
+	if err != nil {
+		t.Fatalf("create persona: %v", err)
+	}
+	personaKey, err := env.st.MintPersonaKey(ctx, persona.ID, "k")
+	if err != nil {
+		t.Fatalf("create persona key: %v", err)
+	}
+
+	_, sec := mintSharedKeyViaAPI(t, env.srv, sv.ID, aliceTok, "Alpha Team")
+	oneLine := `{"v":1,"lines":[{"ref":"ref0000000000001","title":"Shared goal","with":"both","state":"working","waits":"nobody","question":null,"notes":[]}]}`
+	if r, b := doSharedReq(t, env.srv, "PUT", "/api/servers/"+sv.ID+"/shared-lines", "", "Bearer "+sec, "", oneLine); r.StatusCode != http.StatusOK {
+		t.Fatalf("seed PUT: %d %s", r.StatusCode, string(b))
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(env.srv.URL, "http") + "/gateway"
+	bobHdr := http.Header{
+		"Cookie": {"chattermax_session=" + bobTok},
+		"Origin": {env.srv.URL},
+	}
+	bobWS, _, err := websocket.DefaultDialer.Dial(wsURL, bobHdr)
+	if err != nil {
+		t.Fatalf("dial bob ws: %v", err)
+	}
+	defer bobWS.Close()
+	// Drain initial ready frame for Bob.
+	_ = bobWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := bobWS.ReadMessage(); err != nil {
+		t.Fatalf("read bob ready: %v", err)
+	}
+
+	botWS, _, err := websocket.DefaultDialer.Dial(wsURL+"?key="+personaKey, nil)
+	if err != nil {
+		t.Fatalf("dial bot ws: %v", err)
+	}
+	defer botWS.Close()
+	_ = botWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := botWS.ReadMessage(); err != nil {
+		t.Fatalf("read bot ready: %v", err)
+	}
+
+	// Alice stops sharing; Bob's second open page gets a shared.lines frame immediately, Bot gets nothing.
+	if r, b := doSharedReq(t, env.srv, "POST", "/api/servers/"+sv.ID+"/shared-lines/stop", aliceTok, "", "", `{}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("stop: %d %s", r.StatusCode, string(b))
+	}
+
+	_ = bobWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, rawBob, err := bobWS.ReadMessage()
+	if err != nil {
+		t.Fatalf("bob did not receive shared.lines frame after stop: %v", err)
+	}
+	var frame struct {
+		Type     string `json:"type"`
+		ServerID string `json:"serverId"`
+	}
+	if err := json.Unmarshal(rawBob, &frame); err != nil {
+		t.Fatalf("unmarshal bob frame: %v", err)
+	}
+	if frame.Type != "shared.lines" || frame.ServerID != sv.ID {
+		t.Fatalf("want shared.lines for %s, got %+v", sv.ID, frame)
+	}
+
+	// Twin: persona socket must NOT receive any shared.lines frame.
+	_ = botWS.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, rawBot, err := botWS.ReadMessage(); err == nil {
+		t.Fatalf("persona unexpectedly received frame after shared stop: %s", string(rawBot))
 	}
 }

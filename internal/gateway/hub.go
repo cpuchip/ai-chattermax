@@ -470,6 +470,34 @@ func (h *Hub) BroadcastServerRolesChanged(serverID string, userIDs []string) {
 	}
 }
 
+// BroadcastSharedLinesChanged notifies connected human members of serverID that
+// the shared page changed (stopped, voted, or updated) so other open tabs
+// refresh immediately without reloading. Never sent to personas.
+func (h *Hub) BroadcastSharedLinesChanged(serverID string, userIDs []string) {
+	if serverID == "" || len(userIDs) == 0 {
+		return
+	}
+	payload := marshal(sharedLinesChangedFrame{Type: "shared.lines", ServerID: serverID})
+	want := make(map[string]struct{}, len(userIDs))
+	for _, uid := range userIDs {
+		want[uid] = struct{}{}
+	}
+	h.mu.RLock()
+	targets := make([]*Client, 0, len(userIDs))
+	for c := range h.clients {
+		if c.who.Kind != "human" {
+			continue
+		}
+		if _, ok := want[c.who.ID]; ok {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
 // UnsubscribePersonaChannel removes a persona's live connections from one channel
 // while keeping their sockets and other channel subscriptions open, and sends an
 // "unsubscribed" frame so the client drops local subscription state immediately.

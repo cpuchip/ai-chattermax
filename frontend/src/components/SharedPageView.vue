@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { SharedLineView } from '../api'
 import { actions, state } from '../store'
 
 const page = computed(() => state.sharedPage)
 const busy = ref(false)
 const confirmStop = ref(false)
+
+watch(() => page.value?.trialState, (st) => {
+  if (st === 'ended') confirmStop.value = false
+})
 
 const teamFreshnessLines = computed(() => {
   const teams = page.value?.teams ?? []

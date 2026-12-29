@@ -292,6 +292,11 @@ type serverRolesChangedFrame struct {
 	ServerID string `json:"serverId"`
 }
 
+type sharedLinesChangedFrame struct {
+	Type     string `json:"type"` // "shared.lines"
+	ServerID string `json:"serverId"`
+}
+
 type personaPausedFrame struct {
 	Type           string `json:"type"` // "persona.paused"
 	PersonaID      string `json:"personaId"`
