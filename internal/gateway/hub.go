@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ type Client struct {
 	closed       bool
 	subs         map[string]bool      // channels this client is subscribed to
 	passiveRooms map[string]bool      // rooms where this persona is passive (server drops pushes)
+	away         map[string]bool      // channels where this tab is currently hidden/away
 	subscribedAt time.Time            // when this client first subscribed to a channel
 	lastTyping   map[string]time.Time // channel -> last typing frame timestamp
 	lastStatus   time.Time            // last non-clear persona status frame timestamp
@@ -27,19 +29,26 @@ type Client struct {
 
 // Hub fans messages out to the clients subscribed to each channel.
 type Hub struct {
-	mu       sync.RWMutex
-	clients  map[*Client]bool
-	subs     map[string]map[*Client]bool // channel -> subscribers
-	statuses map[string]personaStatusRec // personaID -> explicit status
-	nowFn    func() time.Time
+	mu             sync.RWMutex
+	clients        map[*Client]bool
+	subs           map[string]map[*Client]bool        // channel -> subscribers
+	statuses       map[string]personaStatusRec        // personaID -> explicit status
+	chairs         map[string]map[string]*chairRecord // roomID -> chairName -> seat
+	peopleOnly     map[string]bool                    // roomID -> true while room is people-only
+	seatGrace      time.Duration
+	roomAccess     func(ctx context.Context, roomID string, who Participant) (bool, error)
+	roomPeopleOnly func(ctx context.Context, roomID string) (bool, error)
+	nowFn          func() time.Time
 }
 
 // NewHub builds an empty hub.
 func NewHub() *Hub {
 	return &Hub{
-		clients:  make(map[*Client]bool),
-		subs:     make(map[string]map[*Client]bool),
-		statuses: make(map[string]personaStatusRec),
+		clients:    make(map[*Client]bool),
+		subs:       make(map[string]map[*Client]bool),
+		statuses:   make(map[string]personaStatusRec),
+		chairs:     make(map[string]map[string]*chairRecord),
+		peopleOnly: make(map[string]bool),
 	}
 }
 
@@ -49,15 +58,19 @@ func (h *Hub) register(c *Client) {
 	h.mu.Unlock()
 }
 
-// unregister removes a client from the hub and every channel, returning the
-// channels where no other live socket of the same participant remains (so the
-// caller only emits presence leaves when the participant actually went offline).
-func (h *Hub) unregister(c *Client) []string {
+// unregister removes a client from the hub and every channel. It returns the
+// channels where this participant has no remaining live sockets (presence leaves),
+// and the channels whose scene state changed (e.g. chair entered 15 s grace,
+// away state changed, or a connected persona left).
+func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
-	var chans []string
 	for ch := range c.subs {
+		wasAway := false
+		if c.who.Kind == "human" {
+			wasAway = h.isUserAwayLocked(ch, c.who.ID)
+		}
 		if set := h.subs[ch]; set != nil {
 			delete(set, c)
 			if len(set) == 0 {
@@ -72,14 +85,23 @@ func (h *Hub) unregister(c *Client) []string {
 			}
 		}
 		if !stillHere {
-			chans = append(chans, ch)
+			leftChans = append(leftChans, ch)
+			if c.who.Kind == "human" {
+				h.startChairGraceLocked(ch, c.who.ID)
+			}
+			sceneChans = append(sceneChans, ch)
+		} else if c.who.Kind == "human" && h.isUserAwayLocked(ch, c.who.ID) != wasAway {
+			sceneChans = append(sceneChans, ch)
 		}
 	}
 	clear(c.subs)
+	if c.away != nil {
+		clear(c.away)
+	}
 	if c.who.Kind == "persona" && !h.hasPersonaConnectionLocked(c.who.ID) {
 		delete(h.statuses, c.who.ID)
 	}
-	return chans
+	return leftChans, sceneChans
 }
 
 type disconnectedClient struct {
@@ -135,6 +157,10 @@ func (h *Hub) disconnectMatching(match func(*Client) bool) {
 		who := d.who
 		for _, ch := range d.chans {
 			h.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &who}), d.client)
+			h.mu.Lock()
+			chairs, here := h.snapshotScenePresenceLocked(ch)
+			h.mu.Unlock()
+			h.broadcast(ch, marshal(sceneStateFrame{Type: "scene.state", Channel: ch, Chairs: chairs, Here: here}), d.client)
 		}
 		d.client.closeSend()
 		if d.client.conn != nil {
@@ -354,11 +380,16 @@ func (h *Hub) UpdatePersonaPaused(p store.Persona) {
 			}
 		}
 	}
+	for ch := range chans {
+		h.BroadcastRoomSceneState(context.Background(), ch)
+	}
 }
 
 // BroadcastRoomUpdated announces a room's updated working-room state to every
 // client subscribed to that room.
 func (h *Hub) BroadcastRoomUpdated(room store.Room) {
+	h.setRoomPeopleOnly(room.ID, room.PeopleOnly)
+	h.EvictUnauthorizedInRoom(context.Background(), room.ID)
 	kind := room.RoomKind
 	if kind == "" {
 		kind = "people"
@@ -382,6 +413,7 @@ func (h *Hub) BroadcastRoomUpdated(room store.Room) {
 		WorkRev:             room.WorkRev,
 		Stops:               stops,
 	}), nil)
+	h.BroadcastRoomSceneState(context.Background(), room.ID)
 }
 
 // BroadcastSystemMessage pushes a server-authored room state line to every
@@ -407,9 +439,9 @@ func (h *Hub) DisconnectPersona(personaID string) {
 }
 
 // UnsubscribeUserChannel removes a human user's live connections from one
-// channel while keeping their sockets and other subscriptions open, sends an
-// "unsubscribed" frame immediately, and broadcasts a presence leave to the
-// remaining subscribers.
+// channel while keeping their sockets and other subscriptions open, empties any
+// scene chair they held with zero grace, sends an "unsubscribed" frame
+// immediately, and broadcasts presence leave + updated scene state.
 func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
 	if userID == "" || channel == "" {
 		return
@@ -422,6 +454,9 @@ func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
 			if c.who.Kind == "human" && c.who.ID == userID {
 				delete(set, c)
 				delete(c.subs, channel)
+				if c.away != nil {
+					delete(c.away, channel)
+				}
 				targets = append(targets, c)
 				if leftWho == nil {
 					w := c.who
@@ -431,6 +466,19 @@ func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
 		}
 		if len(set) == 0 {
 			delete(h.subs, channel)
+		}
+	}
+	chairCleared := false
+	if roomChairs := h.chairs[channel]; roomChairs != nil {
+		for cname, rec := range roomChairs {
+			if rec.userID == userID {
+				h.clearGraceTimerLocked(rec)
+				delete(roomChairs, cname)
+				chairCleared = true
+			}
+		}
+		if len(roomChairs) == 0 {
+			delete(h.chairs, channel)
 		}
 	}
 	// Also notify any open socket of userID even if not currently subscribed to
@@ -444,6 +492,11 @@ func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
 			targets = append(targets, c)
 		}
 	}
+	var chairs []ChairSeat
+	var here []ScenePerson
+	if leftWho != nil || chairCleared {
+		chairs, here = h.snapshotScenePresenceLocked(channel)
+	}
 	h.mu.Unlock()
 
 	if len(targets) > 0 {
@@ -454,6 +507,9 @@ func (h *Hub) UnsubscribeUserChannel(userID, channel string) {
 	}
 	if leftWho != nil {
 		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
+	}
+	if leftWho != nil || chairCleared {
+		h.broadcast(channel, marshal(sceneStateFrame{Type: "scene.state", Channel: channel, Chairs: chairs, Here: here}), nil)
 	}
 }
 
@@ -551,12 +607,17 @@ func (h *Hub) UnsubscribePersonaChannel(personaID, channel string) {
 	}
 	if leftWho != nil {
 		h.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "leave", Who: leftWho}), nil)
+		h.mu.Lock()
+		chairs, here := h.snapshotScenePresenceLocked(channel)
+		h.mu.Unlock()
+		h.broadcast(channel, marshal(sceneStateFrame{Type: "scene.state", Channel: channel, Chairs: chairs, Here: here}), nil)
 	}
 }
 
 // BroadcastAttachmentRemoved notifies every client in roomID that an attachment
 // was removed so live views replace it with "File removed".
 func (h *Hub) BroadcastAttachmentRemoved(roomID, messageID, attachmentID string, removedAt time.Time) {
+	h.EvictUnauthorizedInRoom(context.Background(), roomID)
 	h.broadcast(roomID, marshal(attachmentRemovedFrame{
 		Type:         "attachment.removed",
 		Channel:      roomID,
@@ -611,6 +672,7 @@ func (h *Hub) BroadcastCustomEmojiChanged(serverID string, userIDs []string) {
 // BroadcastRoomMessage fans a committed server-authored room message (such as
 // a card wake notice) out to subscribers of roomID with explicit addressed IDs.
 func (h *Hub) BroadcastRoomMessage(roomID string, msg store.Message, addressed []string) {
+	h.EvictUnauthorizedInRoom(context.Background(), roomID)
 	h.broadcast(roomID, marshal(messageFrame{
 		Type:        "message",
 		Channel:     roomID,
@@ -669,6 +731,9 @@ func (h *Hub) BroadcastPinsChanged(roomID string, pins []store.RoomPin) {
 // "working" status receive WorkingUpdate=true; idle or unaddressed personas
 // never get WorkingUpdate=true.
 func (h *Hub) BroadcastMessageEdited(channel, kind string, msg store.Message, candidateWorkingPersonaIDs []string) {
+	if kind == "room" {
+		h.EvictUnauthorizedInRoom(context.Background(), channel)
+	}
 	// Agent- or system-authored edits never produce a workingUpdate.
 	if msg.SenderKind != "human" {
 		candidateWorkingPersonaIDs = nil
@@ -720,6 +785,9 @@ func (h *Hub) BroadcastMessageEdited(channel, kind string, msg store.Message, ca
 // with zero body/attachments. Only personas in candidateWorkingPersonaIDs that
 // currently hold an unexpired "working" status receive WorkingUpdate=true.
 func (h *Hub) BroadcastMessageDeleted(channel, kind string, msg store.Message, removedAttIDs, removedNoteIDs, candidateWorkingPersonaIDs []string) {
+	if kind == "room" {
+		h.EvictUnauthorizedInRoom(context.Background(), channel)
+	}
 	// Agent- or system-authored deletes never produce a workingUpdate.
 	if msg.SenderKind != "human" {
 		candidateWorkingPersonaIDs = nil
@@ -922,6 +990,7 @@ func (h *Hub) subscribe(c *Client, channel string) bool {
 		h.subs[channel] = make(map[*Client]bool)
 	}
 	h.subs[channel][c] = true
+	h.onUserSubscribedLocked(channel, c.who)
 	return true
 }
 

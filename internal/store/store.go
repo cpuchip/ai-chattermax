@@ -73,26 +73,27 @@ type Room struct {
 	WorkRev             int64      `json:"workRev,omitempty"`
 	Stops               []RoomStop `json:"stops,omitempty"`
 	// Optional per-grant fields populated on PersonaRooms / PersonaRoomsForUser.
-	WriteMode              string     `json:"writeMode,omitempty"`      // effective: write | react | read
-	GrantWriteMode         string     `json:"grantWriteMode,omitempty"` // stored grant value
-	CanWrite               *bool      `json:"canWrite,omitempty"`
-	CanReact               *bool      `json:"canReact,omitempty"`
-	ReactionNote           string     `json:"reactionNote,omitempty"`
-	WriteModeByUserID      string     `json:"writeModeByUserId,omitempty"`
-	WriteModeByName        string     `json:"writeModeByName,omitempty"`
-	WriteModeByAdmin       bool       `json:"writeModeByAdmin,omitempty"`
-	WriteModeAt            *time.Time `json:"writeModeAt,omitempty"`
-	AdminWriteModeLock     string     `json:"adminWriteModeLock,omitempty"`
-	AdminWriteModeByName   string     `json:"adminWriteModeByName,omitempty"`
-	RespondPolicy          string     `json:"respondPolicy,omitempty"` // legacy-safe wire value
-	RoomRespondPolicy      *string    `json:"roomRespondPolicy,omitempty"`
-	EffectiveRespondPolicy string     `json:"effectiveRespondPolicy,omitempty"`
-	RespondPolicyByUserID  string     `json:"respondPolicyByUserId,omitempty"`
-	RespondPolicyByName    string     `json:"respondPolicyByName,omitempty"`
-	RespondPolicyByAdmin   bool       `json:"respondPolicyByAdmin,omitempty"`
-	RespondPolicyAt        *time.Time `json:"respondPolicyAt,omitempty"`
-	AdminRespondPolicyLock *string    `json:"adminRespondPolicyLock,omitempty"`
-	AdminRespondPolicyByName string   `json:"adminRespondPolicyByName,omitempty"`
+	WriteMode                string     `json:"writeMode,omitempty"`      // effective: write | react | read
+	GrantWriteMode           string     `json:"grantWriteMode,omitempty"` // stored grant value
+	CanWrite                 *bool      `json:"canWrite,omitempty"`
+	CanReact                 *bool      `json:"canReact,omitempty"`
+	ReactionNote             string     `json:"reactionNote,omitempty"`
+	WriteModeByUserID        string     `json:"writeModeByUserId,omitempty"`
+	WriteModeByName          string     `json:"writeModeByName,omitempty"`
+	WriteModeByAdmin         bool       `json:"writeModeByAdmin,omitempty"`
+	WriteModeAt              *time.Time `json:"writeModeAt,omitempty"`
+	AdminWriteModeLock       string     `json:"adminWriteModeLock,omitempty"`
+	AdminWriteModeByName     string     `json:"adminWriteModeByName,omitempty"`
+	RespondPolicy            string     `json:"respondPolicy,omitempty"` // legacy-safe wire value
+	RoomRespondPolicy        *string    `json:"roomRespondPolicy,omitempty"`
+	EffectiveRespondPolicy   string     `json:"effectiveRespondPolicy,omitempty"`
+	RespondPolicyByUserID    string     `json:"respondPolicyByUserId,omitempty"`
+	RespondPolicyByName      string     `json:"respondPolicyByName,omitempty"`
+	RespondPolicyByAdmin     bool       `json:"respondPolicyByAdmin,omitempty"`
+	RespondPolicyAt          *time.Time `json:"respondPolicyAt,omitempty"`
+	AdminRespondPolicyLock   *string    `json:"adminRespondPolicyLock,omitempty"`
+	AdminRespondPolicyByName string     `json:"adminRespondPolicyByName,omitempty"`
+	HasScene                 bool       `json:"hasScene,omitempty"`
 	CreatedAt           time.Time  `json:"createdAt"`
 }
 

@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { CardView, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, SubPersona, TaskView, ThreadSummary } from './api'
+import type { CardView, ChairSeat, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, ScenePerson, SubPersona, TaskView, ThreadSummary } from './api'
 
 export interface ServerNotice {
   code: string
@@ -49,6 +49,8 @@ export interface GatewayHandlers {
   onPersonaGrant?: (personaId: string, roomId: string, grant: PersonaRoomGrant) => void
   onTaskChanged?: (channel: string, task: TaskView) => void
   onCardChanged?: (channel: string, card: CardView) => void
+  onSceneState?: (channel: string, chairs: ChairSeat[], here: ScenePerson[]) => void
+  onSceneUpdated?: (channel: string, hasScene: boolean) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -215,6 +217,18 @@ export class Gateway {
     const frame: Record<string, unknown> = { type: 'typing', channel }
     if (stop) frame.stop = true
     this.rawSend(frame)
+  }
+
+  sendSceneSit(channel: string, chair: string) {
+    this.rawSend({ type: 'scene.sit', channel, chair })
+  }
+
+  sendSceneStand(channel: string) {
+    this.rawSend({ type: 'scene.stand', channel })
+  }
+
+  sendSceneAway(channel: string, away: boolean) {
+    this.rawSend({ type: 'scene.away', channel, away })
   }
 
   setChangeSeq(channel: string, seq: number) {
@@ -418,6 +432,20 @@ export class Gateway {
       case 'card.changed':
         if (f.channel && f.card) {
           this.handlers.onCardChanged?.(f.channel, f.card)
+        }
+        break
+      case 'scene.state':
+        if (f.channel) {
+          this.handlers.onSceneState?.(
+            f.channel,
+            Array.isArray(f.chairs) ? (f.chairs as ChairSeat[]) : [],
+            Array.isArray(f.here) ? (f.here as ScenePerson[]) : [],
+          )
+        }
+        break
+      case 'scene.updated':
+        if (f.channel) {
+          this.handlers.onSceneUpdated?.(f.channel, Boolean(f.hasScene))
         }
         break
       case 'notice':

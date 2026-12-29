@@ -202,6 +202,9 @@ func (s *Store) ListRoomsForUser(ctx context.Context, serverID, userID string) (
 	if err := s.attachRoomStops(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachRoomHasScene(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -229,6 +232,9 @@ func (s *Store) ListRoomsInServer(ctx context.Context, serverID string) ([]Room,
 	if err := s.attachRoomStops(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachRoomHasScene(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -246,6 +252,11 @@ func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
 	if err != nil {
 		return Room{}, err
 	}
+	hasScene, err := s.RoomHasScene(ctx, r.ID)
+	if err != nil {
+		return Room{}, err
+	}
+	r.HasScene = hasScene
 	return r, nil
 }
 

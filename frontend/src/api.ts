@@ -31,6 +31,7 @@ export interface Room {
   name: string
   visibility: string
   topic?: string
+  hasScene?: boolean
   roomKind?: 'people' | 'working'
   workingUntil?: string
   workingPaused?: boolean
@@ -53,6 +54,80 @@ export interface Room {
   adminWriteModeByName?: string
   adminRespondPolicyLock?: string | null
   adminRespondPolicyByName?: string
+}
+export interface SceneLayer {
+  name: string
+  file: string
+  z: number
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  when?: 'always' | 'aboard' | 'empty' | 'work' | string
+  outline?: number[][]
+}
+export interface SceneOutside {
+  width: number
+  height: number
+  layers: SceneLayer[]
+}
+export interface ScenePlace {
+  name: string
+  kind: 'door' | 'chair' | 'table' | 'window' | 'console' | 'figure' | 'floor' | 'line' | string
+  x: number
+  y: number
+  w: number
+  h: number
+  z: number
+  label: string
+  personaId?: string
+  layer?: string
+  open?: boolean
+}
+export interface SceneDefinition {
+  version: number
+  width: number
+  height: number
+  layers: SceneLayer[]
+  places: ScenePlace[]
+  outside?: SceneOutside
+}
+export interface SceneLayerStatus {
+  name: string
+  file?: string
+  url?: string
+  missing: boolean
+  missingReason?: string
+}
+export interface ChairSeat {
+  chair: string
+  userId: string
+  name: string
+  avatar?: string
+  state: 'sitting' | 'reconnecting' | string
+  away?: boolean
+  satAt: string
+}
+export interface ScenePerson {
+  id: string
+  name: string
+  kind: 'human' | 'persona' | string
+  avatar?: string
+  chair?: string
+  state?: string
+  away?: boolean
+  paused?: boolean
+  status?: string
+}
+export interface RoomSceneResponse {
+  exists: boolean
+  canEdit: boolean
+  scene?: SceneDefinition
+  layerStatuses?: SceneLayerStatus[]
+  updatedBy?: string
+  updatedAt?: string
+  chairs: ChairSeat[]
+  here: ScenePerson[]
 }
 export interface Persona {
   id: string
@@ -866,4 +941,16 @@ export const api = {
     req<{ key: SharedLineKey; secret: string }>('POST', `/api/servers/${serverId}/shared-lines/keys`, { teamName }),
   revokeSharedLineKey: (serverId: string, keyId: string) =>
     req<void>('DELETE', `/api/servers/${serverId}/shared-lines/keys/${keyId}`),
+
+  // Channel room scenes (live presence, chairs, layers, places).
+  getRoomScene: (roomId: string) =>
+    req<RoomSceneResponse>('GET', `/api/rooms/${roomId}/scene`),
+  putRoomScene: (roomId: string, scene: SceneDefinition) =>
+    req<RoomSceneResponse>('PUT', `/api/rooms/${roomId}/scene`, scene),
+  deleteRoomScene: (roomId: string) =>
+    req<{ exists: boolean }>('DELETE', `/api/rooms/${roomId}/scene`),
+  sitRoomSceneChair: (roomId: string, chair: string) =>
+    req<{ chairs: ChairSeat[]; here: ScenePerson[] }>('POST', `/api/rooms/${roomId}/scene/sit`, { chair }),
+  standRoomSceneChair: (roomId: string) =>
+    req<{ chairs: ChairSeat[]; here: ScenePerson[] }>('POST', `/api/rooms/${roomId}/scene/stand`),
 }

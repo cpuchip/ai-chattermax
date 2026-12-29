@@ -70,7 +70,7 @@ func TestHubUnregisterCleansChannels(t *testing.T) {
 	h.subscribe(a, "r1")
 	h.subscribe(b, "r1")
 
-	chans := h.unregister(a)
+	chans, _ := h.unregister(a)
 	if len(chans) != 1 || chans[0] != "r1" {
 		t.Fatalf("unregister returned %v, want [r1]", chans)
 	}
@@ -204,12 +204,12 @@ func TestUnregisterSkipsLeaveWhenAnotherSocketRemains(t *testing.T) {
 	h.subscribe(p2, "r1")
 
 	// Closing the older socket while the newer socket is still subscribed must NOT emit a leave for r1.
-	left := h.unregister(p1)
+	left, _ := h.unregister(p1)
 	if len(left) != 0 {
 		t.Fatalf("expected 0 leave channels while second socket remains live, got %v", left)
 	}
 	// Closing the last remaining socket MUST emit leave for r1.
-	left2 := h.unregister(p2)
+	left2, _ := h.unregister(p2)
 	if len(left2) != 1 || left2[0] != "r1" {
 		t.Fatalf("expected leave for [r1] after final socket closes, got %v", left2)
 	}

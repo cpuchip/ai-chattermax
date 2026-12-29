@@ -127,11 +127,28 @@ func main() {
 		log.Printf("bridge enabled for server=%s repo=%s", cfg.BridgeServerID, cfg.BridgeRepo)
 	}
 	hub := gateway.NewHub()
+	hub.SetRoomAccessChecker(func(ctx context.Context, roomID string, who gateway.Participant) (bool, error) {
+		if who.Kind == "human" {
+			return st.UserCanAccessRoom(ctx, roomID, who.ID)
+		}
+		if who.Kind == "persona" {
+			return st.PersonaCanAccessRoom(ctx, who.ID, roomID)
+		}
+		return false, nil
+	})
+	hub.SetRoomPeopleOnlyChecker(func(ctx context.Context, roomID string) (bool, error) {
+		rm, err := st.GetRoom(ctx, roomID)
+		if err != nil {
+			return false, err
+		}
+		return rm.PeopleOnly, nil
+	})
 	if err := st.ReconcileRoomStops(ctx); err != nil {
 		log.Printf("reconcile room stops: %v", err)
 	}
 	api.SetAccessSyncer(hub)
 	api.SetAttachPresence(hub)
+	api.SetSceneHub(hub)
 	gw := gateway.NewHandler(hub, st, authService.UserFromRequest, dndClient)
 	gw.SetStrictOrigin(cfg.AuthMode == "google")
 	api.SetCardBroadcaster(hub)
@@ -366,6 +383,7 @@ func main() {
 	root.HandleFunc("POST /api/bridge/ingest", api.BridgeIngestHandler)                 // Ed25519 signature auth
 	api.RegisterSharedLines(root)                                                       // shared-lines key (PUT) + human-only page/keys (403 for personas)
 	api.RegisterAttachPublic(root)                                                      // one-button connect start/poll/cancel/claim
+	api.RegisterSceneRoutes(root)                                                       // per-channel room scenes and chairs
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
 	}

@@ -1,0 +1,803 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { state, actions } from '../store'
+import type { ApiError, ChairSeat, Room, SceneDefinition, SceneLayer, SceneLayerStatus, ScenePlace } from '../api'
+import { SceneCameraController, type SceneCameraState } from '../lib/sceneCamera'
+import { defaultRoomScene, resolveRenderedLayers, resolveVisibleFigures } from '../lib/sceneDefaults'
+
+const props = defineProps<{
+  room: Room
+}>()
+
+const emit = defineEmits<{
+  (e: 'switch-chat'): void
+}>()
+
+const stageWrapRef = ref<HTMLElement | null>(null)
+const camState = ref<SceneCameraState>({ x: 0, y: 0, scale: 1 })
+let camCtrl: SceneCameraController | null = null
+let stageRO: ResizeObserver | null = null
+
+const brokenLayers = reactive<Record<string, boolean>>({})
+const selectedPlace = ref<string>('')
+const placeStatusMsg = ref<string>('')
+const actionBusy = ref(false)
+const workBusy = ref(false)
+const workErr = ref('')
+const chairErr = ref('')
+
+// Phone essentials-first mode (<= 820px): opens to the plain essentials list
+// first; the room picture opens on demand via "Show room" and closes via "Back to list".
+const isPhoneLayout = ref(false)
+const phoneShowRoom = ref(false)
+let phoneMql: MediaQueryList | null = null
+
+function updatePhoneLayout() {
+  if (typeof window === 'undefined') {
+    isPhoneLayout.value = false
+    return
+  }
+  const narrow = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 820px)').matches
+    : window.innerWidth <= 820
+  isPhoneLayout.value = narrow
+}
+
+const showViewport = computed(() => !isPhoneLayout.value || phoneShowRoom.value)
+const showList = computed(() => !isPhoneLayout.value || !phoneShowRoom.value)
+
+function togglePhoneRoom() {
+  phoneShowRoom.value = !phoneShowRoom.value
+  if (phoneShowRoom.value) {
+    void nextTick(() => initCamera())
+  }
+}
+
+function layerBoxStyle(layer: SceneLayer): Record<string, string | number> {
+  const style: Record<string, string | number> = { zIndex: Math.round(layer.z) }
+  if (
+    typeof layer.x === 'number' &&
+    typeof layer.y === 'number' &&
+    typeof layer.w === 'number' &&
+    typeof layer.h === 'number'
+  ) {
+    style.left = `${layer.x}px`
+    style.top = `${layer.y}px`
+    style.width = `${layer.w}px`
+    style.height = `${layer.h}px`
+    style.right = 'auto'
+    style.bottom = 'auto'
+  }
+  return style
+}
+
+// Owner/admin scene editor modal state
+const editorOpen = ref(false)
+const editorJson = ref('')
+const editorErr = ref('')
+const editorBusy = ref(false)
+
+const sceneData = computed(() => state.roomScenes[props.room.id])
+const sceneDef = computed<SceneDefinition>(() => sceneData.value?.scene ?? defaultRoomScene())
+const layerStatuses = computed<SceneLayerStatus[]>(() => sceneData.value?.layerStatuses ?? [])
+const chairs = computed<ChairSeat[]>(() => sceneData.value?.chairs ?? [])
+const here = computed(() => sceneData.value?.here ?? [])
+const canEdit = computed(() => Boolean(sceneData.value?.canEdit))
+const chairNotice = computed(() => chairErr.value || state.sceneChairNotice[props.room.id] || '')
+
+const chairByName = computed(() => {
+  const map = new Map<string, ChairSeat>()
+  for (const c of chairs.value) map.set(c.chair, c)
+  return map
+})
+
+const myChair = computed(() => {
+  const meId = state.me?.id
+  if (!meId) return null
+  return chairs.value.find((c) => c.userId === meId) ?? null
+})
+
+// Own-stops state matching RoomView rules exactly.
+const roomStops = computed(() => props.room.stops ?? [])
+const isWorkingStopped = computed(() => Boolean(props.room.workingPaused))
+const myStop = computed(() => {
+  const meId = state.me?.id
+  if (!meId) return null
+  return roomStops.value.find((s) => s.userId === meId) ?? null
+})
+const isRoomAdmin = computed(() => {
+  if (canEdit.value) return true
+  const meId = state.me?.id
+  if (!meId) return false
+  const sv = actions.currentServer()
+  if (sv && sv.ownerUserId === meId) return true
+  const reg = state.registry.find((m) => m.userId === meId)
+  return reg?.role === 'owner' || reg?.role === 'admin'
+})
+const canLiftOrphanStop = computed(() =>
+  Boolean(isWorkingStopped.value && !myStop.value && roomStops.value.length === 0 && props.room.workingPausedOrphan && isRoomAdmin.value),
+)
+const stopActionNextPaused = computed(() => {
+  if (myStop.value) return false
+  if (canLiftOrphanStop.value) return false
+  return true
+})
+const stopActionLabel = computed(() => {
+  if (myStop.value) {
+    if (roomStops.value.length > 1 || props.room.workingPausedOrphan) return 'Lift my stop'
+    return 'Resume agents'
+  }
+  if (canLiftOrphanStop.value) return 'Resume agents'
+  if (isWorkingStopped.value) return 'Stop too'
+  return 'Stop agents'
+})
+const stopBannerText = computed(() => {
+  if (!isWorkingStopped.value) return ''
+  if (roomStops.value.length === 1) return `Agents stopped by ${roomStops.value[0].name}`
+  if (roomStops.value.length > 1) return `Agents stopped by ${roomStops.value.map((s) => s.name).join(', ')}`
+  return 'Agents stopped'
+})
+
+async function toggleStop() {
+  if (!state.me || workBusy.value) return
+  workBusy.value = true
+  workErr.value = ''
+  try {
+    await actions.updateRoomWork(props.room.id, { workingPaused: stopActionNextPaused.value })
+  } catch (err) {
+    workErr.value = (err as Error).message || 'Could not update stop state'
+  } finally {
+    workBusy.value = false
+  }
+}
+
+const layerStatusByName = computed(() => {
+  const m = new Map<string, SceneLayerStatus>()
+  for (const s of layerStatuses.value) m.set(s.name.toLowerCase(), s)
+  return m
+})
+
+const brokenSet = computed(() => {
+  const s = new Set<string>()
+  for (const [k, v] of Object.entries(brokenLayers)) {
+    if (v) s.add(k)
+  }
+  return s
+})
+
+const visibleFigures = computed(() => {
+  if (props.room.peopleOnly) return []
+  return resolveVisibleFigures(
+    sceneDef.value.places,
+    here.value.filter((p) => !p.paused),
+    layerStatusByName.value,
+    brokenSet.value,
+    sceneDef.value.width,
+    sceneDef.value.height,
+  )
+})
+
+const connectedFigureLayers = computed(() => {
+  const s = new Set<string>()
+  for (const fig of visibleFigures.value) {
+    if (fig.layerName) s.add(fig.layerName.toLowerCase())
+  }
+  return s
+})
+
+const renderedLayers = computed(() =>
+  resolveRenderedLayers(sceneDef.value, layerStatuses.value, brokenSet.value, connectedFigureLayers.value),
+)
+
+const nonFigurePlaces = computed(() =>
+  [...sceneDef.value.places]
+    .filter((p) => p.kind !== 'figure')
+    .sort((a, b) => a.z - b.z),
+)
+
+const chairPlaces = computed(() =>
+  sceneDef.value.places
+    .filter((p) => p.kind === 'chair')
+    .sort((a, b) => a.name.localeCompare(b.name)),
+)
+
+const tableAndLandmarkPlaces = computed(() =>
+  sceneDef.value.places.filter((p) => p.kind !== 'chair' && (p.kind !== 'figure' || (!p.personaId && (p.name === 'intercom' || p.name === 'kettle' || p.name === 'shelf')))),
+)
+
+const connectedPeople = computed(() => here.value.filter((p) => p.kind === 'human'))
+const connectedAgents = computed(() =>
+  props.room.peopleOnly ? [] : here.value.filter((p) => p.kind === 'persona' && !p.paused),
+)
+
+function onLayerImgError(name: string) {
+  brokenLayers[name] = true
+}
+
+watch(
+  () => [props.room.id, sceneData.value?.updatedAt, layerStatuses.value.map((l) => `${l.name}:${l.url ?? ''}`).join('|')],
+  () => {
+    for (const k of Object.keys(brokenLayers)) delete brokenLayers[k]
+  },
+)
+
+function stageSize() {
+  const el = stageWrapRef.value
+  if (!el) return { width: 640, height: 360 }
+  const rect = el.getBoundingClientRect()
+  return {
+    width: Math.max(240, rect.width || el.clientWidth || 640),
+    height: Math.max(200, rect.height || el.clientHeight || 360),
+  }
+}
+
+function attachStageObserver() {
+  stageRO?.disconnect()
+  stageRO = null
+  if (typeof ResizeObserver !== 'undefined' && stageWrapRef.value) {
+    stageRO = new ResizeObserver(() => {
+      camCtrl?.setViewportSize(stageSize(), true)
+    })
+    stageRO.observe(stageWrapRef.value)
+  }
+}
+
+function initCamera() {
+  camCtrl?.destroy()
+  camCtrl = null
+  if (!stageWrapRef.value) return
+  camCtrl = new SceneCameraController(
+    sceneDef.value.width,
+    sceneDef.value.height,
+    stageSize(),
+    (next) => {
+      camState.value = next
+    },
+  )
+  attachStageObserver()
+}
+
+onMounted(() => {
+  updatePhoneLayout()
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    phoneMql = window.matchMedia('(max-width: 820px)')
+    phoneMql.addEventListener?.('change', updatePhoneLayout)
+  }
+  if (showViewport.value) {
+    initCamera()
+  }
+  void actions.loadRoomScene(props.room.id)
+})
+
+onUnmounted(() => {
+  phoneMql?.removeEventListener?.('change', updatePhoneLayout)
+  phoneMql = null
+  stageRO?.disconnect()
+  stageRO = null
+  camCtrl?.destroy()
+  camCtrl = null
+})
+
+watch(showViewport, (vis) => {
+  if (vis) {
+    void nextTick(() => initCamera())
+  } else {
+    stageRO?.disconnect()
+    stageRO = null
+    camCtrl?.destroy()
+    camCtrl = null
+  }
+})
+
+watch(
+  () => [props.room.id, sceneDef.value.width, sceneDef.value.height] as const,
+  ([, w, h], [prevId]) => {
+    if (prevId && prevId !== props.room.id) {
+      selectedPlace.value = ''
+      placeStatusMsg.value = ''
+      chairErr.value = ''
+      workErr.value = ''
+      void actions.loadRoomScene(props.room.id)
+    }
+    camCtrl?.setSceneSize(w, h)
+  },
+)
+
+// Pointer pan & 2-finger pinch zoom (routed through sceneCamera.ts).
+const activePointers = new Map<number, { x: number; y: number }>()
+let lastPinchDist = 0
+let dragMoved = false
+
+function onStagePointerDown(e: PointerEvent) {
+  const target = e.target as HTMLElement | null
+  if (target?.closest('button')) return
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  dragMoved = false
+  if (activePointers.size === 2) {
+    const pts = [...activePointers.values()]
+    lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+  }
+  try {
+    (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId)
+  } catch { /* ignore */ }
+}
+
+function onStagePointerMove(e: PointerEvent) {
+  const prev = activePointers.get(e.pointerId)
+  if (!prev || !camCtrl) return
+  const next = { x: e.clientX, y: e.clientY }
+  if (activePointers.size === 1) {
+    const dx = next.x - prev.x
+    const dy = next.y - prev.y
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragMoved = true
+    camCtrl.panBy(dx, dy)
+    activePointers.set(e.pointerId, next)
+    return
+  }
+  activePointers.set(e.pointerId, next)
+  if (activePointers.size === 2 && stageWrapRef.value) {
+    const pts = [...activePointers.values()]
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+    if (lastPinchDist > 4 && dist > 4) {
+      const rect = stageWrapRef.value.getBoundingClientRect()
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top
+      camCtrl.zoomAt(dist / lastPinchDist, midX, midY, false)
+    }
+    lastPinchDist = dist
+  }
+}
+
+function onStagePointerUp(e: PointerEvent) {
+  activePointers.delete(e.pointerId)
+  if (activePointers.size < 2) lastPinchDist = 0
+}
+
+function onStageWheel(e: WheelEvent) {
+  if (!camCtrl || !stageWrapRef.value) return
+  e.preventDefault()
+  const rect = stageWrapRef.value.getBoundingClientRect()
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+  camCtrl.zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top, false)
+}
+
+function zoomIn() {
+  camCtrl?.zoomStep(1)
+}
+
+function zoomOut() {
+  camCtrl?.zoomStep(-1)
+}
+
+function resetView() {
+  selectedPlace.value = ''
+  camCtrl?.reset(true)
+}
+
+function focusPlace(p: ScenePlace) {
+  selectedPlace.value = p.name
+  camCtrl?.focusRect({ x: p.x, y: p.y, w: p.w, h: p.h })
+  if (p.kind === 'table' && p.open === false) {
+    placeStatusMsg.value = `${p.label || p.name}: not in use yet.`
+  } else if (p.kind === 'table') {
+    placeStatusMsg.value = `${p.label || p.name}: open table.`
+  } else if (p.kind === 'window') {
+    placeStatusMsg.value = `${p.label || p.name}: stars of finished tasks will appear here.`
+  } else if (p.kind === 'door') {
+    placeStatusMsg.value = `${p.label || p.name}: room entrance.`
+  } else {
+    placeStatusMsg.value = `${p.label || p.name} focused.`
+  }
+}
+
+async function onChairTap(p: ScenePlace) {
+  if (dragMoved || actionBusy.value) return
+  chairErr.value = ''
+  const seat = chairByName.value.get(p.name)
+  const meId = state.me?.id
+  if (seat && meId && seat.userId === meId) {
+    await standUp()
+    return
+  }
+  if (seat && meId && seat.userId !== meId) {
+    chairErr.value = `${p.label || p.name} is already taken by ${seat.name}.`
+    selectedPlace.value = p.name
+    return
+  }
+  actionBusy.value = true
+  try {
+    await actions.sitInChair(props.room.id, p.name)
+    selectedPlace.value = p.name
+    placeStatusMsg.value = `Sitting in ${p.label || p.name}.`
+  } catch (err) {
+    const apiErr = err as ApiError
+    chairErr.value = apiErr.message || 'Could not sit in that chair'
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function standUp() {
+  if (actionBusy.value) return
+  chairErr.value = ''
+  actionBusy.value = true
+  try {
+    await actions.standUpFromChair(props.room.id)
+    placeStatusMsg.value = 'You stood up.'
+  } catch (err) {
+    chairErr.value = (err as Error).message || 'Could not stand up'
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+function chairButtonText(p: ScenePlace): string {
+  const seat = chairByName.value.get(p.name)
+  const label = p.label || p.name
+  if (!seat) return `Sit in ${label}`
+  if (state.me && seat.userId === state.me.id) {
+    if (seat.state === 'reconnecting') return `${label}: You (reconnecting)`
+    return `Stand up from ${label}`
+  }
+  if (seat.state === 'reconnecting') return `${label}: ${seat.name} (reconnecting)`
+  if (seat.away) return `${label}: ${seat.name} (away)`
+  return `${label}: ${seat.name}`
+}
+
+function openEditor() {
+  editorErr.value = ''
+  editorJson.value = JSON.stringify(sceneDef.value, null, 2)
+  editorOpen.value = true
+}
+
+function loadDefaultInEditor() {
+  editorErr.value = ''
+  editorJson.value = JSON.stringify(defaultRoomScene(), null, 2)
+}
+
+async function saveEditor() {
+  if (editorBusy.value) return
+  editorErr.value = ''
+  let parsed: SceneDefinition
+  try {
+    parsed = JSON.parse(editorJson.value) as SceneDefinition
+  } catch {
+    editorErr.value = 'Scene must be valid JSON.'
+    return
+  }
+  editorBusy.value = true
+  try {
+    await actions.saveRoomScene(props.room.id, parsed)
+    editorOpen.value = false
+    placeStatusMsg.value = 'Room scene saved.'
+  } catch (err) {
+    editorErr.value = (err as Error).message || 'Could not save scene.'
+  } finally {
+    editorBusy.value = false
+  }
+}
+
+async function removeScene() {
+  if (editorBusy.value) return
+  editorBusy.value = true
+  editorErr.value = ''
+  try {
+    await actions.deleteRoomScene(props.room.id)
+    editorOpen.value = false
+  } catch (err) {
+    editorErr.value = (err as Error).message || 'Could not remove scene.'
+  } finally {
+    editorBusy.value = false
+  }
+}
+
+const stageTransform = computed(() =>
+  `translate3d(${camState.value.x.toFixed(1)}px, ${camState.value.y.toFixed(1)}px, 0) scale(${camState.value.scale.toFixed(4)})`,
+)
+</script>
+
+<template>
+  <section class="cm-scene-shell" aria-label="Channel room view">
+    <header class="cm-scene-bar">
+      <div class="cm-scene-bar-left">
+        <span class="cm-scene-title">{{ room.visibility === 'private' ? '🔒' : '#' }} {{ room.name }}</span>
+        <span v-if="room.peopleOnly" class="cm-workchip people-only static">People-only</span>
+        <button
+          type="button"
+          class="cm-scene-btn"
+          data-testid="scene-switch-chat"
+          @click="emit('switch-chat')"
+        >Chat</button>
+      </div>
+      <div class="cm-scene-bar-acts">
+        <button
+          v-if="state.me"
+          type="button"
+          class="cm-scene-btn cm-scene-stop-btn"
+          :class="stopActionNextPaused ? 'danger' : 'resume'"
+          data-testid="scene-stop-btn"
+          :disabled="workBusy"
+          @click="toggleStop"
+        >{{ stopActionLabel }}</button>
+        <button
+          v-if="isPhoneLayout"
+          type="button"
+          class="cm-scene-btn"
+          data-testid="scene-phone-toggle"
+          @click="togglePhoneRoom"
+        >{{ phoneShowRoom ? 'Back to list' : 'Show room' }}</button>
+        <template v-if="showViewport">
+          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-in" aria-label="Zoom in" @click="zoomIn">+</button>
+          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-out" aria-label="Zoom out" @click="zoomOut">−</button>
+          <button type="button" class="cm-scene-btn" data-testid="scene-zoom-reset" @click="resetView">Fit</button>
+        </template>
+        <button
+          v-if="canEdit"
+          type="button"
+          class="cm-scene-btn"
+          data-testid="scene-edit-btn"
+          @click="openEditor"
+        >Edit scene</button>
+      </div>
+    </header>
+
+    <div v-if="workErr || chairNotice" class="cm-scene-alerts" role="status" aria-live="polite">
+      <span v-if="workErr" class="cm-scene-alert danger">{{ workErr }}</span>
+      <span v-if="chairNotice" class="cm-scene-alert">{{ chairNotice }}</span>
+    </div>
+
+    <div v-if="isWorkingStopped && !showViewport" class="cm-scene-list-stop" data-testid="scene-list-stop" role="status">
+      <strong>STOP</strong>
+      <span>{{ stopBannerText }}</span>
+    </div>
+
+    <div class="cm-scene-body" :class="{ 'phone-list-only': isPhoneLayout && !phoneShowRoom, 'phone-room-only': isPhoneLayout && phoneShowRoom }">
+      <div
+        v-if="showViewport"
+        ref="stageWrapRef"
+        class="cm-scene-viewport"
+        data-testid="scene-viewport"
+        tabindex="0"
+        aria-label="Room picture. Drag to move, scroll or pinch to zoom, or use the list beside it."
+        @pointerdown="onStagePointerDown"
+        @pointermove="onStagePointerMove"
+        @pointerup="onStagePointerUp"
+        @pointercancel="onStagePointerUp"
+        @wheel="onStageWheel"
+      >
+        <div v-if="isWorkingStopped" class="cm-scene-picture-stop" data-testid="scene-picture-stop" role="status">
+          <strong>STOP</strong>
+          <span>{{ stopBannerText }}</span>
+        </div>
+
+        <div
+          class="cm-scene-stage"
+          :style="{
+            width: sceneDef.width + 'px',
+            height: sceneDef.height + 'px',
+            transform: stageTransform,
+            '--scene-scale': String(Math.max(0.2, camState.scale)),
+          }"
+        >
+          <!-- Layers sorted by z: real images via /api/files/{id} or gray boxes with layer name -->
+          <div
+            v-for="item in renderedLayers"
+            :key="'layer-' + item.layer.name"
+            class="cm-scene-layer"
+            :class="{ missing: !item.showImage, 'is-figure-layer': item.isFigureLayer }"
+            :style="layerBoxStyle(item.layer)"
+            :data-layer-name="item.layer.name"
+          >
+            <img
+              v-if="item.showImage && item.status.url"
+              :src="item.status.url"
+              :alt="item.layer.name"
+              class="cm-scene-layer-img"
+              draggable="false"
+              @error="onLayerImgError(item.layer.name)"
+            />
+            <div v-else class="cm-scene-layer-gray">
+              <span class="cm-scene-layer-name">{{ item.layer.name }}</span>
+              <span v-if="item.status.missingReason" class="cm-scene-layer-reason">{{ item.status.missingReason }}</span>
+            </div>
+          </div>
+
+          <!-- Places (chairs, tables, window, console, door, line) -->
+          <template v-for="p in nonFigurePlaces" :key="'place-' + p.name">
+            <button
+              v-if="p.kind === 'chair'"
+              type="button"
+              class="cm-scene-place kind-chair"
+              :class="{
+                occupied: chairByName.has(p.name),
+                mine: Boolean(state.me && chairByName.get(p.name)?.userId === state.me.id),
+                reconnecting: chairByName.get(p.name)?.state === 'reconnecting',
+                away: Boolean(chairByName.get(p.name)?.away),
+                selected: selectedPlace === p.name,
+              }"
+              :style="{
+                left: p.x + 'px',
+                top: p.y + 'px',
+                width: p.w + 'px',
+                height: p.h + 'px',
+                zIndex: Math.round(p.z),
+              }"
+              :data-testid="'scene-place-' + p.name"
+              :aria-label="chairButtonText(p)"
+              @click="onChairTap(p)"
+            >
+              <span class="cm-place-title">{{ p.label || p.name }}</span>
+              <span v-if="chairByName.get(p.name)" class="cm-place-sub">
+                {{ chairByName.get(p.name)?.name }}
+                <template v-if="chairByName.get(p.name)?.state === 'reconnecting'"> · reconnecting</template>
+                <template v-else-if="chairByName.get(p.name)?.away"> · away</template>
+              </span>
+              <span v-else class="cm-place-sub">Empty · tap to sit</span>
+            </button>
+
+            <button
+              v-else
+              type="button"
+              class="cm-scene-place"
+              :class="[
+                'kind-' + p.kind,
+                { dark: p.kind === 'table' && p.open === false, selected: selectedPlace === p.name },
+              ]"
+              :style="{
+                left: p.x + 'px',
+                top: p.y + 'px',
+                width: p.w + 'px',
+                height: p.h + 'px',
+                zIndex: Math.round(p.z),
+              }"
+              :data-testid="'scene-place-' + p.name"
+              @click="focusPlace(p)"
+            >
+              <span class="cm-place-title">{{ p.label || p.name }}</span>
+              <span v-if="p.kind === 'table' && p.open === false" class="cm-place-sub">Not in use yet</span>
+              <span v-else-if="p.kind === 'table'" class="cm-place-sub">Open</span>
+            </button>
+          </template>
+
+          <!-- Connected agent figures ONLY (disconnected agents never appear) -->
+          <div
+            v-for="fig in visibleFigures"
+            :key="fig.key"
+            class="cm-scene-place kind-figure"
+            :class="{ gray: !fig.painted, paused: Boolean(fig.persona.paused) }"
+            :style="{
+              left: fig.place.x + 'px',
+              top: fig.place.y + 'px',
+              width: fig.place.w + 'px',
+              height: fig.place.h + 'px',
+              zIndex: Math.round(fig.place.z),
+            }"
+            :data-testid="'scene-figure-' + fig.persona.id"
+          >
+            <span class="cm-place-title">{{ fig.persona.name }}</span>
+            <span class="cm-place-sub">
+              <template v-if="fig.persona.paused">Paused</template>
+              <template v-else-if="fig.persona.status">{{ fig.persona.status }}</template>
+              <template v-else>Connected</template>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Plain accessible list beside the picture on desktop, and primary essentials view on phone -->
+      <aside v-if="showList" class="cm-scene-list" data-testid="scene-list" aria-label="Plain room list">
+        <div v-if="placeStatusMsg" class="cm-scene-status" role="status" aria-live="polite">
+          {{ placeStatusMsg }}
+        </div>
+
+        <section class="cm-scene-section" aria-labelledby="scene-sec-here">
+          <h3 id="scene-sec-here">Who is here ({{ here.length }})</h3>
+          <p v-if="!here.length" class="cm-scene-muted">No one else is connected right now.</p>
+          <ul v-else class="cm-scene-ul">
+            <li v-for="person in connectedPeople" :key="'h-' + person.id" class="cm-scene-li">
+              <span class="cm-scene-who-name">{{ person.name }}</span>
+              <span class="cm-scene-who-meta">
+                <template v-if="person.state === 'reconnecting'">reconnecting ({{ person.chair }})</template>
+                <template v-else-if="person.chair">sitting in {{ person.chair }}<template v-if="person.away"> · away</template></template>
+                <template v-else-if="person.away">here · away</template>
+                <template v-else>here</template>
+              </span>
+            </li>
+            <li v-for="agent in connectedAgents" :key="'a-' + agent.id" class="cm-scene-li is-agent">
+              <span class="cm-scene-who-name">◆ {{ agent.name }}</span>
+              <span class="cm-scene-who-meta">
+                <template v-if="agent.paused">paused</template>
+                <template v-else-if="agent.status">{{ agent.status }}</template>
+                <template v-else>connected</template>
+              </span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="cm-scene-section" aria-labelledby="scene-sec-chairs">
+          <h3 id="scene-sec-chairs">Chairs</h3>
+          <div class="cm-scene-btn-col">
+            <button
+              v-for="p in chairPlaces"
+              :key="'list-' + p.name"
+              type="button"
+              class="cm-scene-list-btn"
+              :class="{
+                mine: Boolean(state.me && chairByName.get(p.name)?.userId === state.me.id),
+                reconnecting: chairByName.get(p.name)?.state === 'reconnecting',
+              }"
+              :data-testid="'scene-list-' + p.name"
+              :disabled="actionBusy"
+              @click="onChairTap(p)"
+            >{{ chairButtonText(p) }}</button>
+            <button
+              v-if="myChair"
+              type="button"
+              class="cm-scene-list-btn alt"
+              data-testid="scene-list-stand"
+              :disabled="actionBusy"
+              @click="standUp"
+            >Stand up</button>
+          </div>
+        </section>
+
+        <section class="cm-scene-section" aria-labelledby="scene-sec-places">
+          <h3 id="scene-sec-places">Tables &amp; places</h3>
+          <div class="cm-scene-btn-col">
+            <button
+              v-for="p in tableAndLandmarkPlaces"
+              :key="'place-btn-' + p.name"
+              type="button"
+              class="cm-scene-list-btn"
+              :class="{ dark: p.kind === 'table' && p.open === false }"
+              :data-testid="'scene-list-' + p.name"
+              @click="focusPlace(p)"
+            >
+              <span>{{ p.label || p.name }}</span>
+              <small v-if="p.kind === 'table' && p.open === false">Not in use yet</small>
+              <small v-else-if="p.kind === 'table'">Open</small>
+              <small v-else>{{ p.kind }}</small>
+            </button>
+          </div>
+        </section>
+
+        <section v-if="canEdit && layerStatuses.length" class="cm-scene-section" aria-labelledby="scene-sec-layers">
+          <h3 id="scene-sec-layers">Layers</h3>
+          <ul class="cm-scene-ul">
+            <li v-for="ls in layerStatuses" :key="'ls-' + ls.name" class="cm-scene-li">
+              <span class="cm-scene-who-name">{{ ls.name }}</span>
+              <span class="cm-scene-who-meta">
+                <template v-if="!ls.missing && !brokenLayers[ls.name]">ok</template>
+                <template v-else>{{ ls.missingReason || 'missing' }}</template>
+              </span>
+            </li>
+          </ul>
+        </section>
+      </aside>
+    </div>
+
+    <div v-if="editorOpen && canEdit" class="cm-scene-modal-backdrop" @click.self="editorOpen = false">
+      <div class="cm-scene-modal" role="dialog" aria-modal="true" aria-label="Edit room scene">
+        <div class="cm-scene-modal-head">
+          <h3>Edit room scene</h3>
+          <button type="button" class="cm-scene-btn" data-testid="scene-editor-close" @click="editorOpen = false">Close</button>
+        </div>
+        <p class="cm-scene-muted">
+          Layer files must be picture IDs already sent in a message in this channel. Empty file IDs draw as gray boxes.
+        </p>
+        <textarea
+          v-model="editorJson"
+          class="cm-scene-editor-ta"
+          rows="14"
+          aria-label="Scene JSON"
+        />
+        <p v-if="editorErr" class="cm-scene-alert danger" role="alert">{{ editorErr }}</p>
+        <div class="cm-scene-modal-acts">
+          <button type="button" class="cm-scene-btn" data-testid="scene-editor-default" @click="loadDefaultInEditor">Reset template</button>
+          <button type="button" class="cm-scene-btn danger" data-testid="scene-editor-remove" :disabled="editorBusy" @click="removeScene">Remove scene</button>
+          <button type="button" class="cm-scene-btn primary" data-testid="scene-editor-save" :disabled="editorBusy" @click="saveEditor">Save scene</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

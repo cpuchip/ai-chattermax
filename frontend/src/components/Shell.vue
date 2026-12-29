@@ -16,9 +16,13 @@ import PicturePanel from './PicturePanel.vue'
 import ThreadPanel from './ThreadPanel.vue'
 import SearchModal from './SearchModal.vue'
 import QuickSwitcher from './QuickSwitcher.vue'
+import { defaultRoomScene } from '../lib/sceneDefaults'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
+const sceneOpen = computed(() =>
+  Boolean(state.ui.view === 'chat' && !dm.value && room.value?.hasScene && state.roomViewMode[room.value.id] !== 'chat'),
+)
 const bridgeOpen = computed(() => state.ui.view === 'bridge' && state.bridgeEnabled)
 const sharedOpen = computed(() => state.ui.view === 'shared' && state.sharedPageEnabled)
 const roomPinCount = computed(() => (state.currentRoomId && !state.currentDMId ? (state.pins[state.currentRoomId]?.length ?? 0) : 0))
@@ -52,6 +56,21 @@ const openNotifFromMenu = () => { channelMenuOpen.value = false; actions.toggleR
 const openRosterFromMenu = () => { channelMenuOpen.value = false; actions.toggleRoster() }
 const openSearchFromMenu = () => { channelMenuOpen.value = false; actions.openSearch() }
 const openSwitcherFromMenu = () => { channelMenuOpen.value = false; actions.openSwitcher() }
+const toggleSceneFromMenu = () => {
+  channelMenuOpen.value = false
+  if (!room.value) return
+  const cur = state.roomViewMode[room.value.id] === 'chat' ? 'chat' : 'scene'
+  actions.setRoomViewMode(room.value.id, cur === 'scene' ? 'chat' : 'scene')
+}
+const setupSceneFromMenu = async () => {
+  channelMenuOpen.value = false
+  if (!room.value) return
+  try {
+    await actions.saveRoomScene(room.value.id, defaultRoomScene())
+  } catch (err) {
+    state.sendError = (err as Error).message || 'Could not set up room scene'
+  }
+}
 const reloadPage = () => window.location.reload()
 
 function onGlobalKeydown(e: KeyboardEvent) {
@@ -77,7 +96,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activeThread }">
+  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activeThread, 'has-scene': sceneOpen }">
     <header class="cm-topbar">
       <button type="button" class="cm-iconbtn" @click="actions.toggleDrawer()" aria-label="Menu">☰</button>
 
@@ -171,6 +190,24 @@ onUnmounted(() => {
           @click="openMembersFromMenu"
         >
           🔒 Room members
+        </button>
+        <button
+          v-if="room && !dm && room.hasScene"
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="toggleSceneFromMenu"
+        >
+          {{ state.roomViewMode[room.id] === 'chat' ? 'Enter room view' : 'Open chat view' }}
+        </button>
+        <button
+          v-else-if="room && !dm && isRoomAdmin"
+          type="button"
+          class="cm-ch-menu-item"
+          role="menuitem"
+          @click="setupSceneFromMenu"
+        >
+          Set up room view
         </button>
         <button
           v-if="state.currentRoomId && !state.currentDMId"

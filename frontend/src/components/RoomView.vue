@@ -14,6 +14,7 @@ import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
 import MakeTaskModal from './MakeTaskModal.vue'
 import QuestionCard from './QuestionCard.vue'
+import SceneRoomView from './SceneRoomView.vue'
 import TaskCard from './TaskCard.vue'
 import VoiceBanner from './VoiceBanner.vue'
 import {
@@ -26,6 +27,7 @@ import {
   isVoiceHolding,
   registerVoiceComposer,
 } from '../lib/voiceSession'
+import { defaultRoomScene } from '../lib/sceneDefaults'
 import { insertAtCursor } from '../lib/emoji'
 import { applyAnimatedEmojiToHTML, getAnimatedEmoji, parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
 import {
@@ -320,6 +322,21 @@ function onEmojiImgError(ev: Event) {
 }
 const dm = computed(() => actions.currentDM())
 const room = computed(() => actions.currentRoom())
+const showSceneRoom = computed(() =>
+  Boolean(!dm.value && room.value?.hasScene && state.roomViewMode[room.value.id] !== 'chat'),
+)
+const sceneSetupBusy = ref(false)
+async function setupDefaultRoomScene() {
+  if (!room.value || sceneSetupBusy.value) return
+  sceneSetupBusy.value = true
+  try {
+    await actions.saveRoomScene(room.value.id, defaultRoomScene())
+  } catch (err) {
+    state.sendError = (err as Error).message || 'Could not set up room scene'
+  } finally {
+    sceneSetupBusy.value = false
+  }
+}
 const activeCh = computed(() => state.currentDMId || state.currentRoomId)
 const messages = computed(() => state.messages[activeCh.value] ?? [])
 const roomTasks = computed<TaskView[]>(() => (dm.value || !state.currentRoomId ? [] : (state.tasks[state.currentRoomId] ?? [])))
@@ -2690,12 +2707,18 @@ watch(
 </script>
 
 <template>
-  <section ref="mainRef" class="cm-main" :class="{ dragging }"
+  <section ref="mainRef" class="cm-main" :class="{ dragging, 'is-scene': showSceneRoom }"
            @dragenter="onDragEnter"
-           @dragover.prevent="!dm && state.filesEnabled && (dragging = true)"
+           @dragover.prevent="!dm && !showSceneRoom && state.filesEnabled && (dragging = true)"
            @dragleave="dragging = false"
            @drop="onDrop">
-    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !state.dndCampaign[state.currentRoomId] && !isWorkingRoom && !isWorkingStopped && !isPeopleOnlyRoom && !workPanelOpen && !isPrivateRoom && !state.ui.membersPanelOpen, 'is-working-mobile': !dm && (isWorkingRoom || isWorkingStopped || isPeopleOnlyRoom), 'is-private-mobile': isPrivateRoom && !isWorkingRoom && !isWorkingStopped && !isPeopleOnlyRoom }">
+    <SceneRoomView
+      v-if="showSceneRoom && room"
+      :room="room"
+      @switch-chat="actions.setRoomViewMode(room.id, 'chat')"
+    />
+    <template v-else>
+    <header class="cm-roomhead" :class="{ 'cm-mobile-hide': !dm && !room?.hasScene && !state.dndCampaign[state.currentRoomId] && !isWorkingRoom && !isWorkingStopped && !isPeopleOnlyRoom && !workPanelOpen && !isPrivateRoom && !state.ui.membersPanelOpen, 'is-working-mobile': !dm && (isWorkingRoom || isWorkingStopped || isPeopleOnlyRoom || room?.hasScene), 'is-private-mobile': isPrivateRoom && !isWorkingRoom && !isWorkingStopped && !isPeopleOnlyRoom && !room?.hasScene }">
       <template v-if="dm">
         <span class="h">{{ dm.otherKind === 'persona' ? '◆' : '@' }} {{ dm.otherName }}</span>
         <span class="topic">direct message</span>
@@ -2740,6 +2763,21 @@ watch(
           >
             🔒 Members<span v-if="privateMemberTotal" class="cm-pins-cnt">{{ privateMemberTotal }}</span>
           </button>
+          <button
+            v-if="room?.hasScene"
+            type="button"
+            class="cm-btn xs cm-scene-enter-btn"
+            data-testid="room-enter-scene"
+            @click="actions.setRoomViewMode(room.id, 'scene')"
+          >Room</button>
+          <button
+            v-else-if="room && isRoomAdmin"
+            type="button"
+            class="cm-btn xs alt cm-scene-setup-btn"
+            data-testid="room-setup-scene"
+            :disabled="sceneSetupBusy"
+            @click="setupDefaultRoomScene"
+          >Set up room</button>
           <button
             v-if="state.me && (isWorkingRoom || isWorkingStopped) && stopActionNextPaused"
             type="button"
@@ -3501,5 +3539,6 @@ watch(
       @close="makeTaskSource = null"
       @created="onTaskCreated"
     />
+    </template>
   </section>
 </template>

@@ -60,6 +60,7 @@ type API struct {
 	cardUserResolver       func(*http.Request) (store.User, bool)
 	pictureNoteBroadcaster PictureNoteBroadcaster
 	msgBroadcaster         MessageActionBroadcaster
+	sceneHub               SceneHub
 	fileStore              filestore.Store
 	trustedProxies         []netip.Prefix
 	attachPresence         AttachPresence
@@ -959,6 +960,9 @@ func (a *API) updateRoomWork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed = true
+	}
+	if hasScene, herr := a.store.RoomHasScene(r.Context(), roomID); herr == nil {
+		updated.HasScene = hasScene
 	}
 
 	var notice string

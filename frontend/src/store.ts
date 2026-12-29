@@ -16,6 +16,8 @@ import {
   type PictureNote,
   type RoomPin,
   type RoomMembersResponse,
+  type RoomSceneResponse,
+  type SceneDefinition,
   type SearchHit,
   type SubPersona,
   type TaskCheckInput,
@@ -106,6 +108,9 @@ interface State {
   tasks: Record<string, TaskView[]>
   cards: Record<string, CardView[]>
   roomMembers: Record<string, RoomMembersResponse>
+  roomScenes: Record<string, RoomSceneResponse>
+  roomViewMode: Record<string, 'scene' | 'chat'>
+  sceneChairNotice: Record<string, string>
   roster: Record<string, Participant[]>
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
   typingPersonas: Record<string, Record<string, number>> // channel → personaId → expiry ms
@@ -192,6 +197,9 @@ export const state = reactive<State>({
   tasks: {},
   cards: {},
   roomMembers: {},
+  roomScenes: {},
+  roomViewMode: {},
+  sceneChairNotice: {},
   roster: {},
   typing: {},
   typingPersonas: {},
@@ -716,6 +724,40 @@ let visibilityHooked = false
 let draftStorageHooked = false
 const verifiedAttachmentIds = new Set<string>()
 const pendingVerifications = new Map<string, Promise<void>>()
+const desiredChairByRoom = new Map<string, string>()
+const pendingReSitRooms = new Set<string>()
+
+async function tryAutoReSit(roomId: string) {
+  if (!roomId || !state.me || pendingReSitRooms.has(roomId)) return
+  const chair = desiredChairByRoom.get(roomId)
+  if (!chair) return
+  const cur = state.roomScenes[roomId]
+  if (!cur?.exists) return
+  if (cur.chairs.some((c) => c.userId === state.me?.id)) return
+  pendingReSitRooms.add(roomId)
+  try {
+    const res = await api.sitRoomSceneChair(roomId, chair)
+    const latest = state.roomScenes[roomId]
+    if (latest) {
+      latest.chairs = res.chairs
+      latest.here = res.here
+    }
+    delete state.sceneChairNotice[roomId]
+  } catch (err) {
+    const status = (err as ApiError)?.status
+    if (status === 409) {
+      desiredChairByRoom.delete(roomId)
+      const takenBy = state.roomScenes[roomId]?.chairs.find((c) => c.chair === chair)?.name
+      state.sceneChairNotice[roomId] = takenBy
+        ? `${chair} was taken by ${takenBy} while reconnecting.`
+        : `Someone else sat in ${chair} while reconnecting.`
+    } else if (status === 400 || status === 404) {
+      desiredChairByRoom.delete(roomId)
+    }
+  } finally {
+    pendingReSitRooms.delete(roomId)
+  }
+}
 
 function onDraftStorageEvent(e: StorageEvent) {
   if (e.key === null) {
@@ -1002,11 +1044,13 @@ function applyUserAvatarToState(userId: string, avatarUrl: string) {
 
 export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room): Room {
   if (!existing) return incoming
+  const hasScene = incoming.hasScene ?? existing.hasScene
   const curRev = existing.workRev ?? 0
   const nextRev = incoming.workRev ?? 0
   if (nextRev < curRev) {
     return {
       ...incoming,
+      hasScene,
       roomKind: existing.roomKind,
       workingUntil: existing.workingUntil,
       workingPaused: existing.workingPaused,
@@ -1016,7 +1060,7 @@ export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room)
       workRev: existing.workRev,
     }
   }
-  return incoming
+  return { ...incoming, hasScene }
 }
 
 function pruneRoomFromOpenBoard(ch: string) {
@@ -1093,7 +1137,11 @@ function ensureGateway() {
       gateway?.checkLiveness(actions.activeChannelId())
     }
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') wakeGateway()
+      const hidden = document.visibilityState === 'hidden'
+      if (!hidden) wakeGateway()
+      if (state.currentRoomId && state.connected) {
+        gateway?.sendSceneAway(state.currentRoomId, hidden)
+      }
     })
     if (typeof window !== 'undefined') {
       window.addEventListener('online', wakeGateway)
@@ -1130,6 +1178,10 @@ function ensureGateway() {
             void actions.loadPins(state.currentRoomId)
             void actions.loadRoomTasks(state.currentRoomId)
             void actions.loadRoomCards(state.currentRoomId)
+            void actions.loadRoomScene(state.currentRoomId).then(() => tryAutoReSit(state.currentRoomId))
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+              gateway?.sendSceneAway(state.currentRoomId, true)
+            }
           }
           if (state.activeThread) {
             void actions.refreshActiveThread()
@@ -1164,6 +1216,19 @@ function ensureGateway() {
     },
     onMessageDeleted: (ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds, _changeSeq, threadRootId, threadSummary) => {
       applyMessageDeleteToState(ch, messageId, deletedAt, removedAttachmentIds, removedNoteIds, threadRootId, threadSummary)
+      const sc = state.roomScenes[ch]
+      if (sc?.exists && removedAttachmentIds && removedAttachmentIds.length) {
+        const gone = new Set(removedAttachmentIds)
+        if (sc.layerStatuses?.some((ls) => ls.file && gone.has(ls.file))) {
+          for (const ls of sc.layerStatuses) {
+            if (ls.file && gone.has(ls.file)) {
+              ls.missing = true
+              ls.url = undefined
+            }
+          }
+          void actions.loadRoomScene(ch)
+        }
+      }
     },
     onPinsChanged: (ch, pins) => {
       state.pins[ch] = pins
@@ -1248,6 +1313,16 @@ function ensureGateway() {
         state.activePicture.attachment.removedAt = removedAt
         state.activePicture.attachment.url = undefined
       }
+      const sc = state.roomScenes[ch]
+      if (sc?.exists && sc.layerStatuses?.some((ls) => ls.file === attachmentId)) {
+        for (const ls of sc.layerStatuses) {
+          if (ls.file === attachmentId) {
+            ls.missing = true
+            ls.url = undefined
+          }
+        }
+        void actions.loadRoomScene(ch)
+      }
     },
     onPictureNote: (_ch, attachmentId, note) => {
       const list = (state.pictureNotes[attachmentId] ||= [])
@@ -1294,6 +1369,10 @@ function ensureGateway() {
       scheduleRefreshMeOpen(0)
     },
     onUnsubscribed: (ch) => {
+      desiredChairByRoom.delete(ch)
+      delete state.sceneChairNotice[ch]
+      delete state.roomScenes[ch]
+      delete state.roomViewMode[ch]
       handleUnsubscribed(ch)
     },
     onRoomMembersChanged: (ch) => {
@@ -1411,6 +1490,30 @@ function ensureGateway() {
         }
       }
       scheduleRefreshMeOpen(0)
+    },
+    onSceneState: (ch, chairs, here) => {
+      const existing = state.roomScenes[ch]
+      if (existing) {
+        existing.chairs = chairs
+        existing.here = here
+      } else {
+        state.roomScenes[ch] = { exists: false, canEdit: false, chairs, here }
+      }
+      if (state.me && desiredChairByRoom.has(ch) && !chairs.some((c) => c.userId === state.me?.id)) {
+        void tryAutoReSit(ch)
+      }
+    },
+    onSceneUpdated: (ch, hasScene) => {
+      const r = state.rooms.find((x) => x.id === ch)
+      if (r) r.hasScene = hasScene
+      if (!hasScene) {
+        desiredChairByRoom.delete(ch)
+        delete state.sceneChairNotice[ch]
+        state.roomViewMode[ch] = 'chat'
+      } else if (!state.roomViewMode[ch]) {
+        state.roomViewMode[ch] = 'scene'
+      }
+      void actions.loadRoomScene(ch)
     },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
@@ -1621,9 +1724,11 @@ export const actions = {
     state.activeThread = null; state.threadRoots = {}; state.threadMessages = {}; state.threadLoading = false
     verifiedAttachmentIds.clear()
     pendingVerifications.clear()
+    desiredChairByRoom.clear()
+    pendingReSitRooms.clear()
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
-    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roster = {}
+    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     if (openRefreshTimer) { clearTimeout(openRefreshTimer); openRefreshTimer = undefined }
@@ -1784,6 +1889,10 @@ export const actions = {
     void this.loadRoomNotifPref(id)
     if (state.rooms.find((r) => r.id === id)?.visibility === 'private') {
       void this.loadRoomMembers(id)
+    }
+    void this.loadRoomScene(id)
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && state.connected) {
+      gateway?.sendSceneAway(id, true)
     }
   },
 
@@ -3373,6 +3482,78 @@ export const actions = {
 
   mintKey(personaId: string) {
     return api.mintKey(personaId)
+  },
+
+  async loadRoomScene(roomId: string) {
+    if (!roomId || !state.me) return
+    try {
+      const res = await api.getRoomScene(roomId)
+      if (!state.me) return
+      state.roomScenes[roomId] = res
+      const r = state.rooms.find((x) => x.id === roomId)
+      if (r) r.hasScene = res.exists
+      if (res.exists && !state.roomViewMode[roomId]) {
+        state.roomViewMode[roomId] = 'scene'
+      } else if (!res.exists) {
+        state.roomViewMode[roomId] = 'chat'
+      }
+    } catch {
+      // Non-fatal: keep existing scene snapshot or chat fallback.
+    }
+  },
+
+  async saveRoomScene(roomId: string, scene: SceneDefinition) {
+    const res = await api.putRoomScene(roomId, scene)
+    state.roomScenes[roomId] = res
+    const r = state.rooms.find((x) => x.id === roomId)
+    if (r) r.hasScene = true
+    state.roomViewMode[roomId] = 'scene'
+    return res
+  },
+
+  async deleteRoomScene(roomId: string) {
+    await api.deleteRoomScene(roomId)
+    desiredChairByRoom.delete(roomId)
+    delete state.sceneChairNotice[roomId]
+    const prev = state.roomScenes[roomId]
+    state.roomScenes[roomId] = {
+      exists: false,
+      canEdit: prev?.canEdit ?? false,
+      chairs: [],
+      here: prev?.here ?? [],
+    }
+    const r = state.rooms.find((x) => x.id === roomId)
+    if (r) r.hasScene = false
+    state.roomViewMode[roomId] = 'chat'
+  },
+
+  async sitInChair(roomId: string, chair: string) {
+    delete state.sceneChairNotice[roomId]
+    const res = await api.sitRoomSceneChair(roomId, chair)
+    desiredChairByRoom.set(roomId, chair)
+    const cur = state.roomScenes[roomId]
+    if (cur) {
+      cur.chairs = res.chairs
+      cur.here = res.here
+    }
+    return res
+  },
+
+  async standUpFromChair(roomId: string) {
+    desiredChairByRoom.delete(roomId)
+    delete state.sceneChairNotice[roomId]
+    const res = await api.standRoomSceneChair(roomId)
+    const cur = state.roomScenes[roomId]
+    if (cur) {
+      cur.chairs = res.chairs
+      cur.here = res.here
+    }
+    return res
+  },
+
+  setRoomViewMode(roomId: string, mode: 'scene' | 'chat') {
+    if (!roomId) return
+    state.roomViewMode[roomId] = mode
   },
 
   currentRoom(): Room | undefined {

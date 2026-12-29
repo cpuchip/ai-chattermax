@@ -156,10 +156,13 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 // readPump reads frames until the connection closes, then cleans up presence.
 func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona) {
 	defer func() {
-		chans := h.hub.unregister(c)
+		chans, sceneChans := h.hub.unregister(c)
 		who := h.hub.snapshotWho(c)
 		for _, ch := range chans {
 			h.hub.broadcast(ch, marshal(presenceFrame{Type: "presence", Channel: ch, State: "leave", Who: &who}), c)
+		}
+		for _, ch := range sceneChans {
+			h.hub.BroadcastRoomSceneState(context.Background(), ch)
 		}
 		c.closeSend()
 		c.conn.Close()
@@ -269,6 +272,12 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 					c.enqueue(marshal(presenceFrame{Type: "presence", Channel: f.Channel, Roster: h.hub.rosterFor(f.Channel, c.who.Kind)}))
 				}
 			}
+		case "scene.sit":
+			h.handleSceneSit(c, f, human, persona)
+		case "scene.stand":
+			h.handleSceneStand(c, f, human, persona)
+		case "scene.away":
+			h.handleSceneAway(c, f, human)
 		}
 	}
 }
@@ -284,6 +293,64 @@ func (h *Handler) isPersonaPaused(ctx context.Context, personaID string) bool {
 		return true
 	}
 	return latest.Paused
+}
+
+func (h *Handler) handleSceneSit(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
+	if human == nil || persona != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: ErrChairHumanOnly.Error()}))
+		return
+	}
+	if f.Channel == "" || strings.TrimSpace(f.Chair) == "" {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "channel and chair are required"}))
+		return
+	}
+	ctx := context.Background()
+	if ok, _ := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID); !ok {
+		h.hub.UnsubscribeUserChannel(human.ID, f.Channel)
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "room not found"}))
+		return
+	}
+	rec, exists, err := h.store.GetRoomScene(ctx, f.Channel, false)
+	if err != nil || !exists {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "this channel has no room scene"}))
+		return
+	}
+	chairName := strings.TrimSpace(f.Chair)
+	if !rec.Scene.ChairNames()[chairName] {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "unknown chair"}))
+		return
+	}
+	if _, _, err := h.hub.SitChair(ctx, f.Channel, chairName, c.who); err != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+	}
+}
+
+func (h *Handler) handleSceneStand(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
+	if human == nil || persona != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: ErrChairHumanOnly.Error()}))
+		return
+	}
+	if f.Channel == "" {
+		return
+	}
+	ctx := context.Background()
+	if ok, _ := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID); !ok {
+		h.hub.UnsubscribeUserChannel(human.ID, f.Channel)
+		return
+	}
+	h.hub.StandChair(ctx, f.Channel, human.ID)
+}
+
+func (h *Handler) handleSceneAway(c *Client, f clientFrame, human *store.User) {
+	if human == nil || f.Channel == "" {
+		return
+	}
+	ctx := context.Background()
+	if ok, _ := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID); !ok {
+		h.hub.UnsubscribeUserChannel(human.ID, f.Channel)
+		return
+	}
+	h.hub.SetUserAway(ctx, c, f.Channel, f.Away)
 }
 
 func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, persona *store.Persona, afterChangeSeq *int64, threaded bool) {
@@ -342,12 +409,17 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 		if cast, err := h.store.RoomCast(context.Background(), channel); err == nil && len(cast) > 0 {
 			c.enqueue(marshal(castFrame{Type: "cast", Channel: channel, Cast: cast}))
 		}
+		chairs, here := h.hub.RoomScenePresence(context.Background(), channel)
+		c.enqueue(marshal(sceneStateFrame{Type: "scene.state", Channel: channel, Chairs: chairs, Here: here}))
 	}
 	if !h.hub.isClientSubscribed(c, channel) {
 		return
 	}
 	who := h.hub.snapshotWho(c)
 	h.hub.broadcast(channel, marshal(presenceFrame{Type: "presence", Channel: channel, State: "join", Who: &who}), c)
+	if kind == "room" {
+		h.hub.BroadcastRoomSceneState(context.Background(), channel)
+	}
 }
 
 func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
@@ -533,6 +605,7 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		notifFrames   []pendingUserFrame
 	)
 	if kind == "room" {
+		h.hub.EvictUnauthorizedInRoom(ctx, f.Channel)
 		mentionCtx, cancelMentions := context.WithTimeout(ctx, 2*time.Second)
 		var mentioned []string
 		mentioned, notifFrames = h.prepareMentions(mentionCtx, f.Channel, msg)
@@ -1362,11 +1435,16 @@ func (h *Handler) channelKind(c *Client, channel string, human *store.User, pers
 	ctx := context.Background()
 	switch {
 	case human != nil:
-		if ok, _ := h.store.UserCanAccessRoom(ctx, channel, human.ID); ok {
+		okRoom, errRoom := h.store.UserCanAccessRoom(ctx, channel, human.ID)
+		if errRoom == nil && okRoom {
 			return "room", true
 		}
-		if ok, _ := h.store.UserCanAccessDM(ctx, channel, human.ID); ok {
+		okDM, errDM := h.store.UserCanAccessDM(ctx, channel, human.ID)
+		if errDM == nil && okDM {
 			return "dm", true
+		}
+		if errRoom == nil && errDM == nil && h.hub.IsSubscribed(channel, human.ID) {
+			h.hub.UnsubscribeUserChannel(human.ID, channel)
 		}
 	case persona != nil:
 		active, err := h.store.IsPersonaKeyActive(ctx, persona.ID, c.keyID)

@@ -11,14 +11,15 @@ import (
 )
 
 // Client→server frame types: "subscribe", "message", "history", "typing",
-// "reaction", "mood", "status", "turn.ack", "room.resting". Server→client
-// frame types: "ready", "message", "message.edited", "message.deleted",
-// "history", "presence", "typing", "reaction", "mood", "status", "cast",
-// "program", "initiative", "notification", "policy", "notice", "unsubscribed",
-// "room.updated", "room.added", "room.members", "server.roles", "persona.paused",
-// "card.changed", "task.changed", "pins.changed",
-// "picture.note", "picture.note.updated", "picture.note.deleted",
-// "attachment.removed", "emoji.changed", "user.avatar", "error".
+// "reaction", "mood", "status", "turn.ack", "room.resting", "scene.sit",
+// "scene.stand", "scene.away". Server→client frame types: "ready", "message",
+// "message.edited", "message.deleted", "history", "presence", "typing",
+// "reaction", "mood", "status", "cast", "program", "initiative",
+// "notification", "policy", "notice", "unsubscribed", "room.updated",
+// "room.added", "room.members", "server.roles", "persona.paused",
+// "card.changed", "task.changed", "pins.changed", "picture.note",
+// "picture.note.updated", "picture.note.deleted", "attachment.removed",
+// "emoji.changed", "user.avatar", "scene.state", "scene.updated", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -76,6 +77,9 @@ type clientFrame struct {
 	// Spoken (type == "message", signed-in humans only): hint that the message
 	// was transcribed from voice input. Refused from persona connections.
 	Spoken bool `json:"spoken,omitempty"`
+	// Scene chair / away fields (type == "scene.sit" | "scene.stand" | "scene.away").
+	Chair string `json:"chair,omitempty"`
+	Away  bool   `json:"away,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).
