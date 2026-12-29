@@ -69,6 +69,7 @@ import {
   type StoredPendingSend,
 } from './lib/drafts'
 import { captureAttachHashFromLocation, isAttachRoute } from './lib/attach'
+import { loadVoiceAutoSend, saveVoiceAutoSend, recordVoiceOutcome } from './lib/voicePrefs'
 
 interface State {
   loading: boolean
@@ -116,6 +117,11 @@ interface State {
   dndCampaign: Record<string, string> // room → bound campaign name ('' = D&D off)
   filesEnabled: boolean
   filesAvailable: boolean
+  voiceEnabled: boolean
+  voiceHash: string
+  voiceDownloadMB: number
+  voiceAutoSend: boolean
+  spokenDrafts: Record<string, { rawText: string; spoken: boolean }>
   bridgeEnabled: boolean
   drafts: Record<string, string>
   threadDrafts: Record<string, string>
@@ -190,6 +196,11 @@ export const state = reactive<State>({
   dndCampaign: {},
   filesEnabled: false,
   filesAvailable: false,
+  voiceEnabled: false,
+  voiceHash: '',
+  voiceDownloadMB: 0,
+  voiceAutoSend: false,
+  spokenDrafts: {},
   bridgeEnabled: false,
   drafts: {},
   threadDrafts: {},
@@ -1316,6 +1327,9 @@ export const actions = {
       state.authMode = cfg.authMode
       state.filesEnabled = !!cfg.filesEnabled
       state.filesAvailable = !!cfg.filesEnabled
+      state.voiceEnabled = !!cfg.voiceEnabled && !!cfg.voiceHash
+      state.voiceHash = cfg.voiceHash ?? ''
+      state.voiceDownloadMB = cfg.voiceDownloadMB ?? 0
     } catch { /* ignore */ }
     void checkServerVersion()
     let unauthenticated = false
@@ -1347,9 +1361,12 @@ export const actions = {
     if (!state.me) {
       state.drafts = {}
       state.threadDrafts = {}
+      state.spokenDrafts = {}
+      state.voiceAutoSend = false
       state.pendingAttachments = {}
       return
     }
+    state.voiceAutoSend = loadVoiceAutoSend(state.me.id)
     const stored = loadAllUserDrafts(state.me.id)
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
@@ -2506,12 +2523,51 @@ export const actions = {
     state.highlightThreadMessageId = ''
     state.threadNotice = ''
   },
-  sendThreadReply(roomId: string, rootId: string, body: string) {
+  setVoiceAutoSend(enabled: boolean) {
+    state.voiceAutoSend = Boolean(enabled)
+    if (state.me) saveVoiceAutoSend(state.me.id, state.voiceAutoSend)
+  },
+
+  appendSpokenDraft(channelId: string, spokenText: string, threadRootId?: string) {
+    const clean = spokenText.trim()
+    if (!channelId || !clean) return
+    if (threadRootId) {
+      const prev = state.threadDrafts[threadRootId] ?? ''
+      state.threadDrafts[threadRootId] = prev.trim() ? `${prev.trimEnd()} ${clean}` : clean
+      const key = `thread:${threadRootId}`
+      state.spokenDrafts[key] = { rawText: clean, spoken: true }
+      this.persistThreadDraft(threadRootId)
+      state.composerSyncSeq += 1
+      return
+    }
+    const prev = state.drafts[channelId] ?? ''
+    state.drafts[channelId] = prev.trim() ? `${prev.trimEnd()} ${clean}` : clean
+    state.spokenDrafts[channelId] = { rawText: clean, spoken: true }
+    this.persistChannelDraft(channelId)
+    state.composerSyncSeq += 1
+  },
+
+  discardSpokenDraft(channelId: string, threadRootId?: string) {
+    const key = threadRootId ? `thread:${threadRootId}` : channelId
+    if (state.spokenDrafts[key]) {
+      delete state.spokenDrafts[key]
+      if (state.me) recordVoiceOutcome(state.me.id, 'discarded')
+    }
+  },
+
+  sendThreadReply(roomId: string, rootId: string, body: string, opts?: { spoken?: boolean }) {
     const text = body.trim()
     if (!roomId || !rootId || !text || !state.me) return
     if (!state.connected) {
       state.sendError = OFFLINE_SEND_NOTICE
       return
+    }
+    const spKey = `thread:${rootId}`
+    const spMeta = state.spokenDrafts[spKey]
+    const isSpoken = Boolean(opts?.spoken || spMeta?.spoken)
+    if (spMeta) {
+      delete state.spokenDrafts[spKey]
+      recordVoiceOutcome(state.me.id, text === spMeta.rawText ? 'sent' : 'edited')
     }
     const now = new Date().toISOString()
     const localId = `local-${Date.now()}-${++localMsgSeq}`
@@ -2527,6 +2583,7 @@ export const actions = {
       senderKind: 'human',
       body: text,
       ts: now,
+      spoken: isSpoken || undefined,
     }
     ;(state.threadMessages[rootId] ||= []).push(localMsg)
     registerPendingSend({
@@ -2542,7 +2599,7 @@ export const actions = {
       sentAt: Date.now(),
       notSent: false,
     })
-    gateway?.send(roomId, text, undefined, undefined, { threadRootId: rootId, echo: true })
+    gateway?.send(roomId, text, undefined, undefined, { threadRootId: rootId, echo: true, spoken: isSpoken || undefined })
   },
   putBackUnsent(localId: string) {
     const rec = pendingSends.get(localId)
@@ -2732,7 +2789,7 @@ export const actions = {
     return this.waitForLiveness()
   },
 
-  send(body: string, attachmentIds?: string[], gifs?: GifSendItem[]) {
+  send(body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { spoken?: boolean }) {
     const ch = state.currentDMId || state.currentRoomId
     const hasAtts = !!(attachmentIds && attachmentIds.length)
     const hasGifs = !!(gifs && gifs.length)
@@ -2747,6 +2804,14 @@ export const actions = {
     if (!state.connected) {
       state.sendError = OFFLINE_SEND_NOTICE
       return
+    }
+    const spMeta = state.spokenDrafts[ch]
+    const isSpoken = Boolean((opts?.spoken || spMeta?.spoken) && !text.startsWith('/'))
+    if (spMeta) {
+      delete state.spokenDrafts[ch]
+      if (!text.startsWith('/')) {
+        recordVoiceOutcome(state.me.id, text.trim() === spMeta.rawText ? 'sent' : 'edited')
+      }
     }
     const rep = state.replyTarget && state.replyTarget.channel === ch ? state.replyTarget : null
     state.replyTarget = null
@@ -2766,6 +2831,7 @@ export const actions = {
       ;(state.messages[ch] ||= []).push({
         id: localId, senderId: state.me.id,
         sender: state.me.displayName, senderKind: 'human', body: text, ts: new Date().toISOString(),
+        spoken: isSpoken || undefined,
         attachments: snapshotAtts.length ? snapshotAtts : undefined,
         replyTo: rep ? { id: rep.id, num: rep.num ?? 0, sender: rep.sender, senderKind: 'human', quote: rep.quote } : undefined,
       })
@@ -2782,7 +2848,7 @@ export const actions = {
         notSent: false,
       })
     }
-    gateway?.send(ch, text, attachmentIds, gifs, { replyTo: rep?.id, echo: true })
+    gateway?.send(ch, text, attachmentIds, gifs, { replyTo: rep?.id, echo: true, spoken: isSpoken || undefined })
   },
 
   async createServer(name: string) {

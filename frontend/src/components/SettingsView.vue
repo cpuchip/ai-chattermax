@@ -5,6 +5,13 @@ import { api, type Room, type PersonaKey, type Persona, type ServerInvite, type 
 import { safeAvatarUrl } from '../lib/avatar'
 import CustomEmojiSettings from './CustomEmojiSettings.vue'
 import GiphySettings from './GiphySettings.vue'
+import {
+  loadVoiceStats,
+  resetVoiceStats,
+  summarizeVoiceStats,
+  medianOf,
+  type VoiceStats,
+} from '../lib/voicePrefs'
 
 const inviteLink = computed(() =>
   state.currentServerToken ? `${location.origin}/?join=${state.currentServerToken}` : '')
@@ -401,6 +408,29 @@ async function removeAvatar() {
 }
 
 const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
+
+const voiceStats = ref<VoiceStats>(loadVoiceStats(state.me?.id ?? ''))
+const voiceStatsCopied = ref(false)
+const voiceToneMedian = computed(() => medianOf(voiceStats.value.pressToToneMs))
+const voiceWordsMedian = computed(() => medianOf(voiceStats.value.releaseToWordsMs))
+const voiceWordsMax = computed(() =>
+  voiceStats.value.releaseToWordsMs.length ? Math.max(...voiceStats.value.releaseToWordsMs) : null,
+)
+function onToggleVoiceAutoSend(e: Event) {
+  const checked = (e.target as HTMLInputElement).checked
+  actions.setVoiceAutoSend(checked)
+}
+async function copyVoiceSummary() {
+  voiceStats.value = loadVoiceStats(state.me?.id ?? '')
+  try {
+    await navigator.clipboard.writeText(summarizeVoiceStats(voiceStats.value))
+    voiceStatsCopied.value = true
+    setTimeout(() => (voiceStatsCopied.value = false), 1800)
+  } catch { /* clipboard blocked */ }
+}
+function clearVoiceStats() {
+  voiceStats.value = resetVoiceStats(state.me?.id ?? '')
+}
 </script>
 
 <template>
@@ -459,6 +489,34 @@ const fmtDate = (s?: string) => (s ? new Date(s).toLocaleString() : '')
         <p v-if="avatarMsg" class="cm-hint" role="status">{{ avatarMsg }}</p>
         <p v-if="avatarErr" class="cm-err" style="text-align:left" role="alert">{{ avatarErr }}</p>
       </div>
+
+      <template v-if="state.voiceEnabled">
+        <div class="cm-sec">Hold to talk</div>
+        <div class="cm-card">
+          <label class="cm-voice-opt">
+            <input
+              type="checkbox"
+              :checked="state.voiceAutoSend"
+              @change="onToggleVoiceAutoSend"
+            />
+            <span>Send spoken messages automatically after 4 seconds</span>
+          </label>
+          <p class="cm-hint">
+            Off by default. When on, short spoken messages (up to 12 words) count down for 4 seconds so you can stop them with Escape, B, any key, or a touch. Longer messages always wait in the field. The recording stays in your browser.
+          </p>
+          <div class="pmeta" style="margin-top:10px">
+            Local timing and counts (stays in this browser, never stores words):
+            {{ voiceStats.presses }} presses · {{ voiceStats.sentSpoken }} sent ({{ voiceStats.editedBeforeSend }} edited) · {{ voiceStats.discarded }} discarded
+            <template v-if="voiceToneMedian !== null"> · tone {{ voiceToneMedian }} ms</template>
+            <template v-if="voiceWordsMedian !== null"> · words {{ voiceWordsMedian }} ms median / {{ voiceWordsMax }} ms max</template>
+            <template v-if="voiceStats.over2sCount > 0"> · {{ voiceStats.over2sCount }} over 2 s</template>
+          </div>
+          <div class="cm-formrow" style="margin-top:8px">
+            <button type="button" class="cm-btn sm alt" @click="copyVoiceSummary">{{ voiceStatsCopied ? 'Copied!' : 'Copy counts' }}</button>
+            <button type="button" class="cm-btn sm alt" @click="clearVoiceStats">Reset counts</button>
+          </div>
+        </div>
+      </template>
 
       <div class="cm-sec">Server — {{ actions.currentServer()?.name }}</div>
       <div class="cm-card">

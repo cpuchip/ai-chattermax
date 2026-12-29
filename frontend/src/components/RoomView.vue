@@ -13,6 +13,16 @@ import EmojiPicker from './EmojiPicker.vue'
 import GifPicker from './GifPicker.vue'
 import MakeTaskModal from './MakeTaskModal.vue'
 import TaskCard from './TaskCard.vue'
+import VoiceBanner from './VoiceBanner.vue'
+import {
+  voiceState,
+  beginVoiceHold,
+  endVoiceHold,
+  cancelVoiceHold,
+  clearSuggestions,
+  stopCountdown,
+  isVoiceHolding,
+} from '../lib/voiceSession'
 import { insertAtCursor } from '../lib/emoji'
 import { applyAnimatedEmojiToHTML, getAnimatedEmoji, parseEmojiOnlyMessage, useStillEmoji } from '../lib/animatedEmoji'
 import {
@@ -1788,10 +1798,103 @@ function onComposerInput(e: Event) {
   if (ie.inputType !== 'insertCompositionText') {
     completedWhileComposing = null
   }
+  stopCountdown('typing')
   text.value = el.value
+  const ch = activeChannelId.value
+  if (ch && !el.value.trim() && state.spokenDrafts[ch]) {
+    actions.discardSpokenDraft(ch)
+    clearSuggestions()
+  }
   updateToken()
   resizeComposer()
   notifyTyping()
+}
+
+// --- Hold to talk (mouse, touch, button Space/Enter, and Alt+V shortcut) ---
+const voiceListeningHere = computed(() =>
+  voiceState.phase === 'listening' &&
+  voiceState.targetChannelId === activeChannelId.value &&
+  !voiceState.targetThreadRootId,
+)
+const voiceBusyHere = computed(() =>
+  (voiceState.phase === 'opening' || voiceState.phase === 'listening' || voiceState.phase === 'trailing' || voiceState.phase === 'transcribing') &&
+  voiceState.targetChannelId === activeChannelId.value &&
+  !voiceState.targetThreadRootId,
+)
+let voicePointerId: number | null = null
+let voiceKeyHeld = false
+let voiceShortcutHeld = false
+
+function startRoomVoiceHold() {
+  const ch = activeChannelId.value
+  if (!ch || !state.voiceEnabled) return
+  beginVoiceHold({
+    channelId: ch,
+    existingDraftText: text.value,
+    userActivated: true,
+  })
+}
+
+function onVoicePointerDown(e: PointerEvent) {
+  if (!state.voiceEnabled || e.button > 0) return
+  e.preventDefault()
+  const btn = e.currentTarget as HTMLElement | null
+  try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
+  voicePointerId = e.pointerId
+  startRoomVoiceHold()
+}
+
+function onVoicePointerUp(e: PointerEvent) {
+  if (voicePointerId !== null && e.pointerId !== voicePointerId) return
+  const btn = e.currentTarget as HTMLElement | null
+  try { if (voicePointerId !== null) btn?.releasePointerCapture?.(voicePointerId) } catch { /* ignore */ }
+  voicePointerId = null
+  endVoiceHold()
+}
+
+function onVoicePointerCancel(e: PointerEvent) {
+  if (voicePointerId !== null && e.pointerId !== voicePointerId) return
+  voicePointerId = null
+  cancelVoiceHold(false)
+}
+
+function onVoiceBtnKeydown(e: KeyboardEvent) {
+  if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+    e.preventDefault()
+    voiceKeyHeld = true
+    startRoomVoiceHold()
+  }
+}
+
+function onVoiceBtnKeyup(e: KeyboardEvent) {
+  if ((e.key === ' ' || e.key === 'Enter') && voiceKeyHeld) {
+    e.preventDefault()
+    voiceKeyHeld = false
+    endVoiceHold()
+  }
+}
+
+function onVoiceShortcutKeydown(e: KeyboardEvent) {
+  if (!state.voiceEnabled || state.activeThread || state.ui.view !== 'chat') return
+  if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyV' && !e.repeat) {
+    e.preventDefault()
+    voiceShortcutHeld = true
+    startRoomVoiceHold()
+  }
+}
+
+function onVoiceShortcutKeyup(e: KeyboardEvent) {
+  if (!voiceShortcutHeld) return
+  if (e.code === 'KeyV' || e.key === 'Alt') {
+    voiceShortcutHeld = false
+    if (isVoiceHolding()) endVoiceHold()
+  }
+}
+
+function onVoiceWindowBlur() {
+  voicePointerId = null
+  voiceKeyHeld = false
+  voiceShortcutHeld = false
 }
 
 function onCompositionStart() {
@@ -2136,11 +2239,23 @@ onMounted(() => {
     () => scheduleCallIndicatorCheck(),
     () => cancelCallReadTimer(),
   )
+  window.addEventListener('keydown', onVoiceShortcutKeydown)
+  window.addEventListener('keyup', onVoiceShortcutKeyup)
+  window.addEventListener('blur', onVoiceWindowBlur)
 })
 
 onUnmounted(() => {
   stopAttention?.()
   stopAttention = null
+  window.removeEventListener('keydown', onVoiceShortcutKeydown)
+  window.removeEventListener('keyup', onVoiceShortcutKeyup)
+  window.removeEventListener('blur', onVoiceWindowBlur)
+  if (voicePointerId !== null || voiceKeyHeld || voiceShortcutHeld) {
+    voicePointerId = null
+    voiceKeyHeld = false
+    voiceShortcutHeld = false
+    cancelVoiceHold(false)
+  }
   if (callCheckTimer !== undefined) {
     clearTimeout(callCheckTimer)
     callCheckTimer = undefined
@@ -2825,6 +2940,7 @@ watch(
                   @click.stop="openMsgSheet(item.message)"
                 >⋯</button>
                 <span v-if="item.message.editedAt && !item.message.deletedAt" class="cm-edited-tag" :title="'Edited ' + new Date(item.message.editedAt).toLocaleString()">(edited)</span>
+                <span v-if="item.message.spoken && !item.message.deletedAt" class="cm-spoken-tag" title="Transcribed from voice">spoken</span>
                 <span v-if="!dm && !item.message.deletedAt && pinnedIdSet.has(item.message.id)" class="cm-pin-badge" title="Pinned">📌</span>
                 <span v-if="copiedLinkMsgId === item.message.id" class="cm-copied-tag" role="status">Link copied</span>
               </div>
@@ -2884,8 +3000,9 @@ watch(
                   </template>
                 </div>
                 <div v-else-if="item.message.body" class="cm-bubble cm-md" :class="{ persona: item.message.senderKind === 'persona' && !isMine(item.message.senderId), 'long-agent': isLongAgentText(item.message), folded: isLongMessage(item.message.body) && !expanded[item.message.id] }" @click="onBodyClick" v-html="renderMessageBody(item.message)" />
-                <div v-if="!item.breakGroup && isGroupedWithPrev(item.msgIndex) && !item.message.deletedAt && (item.message.editedAt || !item.message.id.startsWith('local-'))" class="cm-grouped-foot">
+                <div v-if="!item.breakGroup && isGroupedWithPrev(item.msgIndex) && !item.message.deletedAt && (item.message.editedAt || item.message.spoken || !item.message.id.startsWith('local-'))" class="cm-grouped-foot">
                   <span v-if="item.message.editedAt" class="cm-edited-tag cm-edited-grouped" :title="'Edited ' + new Date(item.message.editedAt).toLocaleString()">(edited)</span>
+                  <span v-if="item.message.spoken" class="cm-spoken-tag" title="Transcribed from voice">spoken</span>
                   <button
                     v-if="!item.message.id.startsWith('local-')"
                     type="button"
@@ -3099,6 +3216,8 @@ watch(
       </button>
     </div>
 
+    <VoiceBanner v-if="state.voiceEnabled && activeChannelId" :channel-id="activeChannelId" />
+
     <form class="cm-composer" @submit.prevent="submit">
       <input v-if="!dm && state.filesEnabled" ref="fileInput" type="file" multiple class="cm-sr-only"
              accept="image/jpeg,image/png,image/gif,.pdf,.txt,.md,.csv,.json,.zip,.docx,.xlsx,.pptx"
@@ -3141,6 +3260,22 @@ watch(
       />
       <textarea ref="taRef" :value="text" class="cm-input" rows="1" :placeholder="placeholder" :readonly="checkingSend"
                 @keydown="onKeydown" @input="onComposerInput" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd" @click="updateToken" @keyup.left="updateToken" @keyup.right="updateToken" />
+      <button
+        v-if="state.voiceEnabled"
+        type="button"
+        class="cm-voice-btn"
+        :class="{ listening: voiceListeningHere, busy: voiceBusyHere }"
+        :aria-pressed="voiceListeningHere"
+        aria-label="Hold to talk"
+        title="Hold to talk (or hold Alt+V)"
+        @pointerdown="onVoicePointerDown"
+        @pointerup="onVoicePointerUp"
+        @pointercancel="onVoicePointerCancel"
+        @lostpointercapture="onVoicePointerUp"
+        @keydown="onVoiceBtnKeydown"
+        @keyup="onVoiceBtnKeyup"
+        @contextmenu.prevent
+      >{{ voiceListeningHere ? 'Listening' : 'Talk' }}</button>
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend || checkingSend">{{ (verifyingSend || showCheckingSend) ? 'Checking…' : 'Send' }}</button>
     </form>
 

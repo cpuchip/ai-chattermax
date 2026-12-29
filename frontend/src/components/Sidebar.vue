@@ -29,6 +29,11 @@ function roomCallsLabel(roomId: string): string {
   return String(c)
 }
 
+function hasChannelDraft(channelId: string, isCurrent: boolean): boolean {
+  if (isCurrent) return false
+  return Boolean((state.drafts[channelId] ?? '').trim())
+}
+
 function initials(s: string) {
   return s.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('')
 }
@@ -135,6 +140,11 @@ async function dmUser(id: string) {
         <span class="ico">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
         <span class="cm-pill-label">{{ r.name }}</span>
         <span
+          v-if="hasChannelDraft(r.id, r.id === state.currentRoomId && state.ui.view === 'chat')"
+          class="cm-draft-badge"
+          title="Unsent draft"
+        >draft</span>
+        <span
           v-if="unreadCallsByRoom.get(r.id)"
           class="cm-room-calls-badge"
           :aria-label="`${roomCallsLabel(r.id)} unread ${unreadCallsByRoom.get(r.id) === 1 && !actions.isRoomCallsCapped(r.id) ? 'message calls' : 'messages call'} you`"
@@ -165,6 +175,11 @@ async function dmUser(id: string) {
       >
         <span class="ico">{{ d.otherKind === 'persona' ? '◆' : '@' }}</span>
         <span class="cm-pill-label">{{ d.otherName }}</span>
+        <span
+          v-if="hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')"
+          class="cm-draft-badge"
+          title="Unsent draft"
+        >draft</span>
       </button>
       <p v-if="dmErr" class="cm-rempty cm-err-inline">{{ dmErr }}</p>
     </div>

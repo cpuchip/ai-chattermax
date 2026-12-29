@@ -6,6 +6,15 @@ import { messageCallsMe, renderThreadMentions } from '../lib/markdown'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import AttachmentList from './AttachmentList.vue'
 import { safeAvatarUrl } from '../lib/avatar'
+import VoiceBanner from './VoiceBanner.vue'
+import {
+  voiceState,
+  beginVoiceHold,
+  endVoiceHold,
+  cancelVoiceHold,
+  clearSuggestions,
+  stopCountdown,
+} from '../lib/voiceSession'
 
 const brokenAvatars = reactive<Record<string, boolean>>({})
 
@@ -398,6 +407,75 @@ function submitReply() {
   performReplySubmit(roomId, rootId)
 }
 
+const threadVoiceListening = computed(() =>
+  Boolean(active.value) &&
+  voiceState.phase === 'listening' &&
+  voiceState.targetChannelId === active.value!.roomId &&
+  voiceState.targetThreadRootId === active.value!.rootId,
+)
+let threadVoicePointerId: number | null = null
+let threadVoiceKeyHeld = false
+
+function onThreadVoiceDown(e: PointerEvent) {
+  if (!active.value || !state.voiceEnabled || e.button > 0) return
+  e.preventDefault()
+  const btn = e.currentTarget as HTMLElement | null
+  try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
+  threadVoicePointerId = e.pointerId
+  beginVoiceHold({
+    channelId: active.value.roomId,
+    threadRootId: active.value.rootId,
+    existingDraftText: draft.value,
+    userActivated: true,
+  })
+}
+
+function onThreadVoiceUp(e: PointerEvent) {
+  if (threadVoicePointerId !== null && e.pointerId !== threadVoicePointerId) return
+  const btn = e.currentTarget as HTMLElement | null
+  try { if (threadVoicePointerId !== null) btn?.releasePointerCapture?.(threadVoicePointerId) } catch { /* ignore */ }
+  threadVoicePointerId = null
+  endVoiceHold()
+}
+
+function onThreadVoiceCancel(e: PointerEvent) {
+  if (threadVoicePointerId !== null && e.pointerId !== threadVoicePointerId) return
+  threadVoicePointerId = null
+  cancelVoiceHold(false)
+}
+
+function onThreadVoiceKeydown(e: KeyboardEvent) {
+  if (!active.value || !state.voiceEnabled) return
+  if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+    e.preventDefault()
+    threadVoiceKeyHeld = true
+    beginVoiceHold({
+      channelId: active.value.roomId,
+      threadRootId: active.value.rootId,
+      existingDraftText: draft.value,
+      userActivated: true,
+    })
+  }
+}
+
+function onThreadVoiceKeyup(e: KeyboardEvent) {
+  if ((e.key === ' ' || e.key === 'Enter') && threadVoiceKeyHeld) {
+    e.preventDefault()
+    threadVoiceKeyHeld = false
+    endVoiceHold()
+  }
+}
+
+function onThreadDraftInput(e: Event) {
+  const val = (e.target as HTMLTextAreaElement).value
+  stopCountdown('typing')
+  draft.value = val
+  if (active.value && !val.trim() && state.spokenDrafts[`thread:${active.value.rootId}`]) {
+    actions.discardSpokenDraft(active.value.roomId, active.value.rootId)
+    clearSuggestions()
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.preventDefault()
@@ -543,6 +621,7 @@ onUnmounted(() => {
           <span v-if="isCallsMe(m)" class="cm-calls-me-badge" title="Calls you"><span aria-hidden="true">@</span><span class="sr-only">calls you</span></span>
           <span v-if="m.num" class="cm-msg-num">#{{ m.num }}</span>
           <span v-if="m.editedAt && !m.deletedAt" class="cm-edited-tag">(edited)</span>
+          <span v-if="m.spoken && !m.deletedAt" class="cm-spoken-tag" title="Transcribed from voice">spoken</span>
           <span v-if="canEditReply(m) || canDeleteReply(m)" class="cm-thread-acts">
             <button v-if="canEditReply(m)" type="button" class="cm-thread-act" aria-label="Edit reply" @click="startEditReply(m)">Edit</button>
             <button v-if="canDeleteReply(m)" type="button" class="cm-thread-act danger" aria-label="Delete reply" @click="deleteReply(m)">Delete</button>
@@ -586,6 +665,8 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <VoiceBanner v-if="state.voiceEnabled && active" :channel-id="active.roomId" :thread-root-id="active.rootId" />
+
     <form class="cm-thread-form" @submit.prevent="submitReply">
       <textarea
         ref="inputRef"
@@ -595,11 +676,27 @@ onUnmounted(() => {
         maxlength="4000"
         placeholder="Reply in thread…"
         :readonly="checkingReply"
-        @input="draft = ($event.target as HTMLTextAreaElement).value"
+        @input="onThreadDraftInput"
         @keydown="onKeydown"
       />
       <div v-if="replyError" class="cm-thread-edit-err" role="alert">{{ replyError }}</div>
       <div class="cm-thread-form-acts">
+        <button
+          v-if="state.voiceEnabled"
+          type="button"
+          class="cm-voice-btn cm-voice-btn-sm"
+          :class="{ listening: threadVoiceListening }"
+          :aria-pressed="threadVoiceListening"
+          aria-label="Hold to talk in thread"
+          title="Hold to talk in thread"
+          @pointerdown="onThreadVoiceDown"
+          @pointerup="onThreadVoiceUp"
+          @pointercancel="onThreadVoiceCancel"
+          @lostpointercapture="onThreadVoiceUp"
+          @keydown="onThreadVoiceKeydown"
+          @keyup="onThreadVoiceKeyup"
+          @contextmenu.prevent
+        >{{ threadVoiceListening ? 'Listening' : 'Talk' }}</button>
         <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim() || checkingReply">{{ showCheckingReply ? 'Checking…' : 'Reply' }}</button>
       </div>
     </form>
