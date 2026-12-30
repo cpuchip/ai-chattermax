@@ -575,7 +575,7 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		}
 		attachments = append(attachments, att)
 		if res.HiddenDataWarning {
-			warnings = append(warnings, fmt.Sprintf("%s: We can't remove hidden data from this file.", res.Name))
+			warnings = append(warnings, hiddenDataWarningFor(res.Name))
 		}
 	}
 
@@ -635,8 +635,13 @@ func sha256File(path string) (int64, string, error) {
 	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func hiddenDataWarningFor(name string) string {
+	return fmt.Sprintf("%s: We can't remove hidden data from this file.", name)
+}
+
 func (fh *FileHandlers) writeReplayedAttachments(w http.ResponseWriter, r *http.Request, roomID string, status int, ids []string) {
 	fresh := make([]store.Attachment, 0, len(ids))
+	warnings := make([]string, 0)
 	for _, id := range ids {
 		sa, err := fh.db.GetAttachment(r.Context(), id)
 		if errors.Is(err, store.ErrAttachmentNotFound) {
@@ -651,6 +656,9 @@ func (fh *FileHandlers) writeReplayedAttachments(w http.ResponseWriter, r *http.
 			continue
 		}
 		fresh = append(fresh, sa.Attachment)
+		if media.HasHiddenDataWarning(sa.MIME) {
+			warnings = append(warnings, hiddenDataWarningFor(sa.Name))
+		}
 	}
 	if len(fresh) == 0 {
 		writeErr(w, http.StatusNotFound, "file not found")
@@ -658,7 +666,7 @@ func (fh *FileHandlers) writeReplayedAttachments(w http.ResponseWriter, r *http.
 	}
 	writeJSON(w, status, map[string]any{
 		"attachments": fresh,
-		"warnings":    []string{},
+		"warnings":    warnings,
 	})
 }
 

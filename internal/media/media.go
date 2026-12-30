@@ -115,6 +115,12 @@ func Process(ctx context.Context, rawName string, raw []byte) (Result, error) {
 	return Result{}, fmt.Errorf("%w: only JPEG, PNG, GIF, PDF, ZIP/Office, and plain UTF-8 text files are supported", ErrUnsupportedMedia)
 }
 
+// HasHiddenDataWarning reports whether server-sniffed MIME types carry hidden
+// metadata that Process cannot strip (PDF and ZIP/Office containers).
+func HasHiddenDataWarning(mime string) bool {
+	return mime == "application/pdf" || mime == "application/zip"
+}
+
 func fileResult(name, mime string, data []byte, warn bool) Result {
 	sum := sha256.Sum256(data)
 	return Result{

@@ -306,6 +306,27 @@ func TestIdempotencyTasksNotesUploadsCardsAndExpiry(t *testing.T) {
 		t.Fatalf("expected 409 on upload key reuse with different file, got %d", uDiff.Code)
 	}
 
+	// Replayed PDF upload with Idempotency-Key must keep its hidden-data warning.
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n")
+	pdfKey := "upload-pdf-" + tag
+	p1 := doUpload(pdfBytes, "notes.pdf", pdfKey)
+	p2 := doUpload(pdfBytes, "notes.pdf", pdfKey)
+	if p1.Code != http.StatusCreated || p2.Code != http.StatusCreated {
+		t.Fatalf("pdf upload: %d / %d body=%s", p1.Code, p2.Code, p1.Body.String())
+	}
+	var pr1, pr2 struct {
+		Attachments []store.Attachment `json:"attachments"`
+		Warnings    []string           `json:"warnings"`
+	}
+	_ = json.Unmarshal(p1.Body.Bytes(), &pr1)
+	_ = json.Unmarshal(p2.Body.Bytes(), &pr2)
+	if len(pr1.Attachments) != 1 || len(pr2.Attachments) != 1 || pr1.Attachments[0].ID != pr2.Attachments[0].ID {
+		t.Fatalf("pdf replay attachment mismatch: %+v vs %+v", pr1.Attachments, pr2.Attachments)
+	}
+	if len(pr1.Warnings) != 1 || len(pr2.Warnings) != 1 || pr1.Warnings[0] != pr2.Warnings[0] {
+		t.Fatalf("pdf replay lost hidden-data warning: first=%v replay=%v", pr1.Warnings, pr2.Warnings)
+	}
+
 	// Attach the uploaded image to a room message so we can test picture note idempotency.
 	attID := ur1.Attachments[0].ID
 	if _, err := st.InsertRoomMessageWithAttachments(ctx, room.ID, &alice.ID, nil, nil, "pic", []string{attID}, nil); err != nil {
