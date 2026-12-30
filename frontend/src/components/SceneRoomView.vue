@@ -144,6 +144,44 @@ const waitsForYou = computed<OpenItem[]>(() => chairBoard.value?.waitsForYou ?? 
 const stuckItems = computed<OpenItem[]>(() => chairBoard.value?.stuck ?? [])
 const workingItems = computed<OpenItem[]>(() => chairBoard.value?.working ?? [])
 const myChairWaitingCount = computed(() => waitsForYou.value.filter((it) => !it.pendingUndo).length)
+const firstWaitingCardId = computed(() => waitsForYou.value.find((it) => it.kind === 'card' && it.card && !foldedCardIds[it.id])?.id ?? '')
+
+const phoneSummaryParts = computed(() => {
+  const parts: Array<{ key: string; targetId: string; label: string; kind: 'wait' | 'stuck' | 'working' }> = []
+  if (myChairWaitingCount.value > 0) {
+    parts.push({
+      key: 'wait',
+      targetId: 'scene-sec-waits',
+      label: myChairWaitingCount.value === 1 ? '1 waits for you' : `${myChairWaitingCount.value} wait for you`,
+      kind: 'wait',
+    })
+  }
+  if (stuckItems.value.length > 0) {
+    parts.push({
+      key: 'stuck',
+      targetId: 'scene-sit-stuck',
+      label: `${stuckItems.value.length} stuck`,
+      kind: 'stuck',
+    })
+  }
+  if (workingItems.value.length > 0) {
+    parts.push({
+      key: 'working',
+      targetId: 'scene-sit-working',
+      label: `${workingItems.value.length} being worked on`,
+      kind: 'working',
+    })
+  }
+  return parts
+})
+
+function jumpToListSection(targetId: string) {
+  if (typeof document === 'undefined') return
+  const el = document.getElementById(targetId)
+  if (el && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+}
 
 function displayTask(item: OpenItem): TaskView | undefined {
   return state.tasks[props.room.id]?.find((t) => t.id === item.id) ?? loadedTasks[item.id]
@@ -156,10 +194,22 @@ async function toggleTask(item: OpenItem) {
     return
   }
   expandedTaskId.value = item.id
+  void nextTick(() => {
+    const panel = document.querySelector<HTMLElement>(`[data-inline-task="${item.id}"]`)
+    if (panel && typeof panel.scrollIntoView === 'function') {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  })
   taskLoading[item.id] = true
   taskErrors[item.id] = ''
   try {
     loadedTasks[item.id] = await api.getTask(item.id)
+    void nextTick(() => {
+      const panel = document.querySelector<HTMLElement>(`[data-inline-task="${item.id}"]`)
+      if (panel && typeof panel.scrollIntoView === 'function') {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    })
   } catch (e) {
     taskErrors[item.id] = (e as Error).message || 'Could not load task.'
   } finally {
@@ -351,9 +401,19 @@ const connectedFigureLayers = computed(() => {
   return s
 })
 
-const renderedLayers = computed(() =>
-  resolveRenderedLayers(sceneDef.value, layerStatuses.value, brokenSet.value, connectedFigureLayers.value),
-)
+const renderedLayers = computed(() => {
+  const base = resolveRenderedLayers(sceneDef.value, layerStatuses.value, brokenSet.value, connectedFigureLayers.value)
+  let fullMissingIdx = 0
+  return base.map((item) => {
+    const hasBox =
+      typeof item.layer.x === 'number' &&
+      typeof item.layer.y === 'number' &&
+      typeof item.layer.w === 'number' &&
+      typeof item.layer.h === 'number'
+    const missingSlot = !item.showImage && !hasBox ? fullMissingIdx++ : 0
+    return { ...item, missingSlot }
+  })
+})
 
 const nonFigurePlaces = computed(() =>
   [...sceneDef.value.places]
@@ -373,13 +433,18 @@ const tableAndLandmarkPlaces = computed(() =>
 
 function tableSubtitle(p: ScenePlace): string {
   if (p.open === false) return 'Not in use yet'
-  const s = tableSummaryById.value.get(p.name)
-  if (!s || (s.itemCount === 0 && s.noteCount === 0)) return 'Open'
   const parts: string[] = []
-  if (s.itemCount > 0) parts.push(`${s.itemCount} ${s.itemCount === 1 ? 'item' : 'items'}`)
-  if (s.noteCount > 0) parts.push(`${s.noteCount} ${s.noteCount === 1 ? 'note' : 'notes'}`)
-  if (s.faintCount > 0) parts.push(`${s.faintCount} faint`)
-  return parts.join(' · ')
+  if (p.name === 'table-building') {
+    if (stuckItems.value.length > 0) parts.push(`${stuckItems.value.length} stuck`)
+    if (workingItems.value.length > 0) parts.push(`${workingItems.value.length} working`)
+  }
+  const s = tableSummaryById.value.get(p.name)
+  if (s) {
+    if (s.itemCount > 0) parts.push(`${s.itemCount} ${s.itemCount === 1 ? 'item' : 'items'}`)
+    if (s.noteCount > 0) parts.push(`${s.noteCount} ${s.noteCount === 1 ? 'note' : 'notes'}`)
+    if (s.faintCount > 0) parts.push(`${s.faintCount} faint`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Open'
 }
 
 const connectedPeople = computed(() => here.value.filter((p) => p.kind === 'human'))
@@ -988,7 +1053,12 @@ const stageTransform = computed(() =>
               draggable="false"
               @error="onLayerImgError(item.layer.name)"
             />
-            <div v-else class="cm-scene-layer-gray">
+            <div
+              v-else
+              class="cm-scene-layer-gray"
+              :class="{ 'is-stacked': item.missingSlot > 0 }"
+              :style="item.missingSlot > 0 ? { '--missing-slot': String(item.missingSlot) } : undefined"
+            >
               <span class="cm-scene-layer-name">{{ item.layer.name }}</span>
               <span v-if="item.status.missingReason" class="cm-scene-layer-reason">{{ item.status.missingReason }}</span>
             </div>
@@ -1081,6 +1151,27 @@ const stageTransform = computed(() =>
 
       <!-- Plain accessible list beside the picture on desktop, and primary essentials view on phone -->
       <aside v-if="showList" class="cm-scene-list" data-testid="scene-list" aria-label="Plain room list">
+        <nav
+          v-if="isPhoneLayout"
+          class="cm-scene-phone-summary"
+          data-testid="scene-phone-summary"
+          aria-label="Room summary"
+        >
+          <template v-if="phoneSummaryParts.length">
+            <template v-for="(part, idx) in phoneSummaryParts" :key="part.key">
+              <span v-if="idx > 0" class="cm-scene-sum-dot" aria-hidden="true">·</span>
+              <button
+                type="button"
+                class="cm-scene-sum-btn"
+                :class="'is-' + part.kind"
+                :data-testid="'scene-sum-' + part.key"
+                @click="jumpToListSection(part.targetId)"
+              >{{ part.label }}</button>
+            </template>
+          </template>
+          <p v-else class="cm-scene-summary-empty">Nothing waits, nothing is stuck.</p>
+        </nav>
+
         <div v-if="placeStatusMsg" class="cm-scene-status" role="status" aria-live="polite">
           {{ placeStatusMsg }}
         </div>
@@ -1113,6 +1204,7 @@ const stageTransform = computed(() =>
                     :card="item.card"
                     :me="state.me"
                     compact
+                    :hide-disclaimer="item.id !== firstWaitingCardId"
                     @updated="onChairUpdated"
                     @later="foldedCardIds[item.id] = true"
                   />
@@ -1130,9 +1222,9 @@ const stageTransform = computed(() =>
                     :data-testid="'scene-wait-task-' + item.id"
                     :aria-expanded="expandedTaskId === item.id"
                     @click="toggleTask(item)"
-                  >{{ expandedTaskId === item.id ? 'Close' : 'Open task' }}</button>
+                  >{{ expandedTaskId === item.id ? 'Hide' : 'Open task' }}</button>
                 </div>
-                <div v-if="expandedTaskId === item.id" class="cm-scene-inline-task">
+                <div v-if="expandedTaskId === item.id" class="cm-scene-inline-task" :data-inline-task="item.id">
                   <p v-if="taskLoading[item.id] && !displayTask(item)" class="cm-scene-muted">Loading task…</p>
                   <p v-else-if="taskErrors[item.id]" class="cm-scene-alert danger" role="alert">{{ taskErrors[item.id] }}</p>
                   <TaskCard
@@ -1152,7 +1244,7 @@ const stageTransform = computed(() =>
           <h3 id="scene-sec-situation">Situation</h3>
           <p v-if="!stuckItems.length && !workingItems.length" class="cm-scene-muted">Nothing stuck · no active work right now.</p>
           <div v-else class="cm-scene-sit-list">
-            <div v-if="stuckItems.length" class="cm-scene-sit-group">
+            <div v-if="stuckItems.length" id="scene-sit-stuck" class="cm-scene-sit-group">
               <div class="cm-scene-sit-label is-stuck">Stuck ({{ stuckItems.length }})</div>
               <div v-for="item in stuckItems" :key="`s-${item.kind}-${item.id}`" class="cm-scene-sit-card is-stuck">
                 <div class="cm-scene-sit-row">
@@ -1166,9 +1258,9 @@ const stageTransform = computed(() =>
                     class="cm-scene-mini-btn"
                     :data-testid="'scene-sit-task-' + item.id"
                     @click="toggleTask(item)"
-                  >{{ expandedTaskId === item.id ? 'Close' : 'Open' }}</button>
+                  >{{ expandedTaskId === item.id ? 'Hide' : 'Open' }}</button>
                 </div>
-                <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-scene-inline-task">
+                <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-scene-inline-task" :data-inline-task="item.id">
                   <p v-if="taskLoading[item.id] && !displayTask(item)" class="cm-scene-muted">Loading task…</p>
                   <p v-else-if="taskErrors[item.id]" class="cm-scene-alert danger" role="alert">{{ taskErrors[item.id] }}</p>
                   <TaskCard
@@ -1180,7 +1272,7 @@ const stageTransform = computed(() =>
                 </div>
               </div>
             </div>
-            <div v-if="workingItems.length" class="cm-scene-sit-group">
+            <div v-if="workingItems.length" id="scene-sit-working" class="cm-scene-sit-group">
               <div class="cm-scene-sit-label">Being worked on ({{ workingItems.length }})</div>
               <div v-for="item in workingItems" :key="`a-${item.kind}-${item.id}`" class="cm-scene-sit-card">
                 <div class="cm-scene-sit-row">
@@ -1194,9 +1286,9 @@ const stageTransform = computed(() =>
                     class="cm-scene-mini-btn"
                     :data-testid="'scene-sit-task-' + item.id"
                     @click="toggleTask(item)"
-                  >{{ expandedTaskId === item.id ? 'Close' : 'Open' }}</button>
+                  >{{ expandedTaskId === item.id ? 'Hide' : 'Open' }}</button>
                 </div>
-                <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-scene-inline-task">
+                <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-scene-inline-task" :data-inline-task="item.id">
                   <p v-if="taskLoading[item.id] && !displayTask(item)" class="cm-scene-muted">Loading task…</p>
                   <p v-else-if="taskErrors[item.id]" class="cm-scene-alert danger" role="alert">{{ taskErrors[item.id] }}</p>
                   <TaskCard

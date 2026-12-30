@@ -367,4 +367,83 @@ describe('SceneRoomView Slice 3 (chair waits, situation, phone order, single sta
     await nextTick()
     expect(wrapper.find('[data-testid="scene-sec-waits"]').text()).toContain('Approve hull layout?')
   })
+
+  it('stacks multiple empty full-frame layer labels without overlap and only shades QuestionCard body when scrollable', async () => {
+    state.roomScenes['room-1'].layerStatuses = [
+      { name: 'room-base', missing: true, missingReason: 'no picture file assigned' },
+      { name: 'window-art', missing: true, missingReason: 'no picture file assigned' },
+    ]
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+
+    const gray0 = wrapper.find('[data-layer-name="room-base"] .cm-scene-layer-gray')
+    const gray1 = wrapper.find('[data-layer-name="window-art"] .cm-scene-layer-gray')
+    expect(gray0.classes()).not.toContain('is-stacked')
+    expect(gray1.classes()).toContain('is-stacked')
+    expect(gray1.attributes('style') || '').toContain('--missing-slot: 1')
+
+    // Short 1-line QuestionCard body must NOT carry is-scrollable shade.
+    const qBody = wrapper.find('.cm-qcard-body')
+    expect(qBody.exists()).toBe(true)
+    expect(qBody.classes()).not.toContain('is-scrollable')
+
+    // When text overflows (scrollHeight > clientHeight), scroll check marks it is-scrollable,
+    // and scrolling to the bottom clears is-scrollable.
+    Object.defineProperty(qBody.element, 'scrollHeight', { value: 320, configurable: true })
+    Object.defineProperty(qBody.element, 'clientHeight', { value: 200, configurable: true })
+    Object.defineProperty(qBody.element, 'scrollTop', { value: 0, writable: true, configurable: true })
+    await qBody.trigger('scroll')
+    expect(qBody.classes()).toContain('is-scrollable')
+
+    ;(qBody.element as HTMLElement).scrollTop = 120
+    await qBody.trigger('scroll')
+    expect(qBody.classes()).not.toContain('is-scrollable')
+  })
+
+  it('shows phone 1-line summary with 44px jump buttons (omitting zeros), Hide on open task, single disclaimer, and Building stuck/working counts', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q.includes('max-width: 820px'),
+      media: q,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    state.roomScenes['room-1'].scene!.places.push({
+      name: 'table-building', kind: 'table', x: 900, y: 200, w: 220, h: 220, z: 10, label: 'Building', open: true,
+    })
+    const board = makeChairBoard()
+    board.waitsForYou.push({
+      ...board.waitsForYou[0],
+      id: 'card-2',
+      title: 'Second question?',
+      card: makeCard({ id: 'card-2', title: 'Second question?', disclaimer: 'A tap decides about the work.' }),
+    })
+    board.waitsForYou[0].card = makeCard({ id: 'card-1', disclaimer: 'A tap decides about the work.' })
+    state.sceneChairBoards['room-1'] = board
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    const summary = wrapper.find('[data-testid="scene-phone-summary"]')
+    expect(summary.exists()).toBe(true)
+    expect(summary.find('[data-testid="scene-sum-wait"]').text()).toBe('3 wait for you')
+    expect(summary.find('[data-testid="scene-sum-stuck"]').text()).toBe('1 stuck')
+    expect(summary.find('[data-testid="scene-sum-working"]').text()).toBe('1 being worked on')
+
+    // Disclaimer appears only on the FIRST waiting card.
+    expect(wrapper.findAll('.cm-qcard-disc').length).toBe(1)
+
+    // Opening a task changes its button to "Hide" (never "Close").
+    const taskBtn = wrapper.find('[data-testid="scene-wait-task-task-1"]')
+    await taskBtn.trigger('click')
+    await nextTick()
+    expect(taskBtn.text()).toBe('Hide')
+
+    // Building table shows "1 stuck · 1 working" instead of plain "Open".
+    expect(wrapper.find('[data-testid="scene-list-table-building"]').text()).toContain('1 stuck · 1 working')
+
+    // When all counts are 0, summary shows the calm empty line with zero buttons.
+    state.sceneChairBoards['room-1'] = makeChairBoard({ waitingCount: 0, waitsForYou: [], stuck: [], working: [] })
+    await nextTick()
+    expect(wrapper.find('[data-testid="scene-phone-summary"]').text()).toContain('Nothing waits, nothing is stuck.')
+    expect(wrapper.findAll('[data-testid="scene-phone-summary"] button').length).toBe(0)
+  })
 })

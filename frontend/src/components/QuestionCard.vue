@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ApiError, CardView, User } from '../api'
 import { clearCardDraft, loadCardDraft, saveCardDraft } from '../lib/drafts'
 import { renderMarkdown } from '../lib/markdown'
@@ -9,6 +9,7 @@ const props = defineProps<{
   card: CardView
   me: User | null
   compact?: boolean
+  hideDisclaimer?: boolean
   directInput?: boolean
   emitOnly?: boolean
   pickedIndex?: number
@@ -37,8 +38,22 @@ const conflict = ref<{
 } | null>(null)
 const nowMs = ref(Date.now())
 const rootEl = ref<HTMLElement | null>(null)
+const bodyEl = ref<HTMLElement | null>(null)
+const bodyScrollable = ref(false)
+let bodyRO: ResizeObserver | null = null
 let tickTimer: ReturnType<typeof setInterval> | undefined
 let hydratingDraft = false
+
+function updateBodyScrollable() {
+  const el = bodyEl.value
+  if (!el) {
+    bodyScrollable.value = false
+    return
+  }
+  const hasOverflow = el.scrollHeight > el.clientHeight + 2
+  const moreBelow = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+  bodyScrollable.value = hasOverflow && moreBelow
+}
 
 const busy = computed(() => Boolean(props.externalBusy || internalBusy.value))
 const err = computed(() => props.externalError || internalErr.value)
@@ -105,6 +120,13 @@ function syncTimer() {
 onMounted(() => {
   syncTimer()
   hydrateCardDraft()
+  void nextTick(() => {
+    updateBodyScrollable()
+    if (typeof ResizeObserver !== 'undefined' && bodyEl.value) {
+      bodyRO = new ResizeObserver(() => updateBodyScrollable())
+      bodyRO.observe(bodyEl.value)
+    }
+  })
 })
 watch(() => props.card.pendingUntil, () => { nowMs.value = Date.now(); syncTimer() })
 watch([() => props.card.id, () => props.me?.id], () => {
@@ -154,7 +176,11 @@ watch(noteText, (val) => {
   if (myAnswer.value && !conflict.value) return
   saveCardDraft(props.me.id, props.card.id, val)
 }, { flush: 'sync' })
-onBeforeUnmount(() => { if (tickTimer) clearInterval(tickTimer) })
+onBeforeUnmount(() => {
+  if (tickTimer) clearInterval(tickTimer)
+  bodyRO?.disconnect()
+  bodyRO = null
+})
 const undoSecondsLeft = computed(() => {
   if (!props.card.pendingUntil) return 0
   const ms = Date.parse(props.card.pendingUntil) - nowMs.value
@@ -164,6 +190,9 @@ const canAnswer = computed(() => isWaitingOnMe.value && !myAnswer.value && props
 const canUndo = computed(() => Boolean(myAnswer.value && !props.card.notifiedAt && props.card.state !== 'withdrawn' && (props.card.state === 'open' || undoSecondsLeft.value > 0)))
 const waitingNames = computed(() => (props.card.waitingOn ?? []).map((w) => w.name).join(', '))
 const bodyHtml = computed(() => (props.card.text ? renderMarkdown(props.card.text) : ''))
+watch(bodyHtml, () => {
+  void nextTick(() => updateBodyScrollable())
+})
 
 function formatAnswerTime(iso?: string): string {
   if (!iso) return ''
@@ -381,7 +410,14 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
 
 <template>
   <div ref="rootEl" class="cm-qcard" :class="{ roadblock: card.level === 'roadblock', compact }">
-    <div v-if="card.text" class="cm-qcard-body cm-md" v-html="bodyHtml" />
+    <div
+      v-if="card.text"
+      ref="bodyEl"
+      class="cm-qcard-body cm-md"
+      :class="{ 'is-scrollable': bodyScrollable }"
+      @scroll.passive="updateBodyScrollable"
+      v-html="bodyHtml"
+    />
     <div v-if="card.against" class="cm-qcard-against">
       <span class="cm-qcard-against-label">What speaks against it</span>
       <p class="cm-qcard-against-txt">{{ card.against }}</p>
@@ -517,6 +553,6 @@ defineExpose({ focusFirstAction, focusChoice, submitPickedOrWords })
     </div>
 
     <p v-if="err" class="cm-err cm-qcard-err" role="alert">{{ err }}</p>
-    <p v-if="card.disclaimer" class="cm-qcard-disc">{{ card.disclaimer }}</p>
+    <p v-if="card.disclaimer && !hideDisclaimer" class="cm-qcard-disc">{{ card.disclaimer }}</p>
   </div>
 </template>
