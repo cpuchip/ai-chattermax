@@ -48,6 +48,10 @@ type Config struct {
 	ShipSeats                string // optional fixed seat assignments: userId=0,userId2=1 (0..2 in step 1)
 	ShipPlaces               string // optional comma-separated allowed deck places
 	ShipPartners             string // optional partner attachments: userId=id:Name:look (empty in step 1)
+	CallURL                  string // internal URL of the call server (empty = calls disabled)
+	CallKey                  string // key name for call server tokens
+	CallSecret               string // shared secret for call server tokens (never leaves server)
+	CallQuietKeys            string // optional comma-separated userId=<base64-ed25519-pub> for home listening devices
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -132,6 +136,10 @@ func Load() Config {
 		ShipSeats:                strings.TrimSpace(os.Getenv("SHIP_SEATS")),
 		ShipPlaces:               strings.TrimSpace(os.Getenv("SHIP_PLACES")),
 		ShipPartners:             strings.TrimSpace(os.Getenv("SHIP_PARTNERS")),
+		CallURL:                  strings.TrimRight(strings.TrimSpace(os.Getenv("CALL_URL")), "/"),
+		CallKey:                  strings.TrimSpace(os.Getenv("CALL_KEY")),
+		CallSecret:               strings.TrimSpace(os.Getenv("CALL_SECRET")),
+		CallQuietKeys:            strings.TrimSpace(os.Getenv("CALL_QUIET_KEYS")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()

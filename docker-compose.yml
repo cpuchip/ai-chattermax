@@ -82,6 +82,12 @@ services:
       SHIP_SEATS: ${SHIP_SEATS:-}
       SHIP_PLACES: ${SHIP_PLACES:-}
       SHIP_PARTNERS: ${SHIP_PARTNERS:-}
+      # Optional call server (empty = off everywhere). The secret never reaches a page or a log.
+      CALL_URL: ${CALL_URL:-}
+      CALL_KEY: ${CALL_KEY:-}
+      CALL_SECRET: ${CALL_SECRET:-}
+      # Optional listening devices that are quieted before a call: userId=<ed25519 public key, base64>, comma list.
+      CALL_QUIET_KEYS: ${CALL_QUIET_KEYS:-}
     volumes:
       - chat-files:/data/files
     mem_limit: 768m
@@ -93,6 +99,7 @@ services:
     networks:
       - internal
       - dokploy-network
+      - call
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
@@ -132,6 +139,9 @@ networks:
   dokploy-network:
     external: true
   internal: {}
+  # Shared with the call server only. It is made here so the chat never waits for a network of somebody else.
+  call:
+    name: chat-call
 
 volumes:
   pgdata:
