@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
-import { state, actions, upsertCard, LIVE_MESSAGE_LIMIT, OFFLINE_SEND_NOTICE } from '../store'
+import { state, actions, upsertCard, LIVE_MESSAGE_LIMIT, OFFLINE_SEND_NOTICE, isDMVisibleToUser } from '../store'
 import { api, makeIdempotencyKey, type Attachment, type CardView, type Message, type Notification, type PictureSpotRef, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
 import { LruCache } from '../lib/lruCache'
@@ -2778,10 +2778,11 @@ function saveLastRead(ch: string) {
   const list = state.messages[ch]
   if (!ch || !list?.length) return
   if (dm.value) {
+    if (!isDMVisibleToUser(ch) || !nearBottom.value) return
     for (let i = list.length - 1; i >= 0; i--) {
       const m = list[i]
-      if (m && !m.id.startsWith('local-')) {
-        try { localStorage.setItem(readKey(ch), m.id) } catch { /* private mode */ }
+      if (m && !m.id.startsWith('local-') && !m.deletedAt) {
+        actions.markDMRead(ch, m.id)
         return
       }
     }

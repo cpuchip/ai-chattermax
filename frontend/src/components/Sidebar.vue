@@ -31,6 +31,10 @@ function dmUnreadCount(dmId: string): number {
   return state.dmUnread[dmId] ?? 0
 }
 
+function dmHasUnreadDot(dmId: string): boolean {
+  return dmUnreadCount(dmId) === 0 && Boolean(state.dmHasUnreadDot[dmId])
+}
+
 function showRoomDraft(roomId: string, isCurrent: boolean): boolean {
   if (!hasChannelDraft(roomId, isCurrent)) return false
   const signs = (roomQuietCount(roomId) > 0 ? 1 : 0) + (roomLoudEntry(roomId) ? 1 : 0)
@@ -350,12 +354,12 @@ onBeforeUnmount(() => {
       <button
         v-for="d in state.dms" :key="d.id"
         type="button" class="cm-pill"
-        :class="{ active: d.id === state.currentDMId && state.ui.view === 'chat', 'has-unread': dmUnreadCount(d.id) > 0 }"
+        :class="{ active: d.id === state.currentDMId && state.ui.view === 'chat', 'has-unread': dmUnreadCount(d.id) > 0 || dmHasUnreadDot(d.id) }"
         @click="actions.selectDM(d.id)"
       >
         <span class="ico">{{ d.otherKind === 'persona' ? '◆' : '@' }}</span>
         <span class="cm-pill-label">{{ d.otherName }}</span>
-        <span v-if="dmUnreadCount(d.id) > 0 || hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')" class="cm-pill-badges">
+        <span v-if="dmUnreadCount(d.id) > 0 || dmHasUnreadDot(d.id) || hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')" class="cm-pill-badges">
           <span
             v-if="hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')"
             class="cm-draft-badge"
@@ -366,8 +370,14 @@ onBeforeUnmount(() => {
             class="cm-room-unread-count"
             aria-hidden="true"
           >{{ formatQuietUnread(dmUnreadCount(d.id)) }}</span>
+          <span
+            v-else-if="dmHasUnreadDot(d.id)"
+            class="cm-dm-unread-dot"
+            aria-hidden="true"
+          />
         </span>
         <span v-if="dmUnreadCount(d.id) > 0" class="sr-only">, {{ formatQuietUnread(dmUnreadCount(d.id)) }} unread</span>
+        <span v-else-if="dmHasUnreadDot(d.id)" class="sr-only">, unread messages</span>
       </button>
       <p v-if="dmErr" class="cm-rempty cm-err-inline">{{ dmErr }}</p>
     </div>

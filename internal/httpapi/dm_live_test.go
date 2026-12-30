@@ -156,3 +156,102 @@ func TestDMLivePushToRecipientAndIsolation(t *testing.T) {
 		t.Fatalf("expected alice hasUnread=true on bob's DM message, got %#v", aliceMsg["hasUnread"])
 	}
 }
+
+func TestListDMsIncludesLastMessageMetadata(t *testing.T) {
+	st, srv, _, cleanup := setupLockedRoomsEnv(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("dev:alice"), "Alice", "", "")
+	if err != nil {
+		t.Fatalf("alice: %v", err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, uniq("dev:bob"), "Bob", "", "")
+	if err != nil {
+		t.Fatalf("bob: %v", err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("srv-dm-meta"), "DM Meta Ship", alice.ID)
+	if err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	aliceTok, _ := st.CreateSession(ctx, alice.ID)
+	bobTok, _ := st.CreateSession(ctx, bob.ID)
+
+	dm, err := st.OpenDMWithUser(ctx, sv.ID, alice.ID, bob.ID)
+	if err != nil {
+		t.Fatalf("open dm: %v", err)
+	}
+
+	fetchDM := func(tok string) map[string]any {
+		t.Helper()
+		resp := doLockedReq(t, srv, http.MethodGet, "/api/dms", tok, "", "", "", "")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/dms status=%d", resp.StatusCode)
+		}
+		var list []map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+			t.Fatalf("decode /api/dms: %v", err)
+		}
+		for _, item := range list {
+			if item["id"] == dm.ID {
+				return item
+			}
+		}
+		t.Fatalf("dm %s not found in /api/dms", dm.ID)
+		return nil
+	}
+
+	// Empty DM: explicit empty lastMessageId and lastMessageByOther=false.
+	emptyBob := fetchDM(bobTok)
+	if _, ok := emptyBob["lastMessageId"]; !ok {
+		t.Fatalf("expected explicit lastMessageId field in GET /api/dms, got %+v", emptyBob)
+	}
+	if emptyBob["lastMessageId"] != "" || emptyBob["lastMessageByOther"] != false {
+		t.Fatalf("unexpected empty dm meta: %+v", emptyBob)
+	}
+
+	// Alice sends m1: Bob sees lastMessageByOther=true, Alice sees false.
+	m1, err := st.InsertDMUserMessage(ctx, dm.ID, alice.ID, "hello while bob is away")
+	if err != nil {
+		t.Fatalf("insert m1: %v", err)
+	}
+	b1 := fetchDM(bobTok)
+	a1 := fetchDM(aliceTok)
+	if b1["lastMessageId"] != m1.ID || b1["lastMessageByOther"] != true {
+		t.Fatalf("bob after alice msg: got %+v, want id=%s byOther=true", b1, m1.ID)
+	}
+	if a1["lastMessageId"] != m1.ID || a1["lastMessageByOther"] != false {
+		t.Fatalf("alice after own msg: got %+v, want id=%s byOther=false", a1, m1.ID)
+	}
+
+	// Bob replies m2: Alice sees lastMessageByOther=true, Bob sees false.
+	m2, err := st.InsertDMUserMessage(ctx, dm.ID, bob.ID, "back now")
+	if err != nil {
+		t.Fatalf("insert m2: %v", err)
+	}
+	b2 := fetchDM(bobTok)
+	a2 := fetchDM(aliceTok)
+	if b2["lastMessageId"] != m2.ID || b2["lastMessageByOther"] != false {
+		t.Fatalf("bob after own reply: got %+v, want id=%s byOther=false", b2, m2.ID)
+	}
+	if a2["lastMessageId"] != m2.ID || a2["lastMessageByOther"] != true {
+		t.Fatalf("alice after bob reply: got %+v, want id=%s byOther=true", a2, m2.ID)
+	}
+
+	// Deleting m2 falls back to m1 (never treats a deleted message as unread).
+	delResp := doLockedReq(t, srv, http.MethodDelete, "/api/dms/"+dm.ID+"/messages/"+m2.ID, bobTok, "", "", "", "")
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete m2 status=%d", delResp.StatusCode)
+	}
+	b3 := fetchDM(bobTok)
+	if b3["lastMessageId"] != m1.ID || b3["lastMessageByOther"] != true {
+		t.Fatalf("bob after m2 deleted: got %+v, want fallback id=%s byOther=true", b3, m1.ID)
+	}
+}

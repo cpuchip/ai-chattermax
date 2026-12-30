@@ -8,11 +8,13 @@ import (
 // DMSummary is a direct-message thread as seen by one participant: the thread id
 // plus who the OTHER party is (a user or a persona), for the DM list.
 type DMSummary struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"` // user_user | user_persona
-	OtherID   string `json:"otherId"`
-	OtherName string `json:"otherName"`
-	OtherKind string `json:"otherKind"` // human | persona
+	ID                 string `json:"id"`
+	Kind               string `json:"kind"` // user_user | user_persona
+	OtherID            string `json:"otherId"`
+	OtherName          string `json:"otherName"`
+	OtherKind          string `json:"otherKind"` // human | persona
+	LastMessageID      string `json:"lastMessageId"`
+	LastMessageByOther bool   `json:"lastMessageByOther"`
 }
 
 // DMUserSummary pairs a human participant's user ID with their perspective of
@@ -23,19 +25,29 @@ type DMUserSummary struct {
 }
 
 // DMHumanSummaries returns each human participant in dmID along with their
-// DMSummary view (naming the other party).
+// DMSummary view (naming the other party and latest non-deleted message).
 func (s *Store) DMHumanSummaries(ctx context.Context, dmID string) ([]DMUserSummary, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT me.user_id::text, d.id, d.kind,
 		       COALESCE(op.id::text, ou.id::text)                        AS other_id,
 		       COALESCE(op.display_name, ou.display_name, '(unknown)')   AS other_name,
-		       CASE WHEN op.id IS NOT NULL THEN 'persona' ELSE 'human' END AS other_kind
+		       CASE WHEN op.id IS NOT NULL THEN 'persona' ELSE 'human' END AS other_kind,
+		       COALESCE(lm.last_message_id, '')                          AS last_message_id,
+		       COALESCE(lm.last_message_by_other, false)                 AS last_message_by_other
 		FROM dms d
 		JOIN dm_participants me    ON me.dm_id = d.id AND me.user_id IS NOT NULL
 		JOIN dm_participants other ON other.dm_id = d.id
 		                          AND (other.user_id IS DISTINCT FROM me.user_id)
 		LEFT JOIN users    ou ON ou.id = other.user_id
 		LEFT JOIN personas op ON op.id = other.persona_id
+		LEFT JOIN LATERAL (
+			SELECT m.id::text AS last_message_id,
+			       (m.sender_user_id IS DISTINCT FROM me.user_id) AS last_message_by_other
+			FROM messages m
+			WHERE m.dm_id = d.id AND m.deleted_at IS NULL
+			ORDER BY m.created_at DESC, m.id DESC
+			LIMIT 1
+		) lm ON true
 		WHERE d.id = $1`, dmID)
 	if err != nil {
 		return nil, err
@@ -44,7 +56,16 @@ func (s *Store) DMHumanSummaries(ctx context.Context, dmID string) ([]DMUserSumm
 	var out []DMUserSummary
 	for rows.Next() {
 		var item DMUserSummary
-		if err := rows.Scan(&item.UserID, &item.Summary.ID, &item.Summary.Kind, &item.Summary.OtherID, &item.Summary.OtherName, &item.Summary.OtherKind); err != nil {
+		if err := rows.Scan(
+			&item.UserID,
+			&item.Summary.ID,
+			&item.Summary.Kind,
+			&item.Summary.OtherID,
+			&item.Summary.OtherName,
+			&item.Summary.OtherKind,
+			&item.Summary.LastMessageID,
+			&item.Summary.LastMessageByOther,
+		); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -158,19 +179,30 @@ func (s *Store) OpenDMWithUser(ctx context.Context, serverID, userID, otherUserI
 }
 
 // ListDMsForUser returns the user's DM threads, each summarized by the OTHER
-// participant. Newest thread first.
+// participant plus the latest non-deleted message id and whether the other
+// party sent it. Newest thread first.
 func (s *Store) ListDMsForUser(ctx context.Context, userID string) ([]DMSummary, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.id, d.kind,
 		       COALESCE(op.id::text, ou.id::text)                        AS other_id,
 		       COALESCE(op.display_name, ou.display_name, '(unknown)')   AS other_name,
-		       CASE WHEN op.id IS NOT NULL THEN 'persona' ELSE 'human' END AS other_kind
+		       CASE WHEN op.id IS NOT NULL THEN 'persona' ELSE 'human' END AS other_kind,
+		       COALESCE(lm.last_message_id, '')                          AS last_message_id,
+		       COALESCE(lm.last_message_by_other, false)                 AS last_message_by_other
 		FROM dms d
 		JOIN dm_participants me    ON me.dm_id = d.id AND me.user_id = $1
 		JOIN dm_participants other ON other.dm_id = d.id
 		                          AND (other.user_id IS DISTINCT FROM $1)
 		LEFT JOIN users    ou ON ou.id = other.user_id
 		LEFT JOIN personas op ON op.id = other.persona_id
+		LEFT JOIN LATERAL (
+			SELECT m.id::text AS last_message_id,
+			       (m.sender_user_id IS DISTINCT FROM me.user_id) AS last_message_by_other
+			FROM messages m
+			WHERE m.dm_id = d.id AND m.deleted_at IS NULL
+			ORDER BY m.created_at DESC, m.id DESC
+			LIMIT 1
+		) lm ON true
 		ORDER BY d.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -179,7 +211,7 @@ func (s *Store) ListDMsForUser(ctx context.Context, userID string) ([]DMSummary,
 	var out []DMSummary
 	for rows.Next() {
 		var d DMSummary
-		if err := rows.Scan(&d.ID, &d.Kind, &d.OtherID, &d.OtherName, &d.OtherKind); err != nil {
+		if err := rows.Scan(&d.ID, &d.Kind, &d.OtherID, &d.OtherName, &d.OtherKind, &d.LastMessageID, &d.LastMessageByOther); err != nil {
 			return nil, err
 		}
 		out = append(out, d)

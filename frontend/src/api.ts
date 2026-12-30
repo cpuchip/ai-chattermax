@@ -487,7 +487,7 @@ export interface Participant { id: string; name: string; kind: string; avatar?: 
 export interface ServerMember { userId: string; displayName: string; avatarUrl?: string; role: string }
 export interface RoomMembersResponse { roomId: string; visibility: string; canManage: boolean; members: ServerMember[]; personas: Persona[] }
 export interface RegistryMember { userId: string; displayName: string; avatarUrl?: string; role: string; personas: Persona[] }
-export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string }
+export interface DMSummary { id: string; kind: string; otherId: string; otherName: string; otherKind: string; lastMessageId?: string; lastMessageByOther?: boolean }
 
 // DH-4 — a dnd-tools character sheet (mirrors the service's JSON).
 export interface DndAttack { name: string; ability?: string; proficient: boolean; magic_bonus?: number; damage: string; damage_type?: string; range?: string; notes?: string }

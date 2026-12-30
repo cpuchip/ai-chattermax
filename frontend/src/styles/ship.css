@@ -539,6 +539,16 @@ input, textarea, select { font-family: inherit; }
 .cm-pill.active .cm-room-unread-count {
   color: var(--ship-text-on-gold);
 }
+.cm-dm-unread-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ship-gold-bright);
+}
+.cm-pill.active .cm-dm-unread-dot {
+  background: var(--ship-text-on-gold);
+}
 .cm-room-calls-badge {
   margin-left: auto;
   flex: none;

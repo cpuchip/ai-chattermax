@@ -234,4 +234,128 @@ describe('First-time DM live push and unread badge', () => {
     expect(state.currentDMId).toBe('dm-bob')
     expect(state.dmUnread['dm-bob'] ?? 0).toBe(0)
   })
+
+  it('shows a number-less unread dot for DMs that arrived while away or across reload, after one-time browser baseline, and never writes DM read mark while hidden', async () => {
+    localStorage.clear()
+    state.dmUnread = {}
+    const sb = mount(Sidebar)
+    const sh = mount(Shell, {
+      global: {
+        stubs: {
+          Sidebar: true,
+          RoomView: true,
+          RosterPanel: true,
+          SettingsView: true,
+          AttachAgentView: true,
+          AlertsView: true,
+          WaitsForMeView: true,
+          SharedPageView: true,
+          BridgeView: true,
+          ShipView: true,
+          ScripturePanel: true,
+          CharacterPanel: true,
+          PicturePanel: true,
+          ThreadPanel: true,
+          SearchModal: true,
+          QuickSwitcher: true,
+        },
+      },
+    })
+
+    // 1. First start of this version on this browser: existing DMs baseline as read (no dot)
+    actions.syncDMs([
+      {
+        id: 'dm-old',
+        kind: 'user_user',
+        otherId: 'u-alice',
+        otherName: 'Alice',
+        otherKind: 'human',
+        lastMessageId: 'm-old-1',
+        lastMessageByOther: true,
+      },
+    ])
+    await flushPromises()
+    expect(sb.find('.cm-dm-unread-dot').exists()).toBe(false)
+    expect(sh.find('.cm-menu-dot').exists()).toBe(false)
+    expect(localStorage.getItem('cm.lastRead.dm-old')).toBe('m-old-1')
+
+    // 2. Reload / wake from pocket: new message on dm-old AND brand-new dm-new from other party,
+    // plus dm-mine whose latest message was sent by Bob himself.
+    actions.syncDMs([
+      {
+        id: 'dm-new',
+        kind: 'user_user',
+        otherId: 'u-cora',
+        otherName: 'Cora',
+        otherKind: 'human',
+        lastMessageId: 'm-new-1',
+        lastMessageByOther: true,
+      },
+      {
+        id: 'dm-old',
+        kind: 'user_user',
+        otherId: 'u-alice',
+        otherName: 'Alice',
+        otherKind: 'human',
+        lastMessageId: 'm-old-2',
+        lastMessageByOther: true,
+      },
+      {
+        id: 'dm-mine',
+        kind: 'user_user',
+        otherId: 'u-dan',
+        otherName: 'Dan',
+        otherKind: 'human',
+        lastMessageId: 'm-mine-1',
+        lastMessageByOther: false,
+      },
+    ])
+    await flushPromises()
+    expect(sb.findAll('.cm-dm-unread-dot')).toHaveLength(2)
+    expect(sb.find('.cm-room-unread-count').exists()).toBe(false)
+    expect(sh.find('.cm-menu-dot').exists()).toBe(true)
+
+    // 3. Opening dm-new clears its dot and saves cm.lastRead.dm-new
+    actions.selectDM('dm-new')
+    await flushPromises()
+    expect(localStorage.getItem('cm.lastRead.dm-new')).toBe('m-new-1')
+    expect(sb.findAll('.cm-dm-unread-dot')).toHaveLength(1)
+
+    // 4. Receiving a DM message while the page is hidden must NOT advance cm.lastRead
+    const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden')
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    try {
+      const RoomView = (await import('./RoomView.vue')).default
+      state.messages['dm-new'] = [{
+        id: 'm-new-1',
+        senderId: 'u-cora',
+        sender: 'Cora',
+        senderKind: 'human',
+        body: 'first',
+        ts: '2026-12-30T21:00:00Z',
+      }]
+      const rv = mount(RoomView)
+      await flushPromises()
+      state.messages['dm-new'] = [
+        ...state.messages['dm-new'],
+        {
+          id: 'm-new-2',
+          senderId: 'u-cora',
+          sender: 'Cora',
+          senderKind: 'human',
+          body: 'while tab hidden',
+          ts: '2026-12-30T21:01:00Z',
+        },
+      ]
+      await flushPromises()
+      expect(localStorage.getItem('cm.lastRead.dm-new')).toBe('m-new-1')
+      rv.unmount()
+    } finally {
+      if (origHidden) Object.defineProperty(document, 'hidden', origHidden)
+      else Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    }
+
+    sb.unmount()
+    sh.unmount()
+  })
 })

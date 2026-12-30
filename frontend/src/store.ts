@@ -96,6 +96,7 @@ const ROOM_READ_THROTTLE_MS = 2000
 const ROOM_READ_RETRY_BASE_MS = 4000
 const ROOM_READ_RETRY_MAX_MS = 60_000
 const LEGACY_READ_PREFIX = 'cm.lastRead.'
+const DM_READ_INIT_PREFIX = 'cm.dmReadInit.'
 const countedUnreadNums = new Map<string, Set<number>>()
 const roomCountedToNum = new Map<string, number>()
 let roomUnreadRemoveSeq = 0
@@ -124,10 +125,39 @@ function clearAllLegacyReadMarks() {
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && k.startsWith(LEGACY_READ_PREFIX)) toRemove.push(k)
+      if (k && (k.startsWith(LEGACY_READ_PREFIX) || k.startsWith(DM_READ_INIT_PREFIX))) toRemove.push(k)
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch { /* ignore */ }
+}
+
+function dmReadStorageKey(dmId: string): string {
+  return `${LEGACY_READ_PREFIX}${dmId}`
+}
+
+function dmReadInitKey(userId: string): string {
+  return `${DM_READ_INIT_PREFIX}${userId}`
+}
+
+function readStoredDMReadId(dmId: string): string {
+  if (!dmId || typeof localStorage === 'undefined') return ''
+  try { return localStorage.getItem(dmReadStorageKey(dmId)) ?? '' } catch { return '' }
+}
+
+function writeStoredDMReadId(dmId: string, messageId: string) {
+  if (!dmId || !messageId || messageId.startsWith('local-') || typeof localStorage === 'undefined') return
+  try { localStorage.setItem(dmReadStorageKey(dmId), messageId) } catch { /* private mode */ }
+}
+
+function latestKnownDMMessageId(dmId: string): string {
+  const list = state.messages[dmId]
+  if (list?.length) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i]
+      if (m && !m.id.startsWith('local-') && !m.deletedAt) return m.id
+    }
+  }
+  return state.dms.find((d) => d.id === dmId)?.lastMessageId ?? ''
 }
 
 function clearAllRoomReadMarkState() {
@@ -392,6 +422,9 @@ function clearVisibleDMUnread() {
   const id = state.currentDMId
   if (!id || !isDMVisibleToUser(id)) return
   if (state.dmUnread[id]) delete state.dmUnread[id]
+  if (state.dmHasUnreadDot[id]) delete state.dmHasUnreadDot[id]
+  const latestId = latestKnownDMMessageId(id)
+  if (latestId) writeStoredDMReadId(id, latestId)
 }
 
 export const LIVE_MESSAGE_LIMIT = 300
@@ -439,6 +472,7 @@ interface State {
   roomNotifOpen: boolean
   roomUnread: Record<string, number>
   dmUnread: Record<string, number>
+  dmHasUnreadDot: Record<string, boolean>
   roomReadMarks: Record<string, { hasMark: boolean; lastReadNum: number; lastReadId: string }>
   openBoard: OpenBoard | null
   openAllWaitingCount: number
@@ -549,6 +583,7 @@ export const state = reactive<State>({
   roomNotifOpen: false,
   roomUnread: {},
   dmUnread: {},
+  dmHasUnreadDot: {},
   roomReadMarks: {},
   openBoard: null,
   openAllWaitingCount: 0,
@@ -2061,7 +2096,7 @@ function ensureGateway() {
           if (state.currentServerId) {
             void actions.refreshServerState(state.currentServerId)
           }
-          void api.listDMs().then((dms) => { if (state.me) state.dms = dms }).catch(() => {})
+          void api.listDMs().then((dms) => { if (state.me) actions.syncDMs(dms) }).catch(() => {})
           void actions.loadMeOpen()
           void refreshNotificationsQuiet()
           if (state.filesEnabled && state.currentServerId) {
@@ -2701,6 +2736,7 @@ export const actions = {
     state.me = null
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.dmUnread = {}
+    state.dmHasUnreadDot = {}
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.drafts = {}; state.threadDrafts = {}; state.unsentIds = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
     resetAllPendingSends()
@@ -2830,7 +2866,7 @@ export const actions = {
     }
     try { state.personas = await api.personas(id) } catch { state.personas = [] }
     try { state.registry = await api.registry(id) } catch { state.registry = [] }
-    try { state.dms = await api.listDMs() } catch { state.dms = [] }
+    try { this.syncDMs(await api.listDMs()) } catch { state.dms = []; state.dmHasUnreadDot = {} }
     try { state.currentServerToken = (await api.server(id)).joinToken ?? '' } catch { /* non-admin */ }
     void api.bridgeConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.bridgeEnabled = !!cfg.enabled })
@@ -3382,6 +3418,52 @@ export const actions = {
     try { state.registry = await api.registry(state.currentServerId) } catch { /* ignore */ }
   },
 
+  syncDMs(dms: DMSummary[]) {
+    state.dms = dms
+    if (!state.me) {
+      state.dmHasUnreadDot = {}
+      return
+    }
+    const initKey = dmReadInitKey(state.me.id)
+    let initialized = false
+    if (typeof localStorage !== 'undefined') {
+      try { initialized = localStorage.getItem(initKey) === '1' } catch { initialized = false }
+    }
+    if (!initialized) {
+      for (const d of dms) {
+        if (d.lastMessageId) writeStoredDMReadId(d.id, d.lastMessageId)
+      }
+      if (typeof localStorage !== 'undefined') {
+        try { localStorage.setItem(initKey, '1') } catch { /* private mode */ }
+      }
+      state.dmHasUnreadDot = {}
+      return
+    }
+    const nextDots: Record<string, boolean> = {}
+    for (const d of dms) {
+      if (isDMVisibleToUser(d.id)) {
+        if (d.lastMessageId) writeStoredDMReadId(d.id, d.lastMessageId)
+        delete state.dmUnread[d.id]
+        continue
+      }
+      if (d.lastMessageId && d.lastMessageByOther) {
+        const saved = readStoredDMReadId(d.id)
+        if (saved !== d.lastMessageId) {
+          nextDots[d.id] = true
+        }
+      }
+    }
+    state.dmHasUnreadDot = nextDots
+  },
+
+  markDMRead(dmId: string, messageId?: string) {
+    if (!dmId) return
+    const idToStore = messageId && !messageId.startsWith('local-') ? messageId : latestKnownDMMessageId(dmId)
+    if (idToStore) writeStoredDMReadId(dmId, idToStore)
+    if (state.dmUnread[dmId]) delete state.dmUnread[dmId]
+    if (state.dmHasUnreadDot[dmId]) delete state.dmHasUnreadDot[dmId]
+  },
+
   applyDMAdded(dm: DMSummary, hasUnread: boolean) {
     if (!state.me || !dm?.id) return
     const idx = state.dms.findIndex((d) => d.id === dm.id)
@@ -3394,7 +3476,13 @@ export const actions = {
         state.dms.unshift(dm)
       }
     }
-    if (hasUnread && !isDMVisibleToUser(dm.id)) {
+    if (isDMVisibleToUser(dm.id)) {
+      if (dm.lastMessageId) writeStoredDMReadId(dm.id, dm.lastMessageId)
+      delete state.dmUnread[dm.id]
+      delete state.dmHasUnreadDot[dm.id]
+      return
+    }
+    if (hasUnread) {
       state.dmUnread[dm.id] = Math.min(100, (state.dmUnread[dm.id] ?? 0) + 1)
     }
   },
@@ -3403,6 +3491,7 @@ export const actions = {
     await api.deleteDM(id)
     state.dms = state.dms.filter((d) => d.id !== id)
     delete state.dmUnread[id]
+    delete state.dmHasUnreadDot[id]
     delete state.messages[id]
     delete state.drafts[id]
     delete state.pendingAttachments[id]

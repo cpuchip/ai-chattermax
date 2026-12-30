@@ -99,7 +99,7 @@ const menuOtherQuiet = computed(() => {
   const activeDMId = state.ui.view === 'chat' ? state.currentDMId : ''
   for (const d of state.dms) {
     if (d.id === activeDMId) continue
-    total += state.dmUnread[d.id] ?? 0
+    total += (state.dmUnread[d.id] ?? 0) || (state.dmHasUnreadDot[d.id] ? 1 : 0)
     if (total >= 100) return 100
   }
   return total
