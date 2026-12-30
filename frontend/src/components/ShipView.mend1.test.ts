@@ -117,18 +117,14 @@ describe('Shared ship step 1 mend round 1', () => {
     expect(joinSpy).toHaveBeenCalledTimes(3)
     w.unmount()
 
-    // After bridge cut (2nd iframe load), ship.rejoin NEVER triggers another join.
+    // After bridge cut (20s load timeout without ready), ship.rejoin NEVER triggers another join.
     state.shipKickedReason = ''
     joinSpy.mockClear()
     const w2 = mount(ShipView)
     await flushPromises()
-    const iframe2 = w2.find('iframe.cm-ship-frame')
-    const fakeWin2 = { postMessage: vi.fn() } as unknown as Window
-    Object.defineProperty(iframe2.element, 'contentWindow', { configurable: true, value: fakeWin2 })
-    window.dispatchEvent(new MessageEvent('message', { source: fakeWin2, data: { ship: 1, word: 'ready' } }))
-    await iframe2.trigger('load')
-    await iframe2.trigger('load') // cuts bridge
+    await vi.advanceTimersByTimeAsync(20_050)
     await flushPromises()
+    expect(w2.find('iframe.cm-ship-frame').exists()).toBe(false)
     const countAfterCut = joinSpy.mock.calls.length
     await vi.advanceTimersByTimeAsync(5_000)
     stAny.shipRejoinSeq = (stAny.shipRejoinSeq ?? 0) + 1

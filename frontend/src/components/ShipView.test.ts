@@ -209,13 +209,15 @@ describe('Shared ship step 1', () => {
     }))
     expect(tableSpy).toHaveBeenCalledWith('star')
 
-    // Second load event (frame navigated away!) cuts bridge, removes iframe, stops pictures!
-    const countBeforeCut = framePostSpy.mock.calls.length
+    // Second load event never talks to the reloaded frame; it replaces the iframe with a fresh one.
+    const countBeforeReplace = framePostSpy.mock.calls.length
+    const prevIframeEl = iframe.element
     await iframe.trigger('load')
     await flushPromises()
-    expect(leaveSpy).toHaveBeenCalledTimes(1)
-    expect(w.find('iframe.cm-ship-frame').exists()).toBe(false)
-    expect(w.find('.cm-ship-error').text()).toContain('navigate away')
+    expect(leaveSpy).toHaveBeenCalledTimes(0)
+    const freshIframe = w.find('iframe.cm-ship-frame')
+    expect(freshIframe.exists()).toBe(true)
+    expect(freshIframe.element).not.toBe(prevIframeEl)
 
     state.shipState = {
       v: 1,
@@ -224,7 +226,7 @@ describe('Shared ship step 1', () => {
       table: { what: 'star', by: 'u-alice', byName: 'Alice', when: 123 },
     }
     await flushPromises()
-    expect(framePostSpy).toHaveBeenCalledTimes(countBeforeCut)
+    expect(framePostSpy).toHaveBeenCalledTimes(countBeforeReplace)
     w.unmount()
   })
 

@@ -12,13 +12,19 @@ import {
 const LOAD_TIMEOUT_MS = 20_000
 const JOIN_TIMEOUT_MS = 10_000
 const REJOIN_MIN_INTERVAL_MS = 2_000
+const SILENT_LINE_CHECK_MS = 25_000
+const MAX_FRAME_RELOADS = 4
 const JOIN_FAILED_TEXT = 'Could not come aboard right now.'
+const RELOAD_LIMIT_TEXT = 'The ship stopped responding.'
 
 const frameEl = ref<HTMLIFrameElement | null>(null)
+const frameKey = ref(0)
 const frameMounted = ref(false)
 const frameReady = ref(false)
+const frameGotState = ref(false)
 const aboard = ref(false)
 const loadCount = ref(0)
+const reloadCount = ref(0)
 const loading = ref(true)
 const bridgeCut = ref(false)
 const errorText = ref('')
@@ -27,8 +33,11 @@ const browserOnline = ref(typeof navigator === 'undefined' ? true : navigator.on
 const lineUp = computed(() => state.connected && browserOnline.value)
 
 const winId = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+const discardedWins = new WeakSet<Window>()
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 let joinTimer: ReturnType<typeof setTimeout> | undefined
+let silentCheckTimer: ReturnType<typeof setInterval> | undefined
+let firstPicturePostedAt = 0
 let joinedSent = false
 let lastRejoinAt = 0
 let pushedHistory = false
@@ -45,10 +54,27 @@ function clearLoadTimer() {
   }
 }
 
+function armLoadTimer() {
+  clearLoadTimer()
+  loadTimer = setTimeout(() => {
+    loadTimer = undefined
+    if (!frameReady.value && !bridgeCut.value && frameMounted.value) {
+      cutBridgeWithReason('The ship took too long to load.')
+    }
+  }, LOAD_TIMEOUT_MS)
+}
+
 function clearJoinTimer() {
   if (joinTimer !== undefined) {
     clearTimeout(joinTimer)
     joinTimer = undefined
+  }
+}
+
+function clearSilentCheckTimer() {
+  if (silentCheckTimer !== undefined) {
+    clearInterval(silentCheckTimer)
+    silentCheckTimer = undefined
   }
 }
 
@@ -57,30 +83,68 @@ function armJoinTimer() {
   if (bridgeCut.value || aboard.value) return
   joinTimer = setTimeout(() => {
     joinTimer = undefined
-    if (!aboard.value && !bridgeCut.value && !errorText.value) {
+    if (!aboard.value && !bridgeCut.value && !errorText.value && frameMounted.value) {
       loading.value = false
       joinErrorText.value = JOIN_FAILED_TEXT
     }
   }, JOIN_TIMEOUT_MS)
 }
 
-function cutBridgeWithReason(reason: string) {
-  if (!bridgeCut.value) {
-    bridgeCut.value = true
-    if (joinedSent) actions.sendShipLeave(winId)
+function discardCurrentFrameWindow() {
+  const curWin = frameEl.value?.contentWindow
+  if (curWin) discardedWins.add(curWin)
+  frameReady.value = false
+  frameGotState.value = false
+  loadCount.value = 0
+  firstPicturePostedAt = 0
+}
+
+function replaceFrameOrStop() {
+  // Never talk to a reloaded/navigated document: quarantine its Window immediately,
+  // tear down the old <iframe>, and either mount a fresh <iframe> at our own shipSrc
+  // (up to MAX_FRAME_RELOADS times, staying aboard so others still see us) or stop
+  // with a plain sentence and Try again.
+  discardCurrentFrameWindow()
+  if (reloadCount.value < MAX_FRAME_RELOADS) {
+    reloadCount.value += 1
+    frameKey.value += 1
+    loading.value = true
+    armLoadTimer()
+    return
   }
   clearLoadTimer()
   clearJoinTimer()
   loading.value = false
+  frameMounted.value = false
+  if (joinedSent) {
+    actions.sendShipLeave(winId)
+    joinedSent = false
+  }
+  aboard.value = false
+  joinErrorText.value = RELOAD_LIMIT_TEXT
+}
+
+function cutBridgeWithReason(reason: string) {
+  discardCurrentFrameWindow()
+  if (!bridgeCut.value) {
+    bridgeCut.value = true
+    if (joinedSent) {
+      actions.sendShipLeave(winId)
+      joinedSent = false
+    }
+  }
+  clearLoadTimer()
+  clearJoinTimer()
+  clearSilentCheckTimer()
+  loading.value = false
   aboard.value = false
   frameMounted.value = false
-  frameReady.value = false
   joinErrorText.value = ''
   errorText.value = reason
 }
 
 function ensureJoined() {
-  if (bridgeCut.value || !state.connected || !state.shipHasSeat) return
+  if (bridgeCut.value || !frameMounted.value || !state.connected || !state.shipHasSeat) return
   if (!joinedSent) {
     joinedSent = true
     if (!aboard.value) armJoinTimer()
@@ -92,6 +156,17 @@ function retryJoin() {
   if (bridgeCut.value || !state.shipHasSeat) return
   joinErrorText.value = ''
   loading.value = true
+  if (!frameMounted.value) {
+    reloadCount.value = 0
+    loadCount.value = 0
+    frameReady.value = false
+    frameGotState.value = false
+    firstPicturePostedAt = 0
+    frameKey.value += 1
+    frameMounted.value = true
+    armLoadTimer()
+    return
+  }
   joinedSent = true
   armJoinTimer()
   actions.sendShipJoin(winId)
@@ -101,9 +176,13 @@ function postPictureToFrame() {
   if (bridgeCut.value || loadCount.value > 1 || !frameMounted.value || !frameReady.value) return
   const target = frameEl.value?.contentWindow
   const pic = state.shipState
-  if (!target || !hasOwnSeatInPicture(pic)) return
+  if (!target || discardedWins.has(target) || !hasOwnSeatInPicture(pic)) return
   clearJoinTimer()
   aboard.value = true
+  if (!frameGotState.value) {
+    frameGotState.value = true
+    firstPicturePostedAt = Date.now()
+  }
   loading.value = false
   joinErrorText.value = ''
   try {
@@ -114,19 +193,20 @@ function postPictureToFrame() {
 function postLineToFrame(online: boolean) {
   if (bridgeCut.value || loadCount.value > 1 || !frameMounted.value || !frameReady.value) return
   const target = frameEl.value?.contentWindow
-  if (!target) return
+  if (!target || discardedWins.has(target)) return
   try {
     target.postMessage({ ship: 1, line: online }, '*')
   } catch { /* ignore */ }
 }
 
-function onFrameLoad() {
-  if (bridgeCut.value) return
+function onFrameLoad(ev: Event) {
+  if (bridgeCut.value || !frameMounted.value) return
+  if (ev.target && frameEl.value && ev.target !== frameEl.value) return
+  const curWin = frameEl.value?.contentWindow
+  if (curWin && discardedWins.has(curWin)) return
   loadCount.value += 1
   if (loadCount.value > 1) {
-    // A frame that navigates keeps its contentWindow; a second load event
-    // cuts the line and removes the frame immediately.
-    cutBridgeWithReason('The ship closed because the page tried to navigate away.')
+    replaceFrameOrStop()
     return
   }
   if (frameReady.value) {
@@ -136,11 +216,21 @@ function onFrameLoad() {
 }
 
 function onWindowMessage(ev: MessageEvent) {
-  if (bridgeCut.value || loadCount.value > 1 || !frameEl.value) return
-  if (ev.source !== frameEl.value.contentWindow) return
+  if (bridgeCut.value || loadCount.value > 1 || !frameMounted.value || !frameEl.value) return
+  const target = frameEl.value.contentWindow
+  if (!target || discardedWins.has(target) || ev.source !== target) return
   const msg = validateShipMessageFromFrame(ev.data, state.shipPlaces)
   if (!msg) return
   if (msg.word === 'ready') {
+    if (frameGotState.value) {
+      // A ship that already received its first picture stops asking with ready;
+      // a late ready after >500 ms means the frame reloaded or navigated before
+      // its 2nd load event fired. Never send state to it; replace immediately.
+      if (firstPicturePostedAt > 0 && Date.now() - firstPicturePostedAt > 500) {
+        replaceFrameOrStop()
+      }
+      return
+    }
     frameReady.value = true
     clearLoadTimer()
     ensureJoined()
@@ -202,7 +292,7 @@ watch(() => state.shipErrorSeq, () => {
 })
 
 watch(() => state.shipRejoinSeq, () => {
-  if (!state.shipOpen || bridgeCut.value || state.shipKickedReason || !state.shipHasSeat || !lineUp.value) {
+  if (!state.shipOpen || bridgeCut.value || !frameMounted.value || state.shipKickedReason || !state.shipHasSeat || !lineUp.value) {
     return
   }
   const now = Date.now()
@@ -228,7 +318,7 @@ watch(lineUp, (up) => {
 })
 
 watch(() => state.connected, (connected, prev) => {
-  if (bridgeCut.value || loadCount.value > 1) return
+  if (bridgeCut.value || !frameMounted.value || loadCount.value > 1) return
   if (!connected && !aboard.value) {
     clearJoinTimer()
     return
@@ -270,16 +360,18 @@ onMounted(() => {
   }
 
   frameMounted.value = true
-  loadTimer = setTimeout(() => {
-    if (!frameReady.value && !bridgeCut.value) {
-      cutBridgeWithReason('The ship took too long to load.')
+  armLoadTimer()
+  silentCheckTimer = setInterval(() => {
+    if (!bridgeCut.value && frameMounted.value && state.shipOpen && lineUp.value) {
+      void actions.probeLiveness()
     }
-  }, LOAD_TIMEOUT_MS)
+  }, SILENT_LINE_CHECK_MS)
 })
 
 onBeforeUnmount(() => {
   clearLoadTimer()
   clearJoinTimer()
+  clearSilentCheckTimer()
   if (typeof window !== 'undefined') {
     window.removeEventListener('message', onWindowMessage)
     window.removeEventListener('keydown', onKeydown)
@@ -325,6 +417,7 @@ onBeforeUnmount(() => {
 
     <iframe
       v-if="frameMounted && shipSrc"
+      :key="frameKey"
       ref="frameEl"
       class="cm-ship-frame"
       :class="{ ready: !loading && aboard }"
