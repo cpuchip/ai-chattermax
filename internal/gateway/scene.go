@@ -63,6 +63,12 @@ type sceneUpdatedFrame struct {
 	HasScene bool   `json:"hasScene"`
 }
 
+type sceneTableUpdatedFrame struct {
+	Type    string `json:"type"` // "scene.table.updated"
+	Channel string `json:"channel"`
+	Table   string `json:"table"`
+}
+
 // SetSeatGrace overrides the broken-connection chair grace period (for tests).
 func (h *Hub) SetSeatGrace(d time.Duration) {
 	h.mu.Lock()
@@ -528,6 +534,17 @@ func (h *Hub) BroadcastSceneUpdated(ctx context.Context, roomID string, hasScene
 		Type:     "scene.updated",
 		Channel:  roomID,
 		HasScene: hasScene,
+	}), nil)
+}
+
+// BroadcastSceneTableUpdated notifies authorized subscribers of roomID that
+// items or sticky notes on tableName changed. Wakes nobody (no mention).
+func (h *Hub) BroadcastSceneTableUpdated(ctx context.Context, roomID, tableName string) {
+	h.EvictUnauthorizedInRoom(ctx, roomID)
+	h.broadcast(roomID, marshal(sceneTableUpdatedFrame{
+		Type:    "scene.table.updated",
+		Channel: roomID,
+		Table:   tableName,
 	}), nil)
 }
 

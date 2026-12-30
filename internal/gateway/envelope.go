@@ -21,7 +21,7 @@ import (
 // "persona.paused", "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
 // "attachment.removed", "emoji.changed", "user.avatar", "scene.state",
-// "scene.updated", "ship.state", "ship.kicked", "ship.aboard", "error".
+// "scene.updated", "scene.table.updated", "ship.state", "ship.kicked", "ship.aboard", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a

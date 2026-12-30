@@ -20,6 +20,7 @@ type SceneHub interface {
 	ClearRoomChairs(ctx context.Context, roomID string)
 	UnsubscribeUserChannel(userID, roomID string)
 	BroadcastSceneUpdated(ctx context.Context, roomID string, hasScene bool)
+	BroadcastSceneTableUpdated(ctx context.Context, roomID, tableName string)
 }
 
 // SetSceneHub attaches the live gateway hub for room scene presence and chair state.
@@ -33,6 +34,14 @@ func (a *API) RegisterSceneRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/rooms/{id}/scene", a.deleteRoomScene)
 	mux.HandleFunc("POST /api/rooms/{id}/scene/sit", a.sitRoomSceneChair)
 	mux.HandleFunc("POST /api/rooms/{id}/scene/stand", a.standRoomSceneChair)
+	mux.HandleFunc("GET /api/rooms/{id}/scene/tables", a.listRoomSceneTables)
+	mux.HandleFunc("GET /api/rooms/{id}/scene/tables/{table}", a.getRoomSceneTable)
+	mux.HandleFunc("POST /api/rooms/{id}/scene/tables/{table}/items", a.addRoomSceneTableItem)
+	mux.HandleFunc("DELETE /api/rooms/{id}/scene/tables/{table}/items/{itemId}", a.removeRoomSceneTableItem)
+	mux.HandleFunc("POST /api/rooms/{id}/scene/tables/{table}/notes", a.createRoomSceneStickyNote)
+	mux.HandleFunc("POST /api/rooms/{id}/scene/tables/{table}/notes/{noteId}/confirm", a.confirmRoomSceneStickyNote)
+	mux.HandleFunc("PATCH /api/rooms/{id}/scene/tables/{table}/notes/{noteId}", a.updateRoomSceneStickyNote)
+	mux.HandleFunc("DELETE /api/rooms/{id}/scene/tables/{table}/notes/{noteId}", a.removeRoomSceneStickyNote)
 }
 
 func (a *API) resolveSceneHumanCookie(w http.ResponseWriter, r *http.Request, rejectAgentMsg string) (store.User, bool) {
@@ -147,11 +156,16 @@ func (a *API) getRoomScene(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	tables, _, _ := a.store.ListSceneTables(r.Context(), roomID)
+	if tables == nil {
+		tables = []store.SceneTableSummary{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"exists":        true,
 		"canEdit":       canEdit,
 		"scene":         rec.Scene,
 		"layerStatuses": rec.LayerStatuses,
+		"tables":        tables,
 		"updatedBy":     rec.UpdatedBy,
 		"updatedAt":     rec.UpdatedAt,
 		"chairs":        chairs,
@@ -213,11 +227,16 @@ func (a *API) putRoomScene(w http.ResponseWriter, r *http.Request) {
 		chairs, here = a.sceneHub.RoomScenePresence(r.Context(), roomID)
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	tables, _, _ := a.store.ListSceneTables(r.Context(), roomID)
+	if tables == nil {
+		tables = []store.SceneTableSummary{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"exists":        true,
 		"canEdit":       true,
 		"scene":         rec.Scene,
 		"layerStatuses": rec.LayerStatuses,
+		"tables":        tables,
 		"updatedBy":     rec.UpdatedBy,
 		"updatedAt":     rec.UpdatedAt,
 		"chairs":        chairs,
