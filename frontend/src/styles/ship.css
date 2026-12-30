@@ -2846,7 +2846,7 @@ input, textarea, select { font-family: inherit; }
   background: rgba(56, 178, 172, 0.18); color: var(--ship-teal-light); white-space: nowrap;
 }
 .cm-att-orig, .cm-att-act {
-  min-height: 28px; padding: 0 8px; border-radius: 6px; cursor: pointer;
+  min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 6px; cursor: pointer;
   border: 1px solid rgba(212, 168, 83, 0.55); background: transparent;
   color: var(--ship-gold-bright); font-size: 12px; font-weight: 700; white-space: nowrap;
 }
