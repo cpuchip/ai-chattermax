@@ -2879,6 +2879,7 @@ export const actions = {
     syncSceneFocus()
     gateway?.subscribe(id) // idempotent server-side; ensures presence + history
     state.ui.drawer = false
+    state.ui.rosterOpen = false
     state.ui.workPanelOpen = false
     state.ui.membersPanelOpen = false
     state.ui.setupSceneConfirmRoomId = ''
@@ -3092,6 +3093,7 @@ export const actions = {
     syncSceneFocus()
     gateway?.subscribe(id)
     state.ui.drawer = false
+    state.ui.rosterOpen = false
     state.ui.workPanelOpen = false
     state.ui.setupSceneConfirmRoomId = ''
   },
