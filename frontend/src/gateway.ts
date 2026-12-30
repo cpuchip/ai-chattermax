@@ -1,6 +1,7 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
 import type { CardView, ChairSeat, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, ScenePerson, SubPersona, TaskView, ThreadSummary } from './api'
+import type { ShipState } from './lib/ship'
 
 export interface ServerNotice {
   code: string
@@ -53,6 +54,9 @@ export interface GatewayHandlers {
   onCardChanged?: (channel: string, card: CardView) => void
   onSceneState?: (channel: string, chairs: ChairSeat[], here: ScenePerson[]) => void
   onSceneUpdated?: (channel: string, hasScene: boolean) => void
+  onShipState?: (serverId: string, state: ShipState) => void
+  onShipKicked?: (serverId: string, reason: string) => void
+  onShipAboard?: (serverId: string, count: number) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -232,6 +236,22 @@ export class Gateway {
 
   sendSceneAway(channel: string, away: boolean) {
     this.rawSend({ type: 'scene.away', channel, away })
+  }
+
+  sendShipJoin(serverId: string, win: string) {
+    this.rawSend({ type: 'ship.join', serverId, win })
+  }
+
+  sendShipMe(serverId: string, win: string, at: string, e: [number, number, number] | null, y: number, p: number, front: boolean) {
+    this.rawSend({ type: 'ship.me', serverId, win, at, e, y, p, front })
+  }
+
+  sendShipTable(serverId: string, what: string | null) {
+    this.rawSend({ type: 'ship.table', serverId, what })
+  }
+
+  sendShipLeave(serverId: string, win: string) {
+    this.rawSend({ type: 'ship.leave', serverId, win })
   }
 
   setChangeSeq(channel: string, seq: number) {
@@ -466,6 +486,29 @@ export class Gateway {
       case 'scene.updated':
         if (f.channel) {
           this.handlers.onSceneUpdated?.(f.channel, Boolean(f.hasScene))
+        }
+        break
+      case 'ship.state':
+        if (typeof f.serverId === 'string' && f.serverId && typeof f.you === 'string') {
+          this.handlers.onShipState?.(f.serverId, {
+            v: 1,
+            you: f.you,
+            crew: Array.isArray(f.crew) ? f.crew : [],
+            table: f.table ?? null,
+          })
+        }
+        break
+      case 'ship.kicked':
+        if (typeof f.serverId === 'string' && f.serverId) {
+          this.handlers.onShipKicked?.(
+            f.serverId,
+            typeof f.reason === 'string' && f.reason ? f.reason : 'You are no longer a member of this server.',
+          )
+        }
+        break
+      case 'ship.aboard':
+        if (typeof f.serverId === 'string' && f.serverId && typeof f.count === 'number') {
+          this.handlers.onShipAboard?.(f.serverId, Math.max(0, Math.floor(f.count)))
         }
         break
       case 'notice':

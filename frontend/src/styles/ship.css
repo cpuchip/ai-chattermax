@@ -6838,3 +6838,94 @@ input, textarea, select { font-family: inherit; }
     transition: none !important;
   }
 }
+
+/* Shared ship full-viewport sandboxed overlay */
+.cm-ship-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--ship-navy-deep);
+  display: flex;
+  flex-direction: column;
+}
+.cm-ship-bar {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+.cm-ship-back {
+  pointer-events: auto;
+  min-height: var(--ship-touch-min, 44px);
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(240, 201, 107, 0.55);
+  background: rgba(11, 21, 38, 0.88);
+  color: var(--ship-text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cm-ship-back:hover,
+.cm-ship-back:focus-visible {
+  background: rgba(20, 36, 61, 0.96);
+  border-color: var(--ship-gold-bright);
+  outline: none;
+}
+.cm-ship-status {
+  pointer-events: auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(11, 21, 38, 0.88);
+  border: 1px solid rgba(240, 201, 107, 0.45);
+  color: var(--ship-gold-bright);
+  font-size: 13px;
+  font-weight: 600;
+}
+.cm-ship-loading,
+.cm-ship-error {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  color: var(--ship-text-primary);
+  background: var(--ship-navy-deep);
+}
+.cm-ship-loading {
+  font-size: 16px;
+  color: var(--ship-text-muted);
+}
+.cm-ship-error p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.cm-ship-frame {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: transparent;
+  opacity: 0;
+}
+.cm-ship-frame.ready {
+  opacity: 1;
+}

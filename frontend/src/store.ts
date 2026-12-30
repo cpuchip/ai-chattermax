@@ -2,6 +2,7 @@
 // into view state. Components read `state` and call `actions`.
 import { reactive } from 'vue'
 import { safeAvatarUrl } from './lib/avatar'
+import type { ShipState } from './lib/ship'
 import {
   api,
   takeNotificationsUnreadCount,
@@ -422,6 +423,11 @@ interface State {
   cardTalkMeta: Record<string, { title: string; roomId: string; roomName: string; cardId?: string; agentName?: string; agentHandle?: string }>
   activeVoiceCardKey: string
   bridgeEnabled: boolean
+  shipEnabled: boolean
+  shipAboard: number
+  shipOpen: boolean
+  shipState: ShipState | null
+  shipKickedReason: string
   drafts: Record<string, string>
   threadDrafts: Record<string, string>
   unsentIds: Record<string, boolean>
@@ -518,6 +524,11 @@ export const state = reactive<State>({
   cardTalkMeta: {},
   activeVoiceCardKey: '',
   bridgeEnabled: false,
+  shipEnabled: false,
+  shipAboard: 0,
+  shipOpen: false,
+  shipState: null,
+  shipKickedReason: '',
   drafts: {},
   threadDrafts: {},
   unsentIds: {},
@@ -2149,6 +2160,21 @@ function ensureGateway() {
       }
       void actions.loadRoomScene(ch)
     },
+    onShipState: (serverId, picture) => {
+      if (serverId !== state.currentServerId) return
+      state.shipState = picture
+      const distinctPeople = picture.crew.filter((m) => m.kind === 'person').length
+      state.shipAboard = distinctPeople
+    },
+    onShipKicked: (serverId, reason) => {
+      if (serverId !== state.currentServerId) return
+      state.shipKickedReason = reason
+      state.shipState = null
+    },
+    onShipAboard: (serverId, count) => {
+      if (serverId !== state.currentServerId) return
+      state.shipAboard = count
+    },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
       if (p) p.mood = who.mood
@@ -2379,6 +2405,11 @@ export const actions = {
     state.sharedPage = null; state.sharedPageEnabled = false; state.sharedLoading = false; state.sharedError = ''
     if (state.ui.view === 'shared') state.ui.view = 'chat'
     state.bridgeEnabled = false
+    state.shipEnabled = false
+    state.shipAboard = 0
+    state.shipOpen = false
+    state.shipState = null
+    state.shipKickedReason = ''
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
 
@@ -2441,6 +2472,11 @@ export const actions = {
     state.currentServerToken = ''
     state.currentDMId = ''
     state.bridgeEnabled = false
+    state.shipEnabled = false
+    state.shipAboard = 0
+    state.shipOpen = false
+    state.shipState = null
+    state.shipKickedReason = ''
     sharedFetchSeq++
     state.sharedPage = null
     state.sharedPageEnabled = false
@@ -2460,6 +2496,19 @@ export const actions = {
     void api.bridgeConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.bridgeEnabled = !!cfg.enabled })
       .catch(() => { if (state.currentServerId === id) state.bridgeEnabled = false })
+    void api.shipConfig(id)
+      .then((cfg) => {
+        if (state.currentServerId === id) {
+          state.shipEnabled = !!cfg.enabled
+          state.shipAboard = cfg.enabled ? Math.max(0, cfg.aboard ?? 0) : 0
+        }
+      })
+      .catch(() => {
+        if (state.currentServerId === id) {
+          state.shipEnabled = false
+          state.shipAboard = 0
+        }
+      })
     const sharedSeq = ++sharedFetchSeq
     void api.sharedPage(id)
       .then((page) => {
@@ -3436,6 +3485,36 @@ export const actions = {
     state.ui.drawer = false
     state.activePicture = null
     state.activeThread = null
+  },
+  openShip() {
+    if (!state.shipEnabled || !state.currentServerId) return
+    state.shipKickedReason = ''
+    state.shipOpen = true
+    state.ui.drawer = false
+    state.ui.rosterOpen = false
+  },
+  closeShip(win?: string) {
+    if (win && state.currentServerId) {
+      gateway?.sendShipLeave(state.currentServerId, win)
+    }
+    state.shipOpen = false
+    state.shipKickedReason = ''
+  },
+  sendShipJoin(win: string) {
+    if (!state.currentServerId || !state.me) return
+    gateway?.sendShipJoin(state.currentServerId, win)
+  },
+  sendShipMe(win: string, at: string, e: [number, number, number] | null, y: number, p: number, front: boolean) {
+    if (!state.currentServerId || !state.me) return
+    gateway?.sendShipMe(state.currentServerId, win, at, e, y, p, front)
+  },
+  sendShipTable(what: string | null) {
+    if (!state.currentServerId || !state.me) return
+    gateway?.sendShipTable(state.currentServerId, what)
+  },
+  sendShipLeave(win: string) {
+    if (!state.currentServerId) return
+    gateway?.sendShipLeave(state.currentServerId, win)
   },
   openShared() {
     if (!state.sharedPageEnabled) return

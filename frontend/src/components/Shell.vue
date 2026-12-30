@@ -11,6 +11,7 @@ import AlertsView from './AlertsView.vue'
 import WaitsForMeView from './WaitsForMeView.vue'
 import SharedPageView from './SharedPageView.vue'
 import BridgeView from './BridgeView.vue'
+import ShipView from './ShipView.vue'
 import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
 import PicturePanel from './PicturePanel.vue'
@@ -322,5 +323,6 @@ onUnmounted(() => {
     <CharacterPanel />
     <SearchModal v-if="state.ui.searchOpen" />
     <QuickSwitcher v-if="state.ui.switcherOpen" />
+    <ShipView v-if="state.shipOpen && state.shipEnabled" />
   </div>
 </template>

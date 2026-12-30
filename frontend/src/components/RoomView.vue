@@ -2443,7 +2443,8 @@ function cancelCallReadTimer() {
 
 function isRoomCoveredByWindow(): boolean {
   if (
-    state.ui.searchOpen
+    state.shipOpen
+    || state.ui.searchOpen
     || state.ui.switcherOpen
     || state.ui.workPanelOpen
     || state.ui.membersPanelOpen
@@ -2577,6 +2578,7 @@ watch(
     activeCh.value,
     messages.value.length,
     state.ui.view,
+    state.shipOpen,
     state.ui.drawer,
     state.ui.rosterOpen,
     state.ui.searchOpen,
@@ -2713,6 +2715,7 @@ function findFirstUnreadAfterRoomMark(
 }
 function canMarkRoomReadNow(ch: string): boolean {
   if (!ch || dm.value) return false
+  if (state.shipOpen) return false
   if (state.ui.view !== 'chat' || state.currentRoomId !== ch || state.currentDMId) return false
   if (showSceneRoom.value) return false
   if (state.viewingAround[ch] || hasPendingHighlightFor(ch) || jumpedInRoom.value) return false
@@ -3022,7 +3025,7 @@ watch(activeCh, async (ch, prevCh) => {
 }, { immediate: true })
 
 watch(
-  () => [state.ui.view, state.ui.drawer, showSceneRoom.value] as const,
+  () => [state.ui.view, state.ui.drawer, showSceneRoom.value, state.shipOpen] as const,
   () => {
     if (activeCh.value && nearBottom.value) saveLastRead(activeCh.value)
   },

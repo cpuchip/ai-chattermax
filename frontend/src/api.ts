@@ -857,6 +857,8 @@ export const api = {
   servers: () => req<Server[]>('GET', '/api/servers'),
   server: (id: string) => req<Server>('GET', `/api/servers/${id}`),
   bridgeConfig: (serverId: string, signal?: AbortSignal) => req<BridgeConfig>('GET', `/api/servers/${serverId}/bridge`, undefined, signal),
+  shipConfig: (serverId: string, signal?: AbortSignal) => req<{ enabled: boolean; aboard: number }>('GET', `/api/servers/${serverId}/ship/config`, undefined, signal),
+  shipUrl: (serverId: string) => `/api/servers/${serverId}/ship`,
   giphyConfig: (serverId: string) => req<GiphyConfig>('GET', `/api/servers/${serverId}/giphy`),
   updateGiphyConfig: (serverId: string, rating: 'g' | 'pg', apiKey?: string) =>
     req<{ enabled: boolean; rating: 'g' | 'pg' }>(

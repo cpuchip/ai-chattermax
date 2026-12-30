@@ -299,6 +299,21 @@ onBeforeUnmount(() => {
         </span>
         <span v-if="roomUnreadSR(r.id)" class="sr-only">{{ roomUnreadSR(r.id) }}</span>
       </button>
+      <button
+        v-if="state.shipEnabled"
+        type="button"
+        class="cm-pill cm-ship-nav"
+        :class="{ active: state.shipOpen }"
+        @click="actions.openShip()"
+      >
+        <span class="ico" aria-hidden="true">✦</span>
+        <span class="cm-pill-label">The ship</span>
+        <span
+          v-if="state.shipAboard > 0"
+          class="cm-room-unread-count"
+          :aria-label="`${state.shipAboard} aboard`"
+        >{{ state.shipAboard }}</span>
+      </button>
 
       <!-- agents (click to DM a dm-enabled agent, or connect a new one) -->
       <div class="cm-group">
