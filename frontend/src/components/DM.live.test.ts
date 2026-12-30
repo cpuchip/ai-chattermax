@@ -315,31 +315,34 @@ describe('First-time DM live push and unread badge', () => {
     expect(sb.find('.cm-room-unread-count').exists()).toBe(false)
     expect(sh.find('.cm-menu-dot').exists()).toBe(true)
 
-    // 3. Opening dm-new clears its dot and saves cm.lastRead.dm-new
+    // 3. Opening dm-new clears its dot immediately; RoomView saveLastRead writes cm.lastRead when visible
     actions.selectDM('dm-new')
     await flushPromises()
-    expect(localStorage.getItem('cm.lastRead.dm-new')).toBe('m-new-1')
     expect(sb.findAll('.cm-dm-unread-dot')).toHaveLength(1)
+
+    const RoomView = (await import('./RoomView.vue')).default
+    state.messages['dm-new'] = [{
+      id: 'm-new-1',
+      num: 1,
+      senderId: 'u-cora',
+      sender: 'Cora',
+      senderKind: 'human',
+      body: 'first',
+      ts: '2026-12-30T21:00:00Z',
+    }]
+    const rv = mount(RoomView)
+    await flushPromises()
+    expect(localStorage.getItem('cm.lastRead.dm-new')).toBe('m-new-1')
 
     // 4. Receiving a DM message while the page is hidden must NOT advance cm.lastRead
     const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden')
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
     try {
-      const RoomView = (await import('./RoomView.vue')).default
-      state.messages['dm-new'] = [{
-        id: 'm-new-1',
-        senderId: 'u-cora',
-        sender: 'Cora',
-        senderKind: 'human',
-        body: 'first',
-        ts: '2026-12-30T21:00:00Z',
-      }]
-      const rv = mount(RoomView)
-      await flushPromises()
       state.messages['dm-new'] = [
         ...state.messages['dm-new'],
         {
           id: 'm-new-2',
+          num: 2,
           senderId: 'u-cora',
           sender: 'Cora',
           senderKind: 'human',

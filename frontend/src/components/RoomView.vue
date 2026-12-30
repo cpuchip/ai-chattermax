@@ -3106,7 +3106,7 @@ watch(activeCh, async (ch, prevCh) => {
 }, { immediate: true })
 
 watch(
-  () => [state.ui.view, state.ui.drawer, showSceneRoom.value, state.shipOpen] as const,
+  () => [state.ui.view, state.ui.drawer, state.ui.rosterOpen, showSceneRoom.value, state.shipOpen, viewingOlder.value] as const,
   () => {
     if (activeCh.value && (nearBottom.value || showSceneRoom.value)) saveLastRead(activeCh.value)
   },
@@ -3209,6 +3209,19 @@ watch(
       nearBottom.value = true
       if (canTrimActiveWindow(activeCh.value) && list.length > LIVE_MESSAGE_LIMIT) {
         actions.trimLiveWindow(activeCh.value, LIVE_MESSAGE_LIMIT)
+      }
+      if (dm.value && activeCh.value && !isOwnNew && !isDMVisibleToUser(activeCh.value) && !firstUnreadId.value && newTailId && newTailId !== prevTailId) {
+        let saved = ''
+        try { saved = localStorage.getItem(readKey(activeCh.value)) ?? '' } catch { /* ignore */ }
+        const savedIdx = saved ? list.findIndex((m) => m.id === saved) : -1
+        const prevIdx = prevTailId ? list.findIndex((m) => m.id === prevTailId) : -1
+        const afterIdx = savedIdx >= 0 ? savedIdx : prevIdx
+        const firstUnread = afterIdx >= 0
+          ? list.slice(afterIdx + 1).find((m) => !m.id.startsWith('local-') && !m.deletedAt)
+          : newest
+        if (firstUnread && !firstUnread.id.startsWith('local-')) {
+          firstUnreadId.value = firstUnread.id
+        }
       }
       await nextTick()
       if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight

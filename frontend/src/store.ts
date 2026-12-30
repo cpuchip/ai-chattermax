@@ -451,9 +451,6 @@ function clearVisibleDMUnread() {
   if (!id || !isDMVisibleToUser(id)) return
   if (state.dmUnread[id]) delete state.dmUnread[id]
   if (state.dmHasUnreadDot[id]) delete state.dmHasUnreadDot[id]
-  const latest = latestKnownDMMessage(id)
-  if (latest.id) writeStoredDMReadId(id, latest.id)
-  if (latest.num > 0) writeStoredDMReadNum(id, latest.num)
 }
 
 export const LIVE_MESSAGE_LIMIT = 300
@@ -3472,8 +3469,6 @@ export const actions = {
     const nextDots: Record<string, boolean> = {}
     for (const d of dms) {
       if (isDMVisibleToUser(d.id)) {
-        if (d.lastMessageId) writeStoredDMReadId(d.id, d.lastMessageId)
-        if (d.lastMessageNum) writeStoredDMReadNum(d.id, d.lastMessageNum)
         delete state.dmUnread[d.id]
         continue
       }
@@ -3538,8 +3533,6 @@ export const actions = {
       }
     }
     if (isDMVisibleToUser(dm.id)) {
-      if (dm.lastMessageId) writeStoredDMReadId(dm.id, dm.lastMessageId)
-      if (dm.lastMessageNum) writeStoredDMReadNum(dm.id, dm.lastMessageNum)
       delete state.dmUnread[dm.id]
       delete state.dmHasUnreadDot[dm.id]
       return
