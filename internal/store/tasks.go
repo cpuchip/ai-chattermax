@@ -3262,3 +3262,39 @@ func scrubTasksForDeletedMessageTx(ctx context.Context, tx pgx.Tx, roomID, messa
 	}
 	return updated, nil
 }
+
+// RoomMemberHumanUserIDs returns the user IDs of human server members who
+// currently have read access to roomID (all server members for public rooms,
+// only explicit room_members who are also server members for private rooms).
+// Fails closed (returns nil) on error so removed or unauthorized members never
+// receive out-of-room task.changed frames.
+func (s *Store) RoomMemberHumanUserIDs(ctx context.Context, roomID string) []string {
+	if !isValidUUID(roomID) {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT sm.user_id::text
+		FROM rooms r
+		JOIN server_members sm ON sm.server_id = r.server_id
+		WHERE r.id = $1::uuid
+		  AND (r.visibility = 'public'
+		       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = sm.user_id))`,
+		roomID,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil
+		}
+		out = append(out, uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	return out
+}

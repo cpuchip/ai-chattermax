@@ -27,7 +27,7 @@ type spyNotifBroadcaster struct {
 }
 
 func (s *spyNotifBroadcaster) BroadcastCardChanged(string, store.CardView, *store.CardView, []string) {}
-func (s *spyNotifBroadcaster) BroadcastTaskChanged(string, store.TaskView)                 {}
+func (s *spyNotifBroadcaster) BroadcastTaskChanged(string, store.TaskView, []string) {}
 func (s *spyNotifBroadcaster) BroadcastRoomMessage(string, store.Message, []string)        {}
 func (s *spyNotifBroadcaster) SendNotification(userID string, n store.Notification) {
 	s.mu.Lock()

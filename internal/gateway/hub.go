@@ -1049,10 +1049,13 @@ func (h *Hub) BroadcastCardChanged(roomID string, humanCard store.CardView, pers
 }
 
 // BroadcastTaskChanged pushes a room-scoped task.changed frame to subscribers
-// of roomID. Any cross-room links and cross-room link back events are stripped
-// from the shared broadcast so viewers who cannot read another room never see
-// them; individual GET requests include viewer-scoped cross-room links.
-func (h *Hub) BroadcastTaskChanged(roomID string, task store.TaskView) {
+// of roomID and to open human sockets belonging to authorized extraHumanUserIDs
+// (caller-verified current room access) so task changes reach a person's other
+// devices even when they have not opened that room yet. Any cross-room links
+// and cross-room link back events are stripped from the shared broadcast so
+// viewers who cannot read another room never see them; individual GET requests
+// include viewer-scoped cross-room links.
+func (h *Hub) BroadcastTaskChanged(roomID string, task store.TaskView, extraHumanUserIDs []string) {
 	if len(task.Links) > 0 {
 		sameRoom := make([]store.TaskLinkView, 0, len(task.Links))
 		for _, lk := range task.Links {
@@ -1078,11 +1081,43 @@ func (h *Hub) BroadcastTaskChanged(roomID string, task store.TaskView) {
 	if len(task.Back) > store.TaskBroadcastBackLimit {
 		task.Back = task.Back[len(task.Back)-store.TaskBroadcastBackLimit:]
 	}
-	h.broadcast(roomID, marshal(taskChangedFrame{
+	payload := marshal(taskChangedFrame{
 		Type:    "task.changed",
 		Channel: roomID,
 		Task:    task,
-	}), nil)
+	})
+	targetUsers := make(map[string]bool, len(extraHumanUserIDs))
+	for _, uid := range extraHumanUserIDs {
+		if uid != "" {
+			targetUsers[uid] = true
+		}
+	}
+	h.mu.RLock()
+	subs := h.subs[roomID]
+	var targets []*Client
+	seenHuman := make(map[*Client]bool, len(subs))
+	for c := range subs {
+		if c.who.Kind == "persona" {
+			if !c.isPassiveLocked(roomID) {
+				targets = append(targets, c)
+			}
+		} else {
+			seenHuman[c] = true
+			targets = append(targets, c)
+		}
+	}
+	if len(targetUsers) > 0 {
+		for c := range h.clients {
+			if c.who.Kind == "human" && targetUsers[c.who.ID] && !seenHuman[c] {
+				seenHuman[c] = true
+				targets = append(targets, c)
+			}
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
 }
 
 // subscribe adds a client to a channel. Returns false if it was already subscribed.

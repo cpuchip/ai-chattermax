@@ -13,7 +13,7 @@ import (
 
 // TaskBroadcaster pushes room-scoped task updates and committed wake notices.
 type TaskBroadcaster interface {
-	BroadcastTaskChanged(roomID string, task store.TaskView)
+	BroadcastTaskChanged(roomID string, task store.TaskView, extraHumanUserIDs []string)
 	BroadcastRoomMessage(roomID string, msg store.Message, addressed []string)
 	SendNotification(userID string, n store.Notification)
 }
@@ -91,9 +91,10 @@ func writeTaskErr(w http.ResponseWriter, err error, staleTask *store.TaskView) {
 	}
 }
 
-func (a *API) broadcastTask(task store.TaskView) {
+func (a *API) broadcastTask(ctx context.Context, task store.TaskView) {
 	if a.taskBroadcaster != nil {
-		a.taskBroadcaster.BroadcastTaskChanged(task.RoomID, task)
+		extraUsers := a.store.RoomMemberHumanUserIDs(ctx, task.RoomID)
+		a.taskBroadcaster.BroadcastTaskChanged(task.RoomID, task, extraUsers)
 	}
 }
 
@@ -189,7 +190,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request, actor sto
 		return
 	}
 	if !res.Replayed {
-		a.broadcastTask(createdTask)
+		a.broadcastTask(r.Context(), createdTask)
 		if a.taskBroadcaster != nil {
 			for _, cn := range notifs {
 				a.taskBroadcaster.SendNotification(cn.UserID, cn.Notification)
@@ -210,7 +211,7 @@ func (a *API) deleteTask(w http.ResponseWriter, r *http.Request) {
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(removed)
+	a.broadcastTask(r.Context(), removed)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, removed)
 }
@@ -236,7 +237,7 @@ func (a *API) handleUpdateTaskFace(w http.ResponseWriter, r *http.Request, actor
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -259,7 +260,7 @@ func (a *API) handleSetTaskGoal(w http.ResponseWriter, r *http.Request, actor st
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -285,7 +286,7 @@ func (a *API) handleRedactTaskGoal(w http.ResponseWriter, r *http.Request, actor
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -310,7 +311,7 @@ func (a *API) handlePromiseTask(w http.ResponseWriter, r *http.Request, actor st
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -339,7 +340,7 @@ func (a *API) handleReleaseTaskPromise(w http.ResponseWriter, r *http.Request, a
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -365,7 +366,7 @@ func (a *API) handleSetTaskStuck(w http.ResponseWriter, r *http.Request, actor s
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -411,7 +412,7 @@ func (a *API) handleSubmitTaskHandin(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	if !res.Replayed {
-		a.broadcastTask(updated)
+		a.broadcastTask(r.Context(), updated)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
@@ -463,7 +464,7 @@ func (a *API) handleCheckTask(w http.ResponseWriter, r *http.Request, actor stor
 		return
 	}
 	if !res.Replayed {
-		a.broadcastTask(updated)
+		a.broadcastTask(r.Context(), updated)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
@@ -515,7 +516,7 @@ func (a *API) handleAddTaskLink(w http.ResponseWriter, r *http.Request, actor st
 		return
 	}
 	if !res.Replayed {
-		a.broadcastTask(updated)
+		a.broadcastTask(r.Context(), updated)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
@@ -535,7 +536,7 @@ func (a *API) handleRemoveTaskLink(w http.ResponseWriter, r *http.Request, actor
 		writeTaskErr(w, err, nil)
 		return
 	}
-	a.broadcastTask(task)
+	a.broadcastTask(r.Context(), task)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, task)
 }
@@ -677,6 +678,7 @@ func (a *API) BroadcastTaskWakes(ctx context.Context, results []store.TaskWakeRe
 		if res.WakeMessage != nil {
 			a.taskBroadcaster.BroadcastRoomMessage(res.RoomID, *res.WakeMessage, res.WakeMessage.Addressed)
 		}
-		a.taskBroadcaster.BroadcastTaskChanged(res.RoomID, res.Task)
+		extraUsers := a.store.RoomMemberHumanUserIDs(ctx, res.RoomID)
+		a.taskBroadcaster.BroadcastTaskChanged(res.RoomID, res.Task, extraUsers)
 	}
 }

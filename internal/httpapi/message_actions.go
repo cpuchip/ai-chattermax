@@ -305,7 +305,7 @@ func (a *API) deleteRoomMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, ut := range res.UpdatedTasks {
-		a.broadcastTask(ut)
+		a.broadcastTask(r.Context(), ut)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, res.Message)

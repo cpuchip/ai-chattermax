@@ -172,7 +172,7 @@ func TestBroadcastTaskChangedCapsBackAt20(t *testing.T) {
 		ID:   "t1",
 		Rev:  35,
 		Back: back,
-	})
+	}, nil)
 
 	select {
 	case raw := <-sub.send:
@@ -212,5 +212,40 @@ func TestUnregisterSkipsLeaveWhenAnotherSocketRemains(t *testing.T) {
 	left2, _, _ := h.unregister(p2)
 	if len(left2) != 1 || left2[0] != "r1" {
 		t.Fatalf("expected leave for [r1] after final socket closes, got %v", left2)
+	}
+}
+
+func TestBroadcastTaskChangedExtraHumanUsers(t *testing.T) {
+	h := NewHub()
+	aliceSub := newTestClient("u-alice")
+	aliceOther := newTestClient("u-alice")
+	bobOther := newTestClient("u-bob")
+	coraOutside := newTestClient("u-cora")
+	botOutside := &Client{hub: h, send: make(chan []byte, 4), who: Participant{ID: "p1", Name: "Helper", Kind: "persona"}, subs: make(map[string]bool)}
+
+	for _, c := range []*Client{aliceSub, aliceOther, bobOther, coraOutside, botOutside} {
+		h.register(c)
+	}
+	h.subscribe(aliceSub, "r-ops")
+
+	h.BroadcastTaskChanged("r-ops", store.TaskView{ID: "t-1", RoomID: "r-ops", Title: "Check seal", Rev: 1}, []string{"u-alice", "u-bob"})
+
+	// Subscribed human gets exactly 1 frame (not duplicated).
+	if len(aliceSub.send) != 1 {
+		t.Fatalf("aliceSub frames = %d, want 1", len(aliceSub.send))
+	}
+	// Unsubscribed other device of Alice and authorized Bob each get 1 frame.
+	if len(aliceOther.send) != 1 {
+		t.Fatalf("aliceOther frames = %d, want 1", len(aliceOther.send))
+	}
+	if len(bobOther.send) != 1 {
+		t.Fatalf("bobOther frames = %d, want 1", len(bobOther.send))
+	}
+	// Unauthorized human Cora and unsubscribed persona get 0 frames.
+	if len(coraOutside.send) != 0 {
+		t.Fatalf("coraOutside frames = %d, want 0", len(coraOutside.send))
+	}
+	if len(botOutside.send) != 0 {
+		t.Fatalf("botOutside frames = %d, want 0", len(botOutside.send))
 	}
 }
