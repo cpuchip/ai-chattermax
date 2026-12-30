@@ -3109,9 +3109,17 @@ export const actions = {
   },
 
   togglePinsPanel() {
+    const rid = state.currentRoomId
+    const curRoom = !state.currentDMId && rid ? this.currentRoom() : undefined
+    if (curRoom?.hasScene && state.roomViewMode[rid] !== 'chat') {
+      this.setRoomViewMode(rid, 'chat')
+      state.pinsOpen = true
+      void this.loadPins(rid)
+      return
+    }
     state.pinsOpen = !state.pinsOpen
-    if (state.pinsOpen && state.currentRoomId) {
-      void this.loadPins(state.currentRoomId)
+    if (state.pinsOpen && rid) {
+      void this.loadPins(rid)
     }
   },
   closePinsPanel() { state.pinsOpen = false },
