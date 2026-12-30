@@ -115,7 +115,7 @@ watch(
     const btn = moreBtnRef.value
     const pop = morePopRef.value
     if (!btn || !pop) return
-    const feed = btn.closest('.cm-feed')
+    const feed = btn.closest('.cm-msgs, .cm-feed')
     const bounds = feed
       ? feed.getBoundingClientRect()
       : { top: 0, bottom: window.innerHeight || 768 }

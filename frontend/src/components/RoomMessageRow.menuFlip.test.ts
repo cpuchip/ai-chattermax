@@ -102,4 +102,74 @@ describe('RoomMessageRow desktop More actions menu flip', () => {
     expect(shipCss).toMatch(/\.cm-more-pop\.open-up\s*\{[^}]*top:\s*auto/s)
     expect(shipCss).toMatch(/\.cm-more-pop\.open-up\s*\{[^}]*bottom:\s*100%/s)
   })
+
+  it('measures against the real .cm-msgs scroller (above the composer) rather than falling back to window.innerHeight', async () => {
+    const origInnerH = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+    const scroller = document.createElement('div')
+    scroller.className = 'cm-msgs'
+    scroller.getBoundingClientRect = () =>
+      ({ top: 60, bottom: 640, left: 0, right: 900, width: 900, height: 580, x: 0, y: 60, toJSON() {} }) as DOMRect
+    document.body.appendChild(scroller)
+
+    try {
+      const wrapper = mount(RoomMessageRow, {
+        attachTo: scroller,
+        props: {
+          message: makeMsg('m-above-composer'),
+          grouped: false,
+          callsMe: false,
+          isMine: true,
+          isFirstUnread: false,
+          isPinned: false,
+          isEditing: false,
+          editDraft: '',
+          editSaving: false,
+          editError: '',
+          editConflict: null,
+          showEditChecking: false,
+          isExpanded: false,
+          isPickerOpen: false,
+          isMenuOpen: false,
+          isCopied: false,
+          isUnsent: false,
+          avatarBroken: false,
+          dm: false,
+          me: { id: 'u-alice', displayName: 'Alice' },
+          canEdit: true,
+          canDelete: true,
+          canRemoveAtt: false,
+          useStillEmoji: true,
+          customEmojiVersion: 0,
+          customEmojiIdMap: new Map(),
+          failedJumboUrls: {},
+          giphyKey: '',
+          giphyRating: 'g',
+          tapToLoadGifs: false,
+          resolvedGifs: {},
+          palette: ['👍'],
+          attachedTasks: [],
+          highlightTaskId: '',
+          renderBody: (m) => m.body,
+          parseJumbo: () => null,
+        },
+      })
+      const moreBtn = wrapper.find('button[aria-label="More actions"]').element as HTMLElement
+      // Button near bottom of .cm-msgs (640), with 220px still left below to window.innerHeight (768)
+      // Simulate pop height = 140: 768 - 530 = 238 >= 148 (window fallback would NOT flip!),
+      // whereas 640 - 530 = 110 < 148 (real .cm-msgs MUST flip upward!).
+      moreBtn.getBoundingClientRect = () =>
+        ({ top: 498, bottom: 530, left: 700, right: 732, width: 32, height: 32, x: 700, y: 498, toJSON() {} }) as DOMRect
+
+      await wrapper.setProps({ isMenuOpen: true })
+      await nextTick()
+      const pop = wrapper.find('.cm-more-pop')
+      expect(pop.exists()).toBe(true)
+      expect(pop.classes()).toContain('open-up')
+      wrapper.unmount()
+    } finally {
+      scroller.remove()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerH })
+    }
+  })
 })
