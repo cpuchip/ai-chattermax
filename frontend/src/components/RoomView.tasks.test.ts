@@ -332,4 +332,36 @@ describe('RoomView tasks integration', () => {
     )
     w.unmount()
   })
+
+  it('shows a plain sentence instead of "Failed to fetch" when creating or taking a task gets no answer', async () => {
+    const createdNoGoal = makeTask({ id: 't-net', goalVersion: 0, goal: undefined, waitingFor: 'goal' })
+    const createSpy = vi.spyOn(api, 'createRoomTask')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(createdNoGoal)
+    const promiseSpy = vi.spyOn(api, 'promiseTask')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await w.find('button[aria-label="More actions"]').trigger('click')
+    await w.find('.cm-more-pop button[data-action="make-task"]').trigger('click')
+    await flushPromises()
+    await w.find('#mt-who').setValue('me')
+
+    // 1. Network drop on createTask -> plain honest sentence, never raw "Failed to fetch".
+    await w.find('#make-task-form').trigger('submit')
+    await flushPromises()
+    const err1 = w.find('.cm-err').text()
+    expect(err1).not.toContain('Failed to fetch')
+    expect(err1).toContain("We don't know yet whether the task was saved")
+    expect(createSpy).toHaveBeenCalledTimes(1)
+
+    // 2. Retry succeeds creating, then promiseTask gets no answer -> plain sentence, never "Failed to fetch".
+    await w.find('#make-task-form').trigger('submit')
+    await flushPromises()
+    const err2 = w.find('.cm-err').text()
+    expect(err2).not.toContain('Failed to fetch')
+    expect(err2).toContain('The task was saved')
+    expect(promiseSpy).toHaveBeenCalledTimes(1)
+    w.unmount()
+  })
 })

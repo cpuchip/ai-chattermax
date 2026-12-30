@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BridgeModal from './BridgeModal.vue'
 import { actions, state } from '../store'
-import { makeIdempotencyKey, type Message, type TaskView } from '../api'
+import { makeIdempotencyKey, type ApiError, type Message, type TaskView } from '../api'
 
 const props = defineProps<{
   roomId: string
@@ -154,6 +154,22 @@ onMounted(() => {
 })
 onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
+function formatTaskSubmitError(e: unknown, alreadyCreated: boolean): string {
+  const apiErr = e as ApiError | undefined
+  const raw = e instanceof Error ? e.message : String(e || '')
+  const isNetworkErr =
+    !apiErr?.status &&
+    !apiErr?.isTimeout &&
+    (e instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed/i.test(raw))
+  if (isNetworkErr) {
+    if (alreadyCreated) {
+      return "The task was saved, but the server didn't answer when taking it on. Try again when the line is back."
+    }
+    return "No answer from the server. We don't know yet whether the task was saved. Try again when the line is back."
+  }
+  return raw || 'Could not save the task. Please try again.'
+}
+
 async function submit() {
   if (!canSubmit.value) return
   busy.value = true
@@ -188,7 +204,7 @@ async function submit() {
     emit('created', finalTask)
     emit('close')
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    err.value = formatTaskSubmitError(e, Boolean(createdTask.value))
   } finally {
     busy.value = false
   }
