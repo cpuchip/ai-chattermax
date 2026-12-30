@@ -14,6 +14,7 @@ export type RoomFeedItem =
       message: Message
       grouped: boolean
       callsMe: boolean
+      dayLabel?: string
       attachedTasks: TaskView[]
     }
   | { kind: 'task'; key: string; task: TaskView }
@@ -198,6 +199,7 @@ function onAvatarError(url: string) { emit('avatar-error', url) }
       :message="item.message"
       :grouped="item.grouped"
       :calls-me="item.callsMe"
+      :day-label="item.dayLabel"
       :is-mine="isMineMsg(item.message)"
       :is-first-unread="firstUnreadId === item.message.id"
       :is-pinned="!dm && pinnedIdSet.has(item.message.id)"

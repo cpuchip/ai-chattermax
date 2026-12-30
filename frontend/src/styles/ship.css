@@ -2041,6 +2041,23 @@ input, textarea, select { font-family: inherit; }
   cursor: pointer;
 }
 .cm-fold-btn:hover { border-color: var(--ship-gold-border-hi); }
+.cm-day-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 4px;
+  color: var(--ship-text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.cm-day-line::before, .cm-day-line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.28);
+}
 .cm-unread-line {
   display: flex;
   align-items: center;

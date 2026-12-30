@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provi
 import { state, actions, upsertCard, LIVE_MESSAGE_LIMIT, OFFLINE_SEND_NOTICE, isDMVisibleToUser } from '../store'
 import { api, makeIdempotencyKey, type Attachment, type CardView, type Message, type Notification, type PictureSpotRef, type RoomUsage, type TaskView } from '../api'
 import { messageCallsMe, renderMarkdown } from '../lib/markdown'
+import { dayLabelForMessage } from '../lib/dayDivider'
 import { LruCache } from '../lib/lruCache'
 import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/attention'
 import { useScripturePanel } from '../composables/useScripturePanel'
@@ -451,6 +452,7 @@ const attachedTasksByMsgId = computed(() => {
 
 const feedItems = computed<RoomFeedItem[]>(() => {
   const msgs = messages.value
+  const now = new Date()
   if (dm.value || (!roomTasks.value.length && !roomCards.value.length)) {
     return msgs.map((m, idx) => {
       const callsMe = isCallsMe(m)
@@ -460,6 +462,7 @@ const feedItems = computed<RoomFeedItem[]>(() => {
         message: m,
         grouped: isGroupedWithPrev(idx),
         callsMe,
+        dayLabel: dayLabelForMessage(m.ts, idx > 0 ? msgs[idx - 1].ts : undefined, now),
         attachedTasks: EMPTY_TASKS,
       }
     })
@@ -494,6 +497,7 @@ const feedItems = computed<RoomFeedItem[]>(() => {
       message: m,
       grouped: !prevWasCardOrTask && isGroupedWithPrev(idx),
       callsMe: isCallsMe(m),
+      dayLabel: dayLabelForMessage(m.ts, idx > 0 ? msgs[idx - 1].ts : undefined, now),
       attachedTasks: att,
     })
     prevWasCardOrTask = att.length > 0

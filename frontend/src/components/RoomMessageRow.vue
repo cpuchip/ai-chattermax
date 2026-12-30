@@ -25,6 +25,7 @@ const props = defineProps<{
   message: Message
   grouped: boolean
   callsMe: boolean
+  dayLabel?: string
   isMine: boolean
   isFirstUnread: boolean
   isPinned: boolean
@@ -236,6 +237,7 @@ function onMediaLoad() {
 </script>
 
 <template>
+  <div v-if="dayLabel" class="cm-day-line" role="separator"><span>{{ dayLabel }}</span></div>
   <div v-if="isFirstUnread" class="cm-unread-line" role="separator"><span>New messages</span></div>
   <div v-if="isSystem" :data-msg-id="message.id" class="cm-sysline" role="status">
     <span class="cm-sysline-txt">{{ systemNoticeText }}</span>
