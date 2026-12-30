@@ -691,6 +691,63 @@ describe('Channel list unread counts and read marks', () => {
     expect(unreadsSpy.mock.calls.length).toBe(callsBeforeLive)
   })
 
+  it('shows the New messages divider in a brand-new channel with unread messages and omits it when opened empty', async () => {
+    vi.spyOn(api, 'markRoomRead').mockImplementation(async (roomId, body) => ({
+      roomId,
+      hasReadMark: true,
+      lastReadNum: body.messageNum ?? 102,
+      lastReadId: body.messageId ?? 'm-r2-102',
+      unreadCount: 0,
+      countedToNum: body.messageNum ?? 102,
+    }))
+
+    // Case 1: brand-new channel (lastReadNum=0, lastReadId='') with 2 unread messages; history arrives after opening.
+    state.currentRoomId = 'r2'
+    state.roomReadMarks.r2 = { hasMark: true, lastReadNum: 0, lastReadId: '' }
+    state.roomUnread.r2 = 2
+    state.messages.r2 = []
+
+    const w1 = mount(RoomView)
+    await flushPromises()
+    state.messages.r2 = [makeMsg(101), makeMsg(102)]
+    await flushPromises()
+    expect(w1.find('.cm-unread-line').exists()).toBe(true)
+    const rows1 = w1.findAll('[data-msg-id]')
+    expect(rows1[0].attributes('data-msg-id')).toBe('m-r2-101')
+    expect(rows1[0].find('.cm-unread-line').exists() || w1.html().indexOf('cm-unread-line') < w1.html().indexOf('m-r2-101')).toBe(true)
+    w1.unmount()
+
+    // Case 2: brand-new channel with own message + unread messages already in state.messages.
+    resetState()
+    state.currentRoomId = 'r2'
+    state.roomReadMarks.r2 = { hasMark: true, lastReadNum: 0, lastReadId: '' }
+    state.roomUnread.r2 = 2
+    state.messages.r2 = [
+      makeMsg(100, 'r2', 'u-alice', 'Alice'),
+      makeMsg(101),
+      makeMsg(102),
+    ]
+    const w2 = mount(RoomView)
+    await flushPromises()
+    expect(w2.find('.cm-unread-line').exists()).toBe(true)
+    expect(w2.html().indexOf('m-r2-100')).toBeLessThan(w2.html().indexOf('cm-unread-line'))
+    expect(w2.html().indexOf('cm-unread-line')).toBeLessThan(w2.html().indexOf('m-r2-101'))
+    w2.unmount()
+
+    // Case 3: brand-new channel opened while genuinely empty (roomUnread=0); live message arrives while watching -> no false divider.
+    resetState()
+    state.currentRoomId = 'r2'
+    state.roomReadMarks.r2 = { hasMark: true, lastReadNum: 0, lastReadId: '' }
+    state.roomUnread.r2 = 0
+    state.messages.r2 = []
+    const w3 = mount(RoomView)
+    await flushPromises()
+    state.messages.r2 = [makeMsg(101)]
+    await flushPromises()
+    expect(w3.find('.cm-unread-line').exists()).toBe(false)
+    w3.unmount()
+  })
+
   it('clears every cm.lastRead.* entry from localStorage on sign-out while keeping unrelated keys', async () => {
     localStorage.setItem('cm.lastRead.r1', 'm-1')
     localStorage.setItem('cm.lastRead.r2', 'm-2')

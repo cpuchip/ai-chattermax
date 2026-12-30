@@ -2711,6 +2711,10 @@ function findFirstUnreadAfterRoomMark(
       if (next) return next.id
     }
   }
+  if (mark.lastReadNum === 0 && !mark.lastReadId) {
+    const first = list.find((m) => isCountableForDivider(m, myUserId) && (typeof m.num !== 'number' || m.num > 0))
+    if (first) return first.id
+  }
   return ''
 }
 function canMarkRoomReadNow(ch: string): boolean {
@@ -2979,7 +2983,7 @@ watch(activeCh, async (ch, prevCh) => {
         if (mark?.hasMark) {
           if (hasServerMsgs) {
             firstUnreadId.value = findFirstUnreadAfterRoomMark(list, mark, state.me?.id ?? '')
-          } else {
+          } else if (mark.lastReadNum > 0 || mark.lastReadId || (state.roomUnread[ch] ?? 0) > 0) {
             pendingUnreadCh = ch
             pendingUnreadMark = { ...mark }
           }
