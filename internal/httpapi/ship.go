@@ -69,6 +69,7 @@ func (a *API) serveShipHTML(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", a.shipAsset.CSP)
+	w.Header().Set("Permissions-Policy", "autoplay=(), camera=(), microphone=(), geolocation=()")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")

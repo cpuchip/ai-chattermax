@@ -33,9 +33,10 @@ const (
 )
 
 // PrologueScript is injected as our first inline script ahead of the ship's
-// own script. It removes WebRTC constructors and strips any dynamically added
-// child frames, working together with Trusted Types and startup tag refusal.
-const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){};const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true})})()`
+// own script. It removes WebRTC constructors, strips any dynamically added
+// child frames, and holds audio silent until the first user touch/key inside
+// the frame, working together with Trusted Types and startup tag refusal.
+const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){};const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true});let u=false;const acs=[];const unlock=()=>{if(u)return;u=true;for(const a of acs)try{a.resume&&a.resume()}catch(e){}};for(const ev of ['pointerdown','touchstart','keydown'])window.addEventListener(ev,unlock,{capture:true,once:true,passive:true});for(const n of ['AudioContext','webkitAudioContext']){const C=window[n];if(typeof C==='function'){const W=function(...a){const i=new C(...a);if(!u){acs.push(i);try{i.suspend&&i.suspend()}catch(e){}}return i};W.prototype=C.prototype;try{window[n]=W}catch(e){}}}if(window.HTMLMediaElement){const op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...a){if(!u){this.muted=true;return Promise.resolve()}return op.apply(this,a)}}})()`
 
 // AllowedTableWhat is the single canonical list of valid table item names.
 // Empty string (JSON null) clears the table.
