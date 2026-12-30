@@ -77,6 +77,7 @@ const editorOpen = ref(false)
 const editorJson = ref('')
 const editorErr = ref('')
 const editorBusy = ref(false)
+const removeConfirmOpen = ref(false)
 
 const sceneData = computed(() => state.roomScenes[props.room.id])
 const sceneDef = computed<SceneDefinition>(() => sceneData.value?.scene ?? defaultRoomScene())
@@ -304,6 +305,10 @@ onMounted(() => {
     phoneMql = window.matchMedia('(max-width: 820px)')
     phoneMql.addEventListener?.('change', updatePhoneLayout)
   }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerup', onStagePointerUp)
+    window.addEventListener('pointercancel', onStagePointerUp)
+  }
   if (showViewport.value) {
     initCamera()
   }
@@ -311,6 +316,14 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  clearDragResetTimer()
+  activePointers.clear()
+  lastPinchDist = 0
+  dragMoved = false
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerup', onStagePointerUp)
+    window.removeEventListener('pointercancel', onStagePointerUp)
+  }
   phoneMql?.removeEventListener?.('change', updatePhoneLayout)
   phoneMql = null
   stageRO?.disconnect()
@@ -323,6 +336,10 @@ watch(showViewport, (vis) => {
   if (vis) {
     void nextTick(() => initCamera())
   } else {
+    clearDragResetTimer()
+    activePointers.clear()
+    lastPinchDist = 0
+    dragMoved = false
     stageRO?.disconnect()
     stageRO = null
     camCtrl?.destroy()
@@ -334,10 +351,15 @@ watch(
   () => [props.room.id, sceneDef.value.width, sceneDef.value.height] as const,
   ([, w, h], [prevId]) => {
     if (prevId && prevId !== props.room.id) {
+      clearDragResetTimer()
+      activePointers.clear()
+      lastPinchDist = 0
+      dragMoved = false
       selectedPlace.value = ''
       placeStatusMsg.value = ''
       chairErr.value = ''
       workErr.value = ''
+      removeConfirmOpen.value = false
       void actions.loadRoomScene(props.room.id)
     }
     camCtrl?.setSceneSize(w, h)
@@ -345,44 +367,76 @@ watch(
 )
 
 // Pointer pan & 2-finger pinch zoom (routed through sceneCamera.ts).
-const activePointers = new Map<number, { x: number; y: number }>()
+type StagePointer = { x: number; y: number; startX: number; startY: number; onButton: boolean }
+const activePointers = new Map<number, StagePointer>()
 let lastPinchDist = 0
 let dragMoved = false
+let dragResetTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearDragResetTimer() {
+  if (dragResetTimer !== null) {
+    clearTimeout(dragResetTimer)
+    dragResetTimer = null
+  }
+}
 
 function onStagePointerDown(e: PointerEvent) {
+  clearDragResetTimer()
+  if (activePointers.size === 0) dragMoved = false
+  const pid = e.pointerId ?? 0
   const target = e.target as HTMLElement | null
-  if (target?.closest('button')) return
-  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-  dragMoved = false
-  if (activePointers.size === 2) {
-    const pts = [...activePointers.values()]
-    lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+  const onButton = Boolean(target?.closest('button'))
+  activePointers.set(pid, {
+    x: e.clientX,
+    y: e.clientY,
+    startX: e.clientX,
+    startY: e.clientY,
+    onButton,
+  })
+  if (activePointers.size >= 2) {
+    dragMoved = true
   }
-  try {
-    (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId)
-  } catch { /* ignore */ }
+  const panPointers = [...activePointers.values()].filter((p) => !p.onButton)
+  if (panPointers.length === 2) {
+    lastPinchDist = Math.hypot(panPointers[1].x - panPointers[0].x, panPointers[1].y - panPointers[0].y)
+  }
+  if (!onButton) {
+    try {
+      (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId)
+    } catch { /* ignore */ }
+  }
 }
 
 function onStagePointerMove(e: PointerEvent) {
-  const prev = activePointers.get(e.pointerId)
-  if (!prev || !camCtrl) return
-  const next = { x: e.clientX, y: e.clientY }
-  if (activePointers.size === 1) {
-    const dx = next.x - prev.x
-    const dy = next.y - prev.y
-    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragMoved = true
+  const pid = e.pointerId ?? 0
+  const prev = activePointers.get(pid)
+  if (!prev) return
+  const next: StagePointer = {
+    x: e.clientX,
+    y: e.clientY,
+    startX: prev.startX,
+    startY: prev.startY,
+    onButton: prev.onButton,
+  }
+  const dx = next.x - prev.x
+  const dy = next.y - prev.y
+  const totalDist = Math.hypot(next.x - prev.startX, next.y - prev.startY)
+  if (prev.onButton ? totalDist > 6 : (totalDist > 4 || Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+    dragMoved = true
+  }
+  activePointers.set(pid, next)
+  if (prev.onButton || !camCtrl) return
+  const panPointers = [...activePointers.values()].filter((p) => !p.onButton)
+  if (panPointers.length === 1) {
     camCtrl.panBy(dx, dy)
-    activePointers.set(e.pointerId, next)
     return
   }
-  activePointers.set(e.pointerId, next)
-  if (activePointers.size === 2 && stageWrapRef.value) {
-    const pts = [...activePointers.values()]
-    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+  if (panPointers.length === 2 && stageWrapRef.value) {
+    const dist = Math.hypot(panPointers[1].x - panPointers[0].x, panPointers[1].y - panPointers[0].y)
     if (lastPinchDist > 4 && dist > 4) {
       const rect = stageWrapRef.value.getBoundingClientRect()
-      const midX = (pts[0].x + pts[1].x) / 2 - rect.left
-      const midY = (pts[0].y + pts[1].y) / 2 - rect.top
+      const midX = (panPointers[0].x + panPointers[1].x) / 2 - rect.left
+      const midY = (panPointers[0].y + panPointers[1].y) / 2 - rect.top
       camCtrl.zoomAt(dist / lastPinchDist, midX, midY, false)
     }
     lastPinchDist = dist
@@ -390,8 +444,18 @@ function onStagePointerMove(e: PointerEvent) {
 }
 
 function onStagePointerUp(e: PointerEvent) {
-  activePointers.delete(e.pointerId)
-  if (activePointers.size < 2) lastPinchDist = 0
+  const pid = e.pointerId ?? 0
+  if (!activePointers.has(pid)) return
+  activePointers.delete(pid)
+  const panPointers = [...activePointers.values()].filter((p) => !p.onButton)
+  if (panPointers.length < 2) lastPinchDist = 0
+  if (activePointers.size === 0 && dragMoved) {
+    clearDragResetTimer()
+    dragResetTimer = setTimeout(() => {
+      dragResetTimer = null
+      if (activePointers.size === 0) dragMoved = false
+    }, 50)
+  }
 }
 
 function onStageWheel(e: WheelEvent) {
@@ -431,8 +495,18 @@ function focusPlace(p: ScenePlace) {
   }
 }
 
-async function onChairTap(p: ScenePlace) {
-  if (dragMoved || actionBusy.value) return
+function onStagePlaceTap(p: ScenePlace) {
+  if (dragMoved) return
+  focusPlace(p)
+}
+
+async function onStageChairTap(p: ScenePlace) {
+  if (dragMoved) return
+  await activateChair(p)
+}
+
+async function activateChair(p: ScenePlace) {
+  if (actionBusy.value) return
   chairErr.value = ''
   const seat = chairByName.value.get(p.name)
   const meId = state.me?.id
@@ -489,10 +563,43 @@ function chairButtonText(p: ScenePlace): string {
   return `${label}: ${seat.name}`
 }
 
+const removeSummary = computed(() => {
+  const placesCount = sceneDef.value.places.length
+  const layersCount = sceneDef.value.layers.length
+  const paintedCount = sceneDef.value.layers.filter((l) => Boolean(l.file && l.file.trim())).length
+  const seatedCount = chairs.value.length
+  const placeWord = placesCount === 1 ? 'place' : 'places'
+  const layerWord = layersCount === 1 ? 'layer' : 'layers'
+  return {
+    placesText: `${placesCount} ${placeWord} (chairs, tables, and landmarks) in this layout will be deleted.`,
+    layersText: `${layersCount} ${layerWord} (${paintedCount} painted) will be removed.`,
+    chairsText: seatedCount > 0
+      ? `All chairs in this room will be cleared right away (${seatedCount} seated right now).`
+      : 'All chairs in this room will be cleared.',
+  }
+})
+
 function openEditor() {
   editorErr.value = ''
+  removeConfirmOpen.value = false
   editorJson.value = JSON.stringify(sceneDef.value, null, 2)
   editorOpen.value = true
+}
+
+function closeEditor() {
+  removeConfirmOpen.value = false
+  editorOpen.value = false
+}
+
+function requestRemoveScene() {
+  if (editorBusy.value) return
+  editorErr.value = ''
+  removeConfirmOpen.value = true
+}
+
+function cancelRemoveScene() {
+  if (editorBusy.value) return
+  removeConfirmOpen.value = false
 }
 
 function loadDefaultInEditor() {
@@ -524,12 +631,13 @@ async function saveEditor() {
   }
 }
 
-async function removeScene() {
+async function confirmRemoveScene() {
   if (editorBusy.value) return
   editorBusy.value = true
   editorErr.value = ''
   try {
     await actions.deleteRoomScene(props.room.id)
+    removeConfirmOpen.value = false
     editorOpen.value = false
   } catch (err) {
     editorErr.value = (err as Error).message || 'Could not remove scene.'
@@ -715,7 +823,7 @@ const stageTransform = computed(() =>
               }"
               :data-testid="'scene-place-' + p.name"
               :aria-label="chairButtonText(p)"
-              @click="onChairTap(p)"
+              @click="onStageChairTap(p)"
             >
               <span class="cm-place-title">{{ p.label || p.name }}</span>
               <span v-if="chairByName.get(p.name)" class="cm-place-sub">
@@ -742,7 +850,7 @@ const stageTransform = computed(() =>
                 zIndex: Math.round(p.z),
               }"
               :data-testid="'scene-place-' + p.name"
-              @click="focusPlace(p)"
+              @click="onStagePlaceTap(p)"
             >
               <span class="cm-place-title">{{ p.label || p.name }}</span>
               <span v-if="p.kind === 'table' && p.open === false" class="cm-place-sub">Not in use yet</span>
@@ -819,7 +927,7 @@ const stageTransform = computed(() =>
               }"
               :data-testid="'scene-list-' + p.name"
               :disabled="actionBusy"
-              @click="onChairTap(p)"
+              @click="activateChair(p)"
             >{{ chairButtonText(p) }}</button>
             <button
               v-if="myChair"
@@ -876,11 +984,11 @@ const stageTransform = computed(() =>
       </aside>
     </div>
 
-    <div v-if="editorOpen && canEdit" class="cm-scene-modal-backdrop" @click.self="editorOpen = false">
+    <div v-if="editorOpen && canEdit" class="cm-scene-modal-backdrop" @click.self="closeEditor">
       <div class="cm-scene-modal" role="dialog" aria-modal="true" aria-label="Edit room scene">
         <div class="cm-scene-modal-head">
           <h3>Edit room scene</h3>
-          <button type="button" class="cm-scene-btn" data-testid="scene-editor-close" @click="editorOpen = false">Close</button>
+          <button type="button" class="cm-scene-btn" data-testid="scene-editor-close" @click="closeEditor">Close</button>
         </div>
         <p class="cm-scene-muted">
           Layer files must be picture IDs already sent in a message in this channel. Empty file IDs draw as gray boxes.
@@ -894,8 +1002,30 @@ const stageTransform = computed(() =>
         <p v-if="editorErr" class="cm-scene-alert danger" role="alert">{{ editorErr }}</p>
         <div class="cm-scene-modal-acts">
           <button type="button" class="cm-scene-btn" data-testid="scene-editor-default" @click="loadDefaultInEditor">Reset template</button>
-          <button type="button" class="cm-scene-btn danger" data-testid="scene-editor-remove" :disabled="editorBusy" @click="removeScene">Remove scene</button>
+          <button type="button" class="cm-scene-btn danger" data-testid="scene-editor-remove" :disabled="editorBusy" @click="requestRemoveScene">Remove scene</button>
           <button type="button" class="cm-scene-btn primary" data-testid="scene-editor-save" :disabled="editorBusy" @click="saveEditor">Save scene</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="removeConfirmOpen && editorOpen && canEdit" class="cm-scene-modal-backdrop" @click.self="cancelRemoveScene">
+      <div class="cm-scene-modal cm-scene-setup-modal" role="alertdialog" aria-modal="true" aria-label="Remove room scene" data-testid="scene-editor-remove-dialog">
+        <div class="cm-scene-modal-head">
+          <h3>Remove room scene for #{{ room.name }}?</h3>
+        </div>
+        <p class="cm-scene-muted">
+          This permanently removes the room scene and cannot be undone.
+        </p>
+        <ul class="cm-scene-ul">
+          <li class="cm-scene-li">{{ removeSummary.placesText }}</li>
+          <li class="cm-scene-li">{{ removeSummary.layersText }}</li>
+          <li class="cm-scene-li">{{ removeSummary.chairsText }}</li>
+          <li class="cm-scene-li">Chat messages and uploaded pictures in #{{ room.name }} stay.</li>
+        </ul>
+        <p v-if="editorErr" class="cm-scene-alert danger" role="alert">{{ editorErr }}</p>
+        <div class="cm-scene-modal-acts">
+          <button type="button" class="cm-scene-btn" data-testid="scene-editor-remove-cancel" :disabled="editorBusy" @click="cancelRemoveScene">Cancel</button>
+          <button type="button" class="cm-scene-btn danger" data-testid="scene-editor-remove-confirm" :disabled="editorBusy" @click="confirmRemoveScene">Remove scene</button>
         </div>
       </div>
     </div>
