@@ -4,10 +4,17 @@ import { reactive, watch } from 'vue'
 import { safeAvatarUrl } from './lib/avatar'
 import type { ShipState } from './lib/ship'
 import {
+  applyServerCallState,
+  handleServerCallKicked,
+  hangUp as hangUpActiveCall,
+  setCallSelfUser,
+} from './lib/callSession'
+import {
   api,
   takeNotificationsUnreadCount,
   type ApiError,
   type Attachment,
+  type CallState,
   type Command,
   type CreateTaskInput,
   type DndCharacter,
@@ -529,6 +536,8 @@ interface State {
   activeVoiceCardKey: string
   bridgeEnabled: boolean
   shipEnabled: boolean
+  callsEnabled: boolean
+  roomCalls: Record<string, CallState>
   shipAboard: number
   shipHasSeat: boolean
   shipPlaces: string[]
@@ -640,6 +649,8 @@ export const state = reactive<State>({
   activeVoiceCardKey: '',
   bridgeEnabled: false,
   shipEnabled: false,
+  callsEnabled: false,
+  roomCalls: {},
   shipAboard: 0,
   shipHasSeat: false,
   shipPlaces: [],
@@ -2540,6 +2551,17 @@ function ensureGateway() {
       state.shipErrorMessage = message
       state.shipErrorSeq += 1
     },
+    onCallState: (ch, call) => {
+      if (call.active && call.participants.length > 0) {
+        state.roomCalls[ch] = call
+      } else {
+        delete state.roomCalls[ch]
+      }
+      applyServerCallState(call)
+    },
+    onCallKicked: (ch, reason, message, ticketId) => {
+      handleServerCallKicked(ch, reason, message, ticketId)
+    },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
       if (p) p.mood = who.mood
@@ -2581,6 +2603,7 @@ export const actions = {
       state.voiceEnabled = !!cfg.voiceEnabled && !!cfg.voiceHash
       state.voiceHash = cfg.voiceHash ?? ''
       state.voiceDownloadMB = cfg.voiceDownloadMB ?? 0
+      state.callsEnabled = !!cfg.callsEnabled
       if (!state.voiceEnabled) {
         void clearAllVoiceCaches()
       } else if (state.voiceHash) {
@@ -2753,6 +2776,9 @@ export const actions = {
   },
 
   async logout() {
+    void hangUpActiveCall()
+    setCallSelfUser('', '')
+    state.roomCalls = {}
     for (const fn of logoutCleanups) {
       try { fn() } catch { /* ignore */ }
     }
@@ -2802,10 +2828,14 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
+    state.roomCalls = {}
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
 
   async afterAuth() {
+    if (state.me) {
+      setCallSelfUser(state.me.id, state.me.displayName)
+    }
     ensureGateway()
     this.hydrateDrafts()
     state.servers = await api.servers()
@@ -2874,6 +2904,7 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
+    state.roomCalls = {}
     sharedFetchSeq++
     state.sharedPage = null
     state.sharedPageEnabled = false
@@ -2897,6 +2928,18 @@ export const actions = {
     void api.bridgeConfig(id)
       .then((cfg) => { if (state.currentServerId === id) state.bridgeEnabled = !!cfg.enabled })
       .catch(() => { if (state.currentServerId === id) state.bridgeEnabled = false })
+    if (state.callsEnabled) {
+      void api.serverCalls(id)
+        .then((res) => {
+          if (state.currentServerId !== id) return
+          const next: Record<string, CallState> = {}
+          for (const c of res.calls ?? []) {
+            if (c.active && c.participants.length > 0) next[c.roomId] = c
+          }
+          state.roomCalls = next
+        })
+        .catch(() => {})
+    }
     void api.shipConfig(id)
       .then((cfg) => {
         if (state.currentServerId === id) {
@@ -4016,6 +4059,7 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
+    state.roomCalls = {}
     state.shipOpen = true
     state.ui.drawer = false
     state.ui.rosterOpen = false
@@ -4031,6 +4075,7 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
+    state.roomCalls = {}
     syncSceneFocus()
   },
   sendShipJoin(win: string) {

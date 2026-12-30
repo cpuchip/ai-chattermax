@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { CardView, ChairSeat, DMSummary, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, ScenePerson, SubPersona, TaskView, ThreadSummary } from './api'
+import type { CallState, CardView, ChairSeat, DMSummary, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, ScenePerson, SubPersona, TaskView, ThreadSummary } from './api'
 import type { ShipState } from './lib/ship'
 
 export interface ServerNotice {
@@ -61,6 +61,8 @@ export interface GatewayHandlers {
   onShipAboard?: (serverId: string, count: number) => void
   onShipRejoin?: (serverId: string) => void
   onShipError?: (serverId: string, message: string) => void
+  onCallState?: (channel: string, call: CallState) => void
+  onCallKicked?: (channel: string, reason: string, message: string, ticketId?: string) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -545,6 +547,21 @@ export class Gateway {
           typeof f.serverId === 'string' ? f.serverId : '',
           typeof f.message === 'string' ? f.message : '',
         )
+        break
+      case 'call.state':
+        if (f.channel && f.call && typeof f.call === 'object') {
+          this.handlers.onCallState?.(f.channel, f.call as CallState)
+        }
+        break
+      case 'call.kicked':
+        if (f.channel && typeof f.reason === 'string') {
+          this.handlers.onCallKicked?.(
+            f.channel,
+            f.reason,
+            typeof f.message === 'string' ? f.message : 'The call ended.',
+            typeof f.ticketId === 'string' ? f.ticketId : undefined,
+          )
+        }
         break
       case 'notice':
         if (f.code === 'restarting' && typeof f.retryMs === 'number' && f.retryMs > 0) {

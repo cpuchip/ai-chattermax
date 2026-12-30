@@ -922,8 +922,37 @@ export interface AttachStatusResponse {
   expiresAt: string
 }
 
+export interface CallParticipant {
+  userId: string
+  displayName: string
+  avatarUrl?: string
+  quietConfigured?: boolean
+  quietOk?: boolean
+  quietWarning?: boolean
+  sharing?: boolean
+}
+
+export interface CallState {
+  roomId: string
+  active: boolean
+  participants: CallParticipant[]
+  presenterUserId?: string
+  startedAt?: string
+  endsAt?: string
+  warnEnding?: boolean
+  maxParticipants: number
+}
+
+export interface CallJoinResult {
+  token: string
+  roomName: string
+  ticketId: string
+  iceServers: string[]
+  state: CallState
+}
+
 export const api = {
-  config: () => req<{ authMode: string; filesEnabled?: boolean; voiceEnabled?: boolean; voiceHash?: string; voiceDownloadMB?: number }>('GET', '/api/config'),
+  config: () => req<{ authMode: string; filesEnabled?: boolean; voiceEnabled?: boolean; voiceHash?: string; voiceDownloadMB?: number; callsEnabled?: boolean }>('GET', '/api/config'),
   me: () => req<User>('GET', '/api/me'),
   login: (name?: string) => req<User>('POST', '/api/auth/login', name ? { name } : {}),
   logout: () => req<void>('POST', '/api/auth/logout'),
@@ -949,6 +978,15 @@ export const api = {
   joinServer: (token: string) => req<Server>('POST', '/api/servers/join', { token }),
 
   rooms: (serverId: string) => req<Room[]>('GET', `/api/servers/${serverId}/rooms`),
+  serverCalls: (serverId: string) => req<{ calls: CallState[] }>('GET', `/api/servers/${serverId}/calls`),
+  roomCall: (roomId: string) => req<CallState>('GET', `/api/rooms/${roomId}/call`),
+  joinCall: (roomId: string, clientId: string, joinAnyway = false) =>
+    req<CallJoinResult>('POST', `/api/rooms/${roomId}/call/join`, { clientId, joinAnyway }, { noTimeout: true }),
+  leaveCall: (roomId: string, ticketId?: string) =>
+    req<CallState>('POST', `/api/rooms/${roomId}/call/leave`, ticketId ? { ticketId } : {}),
+  startCallShare: (roomId: string) => req<CallState>('POST', `/api/rooms/${roomId}/call/share/start`, {}),
+  stopCallShare: (roomId: string) => req<CallState>('POST', `/api/rooms/${roomId}/call/share/stop`, {}),
+  extendCall: (roomId: string) => req<CallState>('POST', `/api/rooms/${roomId}/call/extend`, {}),
   createRoom: (serverId: string, name: string, visibility: string, idempotencyKey?: string) =>
     req<Room>('POST', `/api/servers/${serverId}/rooms`, { name, visibility }, { idempotencyKey, noTimeout: !idempotencyKey }),
   searchServer: (
