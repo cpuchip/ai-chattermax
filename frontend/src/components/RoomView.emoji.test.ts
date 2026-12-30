@@ -309,4 +309,59 @@ describe('RoomView composer emoji picker', () => {
     listSpy.mockRestore()
     resetCustomEmojiCache()
   })
+
+  it('F6: rolls back an unconfirmed reaction on a dead line and tells the user', async () => {
+    vi.useFakeTimers()
+    try {
+      state.currentDMId = ''
+      state.connected = true
+      state.sendError = ''
+      state.messages.r1 = [
+        {
+          id: 'm-dead-react',
+          num: 3,
+          senderId: 'u2',
+          sender: 'Bob',
+          senderKind: 'human',
+          body: 'Dead line test',
+          ts: '2026-12-29T04:00:00Z',
+          reactions: [
+            { emoji: '🔥', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' },
+          ],
+        },
+      ]
+
+      // 1. Adding 👍 on a half-open dead line (no server echo) rolls back after 6s and shows notice
+      actions.toggleReaction('m-dead-react', '👍')
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '👍' && r.reactorId === 'u1')).toBe(true)
+
+      vi.advanceTimersByTime(6_100)
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '👍' && r.reactorId === 'u1')).toBe(false)
+      expect(state.sendError).toContain("Couldn't save that reaction")
+
+      // 2. Removing 🔥 on a half-open dead line restores 🔥 after 6s and shows notice
+      state.sendError = ''
+      actions.toggleReaction('m-dead-react', '🔥')
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🔥' && r.reactorId === 'u1')).toBe(false)
+
+      vi.advanceTimersByTime(6_100)
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🔥' && r.reactorId === 'u1')).toBe(true)
+      expect(state.sendError).toContain("Couldn't save that reaction")
+
+      // 3. Confirmed reaction (echo arrives before 6s) stays intact with zero error
+      state.sendError = ''
+      actions.toggleReaction('m-dead-react', '🎉')
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🎉' && r.reactorId === 'u1')).toBe(true)
+      ;(actions as unknown as {
+        handleReactionForTest: (ch: string, msgId: string, emoji: string, op: 'add' | 'remove', who: { id: string; name: string; kind: string }) => void
+      }).handleReactionForTest('r1', 'm-dead-react', '🎉', 'add', { id: 'u1', name: 'Alice', kind: 'human' })
+
+      vi.advanceTimersByTime(6_500)
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🎉' && r.reactorId === 'u1')).toBe(true)
+      expect(state.sendError).toBe('')
+    } finally {
+      vi.useRealTimers()
+      state.sendError = ''
+    }
+  })
 })

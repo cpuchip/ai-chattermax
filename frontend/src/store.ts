@@ -549,6 +549,114 @@ let gateway: Gateway | null = null
 let sendErrorTimer: ReturnType<typeof setTimeout> | undefined
 let sharedFetchSeq = 0
 
+export const REACTION_FAILED_NOTICE = "Couldn't save that reaction. Try again when the line is back."
+const REACTION_ACK_TIMEOUT_MS = 6_000
+
+interface PendingReaction {
+  channel: string
+  messageId: string
+  emoji: string
+  op: 'add' | 'remove'
+  userId: string
+  baseline?: { emoji: string; emojiName?: string; reactorId: string; reactor: string; reactorKind: string }
+  timer: ReturnType<typeof setTimeout>
+}
+
+const pendingReactions = new Map<string, PendingReaction>()
+
+function pendingReactionKey(ch: string, messageId: string, emoji: string): string {
+  return `${ch}|${messageId}|${emoji}`
+}
+
+function showTransientSendError(msg: string) {
+  state.sendError = msg
+  if (sendErrorTimer) clearTimeout(sendErrorTimer)
+  sendErrorTimer = setTimeout(() => {
+    if (state.sendError === msg) state.sendError = ''
+  }, 6000)
+}
+
+function clearPendingReactionsInMemory() {
+  for (const rec of pendingReactions.values()) {
+    clearTimeout(rec.timer)
+  }
+  pendingReactions.clear()
+}
+
+function rollbackPendingReaction(key: string, notify = true) {
+  const rec = pendingReactions.get(key)
+  if (!rec) return
+  clearTimeout(rec.timer)
+  pendingReactions.delete(key)
+  const msg = state.messages[rec.channel]?.find((m) => m.id === rec.messageId)
+  if (msg) {
+    const rs = (msg.reactions ||= [])
+    const idx = rs.findIndex((r) => r.emoji === rec.emoji && r.reactorId === rec.userId)
+    if (rec.baseline) {
+      if (idx === -1) rs.push({ ...rec.baseline })
+    } else if (idx !== -1) {
+      rs.splice(idx, 1)
+    }
+  }
+  if (notify) showTransientSendError(REACTION_FAILED_NOTICE)
+}
+
+function rollbackAllPendingReactions() {
+  const keys = Array.from(pendingReactions.keys())
+  if (!keys.length) return
+  for (const key of keys) {
+    rollbackPendingReaction(key, false)
+  }
+  showTransientSendError(REACTION_FAILED_NOTICE)
+}
+
+function reconcilePendingReactionsAgainstMessages(ch: string, serverMsgs: Message[]) {
+  if (!pendingReactions.size) return
+  const byId = new Map<string, Message>()
+  for (const m of serverMsgs) byId.set(m.id, m)
+  let anyFailed = false
+  for (const [key, rec] of Array.from(pendingReactions.entries())) {
+    if (rec.channel !== ch) continue
+    const sm = byId.get(rec.messageId)
+    if (!sm) continue
+    clearTimeout(rec.timer)
+    pendingReactions.delete(key)
+    const hasMine = (sm.reactions ?? []).some((r) => r.emoji === rec.emoji && r.reactorId === rec.userId)
+    const wanted = rec.op === 'add'
+    if (hasMine !== wanted) anyFailed = true
+  }
+  if (anyFailed) showTransientSendError(REACTION_FAILED_NOTICE)
+}
+
+function applyReactionEvent(
+  ch: string,
+  messageId: string,
+  emoji: string,
+  op: 'add' | 'remove',
+  who: { id: string; name: string; kind: string },
+  emojiName?: string,
+) {
+  const key = pendingReactionKey(ch, messageId, emoji)
+  const pending = pendingReactions.get(key)
+  if (pending && pending.userId === who.id) {
+    clearTimeout(pending.timer)
+    pendingReactions.delete(key)
+  }
+  const msg = state.messages[ch]?.find((m) => m.id === messageId)
+  if (!msg) return
+  const rs = (msg.reactions ||= [])
+  const i = rs.findIndex((r) => r.emoji === emoji && r.reactorId === who.id)
+  if (op === 'add' && i === -1) {
+    rs.push({ emoji, ...(emojiName ? { emojiName } : {}), reactorId: who.id, reactor: who.name, reactorKind: who.kind })
+  }
+  if (op === 'add' && i !== -1 && emojiName && !rs[i].emojiName) {
+    rs[i].emojiName = emojiName
+  }
+  if (op === 'remove' && i !== -1) {
+    rs.splice(i, 1)
+  }
+}
+
 interface PendingSendRecord {
   localId: string
   channel: string
@@ -750,6 +858,7 @@ function resetPendingInMemory() {
   channelWatermarks.clear()
   windowOwnedPendingIds.clear()
   freshLocalSendIds.clear()
+  clearPendingReactionsInMemory()
   state.unsentIds = {}
   state.unsentThreadNotice = {}
 }
@@ -983,6 +1092,7 @@ function reconcilePendingAgainstHistory(ch: string, topMsgs: Message[], replaceL
 function setChannelMessages(ch: string, serverMsgs: Message[], opts?: { isLiveTail?: boolean }) {
   const topMsgs = serverMsgs.filter((m) => !m.threadRootId)
   reconcilePendingAgainstHistory(ch, topMsgs, false)
+  reconcilePendingReactionsAgainstMessages(ch, topMsgs)
   noteServerWatermark(ch, topMsgs)
   if (opts?.isLiveTail) {
     const existingLocalsById = new Map<string, Message>()
@@ -1119,6 +1229,7 @@ function reconcileHistory(ch: string, msgs: Message[], updated?: Message[], chan
     } else if (msgs.length) {
       const topMsgs = msgs.filter((m) => !m.threadRootId)
       reconcilePendingAgainstHistory(ch, topMsgs, true)
+      reconcilePendingReactionsAgainstMessages(ch, topMsgs)
       noteServerWatermark(ch, topMsgs)
     }
   }
@@ -1608,6 +1719,7 @@ function ensureGateway() {
     onStatus: (c) => {
       state.connected = c
       if (!c) {
+        rollbackAllPendingReactions()
         countedUnreadNums.clear()
         roomCountedToNum.clear()
         for (const roomId of desiredChairByRoom.keys()) {
@@ -1742,13 +1854,7 @@ function ensureGateway() {
       p.statusExpiresAt = status === 'working' ? Date.now() + 150_000 : undefined
     },
     onReaction: (ch, messageId, emoji, op, who, emojiName) => {
-      const msg = state.messages[ch]?.find((m) => m.id === messageId)
-      if (!msg) return
-      const rs = msg.reactions ||= []
-      const i = rs.findIndex((r) => r.emoji === emoji && r.reactorId === who.id)
-      if (op === 'add' && i === -1) rs.push({ emoji, ...(emojiName ? { emojiName } : {}), reactorId: who.id, reactor: who.name, reactorKind: who.kind })
-      if (op === 'add' && i !== -1 && emojiName && !rs[i].emojiName) rs[i].emojiName = emojiName
-      if (op === 'remove' && i !== -1) rs.splice(i, 1)
+      applyReactionEvent(ch, messageId, emoji, op, who, emojiName)
     },
     onNotification: (n) => {
       if (n.quiet && n.kind !== 'decision_card' && n.kind !== 'room_resting') return
@@ -3658,6 +3764,16 @@ export const actions = {
   // Toggle my reaction on a message. The server broadcasts back to everyone
   // including me, and onReaction's idempotent patch applies it — but we also
   // patch optimistically so the chip responds instantly.
+  handleReactionForTest(
+    ch: string,
+    messageId: string,
+    emoji: string,
+    op: 'add' | 'remove',
+    who: { id: string; name: string; kind: string },
+    emojiName?: string,
+  ) {
+    applyReactionEvent(ch, messageId, emoji, op, who, emojiName)
+  },
   toggleReaction(messageId: string, emoji: string, emojiName?: string) {
     const ch = state.currentDMId || state.currentRoomId
     if (!ch || !state.me || messageId.startsWith('local-')) return
@@ -3670,8 +3786,24 @@ export const actions = {
     const rs = msg.reactions ||= []
     const i = rs.findIndex((r) => r.emoji === emoji && r.reactorId === state.me!.id)
     const op = i === -1 ? 'add' : 'remove'
+    const key = pendingReactionKey(ch, messageId, emoji)
+    const existing = pendingReactions.get(key)
+    const baseline = existing ? existing.baseline : (i !== -1 ? { ...rs[i] } : undefined)
+    if (existing) clearTimeout(existing.timer)
     if (op === 'add') rs.push({ emoji, ...(emojiName ? { emojiName } : {}), reactorId: state.me.id, reactor: state.me.displayName, reactorKind: 'human' })
     else rs.splice(i, 1)
+    const timer = setTimeout(() => {
+      rollbackPendingReaction(key, true)
+    }, REACTION_ACK_TIMEOUT_MS)
+    pendingReactions.set(key, {
+      channel: ch,
+      messageId,
+      emoji,
+      op,
+      userId: state.me.id,
+      baseline,
+      timer,
+    })
     gateway?.sendReaction(ch, messageId, emoji, op)
   },
 
