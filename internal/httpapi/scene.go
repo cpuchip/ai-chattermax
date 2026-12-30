@@ -161,12 +161,14 @@ func (a *API) getRoomScene(w http.ResponseWriter, r *http.Request) {
 	if tables == nil {
 		tables = []store.SceneTableSummary{}
 	}
+	tableTotals, _ := a.store.SceneTableTotals(r.Context(), roomID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"exists":        true,
 		"canEdit":       canEdit,
 		"scene":         rec.Scene,
 		"layerStatuses": rec.LayerStatuses,
 		"tables":        tables,
+		"tableTotals":   tableTotals,
 		"updatedBy":     rec.UpdatedBy,
 		"updatedAt":     rec.UpdatedAt,
 		"chairs":        chairs,

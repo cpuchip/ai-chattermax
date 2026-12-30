@@ -207,7 +207,9 @@ describe('SceneRoomView + SceneTableModal (Slice 2)', () => {
     // Remove scene dialog mentions the active items and sticky notes on the tables.
     await wrapper.find('[data-testid="scene-edit-btn"]').trigger('click')
     await wrapper.find('[data-testid="scene-editor-remove"]').trigger('click')
-    expect(wrapper.find('[data-testid="scene-editor-remove-dialog"]').text()).toContain('2 items and 2 sticky notes on the tables')
+    expect(wrapper.find('[data-testid="scene-editor-remove-dialog"]').text()).toContain(
+      'This also deletes 2 notes and 2 things on the tables, with their history.',
+    )
 
     wrapper.unmount()
   })
@@ -305,6 +307,60 @@ describe('SceneRoomView + SceneTableModal (Slice 2)', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="scene-table-modal"]').classes()).toContain('is-phone')
     expect(wrapper.find('.cm-table-sheet').classes()).toContain('is-phone')
+
+    wrapper.unmount()
+  })
+
+  it('shows changed by Bob, First said by Alice, confirmed by Bob, and total notes/items with history in Remove scene dialog', async () => {
+    const detail = makeDetail({
+      notes: [
+        {
+          id: 'note-bob-changed',
+          table: 'table-ideas',
+          text: 'Alice hates blue',
+          saidByKind: 'human',
+          saidById: 'u-alice',
+          saidByName: 'Alice',
+          writtenByKind: 'persona',
+          writtenById: 'agent-1',
+          writtenByName: 'Helper',
+          sourceMessage: 'msg-1',
+          sourceStatus: 'ok',
+          sourceExcerpt: 'I like blue',
+          state: 'firm',
+          version: 3,
+          tappedBy: 'Bob',
+          editedAt: '2026-12-30T05:05:00Z',
+          editedByKind: 'human',
+          editedById: 'u-bob',
+          editedByName: 'Bob',
+          at: '2026-12-30T05:01:00Z',
+        },
+      ],
+    })
+    state.roomScenes['room-1'].tableTotals = { totalNotes: 12, totalItems: 4 }
+    vi.spyOn(api, 'getSceneTable').mockResolvedValue(detail)
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+
+    // Remove scene dialog states the exact count of notes and things including history.
+    await wrapper.find('[data-testid="scene-edit-btn"]').trigger('click')
+    await wrapper.find('[data-testid="scene-editor-remove"]').trigger('click')
+    expect(wrapper.find('[data-testid="scene-editor-remove-dialog"]').text()).toContain(
+      'This also deletes 12 notes and 4 things on the tables, with their history.',
+    )
+    await wrapper.find('[data-testid="scene-editor-remove-cancel"]').trigger('click')
+    await wrapper.find('[data-testid="scene-editor-close"]').trigger('click')
+
+    // Open table and verify attribution on Alice's note changed by Bob.
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+    const card = wrapper.find('[data-testid="sticky-note-note-bob-changed"]')
+    expect(card.find('[data-testid="sticky-changed-badge"]').text()).toBe('changed by Bob')
+    expect(card.text()).toContain('First said by Alice')
+    expect(card.text()).toContain('confirmed by Bob')
+    expect(card.text()).toContain('Source: “I like blue”')
+    expect(card.text()).not.toContain('confirmed by Alice')
 
     wrapper.unmount()
   })

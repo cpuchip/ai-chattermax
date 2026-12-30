@@ -76,6 +76,14 @@ const historyCount = computed(() => {
   return h.items.length + h.notes.length
 })
 
+function changedByOther(n: SceneStickyNote): boolean {
+  if (!n.editedAt || !n.editedByName) return false
+  if (n.editedById) {
+    return n.editedByKind !== n.saidByKind || n.editedById !== n.saidById
+  }
+  return n.editedByName !== n.saidByName
+}
+
 function formatShortTime(iso?: string): string {
   if (!iso) return ''
   try {
@@ -330,7 +338,13 @@ async function takeOffNote(noteId: string) {
             <li v-for="n in detail!.history.notes" :key="n.id" class="cm-table-card is-history">
               <p class="cm-sticky-text">{{ n.text }}</p>
               <div class="cm-table-meta">
-                Written by {{ n.writtenByName }} · taken off by {{ n.removedByName || 'someone' }} at {{ formatShortTime(n.removedAt) }}
+                <template v-if="changedByOther(n)">
+                  First said by {{ n.saidByName }} · changed by {{ n.editedByName }}
+                </template>
+                <template v-else>
+                  Written by {{ n.writtenByName }}
+                </template>
+                · taken off by {{ n.removedByName || 'someone' }} at {{ formatShortTime(n.removedAt) }}
               </div>
             </li>
           </ul>
@@ -501,7 +515,9 @@ async function takeOffNote(noteId: string) {
                 <span class="cm-sticky-state" :class="n.state">
                   {{ n.state === 'faint' ? 'Faint · tap Confirm to make firm' : 'Firm' }}
                 </span>
-                <span v-if="n.editedAt" class="cm-sticky-changed" data-testid="sticky-changed-badge">changed</span>
+                <span v-if="n.editedAt" class="cm-sticky-changed" data-testid="sticky-changed-badge">
+                  {{ n.editedByName ? `changed by ${n.editedByName}` : 'changed' }}
+                </span>
               </div>
 
               <div v-if="editingNoteId === n.id" class="cm-sticky-edit">
@@ -521,7 +537,12 @@ async function takeOffNote(noteId: string) {
               <p v-else class="cm-sticky-text">{{ n.text }}</p>
 
               <div class="cm-table-meta">
-                <template v-if="n.saidById !== n.writtenById">
+                <template v-if="changedByOther(n)">
+                  First said by <strong>{{ n.saidByName }}</strong>
+                  <template v-if="n.saidById !== n.writtenById"> · written by {{ n.writtenByName }}</template>
+                  · changed by <strong>{{ n.editedByName }}</strong>
+                </template>
+                <template v-else-if="n.saidById !== n.writtenById">
                   Said by <strong>{{ n.saidByName }}</strong> · written by {{ n.writtenByName }}
                 </template>
                 <template v-else>

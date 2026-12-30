@@ -155,7 +155,7 @@ func (a *API) getRoomSceneTable(w http.ResponseWriter, r *http.Request) {
 	if !a.checkSceneTableRoomAccess(w, r, roomID, actor) {
 		return
 	}
-	detail, err := a.store.GetSceneTable(r.Context(), roomID, tableName)
+	detail, err := a.store.GetSceneTable(r.Context(), roomID, tableName, actor.Kind == "persona")
 	if err != nil {
 		writeSceneTableErr(w, err, nil)
 		return

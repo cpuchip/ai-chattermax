@@ -142,6 +142,10 @@ export interface SceneTableSummary {
   noteCount: number
   faintCount: number
 }
+export interface SceneTableDataCounts {
+  totalNotes: number
+  totalItems: number
+}
 export interface SceneTableItem {
   id: string
   table: string
@@ -184,6 +188,7 @@ export interface SceneStickyNote {
   tappedAt?: string
   editedAt?: string
   editedByKind?: string
+  editedById?: string
   editedByName?: string
   at: string
   removedAt?: string
@@ -207,6 +212,7 @@ export interface RoomSceneResponse {
   scene?: SceneDefinition
   layerStatuses?: SceneLayerStatus[]
   tables?: SceneTableSummary[]
+  tableTotals?: SceneTableDataCounts
   updatedBy?: string
   updatedAt?: string
   chairs: ChairSeat[]

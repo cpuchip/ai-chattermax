@@ -228,11 +228,23 @@ function onTaskJumpSource(item: OpenItem, messageId: string) {
 
 // Bottom single-line channel tail + inline composer (uses the same actions.send path).
 const chatDraft = ref(state.drafts[props.room.id] ?? '')
+const replyTarget = computed(() =>
+  state.replyTarget && state.replyTarget.channel === props.room.id ? state.replyTarget : null,
+)
+const unsentMessages = computed(() =>
+  (state.messages[props.room.id] ?? []).filter((m) => Boolean(m && !m.deletedAt && state.unsentIds[m.id])),
+)
 watch(
   () => props.room.id,
   (id) => {
     chatDraft.value = state.drafts[id] ?? ''
     expandedTaskId.value = ''
+  },
+)
+watch(
+  () => [state.composerSyncSeq, state.drafts[props.room.id] ?? ''] as const,
+  ([, draft]) => {
+    if (chatDraft.value !== draft) chatDraft.value = draft
   },
 )
 watch(chatDraft, (val) => {
@@ -246,7 +258,7 @@ const lastChannelMessage = computed(() => {
   const list = state.messages[props.room.id] ?? []
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const m = list[i]
-    if (m && !m.deletedAt) return m
+    if (m && !m.deletedAt && !state.unsentIds[m.id]) return m
   }
   return null
 })
@@ -815,17 +827,17 @@ const removeSummary = computed(() => {
   const layersCount = sceneDef.value.layers.length
   const paintedCount = sceneDef.value.layers.filter((l) => Boolean(l.file && l.file.trim())).length
   const seatedCount = chairs.value.length
-  const tableItemsCount = sceneTablesList.value.reduce((acc, t) => acc + t.itemCount, 0)
-  const tableNotesCount = sceneTablesList.value.reduce((acc, t) => acc + t.noteCount, 0)
+  const totalNotes = sceneData.value?.tableTotals?.totalNotes ?? sceneTablesList.value.reduce((acc, t) => acc + t.noteCount, 0)
+  const totalItems = sceneData.value?.tableTotals?.totalItems ?? sceneTablesList.value.reduce((acc, t) => acc + t.itemCount, 0)
   const placeWord = placesCount === 1 ? 'place' : 'places'
   const layerWord = layersCount === 1 ? 'layer' : 'layers'
-  const itemWord = tableItemsCount === 1 ? 'item' : 'items'
-  const noteWord = tableNotesCount === 1 ? 'sticky note' : 'sticky notes'
+  const noteWord = totalNotes === 1 ? 'note' : 'notes'
+  const thingWord = totalItems === 1 ? 'thing' : 'things'
   return {
     placesText: `${placesCount} ${placeWord} (chairs, tables, and landmarks) in this layout will be deleted.`,
     layersText: `${layersCount} ${layerWord} (${paintedCount} painted) will be removed.`,
-    tablesText: tableItemsCount > 0 || tableNotesCount > 0
-      ? `${tableItemsCount} ${itemWord} and ${tableNotesCount} ${noteWord} on the tables will go with the room.`
+    tablesText: totalNotes > 0 || totalItems > 0
+      ? `This also deletes ${totalNotes} ${noteWord} and ${totalItems} ${thingWord} on the tables, with their history.`
       : '',
     chairsText: seatedCount > 0
       ? `All chairs in this room will be cleared right away (${seatedCount} seated right now).`
@@ -838,6 +850,7 @@ function openEditor() {
   removeConfirmOpen.value = false
   editorJson.value = JSON.stringify(sceneDef.value, null, 2)
   editorOpen.value = true
+  void actions.loadRoomScene(props.room.id)
 }
 
 function closeEditor() {
@@ -1380,6 +1393,22 @@ const stageTransform = computed(() =>
 
     <!-- Bottom single-line channel tail + inline composer -->
     <footer class="cm-scene-chatbar" data-testid="scene-chatbar" aria-label="Channel last message and composer">
+      <div v-if="state.channelNotice[room.id]" class="cm-notice-bar cm-scene-notice-bar" role="status" aria-live="polite">
+        <span>{{ state.channelNotice[room.id] }}</span>
+        <button type="button" class="cm-notice-dismiss" aria-label="Dismiss" @click="delete state.channelNotice[room.id]">✕</button>
+      </div>
+      <div v-if="unsentMessages.length" class="cm-scene-unsent-list" data-testid="scene-unsent-list" role="status" aria-live="polite">
+        <div v-for="m in unsentMessages" :key="m.id" class="cm-scene-unsent-row">
+          <span class="cm-scene-unsent-badge">Not sent</span>
+          <span class="cm-scene-unsent-txt">{{ m.body || '(attachment)' }}</span>
+          <button
+            type="button"
+            class="cm-unsent-btn cm-scene-btn"
+            data-testid="scene-unsent-putback"
+            @click="actions.putBackUnsent(m.id)"
+          >Put it back</button>
+        </div>
+      </div>
       <button
         type="button"
         class="cm-scene-last-msg"
@@ -1395,6 +1424,13 @@ const stageTransform = computed(() =>
           <span class="cm-scene-last-txt is-empty">No messages in #{{ room.name }} yet · Open chat</span>
         </template>
       </button>
+      <div v-if="replyTarget" class="cm-reply-bar cm-scene-reply-bar" data-testid="scene-reply-bar" role="status">
+        <div class="cm-reply-bar-txt">
+          <span class="cm-reply-bar-who">Replying to {{ replyTarget.sender }}<template v-if="replyTarget.num"> #{{ replyTarget.num }}</template></span>
+          <span class="cm-reply-bar-quote">{{ replyTarget.quote }}</span>
+        </div>
+        <button type="button" class="cm-notice-dismiss" data-testid="scene-reply-cancel" aria-label="Cancel reply" @click="actions.clearReplyTarget()">✕</button>
+      </div>
       <form
         v-if="state.me"
         class="cm-scene-chat-form"

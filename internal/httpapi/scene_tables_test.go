@@ -361,7 +361,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 
 	// Another agent (Scout) cannot edit or delete Helper's faint note -> 403!
 	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+agentNoteRes.Note.ID, "", scoutKey, "", map[string]any{
-		"text": "Hijacked",
+		"text": "Hijacked", "version": 1,
 	})
 	r.Body.Close()
 	if r.StatusCode != http.StatusForbidden {
@@ -376,7 +376,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 	// 4) Optimistic version conflict on confirm:
 	// Helper updates its faint note (v1 -> v2); Bob tries to confirm with stale v1 -> 409 + fresh note!
 	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+agentNoteRes.Note.ID, "", helperKey, "", map[string]any{
-		"text": "Keep the bridge very simple",
+		"text": "Keep the bridge very simple", "version": 1,
 	})
 	r.Body.Close()
 	if r.StatusCode != http.StatusOK {
@@ -412,7 +412,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 
 	// 5) Once firm: agent can NEITHER edit NOR take off (even though Helper wrote it!) -> 403!
 	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+agentNoteRes.Note.ID, "", helperKey, "", map[string]any{
-		"text": "Agent tries editing firm note",
+		"text": "Agent tries editing firm note", "version": 3,
 	})
 	r.Body.Close()
 	if r.StatusCode != http.StatusForbidden {
@@ -427,7 +427,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 	// Person edits firm note -> 200 with editedAt set ("changed").
 	var editedRes struct{ Note store.SceneStickyNote }
 	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+agentNoteRes.Note.ID, tokens["alice"], "", srv.URL, map[string]any{
-		"text": "Keep the bridge simple and fast",
+		"text": "Keep the bridge simple and fast", "version": 3,
 	})
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("person edit firm note: got %d want 200", r.StatusCode)
@@ -567,7 +567,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 	r.Body.Close()
 	for i := 0; i < store.SceneStickyMaxAgentEdits; i++ {
 		r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+loopNote.Note.ID, "", helperKey, "", map[string]any{
-			"text": fmt.Sprintf("Edit %d", i+1),
+			"text": fmt.Sprintf("Edit %d", i+1), "version": i + 1,
 		})
 		r.Body.Close()
 		if r.StatusCode != http.StatusOK {
@@ -575,7 +575,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 		}
 	}
 	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+loopNote.Note.ID, "", helperKey, "", map[string]any{
-		"text": "Too many edits",
+		"text": "Too many edits", "version": store.SceneStickyMaxAgentEdits + 1,
 	})
 	r.Body.Close()
 	if r.StatusCode != http.StatusTooManyRequests {
@@ -687,7 +687,7 @@ func TestSceneTableBroadcastAccessAndRowLockConcurrency(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		resp := doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+created.Note.ID, "", helperKey, "", map[string]any{
-			"text": "Race edited text",
+			"text": "Race edited text", "version": 1,
 		})
 		editStatus = resp.StatusCode
 		resp.Body.Close()
@@ -699,4 +699,158 @@ func TestSceneTableBroadcastAccessAndRowLockConcurrency(t *testing.T) {
 	if !validOutcome {
 		t.Fatalf("row-lock race produced invalid pair: confirm=%d edit=%d (want 200+403 or 409+200)", confirmStatus, editStatus)
 	}
+}
+
+func TestSceneTableReviewMends(t *testing.T) {
+	env, cleanup := setupSceneEnv(t)
+	defer cleanup()
+	setupSceneWithTables(t, env)
+	ctx := context.Background()
+	st, srv, tokens, room := env.st, env.srv, env.tokens, env.room
+	alice, bob, helper, helperKey := env.alice, env.bob, env.helper, env.helperKey
+	tablePath := "/api/rooms/" + room.ID + "/scene/tables/table-ideas"
+
+	t.Run("pending_card_hidden_from_agent", func(t *testing.T) {
+		var cardID string
+		if err := env.pool.QueryRow(ctx, `
+			INSERT INTO cards (server_id, room_id, title, choices, owner_persona_id, owner_persona_name, waiting_on_ids, created_by_kind, created_by_id)
+			VALUES ($1::uuid, $2::uuid, 'Pick the sail?', ARRAY['Big','Small'], $3::uuid, 'Helper', ARRAY[$4::uuid], 'persona', $3::uuid)
+			RETURNING id::text`, env.sv.ID, room.ID, helper.ID, alice.ID,
+		).Scan(&cardID); err != nil {
+			t.Fatal(err)
+		}
+		r := doSceneHTTP(t, srv, "POST", tablePath+"/items", tokens["alice"], "", srv.URL, map[string]any{"refKind": "question", "refId": cardID})
+		r.Body.Close()
+		if r.StatusCode != http.StatusCreated {
+			t.Fatalf("add question to table: got %d", r.StatusCode)
+		}
+		if _, err := env.pool.Exec(ctx, `UPDATE cards SET state='answered', pending_until=now()+interval '60 seconds' WHERE id=$1::uuid`, cardID); err != nil {
+			t.Fatal(err)
+		}
+		getCardState := func(tok, key string) string {
+			resp := doSceneHTTP(t, srv, "GET", tablePath, tok, key, "", nil)
+			defer resp.Body.Close()
+			var d store.SceneTableDetail
+			_ = json.NewDecoder(resp.Body).Decode(&d)
+			for _, it := range d.Items {
+				if it.RefID == cardID {
+					return it.CardState
+				}
+			}
+			return ""
+		}
+		if got := getCardState("", helperKey); got != "open" {
+			t.Fatalf("agent during 60s undo window saw cardState=%q want open", got)
+		}
+		if got := getCardState(tokens["bob"], ""); got != "answered" {
+			t.Fatalf("human during 60s undo window saw cardState=%q want answered", got)
+		}
+		if _, err := env.pool.Exec(ctx, `UPDATE cards SET pending_until = now() - interval '1 second' WHERE id = $1::uuid`, cardID); err != nil {
+			t.Fatal(err)
+		}
+		if got := getCardState("", helperKey); got != "answered" {
+			t.Fatalf("agent after 60s undo window saw cardState=%q want answered", got)
+		}
+	})
+
+	aliceMsg, err := st.InsertRoomUserMessage(ctx, room.ID, alice.ID, "I like blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct{ Note store.SceneStickyNote }
+	r := doSceneHTTP(t, srv, "POST", tablePath+"/notes", "", helperKey, "", map[string]any{
+		"text": "Alice likes blue", "saidByKind": "human", "saidById": alice.ID, "sourceMessage": aliceMsg.ID,
+	})
+	_ = json.NewDecoder(r.Body).Decode(&created)
+	r.Body.Close()
+
+	t.Run("patch_requires_version", func(t *testing.T) {
+		r := doSceneHTTP(t, srv, "PATCH", tablePath+"/notes/"+created.Note.ID, "", helperKey, "", map[string]any{"text": "no ver agent"})
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("agent PATCH without version: got %d want 400", r.StatusCode)
+		}
+		r = doSceneHTTP(t, srv, "PATCH", tablePath+"/notes/"+created.Note.ID, tokens["alice"], "", srv.URL, map[string]any{"text": "no ver human"})
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("human PATCH without version: got %d want 400", r.StatusCode)
+		}
+	})
+
+	t.Run("edited_note_moves_confirm_to_editor", func(t *testing.T) {
+		// Re-fetch current version so this subtest runs independently of prior failures.
+		resp := doSceneHTTP(t, srv, "GET", tablePath, tokens["alice"], "", "", nil)
+		var detail store.SceneTableDetail
+		_ = json.NewDecoder(resp.Body).Decode(&detail)
+		resp.Body.Close()
+		var cur store.SceneStickyNote
+		for _, n := range detail.Notes {
+			if n.ID == created.Note.ID {
+				cur = n
+			}
+		}
+		r := doSceneHTTP(t, srv, "POST", tablePath+"/notes/"+cur.ID+"/confirm", tokens["alice"], "", srv.URL, map[string]any{"version": cur.Version})
+		var confirmed struct{ Note store.SceneStickyNote }
+		_ = json.NewDecoder(r.Body).Decode(&confirmed)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("alice confirm: got %d", r.StatusCode)
+		}
+		r = doSceneHTTP(t, srv, "PATCH", tablePath+"/notes/"+cur.ID, tokens["bob"], "", srv.URL, map[string]any{
+			"text": "Alice hates blue", "version": confirmed.Note.Version,
+		})
+		var edited struct{ Note store.SceneStickyNote }
+		_ = json.NewDecoder(r.Body).Decode(&edited)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("bob PATCH with version: got %d want 200", r.StatusCode)
+		}
+		if edited.Note.SaidByName != "Alice" || edited.Note.EditedByName != "Bob" || edited.Note.TappedByName != "Bob" || edited.Note.TappedByID != bob.ID {
+			t.Fatalf("expected saidBy=Alice, editedBy=Bob, tappedBy=Bob; got %+v", edited.Note)
+		}
+	})
+
+	t.Run("scene_totals_include_history", func(t *testing.T) {
+		r := doSceneHTTP(t, srv, "DELETE", tablePath+"/notes/"+created.Note.ID, tokens["bob"], "", srv.URL, nil)
+		r.Body.Close()
+		r = doSceneHTTP(t, srv, "GET", "/api/rooms/"+room.ID+"/scene", tokens["alice"], "", "", nil)
+		var sceneResp struct {
+			TableTotals struct {
+				TotalNotes int `json:"totalNotes"`
+				TotalItems int `json:"totalItems"`
+			} `json:"tableTotals"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&sceneResp)
+		r.Body.Close()
+		if sceneResp.TableTotals.TotalNotes != 1 || sceneResp.TableTotals.TotalItems != 1 {
+			t.Fatalf("expected tableTotals {totalNotes:1, totalItems:1} including history, got %+v", sceneResp.TableTotals)
+		}
+	})
+
+	t.Run("concurrent_agent_faint_cap", func(t *testing.T) {
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		counts := map[int]int{}
+		for i := 0; i < 80; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				resp := doSceneHTTP(t, srv, "POST", tablePath+"/notes", "", helperKey, "", map[string]any{
+					"text": fmt.Sprintf("flood %d", idx),
+				})
+				resp.Body.Close()
+				mu.Lock()
+				counts[resp.StatusCode]++
+				mu.Unlock()
+			}(i)
+		}
+		wg.Wait()
+		var faint int
+		if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM scene_sticky_notes WHERE room_id=$1::uuid AND state='faint' AND removed_at IS NULL`, room.ID).Scan(&faint); err != nil {
+			t.Fatal(err)
+		}
+		if faint > store.SceneTableMaxFaintPerPersona || counts[http.StatusCreated] > store.SceneTableMaxFaintPerPersona {
+			t.Fatalf("80 concurrent agent notes exceeded cap %d: faint=%d statuses=%v", store.SceneTableMaxFaintPerPersona, faint, counts)
+		}
+	})
 }

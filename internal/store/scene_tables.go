@@ -51,6 +51,13 @@ type SceneTableSummary struct {
 	FaintCount int    `json:"faintCount"`
 }
 
+// SceneTableDataCounts reports room-wide counts of table notes and items
+// including taken-off history rows, so "Remove scene" can warn accurately.
+type SceneTableDataCounts struct {
+	TotalNotes int `json:"totalNotes"`
+	TotalItems int `json:"totalItems"`
+}
+
 // SceneTableItem is one referenced picture, question, or task laid on a table.
 type SceneTableItem struct {
 	ID               string     `json:"id"`
@@ -96,6 +103,7 @@ type SceneStickyNote struct {
 	TappedAt        *time.Time `json:"tappedAt,omitempty"`
 	EditedAt        *time.Time `json:"editedAt,omitempty"`
 	EditedByKind    string     `json:"editedByKind,omitempty"`
+	EditedByID      string     `json:"editedById,omitempty"`
 	EditedByName    string     `json:"editedByName,omitempty"`
 	At              time.Time  `json:"at"`
 	RemovedAt       *time.Time `json:"removedAt,omitempty"`
@@ -214,6 +222,13 @@ func checkPersonaCanWriteTableTx(ctx context.Context, tx pgx.Tx, roomID, persona
 	if restingAt != nil {
 		return ErrSceneTableRoomResting
 	}
+	if checkRate || checkFaintCap {
+		// Serialize concurrent table mutations per (room, persona) so hourly rate
+		// and active faint-note limits hold under parallel requests.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`, roomID, personaID); err != nil {
+			return err
+		}
+	}
 	if checkRate {
 		var recentItemAdds, recentItemRemovals, recentNoteCreates, recentNoteEdits, recentNoteRemovals int
 		if err := tx.QueryRow(ctx, `
@@ -330,9 +345,27 @@ func (s *Store) attachSceneTableCounts(ctx context.Context, roomID string, table
 	return tables, true, nil
 }
 
+// SceneTableTotals returns room-wide counts of all sticky notes and table
+// items (active + taken-off history) so the remove-scene dialog can report
+// everything deleted with the scene.
+func (s *Store) SceneTableTotals(ctx context.Context, roomID string) (SceneTableDataCounts, error) {
+	if !isValidUUID(roomID) {
+		return SceneTableDataCounts{}, nil
+	}
+	var out SceneTableDataCounts
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM scene_sticky_notes WHERE room_id = $1::uuid`, roomID).Scan(&out.TotalNotes); err != nil {
+		return SceneTableDataCounts{}, err
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM scene_table_items WHERE room_id = $1::uuid`, roomID).Scan(&out.TotalItems); err != nil {
+		return SceneTableDataCounts{}, err
+	}
+	return out, nil
+}
+
 // GetSceneTable returns the live items, sticky notes, and taken-off history for
-// one table in roomID's scene.
-func (s *Store) GetSceneTable(ctx context.Context, roomID, tableName string) (SceneTableDetail, error) {
+// one table in roomID's scene. When forPersona is true, question cards still
+// inside their 60-second undo window appear as "open" rather than "answered".
+func (s *Store) GetSceneTable(ctx context.Context, roomID, tableName string, forPersona bool) (SceneTableDetail, error) {
 	if !isValidUUID(roomID) {
 		return SceneTableDetail{}, ErrSceneTableNotFound
 	}
@@ -348,7 +381,7 @@ func (s *Store) GetSceneTable(ctx context.Context, roomID, tableName string) (Sc
 		return SceneTableDetail{}, ErrSceneTableNotFound
 	}
 
-	activeItems, removedItems, err := s.listSceneTableItems(ctx, s.pool, roomID, tbl.ID)
+	activeItems, removedItems, err := s.listSceneTableItems(ctx, s.pool, roomID, tbl.ID, forPersona)
 	if err != nil {
 		return SceneTableDetail{}, err
 	}
@@ -375,7 +408,7 @@ func (s *Store) GetSceneTable(ctx context.Context, roomID, tableName string) (Sc
 	}, nil
 }
 
-func (s *Store) listSceneTableItems(ctx context.Context, q sceneQueryer, roomID, tableName string) (active []SceneTableItem, removed []SceneTableItem, err error) {
+func (s *Store) listSceneTableItems(ctx context.Context, q sceneQueryer, roomID, tableName string, forPersona bool) (active []SceneTableItem, removed []SceneTableItem, err error) {
 	rows, err := q.Query(ctx, `
 		SELECT
 			i.id::text, i.table_name, i.ref_kind, i.ref_id::text,
@@ -383,7 +416,12 @@ func (s *Store) listSceneTableItems(ctx context.Context, q sceneQueryer, roomID,
 			i.removed_at, COALESCE(i.removed_by_kind, ''), COALESCE(i.removed_by_id::text, ''), i.removed_by_name,
 			a.id::text, a.kind, a.name, a.removed_at, a.message_id::text, am.deleted_at,
 			COALESCE((SELECT COUNT(*) FROM picture_notes pn JOIN messages pnm ON pnm.id = pn.message_id WHERE pn.attachment_id = a.id AND pnm.deleted_at IS NULL), 0),
-			c.id::text, COALESCE(c.title, ''), COALESCE(c.state, ''),
+			c.id::text, COALESCE(c.title, ''),
+			CASE
+				WHEN $3::bool AND c.state = 'answered' AND (c.pending_until IS NULL OR c.pending_until > now())
+				THEN 'open'
+				ELSE COALESCE(c.state, '')
+			END,
 			t.id::text, COALESCE(t.title, ''), COALESCE(t.state, ''), COALESCE(t.stuck_reason, ''), t.deleted_at
 		FROM scene_table_items i
 		LEFT JOIN message_attachments a ON i.ref_kind = 'picture' AND a.id = i.ref_id AND a.room_id = i.room_id
@@ -392,7 +430,7 @@ func (s *Store) listSceneTableItems(ctx context.Context, q sceneQueryer, roomID,
 		LEFT JOIN tasks t ON i.ref_kind = 'task' AND t.id = i.ref_id AND t.room_id = i.room_id
 		WHERE i.room_id = $1::uuid AND i.table_name = $2
 		ORDER BY i.added_at DESC, i.id DESC`,
-		roomID, tableName,
+		roomID, tableName, forPersona,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -491,6 +529,7 @@ func scanSceneStickyNote(row pgx.Row) (SceneStickyNote, error) {
 		srcSnapEdit  *time.Time
 		tappedByID   *string
 		editedByKind *string
+		editedByID   *string
 		msgID        *string
 		msgBody      *string
 		msgDeletedAt *time.Time
@@ -503,7 +542,7 @@ func scanSceneStickyNote(row pgx.Row) (SceneStickyNote, error) {
 		&hadSource, &srcID, &srcSnapEdit,
 		&n.State, &n.Version,
 		&tappedByID, &n.TappedByName, &n.TappedAt,
-		&n.EditedAt, &editedByKind, &n.EditedByName,
+		&n.EditedAt, &editedByKind, &editedByID, &n.EditedByName,
 		&n.At,
 		&n.RemovedAt, &n.RemovedByKind, &n.RemovedByID, &n.RemovedByName,
 		&msgID, &msgBody, &msgDeletedAt, &msgEditedAt,
@@ -516,6 +555,9 @@ func scanSceneStickyNote(row pgx.Row) (SceneStickyNote, error) {
 	}
 	if editedByKind != nil {
 		n.EditedByKind = *editedByKind
+	}
+	if editedByID != nil {
+		n.EditedByID = *editedByID
 	}
 	if srcID != nil {
 		n.SourceMessageID = *srcID
@@ -550,7 +592,7 @@ const selectStickyNoteColumns = `
 	n.had_source_message, n.source_message_id::text, n.source_message_edited_at,
 	n.state, n.version,
 	n.tapped_by_user_id::text, n.tapped_by_name, n.tapped_at,
-	n.edited_at, n.edited_by_kind, n.edited_by_name,
+	n.edited_at, n.edited_by_kind, n.edited_by_id::text, n.edited_by_name,
 	n.created_at,
 	n.removed_at, COALESCE(n.removed_by_kind, ''), COALESCE(n.removed_by_id::text, ''), n.removed_by_name,
 	m.id::text, m.body, m.deleted_at, m.edited_at
@@ -678,7 +720,7 @@ func (s *Store) AddSceneTableItem(ctx context.Context, roomID, tableName string,
 		return SceneTableItem{}, err
 	}
 
-	active, _, err := s.listSceneTableItems(ctx, tx, roomID, tbl.ID)
+	active, _, err := s.listSceneTableItems(ctx, tx, roomID, tbl.ID, actor.Kind == "persona")
 	if err != nil {
 		return SceneTableItem{}, err
 	}
@@ -759,7 +801,7 @@ func (s *Store) RemoveSceneTableItem(ctx context.Context, roomID, tableName, ite
 		return SceneTableItem{}, err
 	}
 
-	_, removed, err := s.listSceneTableItems(ctx, tx, roomID, tbl.ID)
+	_, removed, err := s.listSceneTableItems(ctx, tx, roomID, tbl.ID, actor.Kind == "persona")
 	if err != nil {
 		return SceneTableItem{}, err
 	}
@@ -1060,7 +1102,9 @@ func (s *Store) ConfirmSceneStickyNote(ctx context.Context, roomID, tableName, n
 
 // UpdateSceneStickyNote edits a sticky note's text, incrementing version and
 // marking it as changed. Firm notes can only be edited by a person; faint notes
-// can be edited by a person or their writing agent.
+// can be edited by a person or their writing agent. A positive version is
+// required so stale writes cannot silently overwrite a note. When a person
+// edits a firm note, confirmed-by moves to whoever changed it.
 func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, noteID string, actor SceneTableActor, text string, expectedVersion int) (SceneStickyNote, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || utf8.RuneCountInString(text) > SceneStickyMaxRunes {
@@ -1129,19 +1173,35 @@ func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, no
 			return SceneStickyNote{}, fmt.Errorf("%w: an agent can edit a faint note at most %d times", ErrSceneTableRateLimited, SceneStickyMaxAgentEdits)
 		}
 	}
-	if expectedVersion > 0 && curVer != expectedVersion {
+	if expectedVersion < 1 {
+		return SceneStickyNote{}, fmt.Errorf("%w: version is required", ErrSceneTableInvalid)
+	}
+	if curVer != expectedVersion {
 		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 		return current, ErrSceneTableConflict
 	}
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE scene_sticky_notes
-		SET text = $2, version = version + 1,
-		    edited_at = now(), edited_by_kind = $3, edited_by_id = $4::uuid, edited_by_name = $5
-		WHERE id = $1::uuid`,
-		noteID, text, actor.Kind, actor.ID, actor.Name,
-	); err != nil {
-		return SceneStickyNote{}, err
+	if actor.Kind == "human" && curState == "firm" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE scene_sticky_notes
+			SET text = $2, version = version + 1,
+			    edited_at = now(), edited_by_kind = $3, edited_by_id = $4::uuid, edited_by_name = $5,
+			    tapped_by_user_id = $4::uuid, tapped_by_name = $5, tapped_at = now()
+			WHERE id = $1::uuid`,
+			noteID, text, actor.Kind, actor.ID, actor.Name,
+		); err != nil {
+			return SceneStickyNote{}, err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+			UPDATE scene_sticky_notes
+			SET text = $2, version = version + 1,
+			    edited_at = now(), edited_by_kind = $3, edited_by_id = $4::uuid, edited_by_name = $5
+			WHERE id = $1::uuid`,
+			noteID, text, actor.Kind, actor.ID, actor.Name,
+		); err != nil {
+			return SceneStickyNote{}, err
+		}
 	}
 	updated, err := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 	if err != nil {

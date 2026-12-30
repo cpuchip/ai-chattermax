@@ -446,4 +446,61 @@ describe('SceneRoomView Slice 3 (chair waits, situation, phone order, single sta
     expect(wrapper.find('[data-testid="scene-phone-summary"]').text()).toContain('Nothing waits, nothing is stuck.')
     expect(wrapper.findAll('[data-testid="scene-phone-summary"] button').length).toBe(0)
   })
+
+  it('shows active chat reply target in room bottom bar with a cancel button, and marks unconfirmed sends Not sent with Put it back', async () => {
+    vi.useFakeTimers()
+    try {
+      state.replyTarget = {
+        channel: 'room-1',
+        id: 'm2',
+        num: 5,
+        sender: 'Bob',
+        quote: 'Latest message in the bridge channel',
+      }
+      state.unsentIds = {}
+      state.channelNotice = {}
+      ;(actions as unknown as { resetPendingSendsForTest?: () => void }).resetPendingSendsForTest?.()
+
+      const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+
+      // Reply bar is visible in room bottom bar and can be dropped with Cancel reply.
+      const replyBar = wrapper.find('[data-testid="scene-reply-bar"]')
+      expect(replyBar.exists()).toBe(true)
+      expect(replyBar.text()).toContain('Replying to Bob #5')
+      await wrapper.find('[data-testid="scene-reply-cancel"]').trigger('click')
+      expect(state.replyTarget).toBeNull()
+      expect(wrapper.find('[data-testid="scene-reply-bar"]').exists()).toBe(false)
+
+      // Sending a message that never arrives shows "Not sent" + "Put it back" after 10s,
+      // and does not masquerade as the last sent message in the room bar.
+      const input = wrapper.find('[data-testid="scene-chat-input"]')
+      await input.setValue('Did this arrive?')
+      await wrapper.find('[data-testid="scene-chat-form"]').trigger('submit')
+      expect((input.element as HTMLInputElement).value).toBe('')
+
+      vi.advanceTimersByTime(10_500)
+      await nextTick()
+
+      const chatbar = wrapper.find('[data-testid="scene-chatbar"]')
+      expect(chatbar.text()).toContain('Not sent')
+      const putBack = chatbar.find('[data-testid="scene-unsent-putback"]')
+      expect(putBack.exists()).toBe(true)
+      expect(putBack.text()).toBe('Put it back')
+      expect(wrapper.find('[data-testid="scene-last-msg"]').text()).not.toContain('Did this arrive?')
+
+      // Clicking "Put it back" removes the unsent row and restores the text into the room input.
+      await putBack.trigger('click')
+      await nextTick()
+      expect((input.element as HTMLInputElement).value).toBe('Did this arrive?')
+      expect(wrapper.find('[data-testid="scene-unsent-putback"]').exists()).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      ;(actions as unknown as { resetPendingSendsForTest?: () => void }).resetPendingSendsForTest?.()
+      state.replyTarget = null
+      state.unsentIds = {}
+      state.channelNotice = {}
+      vi.useRealTimers()
+    }
+  })
 })
