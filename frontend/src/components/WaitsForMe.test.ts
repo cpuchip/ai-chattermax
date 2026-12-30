@@ -663,4 +663,24 @@ describe('Waits for me view and QuestionCard', () => {
     expect((restoredInput.element as HTMLTextAreaElement).value).toBe('Hold until port seal passes pressure check')
     w.unmount()
   })
+
+  it('keeps the Waits for me header non-shrinking and opaque above the scrolling body on phone', async () => {
+    const fsMod = (await import(/* @vite-ignore */ 'node:fs' as string)) as {
+      readFileSync: (p: string, enc: string) => string
+    }
+    const shipCss = fsMod.readFileSync('src/styles/ship.css', 'utf8')
+    const mainRule = /\.cm-main\s*\{([^}]*)\}/.exec(shipCss)?.[1] ?? ''
+    const roomheadRule = /\.cm-roomhead\s*\{([^}]*)\}/.exec(shipCss)?.[1] ?? ''
+    const waitsHeadRule = /\.cm-waits-head\s*\{([^}]*)\}/.exec(shipCss)?.[1] ?? ''
+    const msgsRule = /\.cm-msgs\s*\{([^}]*)\}/.exec(shipCss)?.[1] ?? ''
+    const waitsBodyRule = /\.cm-waits-body\s*\{([^}]*)\}/.exec(shipCss)?.[1] ?? ''
+
+    expect(mainRule).toMatch(/min-height:\s*0/)
+    expect(roomheadRule).toMatch(/flex:\s*none|flex-shrink:\s*0/)
+    expect(waitsHeadRule).toMatch(/flex:\s*none|flex-shrink:\s*0/)
+    expect(waitsHeadRule).toMatch(/background:\s*var\(--ship-navy-header\)/)
+    expect(waitsHeadRule).toMatch(/z-index:\s*\d+/)
+    expect(msgsRule).toMatch(/min-height:\s*0/)
+    expect(waitsBodyRule).toMatch(/min-height:\s*0/)
+  })
 })

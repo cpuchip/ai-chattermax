@@ -655,6 +655,7 @@ input, textarea, select { font-family: inherit; }
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   container-type: inline-size;
   container-name: cm-chat;
   background: var(--ship-navy-panel);
@@ -664,6 +665,7 @@ input, textarea, select { font-family: inherit; }
   overflow: hidden;
 }
 .cm-roomhead {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -834,6 +836,7 @@ input, textarea, select { font-family: inherit; }
 
 .cm-msgs {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 18px 20px;
   display: flex;
@@ -4286,6 +4289,10 @@ input, textarea, select { font-family: inherit; }
 
 /* Waits for me: unified open view and inline QuestionCard */
 .cm-waits-head {
+  flex: none;
+  position: relative;
+  z-index: 2;
+  background: var(--ship-navy-header);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -4345,6 +4352,9 @@ input, textarea, select { font-family: inherit; }
   color: var(--ship-text-primary);
 }
 .cm-waits-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -4783,8 +4793,9 @@ input, textarea, select { font-family: inherit; }
     display: none;
   }
   .cm-waits-head {
-    min-height: 44px;
-    padding: 4px 10px;
+    flex: none;
+    min-height: 54px;
+    padding: 5px 10px;
     gap: 8px;
   }
   .cm-waits-seg {
