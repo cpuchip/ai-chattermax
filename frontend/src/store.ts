@@ -20,6 +20,7 @@ import {
   type RoomSceneResponse,
   type RoomUnread,
   type SceneDefinition,
+  type SceneTableDetail,
   type SearchHit,
   type SubPersona,
   type TaskCheckInput,
@@ -409,6 +410,8 @@ interface State {
   roomScenes: Record<string, RoomSceneResponse>
   roomViewMode: Record<string, 'scene' | 'chat'>
   sceneChairNotice: Record<string, string>
+  sceneTables: Record<string, SceneTableDetail>
+  sceneTableLoading: Record<string, boolean>
   roster: Record<string, Participant[]>
   typing: Record<string, Record<string, number>> // channel → who → expiry ms
   typingPersonas: Record<string, Record<string, number>> // channel → personaId → expiry ms
@@ -515,6 +518,8 @@ export const state = reactive<State>({
   roomScenes: {},
   roomViewMode: {},
   sceneChairNotice: {},
+  sceneTables: {},
+  sceneTableLoading: {},
   roster: {},
   typing: {},
   typingPersonas: {},
@@ -2264,11 +2269,21 @@ function ensureGateway() {
         desiredChairByRoom.delete(ch)
         reSitAfterDisconnectRooms.delete(ch)
         delete state.sceneChairNotice[ch]
+        for (const k of Object.keys(state.sceneTables)) {
+          if (k.startsWith(ch + ':')) delete state.sceneTables[k]
+        }
         state.roomViewMode[ch] = 'chat'
       } else if (!state.roomViewMode[ch]) {
         state.roomViewMode[ch] = 'scene'
       }
       void actions.loadRoomScene(ch)
+    },
+    onSceneTableUpdated: (ch, table) => {
+      void actions.loadRoomScene(ch)
+      const key = `${ch}:${table}`
+      if (state.sceneTables[key]) {
+        void actions.loadSceneTable(ch, table)
+      }
     },
     onShipState: (serverId, picture) => {
       if (serverId !== state.currentServerId) return
@@ -2530,7 +2545,7 @@ export const actions = {
     sawServerRestartNotice = false
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
-    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.roster = {}
+    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.sceneTables = {}; state.sceneTableLoading = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     clearAllRoomReadMarkState()
@@ -4626,6 +4641,81 @@ export const actions = {
   setRoomViewMode(roomId: string, mode: 'scene' | 'chat') {
     if (!roomId) return
     state.roomViewMode[roomId] = mode
+  },
+
+  async loadSceneTable(roomId: string, table: string) {
+    if (!roomId || !table || !state.me) return null
+    const key = `${roomId}:${table}`
+    state.sceneTableLoading[key] = true
+    try {
+      const detail = await api.getSceneTable(roomId, table)
+      if (!state.me) return null
+      state.sceneTables[key] = detail
+      const sc = state.roomScenes[roomId]
+      if (sc?.tables) {
+        const idx = sc.tables.findIndex((t) => t.id === table)
+        if (idx >= 0) sc.tables[idx] = detail.table
+      }
+      return detail
+    } finally {
+      state.sceneTableLoading[key] = false
+    }
+  },
+
+  async addSceneTableItem(roomId: string, table: string, refKind: 'picture' | 'question' | 'task', refId: string) {
+    const res = await api.addSceneTableItem(roomId, table, refKind, refId)
+    await this.loadSceneTable(roomId, table)
+    return res.item
+  },
+
+  async removeSceneTableItem(roomId: string, table: string, itemId: string) {
+    const res = await api.removeSceneTableItem(roomId, table, itemId)
+    await this.loadSceneTable(roomId, table)
+    return res.item
+  },
+
+  async createSceneStickyNote(
+    roomId: string,
+    table: string,
+    body: { text: string; saidByKind?: 'human' | 'persona'; saidById?: string; sourceMessage?: string },
+  ) {
+    const res = await api.createSceneStickyNote(roomId, table, body)
+    await this.loadSceneTable(roomId, table)
+    return res.note
+  },
+
+  async confirmSceneStickyNote(roomId: string, table: string, noteId: string, version: number) {
+    try {
+      const res = await api.confirmSceneStickyNote(roomId, table, noteId, version)
+      await this.loadSceneTable(roomId, table)
+      return res.note
+    } catch (err) {
+      const apiErr = err as ApiError
+      if (apiErr?.status === 409) {
+        await this.loadSceneTable(roomId, table)
+      }
+      throw err
+    }
+  },
+
+  async updateSceneStickyNote(roomId: string, table: string, noteId: string, text: string, version?: number) {
+    try {
+      const res = await api.updateSceneStickyNote(roomId, table, noteId, text, version)
+      await this.loadSceneTable(roomId, table)
+      return res.note
+    } catch (err) {
+      const apiErr = err as ApiError
+      if (apiErr?.status === 409) {
+        await this.loadSceneTable(roomId, table)
+      }
+      throw err
+    }
+  },
+
+  async removeSceneStickyNote(roomId: string, table: string, noteId: string) {
+    const res = await api.removeSceneStickyNote(roomId, table, noteId)
+    await this.loadSceneTable(roomId, table)
+    return res.note
   },
 
   currentRoom(): Room | undefined {

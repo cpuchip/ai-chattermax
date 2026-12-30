@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { state, actions } from '../store'
-import type { ApiError, ChairSeat, Room, SceneDefinition, SceneLayer, SceneLayerStatus, ScenePlace } from '../api'
+import type { ApiError, ChairSeat, Room, SceneDefinition, SceneLayer, SceneLayerStatus, ScenePlace, SceneTableSummary } from '../api'
 import { SceneCameraController, type SceneCameraState } from '../lib/sceneCamera'
 import { defaultRoomScene, resolveRenderedLayers, resolveVisibleFigures } from '../lib/sceneDefaults'
+import SceneTableModal from './SceneTableModal.vue'
 
 const props = defineProps<{
   room: Room
@@ -20,6 +21,7 @@ let stageRO: ResizeObserver | null = null
 
 const brokenLayers = reactive<Record<string, boolean>>({})
 const selectedPlace = ref<string>('')
+const openTable = ref<{ id: string; label: string } | null>(null)
 const placeStatusMsg = ref<string>('')
 const STOP_FAILED_MSG = 'The agents are NOT stopped. Try again.'
 const STOP_TOO_FAILED_MSG = 'Could not add your stop. Try again.'
@@ -83,6 +85,12 @@ const removeConfirmOpen = ref(false)
 const sceneData = computed(() => state.roomScenes[props.room.id])
 const sceneDef = computed<SceneDefinition>(() => sceneData.value?.scene ?? defaultRoomScene())
 const layerStatuses = computed<SceneLayerStatus[]>(() => sceneData.value?.layerStatuses ?? [])
+const sceneTablesList = computed<SceneTableSummary[]>(() => sceneData.value?.tables ?? [])
+const tableSummaryById = computed(() => {
+  const m = new Map<string, SceneTableSummary>()
+  for (const t of sceneTablesList.value) m.set(t.id, t)
+  return m
+})
 const chairs = computed<ChairSeat[]>(() => sceneData.value?.chairs ?? [])
 const here = computed(() => sceneData.value?.here ?? [])
 const canEdit = computed(() => Boolean(sceneData.value?.canEdit))
@@ -237,8 +245,19 @@ const chairPlaces = computed(() =>
 )
 
 const tableAndLandmarkPlaces = computed(() =>
-  sceneDef.value.places.filter((p) => p.kind !== 'chair' && (p.kind !== 'figure' || (!p.personaId && (p.name === 'intercom' || p.name === 'kettle' || p.name === 'shelf')))),
+  sceneDef.value.places.filter((p) => p.kind !== 'chair' && p.kind !== 'figure'),
 )
+
+function tableSubtitle(p: ScenePlace): string {
+  if (p.open === false) return 'Not in use yet'
+  const s = tableSummaryById.value.get(p.name)
+  if (!s || (s.itemCount === 0 && s.noteCount === 0)) return 'Open'
+  const parts: string[] = []
+  if (s.itemCount > 0) parts.push(`${s.itemCount} ${s.itemCount === 1 ? 'item' : 'items'}`)
+  if (s.noteCount > 0) parts.push(`${s.noteCount} ${s.noteCount === 1 ? 'note' : 'notes'}`)
+  if (s.faintCount > 0) parts.push(`${s.faintCount} faint`)
+  return parts.join(' · ')
+}
 
 const connectedPeople = computed(() => here.value.filter((p) => p.kind === 'human'))
 const connectedAgents = computed(() =>
@@ -358,6 +377,7 @@ watch(
       lastPinchDist = 0
       dragMoved = false
       selectedPlace.value = ''
+      openTable.value = null
       placeStatusMsg.value = ''
       chairErr.value = ''
       workErr.value = ''
@@ -510,9 +530,11 @@ function focusPlace(p: ScenePlace) {
   selectedPlace.value = p.name
   camCtrl?.focusRect({ x: p.x, y: p.y, w: p.w, h: p.h })
   if (p.kind === 'table' && p.open === false) {
+    openTable.value = null
     placeStatusMsg.value = `${p.label || p.name}: not in use yet.`
   } else if (p.kind === 'table') {
     placeStatusMsg.value = `${p.label || p.name}: open table.`
+    openTable.value = { id: p.name, label: p.label || p.name }
   } else if (p.kind === 'window') {
     placeStatusMsg.value = `${p.label || p.name}: stars of finished tasks will appear here.`
   } else if (p.kind === 'door') {
@@ -520,6 +542,10 @@ function focusPlace(p: ScenePlace) {
   } else {
     placeStatusMsg.value = `${p.label || p.name} focused.`
   }
+}
+
+function closeTableModal() {
+  openTable.value = null
 }
 
 function onStagePlaceTap(p: ScenePlace) {
@@ -600,11 +626,18 @@ const removeSummary = computed(() => {
   const layersCount = sceneDef.value.layers.length
   const paintedCount = sceneDef.value.layers.filter((l) => Boolean(l.file && l.file.trim())).length
   const seatedCount = chairs.value.length
+  const tableItemsCount = sceneTablesList.value.reduce((acc, t) => acc + t.itemCount, 0)
+  const tableNotesCount = sceneTablesList.value.reduce((acc, t) => acc + t.noteCount, 0)
   const placeWord = placesCount === 1 ? 'place' : 'places'
   const layerWord = layersCount === 1 ? 'layer' : 'layers'
+  const itemWord = tableItemsCount === 1 ? 'item' : 'items'
+  const noteWord = tableNotesCount === 1 ? 'sticky note' : 'sticky notes'
   return {
     placesText: `${placesCount} ${placeWord} (chairs, tables, and landmarks) in this layout will be deleted.`,
     layersText: `${layersCount} ${layerWord} (${paintedCount} painted) will be removed.`,
+    tablesText: tableItemsCount > 0 || tableNotesCount > 0
+      ? `${tableItemsCount} ${itemWord} and ${tableNotesCount} ${noteWord} on the tables will go with the room.`
+      : '',
     chairsText: seatedCount > 0
       ? `All chairs in this room will be cleared right away (${seatedCount} seated right now).`
       : 'All chairs in this room will be cleared.',
@@ -889,8 +922,7 @@ const stageTransform = computed(() =>
               @click="onStagePlaceTap(p)"
             >
               <span class="cm-place-title">{{ p.label || p.name }}</span>
-              <span v-if="p.kind === 'table' && p.open === false" class="cm-place-sub">Not in use yet</span>
-              <span v-else-if="p.kind === 'table'" class="cm-place-sub">Open</span>
+              <span v-if="p.kind === 'table'" class="cm-place-sub">{{ tableSubtitle(p) }}</span>
             </button>
           </template>
 
@@ -989,8 +1021,7 @@ const stageTransform = computed(() =>
               @click="focusPlace(p)"
             >
               <span>{{ p.label || p.name }}</span>
-              <small v-if="p.kind === 'table' && p.open === false">Not in use yet</small>
-              <small v-else-if="p.kind === 'table'">Open</small>
+              <small v-if="p.kind === 'table'">{{ tableSubtitle(p) }}</small>
               <small v-else>{{ p.kind }}</small>
             </button>
           </div>
@@ -1055,6 +1086,7 @@ const stageTransform = computed(() =>
         <ul class="cm-scene-ul">
           <li class="cm-scene-li">{{ removeSummary.placesText }}</li>
           <li class="cm-scene-li">{{ removeSummary.layersText }}</li>
+          <li v-if="removeSummary.tablesText" class="cm-scene-li">{{ removeSummary.tablesText }}</li>
           <li class="cm-scene-li">{{ removeSummary.chairsText }}</li>
           <li class="cm-scene-li">Chat messages and uploaded pictures in #{{ room.name }} stay.</li>
         </ul>
@@ -1065,5 +1097,14 @@ const stageTransform = computed(() =>
         </div>
       </div>
     </div>
+
+    <SceneTableModal
+      v-if="openTable"
+      :room="room"
+      :table-id="openTable.id"
+      :table-label="openTable.label"
+      :is-phone="isPhoneLayout"
+      @close="closeTableModal"
+    />
   </section>
 </template>

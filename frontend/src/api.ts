@@ -134,11 +134,79 @@ export interface ScenePerson {
   paused?: boolean
   status?: string
 }
+export interface SceneTableSummary {
+  id: string
+  name: string
+  open: boolean
+  itemCount: number
+  noteCount: number
+  faintCount: number
+}
+export interface SceneTableItem {
+  id: string
+  table: string
+  refKind: 'picture' | 'question' | 'task'
+  refId: string
+  addedByKind: 'human' | 'persona'
+  addedById: string
+  addedByName: string
+  addedAt: string
+  removedAt?: string
+  removedByKind?: string
+  removedById?: string
+  removedByName?: string
+  missing?: boolean
+  missingText?: string
+  title?: string
+  fileUrl?: string
+  pictureNoteCount?: number
+  cardState?: string
+  taskState?: string
+  stuckReason?: string
+}
+export interface SceneStickyNote {
+  id: string
+  table: string
+  text: string
+  saidByKind: 'human' | 'persona'
+  saidById: string
+  saidByName: string
+  writtenByKind: 'human' | 'persona'
+  writtenById: string
+  writtenByName: string
+  sourceMessage?: string
+  sourceStatus?: '' | 'ok' | 'edited' | 'deleted'
+  sourceExcerpt?: string
+  state: 'firm' | 'faint'
+  version: number
+  tappedById?: string
+  tappedBy?: string
+  tappedAt?: string
+  editedAt?: string
+  editedByKind?: string
+  editedByName?: string
+  at: string
+  removedAt?: string
+  removedByKind?: string
+  removedById?: string
+  removedByName?: string
+}
+export interface SceneTableHistory {
+  items: SceneTableItem[]
+  notes: SceneStickyNote[]
+}
+export interface SceneTableDetail {
+  table: SceneTableSummary
+  items: SceneTableItem[]
+  notes: SceneStickyNote[]
+  history: SceneTableHistory
+}
 export interface RoomSceneResponse {
   exists: boolean
   canEdit: boolean
   scene?: SceneDefinition
   layerStatuses?: SceneLayerStatus[]
+  tables?: SceneTableSummary[]
   updatedBy?: string
   updatedAt?: string
   chairs: ChairSeat[]
@@ -1174,6 +1242,26 @@ export const api = {
     req<{ chairs: ChairSeat[]; here: ScenePerson[] }>('POST', `/api/rooms/${roomId}/scene/sit`, { chair }),
   standRoomSceneChair: (roomId: string) =>
     req<{ chairs: ChairSeat[]; here: ScenePerson[] }>('POST', `/api/rooms/${roomId}/scene/stand`),
+  listSceneTables: (roomId: string) =>
+    req<{ tables: SceneTableSummary[] }>('GET', `/api/rooms/${roomId}/scene/tables`),
+  getSceneTable: (roomId: string, table: string) =>
+    req<SceneTableDetail>('GET', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}`),
+  addSceneTableItem: (roomId: string, table: string, refKind: 'picture' | 'question' | 'task', refId: string) =>
+    req<{ item: SceneTableItem }>('POST', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/items`, { refKind, refId }),
+  removeSceneTableItem: (roomId: string, table: string, itemId: string) =>
+    req<{ item: SceneTableItem }>('DELETE', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/items/${encodeURIComponent(itemId)}`),
+  createSceneStickyNote: (
+    roomId: string,
+    table: string,
+    body: { text: string; saidByKind?: 'human' | 'persona'; saidById?: string; sourceMessage?: string },
+  ) =>
+    req<{ note: SceneStickyNote }>('POST', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes`, body),
+  confirmSceneStickyNote: (roomId: string, table: string, noteId: string, version: number) =>
+    req<{ note: SceneStickyNote }>('POST', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes/${encodeURIComponent(noteId)}/confirm`, { version }),
+  updateSceneStickyNote: (roomId: string, table: string, noteId: string, text: string, version?: number) =>
+    req<{ note: SceneStickyNote }>('PATCH', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes/${encodeURIComponent(noteId)}`, version ? { text, version } : { text }),
+  removeSceneStickyNote: (roomId: string, table: string, noteId: string) =>
+    req<{ note: SceneStickyNote }>('DELETE', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes/${encodeURIComponent(noteId)}`),
 
   // Server-backed per-user channel read marks and capped unread counts.
   serverUnreads: (serverId: string) =>

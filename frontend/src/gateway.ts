@@ -54,6 +54,7 @@ export interface GatewayHandlers {
   onCardChanged?: (channel: string, card: CardView) => void
   onSceneState?: (channel: string, chairs: ChairSeat[], here: ScenePerson[]) => void
   onSceneUpdated?: (channel: string, hasScene: boolean) => void
+  onSceneTableUpdated?: (channel: string, table: string) => void
   onShipState?: (serverId: string, state: ShipState) => void
   onShipKicked?: (serverId: string, reason: string) => void
   onShipAboard?: (serverId: string, count: number) => void
@@ -496,6 +497,11 @@ export class Gateway {
       case 'scene.updated':
         if (f.channel) {
           this.handlers.onSceneUpdated?.(f.channel, Boolean(f.hasScene))
+        }
+        break
+      case 'scene.table.updated':
+        if (f.channel && typeof f.table === 'string' && f.table) {
+          this.handlers.onSceneTableUpdated?.(f.channel, f.table)
         }
         break
       case 'ship.state':
