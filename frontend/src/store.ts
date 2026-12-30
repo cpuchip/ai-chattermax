@@ -1050,6 +1050,68 @@ function trimChannelTail(ch: string, limit = LIVE_MESSAGE_LIMIT): number {
   return drop
 }
 
+function compareServerMessages(a: Message, b: Message): number {
+  const aNum = typeof a.num === 'number' && a.num > 0 ? a.num : 0
+  const bNum = typeof b.num === 'number' && b.num > 0 ? b.num : 0
+  if (aNum > 0 && bNum > 0 && aNum !== bNum) return aNum - bNum
+  const aTs = Date.parse(a.ts)
+  const bTs = Date.parse(b.ts)
+  if (Number.isFinite(aTs) && Number.isFinite(bTs) && aTs !== bTs) return aTs - bTs
+  return 0
+}
+
+function insertServerMessageInOrder(list: Message[], msg: Message): boolean {
+  if (list.some((m) => m.id === msg.id)) return false
+  let i = list.length - 1
+  while (i >= 0) {
+    const cur = list[i]
+    if (cur.id.startsWith('local-')) {
+      i--
+      continue
+    }
+    if (compareServerMessages(cur, msg) > 0) {
+      i--
+      continue
+    }
+    break
+  }
+  const insertAt = i + 1
+  if (insertAt === list.length) {
+    list.push(msg)
+  } else {
+    list.splice(insertAt, 0, msg)
+  }
+  return true
+}
+
+function replaceLocalWithServerMessage(list: Message[], localIdx: number, msg: Message): boolean {
+  if (list.some((m) => m.id === msg.id)) {
+    list.splice(localIdx, 1)
+    return false
+  }
+  let fitsInPlace = true
+  for (let i = localIdx - 1; i >= 0; i--) {
+    const cur = list[i]
+    if (cur.id.startsWith('local-')) continue
+    if (compareServerMessages(cur, msg) > 0) fitsInPlace = false
+    break
+  }
+  if (fitsInPlace) {
+    for (let i = localIdx + 1; i < list.length; i++) {
+      const cur = list[i]
+      if (cur.id.startsWith('local-')) continue
+      if (compareServerMessages(cur, msg) < 0) fitsInPlace = false
+      break
+    }
+  }
+  if (fitsInPlace) {
+    list.splice(localIdx, 1, msg)
+    return true
+  }
+  list.splice(localIdx, 1)
+  return insertServerMessageInOrder(list, msg)
+}
+
 function reconcileIncomingMessage(ch: string, msg: Message) {
   if (msg.threadRootId) {
     const rootId = msg.threadRootId
@@ -1063,8 +1125,7 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
         clearPendingSend(pending.localId)
         const localIdx = tlist.findIndex((m) => m.id === pending.localId)
         if (localIdx !== -1) {
-          tlist.splice(localIdx, 1, msg)
-          replacedLocal = true
+          replacedLocal = replaceLocalWithServerMessage(tlist, localIdx, msg)
         }
       } else {
         const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
@@ -1079,11 +1140,8 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
         }
       }
     }
-    const alreadyKnown = !replacedLocal && tlist.some((m) => m.id === msg.id)
-    if (!replacedLocal && !alreadyKnown) {
-      tlist.push(msg)
-    }
-    if (replacedLocal || !alreadyKnown) {
+    const inserted = replacedLocal ? true : insertServerMessageInOrder(tlist, msg)
+    if (inserted) {
       const bumpRoot = (r: Message | undefined) => {
         if (!r) return
         r.thread = {
@@ -1114,10 +1172,10 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
       clearPendingSend(pending.localId)
       const localIdx = list.findIndex((m) => m.id === pending.localId)
       if (localIdx !== -1) {
-        list.splice(localIdx, 1, msg)
+        replaceLocalWithServerMessage(list, localIdx, msg)
         return
       }
-      if (!list.some((m) => m.id === msg.id)) list.push(msg)
+      insertServerMessageInOrder(list, msg)
       return
     }
     const putBack = findMatchingRecord(putBackSends, ch, msg, 5 * 60_000)
@@ -1128,7 +1186,7 @@ function reconcileIncomingMessage(ch: string, msg: Message) {
     }
     if (list.some((m) => m.id === msg.id)) return
   }
-  list.push(msg)
+  insertServerMessageInOrder(list, msg)
   const openCh = state.currentDMId || state.currentRoomId
   if ((state.ui.view !== 'chat' || openCh !== ch) && !state.viewingAround[ch] && list.length > LIVE_MESSAGE_LIMIT) {
     trimChannelTail(ch, LIVE_MESSAGE_LIMIT)
@@ -1152,11 +1210,7 @@ function reconcilePendingAgainstHistory(ch: string, topMsgs: Message[], replaceL
       if (replaceLocalsInPlace && list) {
         const idx = list.findIndex((item) => item.id === pending.localId)
         if (idx !== -1) {
-          if (list.some((item) => item.id === m.id)) {
-            list.splice(idx, 1)
-          } else {
-            list.splice(idx, 1, m)
-          }
+          replaceLocalWithServerMessage(list, idx, m)
         }
       }
       continue

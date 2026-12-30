@@ -621,4 +621,33 @@ describe('Unconfirmed sends: Not sent after 10s, Put it back, late confirmation,
     expect(rw.text()).toContain('It was sent after all.')
     rw.unmount()
   })
+
+  it('keeps channel and thread messages in server num order when simultaneous sends reconcile out of order', () => {
+    const incoming = (actions as unknown as { handleIncomingMessageForTest: (ch: string, m: Message) => void }).handleIncomingMessageForTest
+    const m27 = makeMsg('m-27', 'r1', 'before', { num: 27, ts: '2026-12-30T19:20:00Z', senderId: 'u2', sender: 'Bob' })
+    state.messages.r1 = [m27]
+
+    // 1. Alice sends optimistically, Bob's #28 arrives before Alice's #29 echo
+    actions.send('Alice simultaneous 1')
+    incoming('r1', makeMsg('m-28', 'r1', 'Bob simultaneous 1', { num: 28, ts: '2026-12-30T19:20:01Z', senderId: 'u2', sender: 'Bob' }))
+    incoming('r1', makeMsg('m-29', 'r1', 'Alice simultaneous 1', { num: 29, ts: '2026-12-30T19:20:02Z', senderId: 'u1', sender: 'Alice' }))
+    expect(state.messages.r1.map((m) => m.num)).toEqual([27, 28, 29])
+
+    // 2. Second simultaneous burst (#34 Bob, #35 Alice) + out-of-order incoming (#37 before #36)
+    actions.send('Alice simultaneous 2')
+    incoming('r1', makeMsg('m-34', 'r1', 'Bob simultaneous 2', { num: 34, ts: '2026-12-30T19:21:00Z', senderId: 'u2', sender: 'Bob' }))
+    incoming('r1', makeMsg('m-35', 'r1', 'Alice simultaneous 2', { num: 35, ts: '2026-12-30T19:21:01Z', senderId: 'u1', sender: 'Alice' }))
+    incoming('r1', makeMsg('m-37', 'r1', 'Bob 37', { num: 37, ts: '2026-12-30T19:21:03Z', senderId: 'u2', sender: 'Bob' }))
+    incoming('r1', makeMsg('m-36', 'r1', 'Bob 36', { num: 36, ts: '2026-12-30T19:21:02Z', senderId: 'u2', sender: 'Bob' }))
+    expect(state.messages.r1.map((m) => m.num)).toEqual([27, 28, 29, 34, 35, 36, 37])
+
+    // 3. Thread simultaneous send: Alice optimistic, Bob's #40 arrives, then Alice's #41 echo
+    state.threadRoots['m-27'] = m27
+    state.threadMessages['m-27'] = []
+    state.activeThread = { roomId: 'r1', rootId: 'm-27' }
+    actions.sendThreadReply('r1', 'm-27', 'Alice thread reply')
+    incoming('r1', makeMsg('m-40', 'r1', 'Bob thread reply', { num: 40, ts: '2026-12-30T19:22:00Z', senderId: 'u2', sender: 'Bob', threadRootId: 'm-27' }))
+    incoming('r1', makeMsg('m-41', 'r1', 'Alice thread reply', { num: 41, ts: '2026-12-30T19:22:01Z', senderId: 'u1', sender: 'Alice', threadRootId: 'm-27' }))
+    expect(state.threadMessages['m-27'].map((m) => m.num)).toEqual([40, 41])
+  })
 })
