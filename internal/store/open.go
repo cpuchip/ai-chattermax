@@ -70,9 +70,13 @@ func emptyOpenBoard(serverID string, now time.Time) OpenBoard {
 	}
 }
 
-func (s *Store) accessibleRoomsForOpen(ctx context.Context, actor TaskActor, serverID string) ([]openRoomMeta, error) {
+func (s *Store) accessibleRoomsForOpen(ctx context.Context, actor TaskActor, serverID, roomID string) ([]openRoomMeta, error) {
 	serverID = strings.TrimSpace(serverID)
+	roomID = strings.TrimSpace(roomID)
 	if serverID != "" && !isValidUUID(serverID) {
+		return nil, nil
+	}
+	if roomID != "" && !isValidUUID(roomID) {
 		return nil, nil
 	}
 	var rows interface {
@@ -83,7 +87,19 @@ func (s *Store) accessibleRoomsForOpen(ctx context.Context, actor TaskActor, ser
 	}
 	var err error
 	if actor.Kind == "user" {
-		if serverID != "" {
+		if roomID != "" {
+			rows, err = s.pool.Query(ctx, `
+				SELECT r.id::text, r.server_id::text, sv.name, r.name, r.visibility, r.room_kind,
+				       r.working_paused, COALESCE(np.mode, '')
+				FROM rooms r
+				JOIN servers sv ON sv.id = r.server_id
+				JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = $1
+				LEFT JOIN room_notification_prefs np ON np.room_id = r.id AND np.user_id = $1
+				WHERE r.id = $2
+				  AND (r.visibility = 'public'
+				       OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $1))
+				ORDER BY sv.name, r.name`, actor.ID, roomID)
+		} else if serverID != "" {
 			rows, err = s.pool.Query(ctx, `
 				SELECT r.id::text, r.server_id::text, sv.name, r.name, r.visibility, r.room_kind,
 				       r.working_paused, COALESCE(np.mode, '')
@@ -166,7 +182,17 @@ func (s *Store) ListOpenForUser(ctx context.Context, userID, serverID string) (O
 	if !isValidUUID(userID) {
 		return emptyOpenBoard(serverID, now), nil
 	}
-	return s.listOpen(ctx, TaskActor{Kind: "user", ID: userID}, serverID, now)
+	return s.listOpen(ctx, TaskActor{Kind: "user", ID: userID}, serverID, "", now)
+}
+
+// ListOpenForUserInRoom returns the live per-viewer OpenBoard scoped to a single
+// accessible room (used for the gray room's private chair view).
+func (s *Store) ListOpenForUserInRoom(ctx context.Context, userID, roomID string) (OpenBoard, error) {
+	now := time.Now()
+	if !isValidUUID(userID) || !isValidUUID(roomID) {
+		return emptyOpenBoard("", now), nil
+	}
+	return s.listOpen(ctx, TaskActor{Kind: "user", ID: userID}, "", roomID, now)
 }
 
 // ListOpenForPersona returns the live read-only OpenBoard for a persona across
@@ -176,15 +202,15 @@ func (s *Store) ListOpenForPersona(ctx context.Context, personaID, serverID stri
 	if !isValidUUID(personaID) {
 		return emptyOpenBoard(serverID, now), nil
 	}
-	return s.listOpen(ctx, TaskActor{Kind: "persona", ID: personaID}, serverID, now)
+	return s.listOpen(ctx, TaskActor{Kind: "persona", ID: personaID}, serverID, "", now)
 }
 
-func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID string, now time.Time) (OpenBoard, error) {
+func (s *Store) listOpen(ctx context.Context, actor TaskActor, serverID, roomID string, now time.Time) (OpenBoard, error) {
 	serverID = strings.TrimSpace(serverID)
 	board := emptyOpenBoard(serverID, now)
 	forPersona := actor.Kind == "persona"
 
-	rooms, err := s.accessibleRoomsForOpen(ctx, actor, serverID)
+	rooms, err := s.accessibleRoomsForOpen(ctx, actor, serverID, roomID)
 	if err != nil {
 		return OpenBoard{}, err
 	}

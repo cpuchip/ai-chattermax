@@ -30,6 +30,7 @@ func (a *API) SetSceneHub(h SceneHub) { a.sceneHub = h }
 // so persona-key vs human-cookie auth is enforced explicitly with 401/403/404.
 func (a *API) RegisterSceneRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/rooms/{id}/scene", a.getRoomScene)
+	mux.HandleFunc("GET /api/rooms/{id}/scene/chair", a.getRoomSceneChair)
 	mux.HandleFunc("PUT /api/rooms/{id}/scene", a.putRoomScene)
 	mux.HandleFunc("DELETE /api/rooms/{id}/scene", a.deleteRoomScene)
 	mux.HandleFunc("POST /api/rooms/{id}/scene/sit", a.sitRoomSceneChair)
@@ -171,6 +172,54 @@ func (a *API) getRoomScene(w http.ResponseWriter, r *http.Request) {
 		"chairs":        chairs,
 		"here":          here,
 	})
+}
+
+// getRoomSceneChair returns ONLY the signed-in person's private waiting items
+// and live room situation (stuck/working/finished) for this room.
+// Agents, strangers, and removed members never see what waits at a person's chair.
+func (a *API) getRoomSceneChair(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" || strings.TrimSpace(r.URL.Query().Get("key")) != "" {
+		writeErr(w, http.StatusForbidden, "what waits at a chair is for a person")
+		return
+	}
+	var user *store.User
+	if u, ok := auth.UserFrom(r.Context()); ok && u.ID != "" {
+		user = &u
+	} else if a.cardUserResolver != nil {
+		if u, ok := a.cardUserResolver(r); ok && u.ID != "" {
+			user = &u
+		}
+	}
+	if user == nil {
+		writeErr(w, http.StatusUnauthorized, "sign in required")
+		return
+	}
+
+	roomID := r.PathValue("id")
+	if _, err := a.store.GetRoom(r.Context(), roomID); err != nil {
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	canAccess, aerr := a.store.UserCanAccessRoom(r.Context(), roomID, user.ID)
+	if aerr != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
+	if !canAccess {
+		if a.sceneHub != nil {
+			a.sceneHub.UnsubscribeUserChannel(user.ID, roomID)
+		}
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+
+	board, err := a.store.ListOpenForUserInRoom(r.Context(), user.ID, roomID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not load chair items")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, board)
 }
 
 func (a *API) putRoomScene(w http.ResponseWriter, r *http.Request) {
