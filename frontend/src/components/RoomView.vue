@@ -1569,7 +1569,7 @@ function onVisibilityChange() {
   if (document.hidden) stopTypingNow()
   else {
     scheduleCallIndicatorCheck()
-    if (activeCh.value && nearBottom.value) saveLastRead(activeCh.value)
+    if (activeCh.value && (nearBottom.value || showSceneRoom.value)) saveLastRead(activeCh.value)
   }
 }
 onMounted(() => {
@@ -2721,9 +2721,10 @@ function canMarkRoomReadNow(ch: string): boolean {
   if (!ch || dm.value) return false
   if (state.shipOpen) return false
   if (state.ui.view !== 'chat' || state.currentRoomId !== ch || state.currentDMId) return false
-  if (showSceneRoom.value) return false
-  if (state.viewingAround[ch] || hasPendingHighlightFor(ch) || jumpedInRoom.value) return false
-  if (!nearBottom.value) return false
+  if (!showSceneRoom.value) {
+    if (state.viewingAround[ch] || hasPendingHighlightFor(ch) || jumpedInRoom.value) return false
+    if (!nearBottom.value) return false
+  }
   if (typeof document !== 'undefined' && document.hidden) return false
   if (state.ui.drawer) return false
   return true
@@ -3044,13 +3045,13 @@ watch(activeCh, async (ch, prevCh) => {
     return
   }
   if (scroller.value && nearBottom.value) scroller.value.scrollTop = scroller.value.scrollHeight
-  if (ch && nearBottom.value) saveLastRead(ch)
+  if (ch && (nearBottom.value || showSceneRoom.value)) saveLastRead(ch)
 }, { immediate: true })
 
 watch(
   () => [state.ui.view, state.ui.drawer, showSceneRoom.value, state.shipOpen] as const,
   () => {
-    if (activeCh.value && nearBottom.value) saveLastRead(activeCh.value)
+    if (activeCh.value && (nearBottom.value || showSceneRoom.value)) saveLastRead(activeCh.value)
   },
 )
 
@@ -3147,7 +3148,7 @@ watch(
       newest.id !== prevLastAnyId &&
       actions.isFreshLocalSend(newest.id),
     )
-    if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew) {
+    if ((!oldLen && !jumpedInRoom.value) || nearBottom.value || isOwnNew || showSceneRoom.value) {
       nearBottom.value = true
       if (canTrimActiveWindow(activeCh.value) && list.length > LIVE_MESSAGE_LIMIT) {
         actions.trimLiveWindow(activeCh.value, LIVE_MESSAGE_LIMIT)

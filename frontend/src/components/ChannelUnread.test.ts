@@ -5,6 +5,7 @@ import Shell from './Shell.vue'
 import RoomView from './RoomView.vue'
 import { actions, state } from '../store'
 import { api, type ApiError, type Message, type Room } from '../api'
+import { defaultRoomScene } from '../lib/sceneDefaults'
 
 function makeMsg(num: number, roomId = 'r2', senderId = 'u-bob', sender = 'Bob'): Message {
   return {
@@ -784,5 +785,69 @@ describe('Channel list unread counts and read marks', () => {
     expect(localStorage.getItem('cm.lastRead.r1')).toBeNull()
     expect(localStorage.getItem('cm.lastRead.r2')).toBeNull()
     expect(localStorage.getItem('cm.theme')).toBe('bridge')
+  })
+
+  it('marks incoming active-channel messages read while viewing the channel gray room, and holds unread when hidden or drawer open', async () => {
+    vi.useFakeTimers()
+    try {
+      const markSpy = vi.spyOn(api, 'markRoomRead').mockImplementation(async (roomId, body) => ({
+        roomId,
+        hasReadMark: true,
+        lastReadNum: body.messageNum ?? 11,
+        lastReadId: body.messageId ?? 'm-r1-11',
+        unreadCount: 0,
+        countedToNum: body.messageNum ?? 11,
+      }))
+      vi.spyOn(api, 'getRoomScene').mockResolvedValue({
+        exists: true,
+        roomId: 'r1',
+        scene: defaultRoomScene(),
+      } as never)
+
+      // Enable gray room on r1 (#general / #porch) and open it in scene mode
+      state.rooms[0].hasScene = true
+      state.roomViewMode = { r1: 'scene' }
+      state.currentRoomId = 'r1'
+      state.roomReadMarks.r1 = { hasMark: true, lastReadNum: 10, lastReadId: 'm-r1-10' }
+      state.roomUnread.r1 = 0
+      state.messages.r1 = [makeMsg(10, 'r1')]
+
+      const w = mount(RoomView)
+      await flushPromises()
+      expect(w.find('[data-testid="scene-chatbar"]').exists()).toBe(true)
+      markSpy.mockClear()
+
+      // Live message arrives while sitting in the gray room (live bottom strip shows it)
+      state.roomUnread.r1 = 1
+      state.messages.r1 = [...state.messages.r1, makeMsg(11, 'r1', 'u-bob', 'Bob')]
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(state.roomUnread.r1).toBe(0)
+      expect(markSpy).toHaveBeenCalledWith('r1', { messageId: 'm-r1-11', messageNum: 11 }, expect.any(Object))
+
+      // When the mobile drawer is open over the gray room, incoming messages must NOT be marked read
+      markSpy.mockClear()
+      state.ui.drawer = true
+      state.roomUnread.r1 = 1
+      state.messages.r1 = [...state.messages.r1, makeMsg(12, 'r1', 'u-bob', 'Bob')]
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(state.roomUnread.r1).toBe(1)
+      expect(markSpy).not.toHaveBeenCalled()
+
+      // Closing the drawer while still in the gray room marks the room read immediately
+      state.ui.drawer = false
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(state.roomUnread.r1).toBe(0)
+      expect(markSpy).toHaveBeenCalledWith('r1', { messageId: 'm-r1-12', messageNum: 12 }, expect.any(Object))
+
+      w.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
