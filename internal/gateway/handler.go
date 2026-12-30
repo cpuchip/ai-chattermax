@@ -123,7 +123,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		subs:       make(map[string]bool),
 	}
 	h.hub.register(c)
-	c.enqueue(marshal(readyFrame{Type: "ready", Session: who, Version: h.version}))
+	c.enqueue(marshal(readyFrame{Type: "ready", Session: who, Version: h.version, BootID: h.hub.BootID()}))
 
 	go c.writePump()
 	h.readPump(c, human, persona)

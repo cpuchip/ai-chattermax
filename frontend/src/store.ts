@@ -1321,6 +1321,13 @@ const pendingVerifications = new Map<string, Promise<void>>()
 const desiredChairByRoom = new Map<string, string>()
 const reSitAfterDisconnectRooms = new Set<string>()
 const pendingReSitRooms = new Set<string>()
+let lastServerBootId: string | null = null
+let sawServerRestartNotice = false
+
+function chairLabelForRoom(roomId: string, chairName: string): string {
+  const place = state.roomScenes[roomId]?.scene?.places.find((p) => p.name === chairName)
+  return place?.label || chairName
+}
 
 async function tryAutoReSit(roomId: string) {
   if (!roomId || !state.me || pendingReSitRooms.has(roomId)) return
@@ -1342,10 +1349,11 @@ async function tryAutoReSit(roomId: string) {
     const status = (err as ApiError)?.status
     if (status === 409) {
       desiredChairByRoom.delete(roomId)
+      const label = chairLabelForRoom(roomId, chair)
       const takenBy = state.roomScenes[roomId]?.chairs.find((c) => c.chair === chair)?.name
       state.sceneChairNotice[roomId] = takenBy
-        ? `${chair} was taken by ${takenBy} while reconnecting.`
-        : `Someone else sat in ${chair} while reconnecting.`
+        ? `${label} was taken by ${takenBy} while reconnecting.`
+        : `Someone else sat in ${label} while reconnecting.`
     } else if (status === 400 || status === 404) {
       desiredChairByRoom.delete(roomId)
     }
@@ -1825,8 +1833,35 @@ function ensureGateway() {
   }
   let hadConnected = false
   gateway = new Gateway({
-    onReady: (_who, version) => {
+    onReady: (_who, version, bootId) => {
       noteServerVersion(version)
+      const serverRestarted = Boolean(
+        (lastServerBootId && bootId && bootId !== lastServerBootId) || sawServerRestartNotice,
+      )
+      if (bootId) lastServerBootId = bootId
+      sawServerRestartNotice = false
+      if (reSitAfterDisconnectRooms.size > 0) {
+        const roomsToSettle = [...reSitAfterDisconnectRooms]
+        for (const rid of roomsToSettle) {
+          if (!serverRestarted) {
+            reSitAfterDisconnectRooms.delete(rid)
+            void actions.loadRoomScene(rid).then(() => {
+              const sc = state.roomScenes[rid]
+              const meId = state.me?.id
+              if (!sc || !meId) return
+              const mySeat = sc.chairs.find((c) => c.userId === meId)
+              if (mySeat) desiredChairByRoom.set(rid, mySeat.chair)
+              else desiredChairByRoom.delete(rid)
+            })
+            continue
+          }
+          void actions.loadRoomScene(rid)
+            .then(() => tryAutoReSit(rid))
+            .finally(() => {
+              reSitAfterDisconnectRooms.delete(rid)
+            })
+        }
+      }
     },
     onStatus: (c) => {
       state.connected = c
@@ -1869,11 +1904,9 @@ function ensureGateway() {
             void actions.loadPins(rid)
             void actions.loadRoomTasks(rid)
             void actions.loadRoomCards(rid)
-            void actions.loadRoomScene(rid).then(() => {
-              if (reSitAfterDisconnectRooms.delete(rid)) {
-                return tryAutoReSit(rid)
-              }
-            })
+            if (!reSitAfterDisconnectRooms.has(rid)) {
+              void actions.loadRoomScene(rid)
+            }
           }
           if (state.activeThread) {
             void actions.refreshActiveThread()
@@ -1885,6 +1918,7 @@ function ensureGateway() {
     },
     onNotice: (n) => {
       if (n.code === 'restarting') {
+        sawServerRestartNotice = true
         state.restarting = true
         state.restartNote = n.message || 'Back in a minute'
       } else if ((n.code === 'agent_offline' || n.code === 'ambiguous_mention') && n.message) {
@@ -2492,6 +2526,8 @@ export const actions = {
     desiredChairByRoom.clear()
     reSitAfterDisconnectRooms.clear()
     pendingReSitRooms.clear()
+    lastServerBootId = null
+    sawServerRestartNotice = false
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
     state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.roster = {}

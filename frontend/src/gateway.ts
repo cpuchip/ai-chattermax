@@ -12,7 +12,7 @@ export interface ServerNotice {
 }
 
 export interface GatewayHandlers {
-  onReady?: (who: Participant, version?: string) => void
+  onReady?: (who: Participant, version?: string, bootId?: string) => void
   onMessage?: (channel: string, msg: Message) => void
   onMessageEdited?: (channel: string, msg: Message, changeSeq?: number) => void
   onMessageDeleted?: (channel: string, messageId: string, deletedAt: string, removedAttachmentIds?: string[], removedNoteIds?: string[], changeSeq?: number, threadRootId?: string, thread?: ThreadSummary | null) => void
@@ -283,7 +283,11 @@ export class Gateway {
     let f: any
     try { f = JSON.parse(data) } catch { return }
     switch (f.type) {
-      case 'ready': this.handlers.onReady?.(f.session, typeof f.version === 'string' ? f.version : undefined); break
+      case 'ready': this.handlers.onReady?.(
+        f.session,
+        typeof f.version === 'string' ? f.version : undefined,
+        typeof f.bootId === 'string' ? f.bootId : undefined,
+      ); break
       case 'message': this.handlers.onMessage?.(f.channel, f.message); break
       case 'message.edited':
         if (f.message) {

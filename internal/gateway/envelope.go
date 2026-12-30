@@ -111,6 +111,7 @@ type readyFrame struct {
 	Type    string      `json:"type"` // "ready"
 	Session Participant `json:"session"`
 	Version string      `json:"version,omitempty"`
+	BootID  string      `json:"bootId,omitempty"`
 }
 
 type messageFrame struct {

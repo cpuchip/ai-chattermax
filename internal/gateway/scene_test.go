@@ -216,3 +216,27 @@ func TestSceneAwaySentToPeopleOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestHubBootIDDistinctAndMarshaledInReady(t *testing.T) {
+	h1 := NewHub()
+	h2 := NewHub()
+	if h1.BootID() == "" || h2.BootID() == "" {
+		t.Fatalf("expected non-empty boot IDs, got %q and %q", h1.BootID(), h2.BootID())
+	}
+	if h1.BootID() == h2.BootID() {
+		t.Fatalf("expected distinct boot IDs across hub restarts, both got %q", h1.BootID())
+	}
+	raw := marshal(readyFrame{
+		Type:    "ready",
+		Session: Participant{ID: "u1", Name: "Alice", Kind: "human"},
+		Version: "test",
+		BootID:  h1.BootID(),
+	})
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal readyFrame: %v", err)
+	}
+	if decoded["bootId"] != h1.BootID() {
+		t.Fatalf("readyFrame bootId = %v, want %q", decoded["bootId"], h1.BootID())
+	}
+}

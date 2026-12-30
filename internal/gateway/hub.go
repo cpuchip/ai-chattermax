@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"sync"
 	"time"
@@ -46,6 +48,15 @@ type Hub struct {
 	roomPeopleOnly   func(ctx context.Context, roomID string) (bool, error)
 	shipMgr          *ShipManager
 	nowFn            func() time.Time
+	bootID           string
+}
+
+func newBootID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return time.Now().UTC().Format("20060102150405.000000000")
+	}
+	return hex.EncodeToString(b[:])
 }
 
 // NewHub builds an empty hub.
@@ -57,7 +68,17 @@ func NewHub() *Hub {
 		chairs:     make(map[string]map[string]*chairRecord),
 		peopleOnly: make(map[string]bool),
 		dmChans:    make(map[string]bool),
+		bootID:     newBootID(),
 	}
+}
+
+// BootID returns the unique identifier for this Hub instance so clients can
+// tell a server restart apart from a transient client-side line break.
+func (h *Hub) BootID() string {
+	if h == nil {
+		return ""
+	}
+	return h.bootID
 }
 
 func (h *Hub) markChannelDM(channel string) {

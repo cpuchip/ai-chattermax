@@ -125,7 +125,7 @@ describe('Room scene chair auto-resit vs cross-device stand-up (Fault B)', () =>
     expect(sitSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('DOES re-sit once after this page disconnects and reconnects (e.g. server restart)', async () => {
+  it('DOES re-sit once after a server restart (new bootId in ready)', async () => {
     vi.useFakeTimers()
     const getSceneSpy = vi.spyOn(api, 'getRoomScene').mockResolvedValue({ ...sampleScene, chairs: [], here: [] })
     const sitSpy = vi.spyOn(api, 'sitRoomSceneChair').mockResolvedValue({
@@ -136,21 +136,93 @@ describe('Room scene chair auto-resit vs cross-device stand-up (Fault B)', () =>
     await actions.afterAuth()
     await flushPromises()
     const ws1 = FakeWS.instances[0]
+    ws1.receive({ type: 'ready', session: { id: 'u1', name: 'Alice', kind: 'human' }, bootId: 'boot-1' })
+    await flushPromises()
 
     // Sit on PC.
     await actions.sitInChair('r1', 'chair-1')
     expect(sitSpy).toHaveBeenCalledTimes(1)
 
-    // Server restarts -> PC's socket drops and reconnects.
+    // Server restarts -> PC's socket drops and reconnects with a NEW bootId.
     getSceneSpy.mockResolvedValue({ ...sampleScene, chairs: [], here: [] })
     ws1.close()
     await vi.advanceTimersByTimeAsync(2500)
     await flushPromises()
     expect(FakeWS.instances.length).toBeGreaterThanOrEqual(2)
     const ws2 = FakeWS.instances[FakeWS.instances.length - 1]
-
-    // Even if server pushes empty scene.state before/during reconnect, PC asks for chair-1 once.
+    ws2.receive({ type: 'ready', session: { id: 'u1', name: 'Alice', kind: 'human' }, bootId: 'boot-2' })
     ws2.receive({ type: 'scene.state', channel: 'r1', chairs: [], here: [{ id: 'u1', name: 'Alice', kind: 'human' }] })
+    await flushPromises()
+
+    expect(sitSpy).toHaveBeenCalledTimes(2)
+    expect(sitSpy).toHaveBeenLastCalledWith('r1', 'chair-1')
+  })
+
+  it('point 5: does NOT re-sit when PC line drops without server restart (standing up on phone while PC is offline is respected)', async () => {
+    vi.useFakeTimers()
+    const getSceneSpy = vi.spyOn(api, 'getRoomScene').mockResolvedValue({ ...sampleScene, chairs: [], here: [] })
+    const sitSpy = vi.spyOn(api, 'sitRoomSceneChair').mockResolvedValue({
+      chairs: [{ chair: 'chair-1', userId: 'u1', name: 'Alice', state: 'sitting', satAt: '2026-12-29T12:00:00Z' }],
+      here: [{ id: 'u1', name: 'Alice', kind: 'human', chair: 'chair-1', state: 'sitting' }],
+    })
+
+    await actions.afterAuth()
+    await flushPromises()
+    const ws1 = FakeWS.instances[0]
+    ws1.receive({ type: 'ready', session: { id: 'u1', name: 'Alice', kind: 'human' }, bootId: 'boot-1' })
+    await flushPromises()
+
+    // Sit on PC.
+    await actions.sitInChair('r1', 'chair-1')
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+
+    // PC line drops; while offline, user stands up on phone so server now reports empty chairs
+    // on the SAME server bootId.
+    getSceneSpy.mockResolvedValue({ ...sampleScene, chairs: [], here: [{ id: 'u1', name: 'Alice', kind: 'human' }] })
+    ws1.close()
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    const ws2 = FakeWS.instances[FakeWS.instances.length - 1]
+    ws2.receive({ type: 'ready', session: { id: 'u1', name: 'Alice', kind: 'human' }, bootId: 'boot-1' })
+    ws2.receive({ type: 'scene.state', channel: 'r1', chairs: [], here: [{ id: 'u1', name: 'Alice', kind: 'human' }] })
+    await flushPromises()
+
+    // Must NOT undo the phone's stand-up.
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+    expect(state.roomScenes['r1']?.chairs).toEqual([])
+  })
+
+  it('settles all marked rooms on reconnect even when viewing a different room', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(api, 'rooms').mockResolvedValue([
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', hasScene: true },
+      { id: 'r2', serverId: 's1', slug: 'other', name: 'other', visibility: 'public', hasScene: true },
+    ])
+    const getSceneSpy = vi.spyOn(api, 'getRoomScene').mockResolvedValue({ ...sampleScene, chairs: [], here: [] })
+    const sitSpy = vi.spyOn(api, 'sitRoomSceneChair').mockResolvedValue({
+      chairs: [{ chair: 'chair-1', userId: 'u1', name: 'Alice', state: 'sitting', satAt: '2026-12-29T12:00:00Z' }],
+      here: [{ id: 'u1', name: 'Alice', kind: 'human', chair: 'chair-1', state: 'sitting' }],
+    })
+
+    await actions.afterAuth()
+    await flushPromises()
+    const ws1 = FakeWS.instances[0]
+    ws1.receive({ type: 'ready', session: { id: 'u1', name: 'Alice', kind: 'human' }, bootId: 'boot-1' })
+    await flushPromises()
+
+    // Sit in r1, then switch to viewing r2.
+    await actions.sitInChair('r1', 'chair-1')
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+    actions.selectRoom('r2')
+    await flushPromises()
+
+    // Server restarts while viewing r2 -> r1 must still be settled and re-sat.
+    getSceneSpy.mockResolvedValue({ ...sampleScene, chairs: [], here: [] })
+    ws1.close()
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    const ws2 = FakeWS.instances[FakeWS.instances.length - 1]
+    ws2.receive({ type: 'ready', session: { id: 'u1', name: 'Alice', kind: 'human' }, bootId: 'boot-2' })
     await flushPromises()
 
     expect(sitSpy).toHaveBeenCalledTimes(2)
