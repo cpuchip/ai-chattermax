@@ -138,6 +138,9 @@ func (a *API) removeRoomMember(w http.ResponseWriter, r *http.Request) {
 		a.writeRoomMemberErr(w, err)
 		return
 	}
+	if a.callMgr != nil {
+		a.callMgr.KickUserFromRoom(r.Context(), targetID, roomID, "access_revoked", "You were removed from this channel.")
+	}
 	if a.syncer != nil {
 		a.syncer.UnsubscribeUserChannel(targetID, roomID)
 		for _, pid := range res.RemovedPersonaIDs {

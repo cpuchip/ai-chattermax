@@ -24,8 +24,8 @@ func TestSPAHandlerProtectiveHeaders(t *testing.T) {
 		if got := rec.Header().Get("Content-Security-Policy"); got != spaCSP {
 			t.Fatalf("%s: Content-Security-Policy = %q, want %q", path, got, spaCSP)
 		}
-		if got := rec.Header().Get("Permissions-Policy"); got != "microphone=(self)" {
-			t.Fatalf("%s: Permissions-Policy = %q, want %q", path, got, "microphone=(self)")
+		if got := rec.Header().Get("Permissions-Policy"); got != "microphone=(self), camera=(self), display-capture=(self)" {
+			t.Fatalf("%s: Permissions-Policy = %q, want %q", path, got, "microphone=(self), camera=(self), display-capture=(self)")
 		}
 		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 			t.Fatalf("%s: X-Frame-Options = %q, want %q", path, got, "DENY")

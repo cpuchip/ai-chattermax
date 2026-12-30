@@ -27,6 +27,8 @@ type Service struct {
 	// OnLogin, if set, runs after a successful login (e.g. give a brand-new user
 	// their own server). Best-effort — errors are ignored.
 	OnLogin func(ctx context.Context, user store.User)
+	// OnLogout, if set, runs when a human signs out so active calls can evict them immediately.
+	OnLogout func(ctx context.Context, userID string)
 }
 
 // NewService builds the auth service.
@@ -111,6 +113,11 @@ func (s *Service) LoginHandler(w http.ResponseWriter, r *http.Request) {
 // LogoutHandler revokes the session and clears the cookie.
 func (s *Service) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
+		if s.OnLogout != nil {
+			if u, ok, err := s.store.SessionUser(r.Context(), c.Value); err == nil && ok && u.ID != "" {
+				s.OnLogout(r.Context(), u.ID)
+			}
+		}
 		_ = s.store.DeleteSession(r.Context(), c.Value)
 	}
 	s.clearSessionCookie(w)

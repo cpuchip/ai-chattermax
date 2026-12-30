@@ -6,6 +6,7 @@ package gateway
 import (
 	"encoding/json"
 
+	"github.com/cpuchip/ai-chattermax/internal/call"
 	"github.com/cpuchip/ai-chattermax/internal/giphy"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
@@ -21,7 +22,8 @@ import (
 // "persona.paused", "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
 // "attachment.removed", "emoji.changed", "user.avatar", "scene.state",
-// "scene.updated", "scene.table.updated", "ship.state", "ship.kicked", "ship.aboard", "error".
+// "scene.updated", "scene.table.updated", "ship.state", "ship.kicked", "ship.aboard",
+// "call.state", "call.kicked", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -369,6 +371,20 @@ type taskChangedFrame struct {
 	Type    string         `json:"type"` // "task.changed"
 	Channel string         `json:"channel"`
 	Task    store.TaskView `json:"task"`
+}
+
+type callStateFrame struct {
+	Type    string         `json:"type"` // "call.state"
+	Channel string         `json:"channel"`
+	Call    call.CallState `json:"call"`
+}
+
+type callKickedFrame struct {
+	Type     string `json:"type"` // "call.kicked"
+	Channel  string `json:"channel"`
+	Reason   string `json:"reason"`
+	Message  string `json:"message"`
+	TicketID string `json:"ticketId,omitempty"`
 }
 
 type errorFrame struct {

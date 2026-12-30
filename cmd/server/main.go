@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 	static "github.com/cpuchip/ai-chattermax"
 	"github.com/cpuchip/ai-chattermax/internal/auth"
 	"github.com/cpuchip/ai-chattermax/internal/bridge"
+	"github.com/cpuchip/ai-chattermax/internal/call"
 	"github.com/cpuchip/ai-chattermax/internal/config"
 	"github.com/cpuchip/ai-chattermax/internal/db"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
@@ -363,6 +365,41 @@ func main() {
 		api.SetShip(shipAsset, shipMgr.AboardCount, authService.UserFromRequest)
 		log.Printf("shared ship ready (server=%s)", shipAsset.ServerID)
 	}
+	callQuiet, qerr := call.NewQuietCoordinator(call.QuietConfig{
+		Keys:           cfg.CallQuietKeys,
+		TrustedProxies: trustedProxies,
+	})
+	if qerr != nil {
+		log.Printf("call quiet coordinator disabled (%v)", qerr)
+	}
+	var callMaxDur, callWarnBefore time.Duration
+	if s := strings.TrimSpace(os.Getenv("CALL_MAX_DURATION_SEC")); s != "" {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			callMaxDur = time.Duration(n) * time.Second
+		}
+	}
+	if s := strings.TrimSpace(os.Getenv("CALL_WARN_BEFORE_SEC")); s != "" {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			callWarnBefore = time.Duration(n) * time.Second
+		}
+	}
+	callMgr := call.NewManager(call.ManagerConfig{
+		URL:         cfg.CallURL,
+		Key:         cfg.CallKey,
+		Secret:      cfg.CallSecret,
+		MaxDuration: callMaxDur,
+		WarnBefore:  callWarnBefore,
+	}, st, hub, callQuiet)
+	var callProxy *call.Proxy
+	if callMgr != nil {
+		callProxy = call.NewProxy(callMgr, authService.UserFromRequest)
+		authService.OnLogout = func(lctx context.Context, userID string) {
+			callMgr.KickUserEverywhere(lctx, userID, "signed_out", "You signed out.")
+		}
+		callMgr.Start(ctx)
+		log.Printf("calls enabled")
+	}
+	api.SetCallService(callMgr, callQuiet, callProxy)
 	protectedHandler := authService.Required(protected)
 
 	staticFS, err := static.FS()
@@ -419,6 +456,7 @@ func main() {
 	api.RegisterAttachPublic(root)                                                      // one-button connect start/poll/cancel/claim
 	api.RegisterSceneRoutes(root)                                                       // per-channel room scenes and chairs
 	api.RegisterShipPublic(root)                                                        // shared ship HTML (people members only; agents 403; others 404)
+	api.RegisterCallPublic(root)                                                        // /call/quiet (Ed25519) + /call/rtc* authenticated door (404 otherwise)
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
 	}
@@ -446,6 +484,12 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	if callMgr != nil {
+		callMgr.Stop()
+	}
+	if callQuiet != nil {
+		callQuiet.Stop()
+	}
 	if shipMgr != nil {
 		shipMgr.Stop()
 	}
@@ -493,7 +537,7 @@ const spaCSP = "frame-ancestors 'none'; script-src 'self'; worker-src 'self'; ob
 func spaHandler(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", spaCSP)
-		w.Header().Set("Permissions-Policy", "microphone=(self)")
+		w.Header().Set("Permissions-Policy", "microphone=(self), camera=(self), display-capture=(self)")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cpuchip/ai-chattermax/internal/call"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 	"github.com/gorilla/websocket"
 )
@@ -1414,6 +1415,51 @@ func (h *Hub) IsSubscribed(channel, participantID string) bool {
 		}
 	}
 	return false
+}
+
+// BroadcastCallState pushes a channel call snapshot to connected humans in roomID only.
+func (h *Hub) BroadcastCallState(roomID string, st call.CallState) {
+	if roomID == "" {
+		return
+	}
+	payload, err := json.Marshal(callStateFrame{
+		Type:    "call.state",
+		Channel: roomID,
+		Call:    st,
+	})
+	if err != nil {
+		return
+	}
+	h.broadcastHumans(roomID, payload, nil)
+}
+
+// SendCallKicked notifies connected human sessions of userID that a call ended
+// or was replaced on another device. Never delivered to persona connections.
+func (h *Hub) SendCallKicked(userID, roomID, reason, message, ticketID string) {
+	if userID == "" {
+		return
+	}
+	payload, err := json.Marshal(callKickedFrame{
+		Type:     "call.kicked",
+		Channel:  roomID,
+		Reason:   reason,
+		Message:  message,
+		TicketID: ticketID,
+	})
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make([]*Client, 0, 2)
+	for c := range h.clients {
+		if c.who.Kind == "human" && c.who.ID == userID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
 }
 
 // SetShipManager attaches the shared ship manager so disconnects and ship.*

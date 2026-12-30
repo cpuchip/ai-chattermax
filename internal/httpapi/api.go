@@ -18,6 +18,7 @@ import (
 
 	"github.com/cpuchip/ai-chattermax/internal/auth"
 	"github.com/cpuchip/ai-chattermax/internal/bridge"
+	"github.com/cpuchip/ai-chattermax/internal/call"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
 	"github.com/cpuchip/ai-chattermax/internal/filestore"
 	"github.com/cpuchip/ai-chattermax/internal/ship"
@@ -73,6 +74,9 @@ type API struct {
 	shipAsset              *ship.Asset
 	shipAboardFn           func(serverID string) int
 	shipUserResolver       func(*http.Request) (store.User, bool)
+	callMgr                *call.Manager
+	callQuiet              *call.QuietCoordinator
+	callProxy              *call.Proxy
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
@@ -118,6 +122,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/invites", a.listInvites)
 	mux.HandleFunc("DELETE /api/servers/{id}/invites/{inviteId}", a.revokeInvite)
 	mux.HandleFunc("GET /api/servers/{id}/rooms", a.listRooms)
+	mux.HandleFunc("GET /api/servers/{id}/calls", a.listServerCalls)
 	mux.HandleFunc("GET /api/servers/{id}/unread", a.listServerUnreads)
 	mux.HandleFunc("POST /api/servers/{id}/read-marks/init", a.initServerReadMarks)
 	mux.HandleFunc("PUT /api/rooms/{id}/read", a.markRoomRead)
@@ -130,6 +135,12 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/rooms/{id}/members", a.listRoomMembers)
 	mux.HandleFunc("POST /api/rooms/{id}/members", a.addRoomMember)
 	mux.HandleFunc("DELETE /api/rooms/{id}/members/{userId}", a.removeRoomMember)
+	mux.HandleFunc("GET /api/rooms/{id}/call", a.getRoomCall)
+	mux.HandleFunc("POST /api/rooms/{id}/call/join", a.joinRoomCall)
+	mux.HandleFunc("POST /api/rooms/{id}/call/leave", a.leaveRoomCall)
+	mux.HandleFunc("POST /api/rooms/{id}/call/share/start", a.startRoomCallShare)
+	mux.HandleFunc("POST /api/rooms/{id}/call/share/stop", a.stopRoomCallShare)
+	mux.HandleFunc("POST /api/rooms/{id}/call/extend", a.extendRoomCall)
 	mux.HandleFunc("POST /api/rooms/{id}/personas", a.addRoomPersona)
 	mux.HandleFunc("DELETE /api/rooms/{id}/personas/{personaId}", a.removeRoomPersona)
 	mux.HandleFunc("GET /api/servers/{id}/registry", a.registry)
@@ -485,6 +496,7 @@ func (a *API) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 		"voiceEnabled":    a.voiceEnabled,
 		"voiceHash":       a.voiceHash,
 		"voiceDownloadMB": a.voiceDownloadMB,
+		"callsEnabled":    a.callMgr != nil,
 	})
 }
 
