@@ -369,6 +369,20 @@ describe('Bridge inline answering (question cards, tasks, shared list)', () => {
     await flushPromises()
 
     expect(sendSpy).toHaveBeenCalledWith('r-gen', '@cora, about "Trim the sail": Looks good to me')
+    expect(panel.text()).toContain('Sending…')
+    expect(panel.text().toLowerCase()).not.toContain('sent, waiting for the list')
+    expect(panel.text().toLowerCase()).not.toContain('answered')
+
+    state.messages['r-gen'] = [{
+      id: 'srv-list-1',
+      num: 1,
+      senderId: state.me!.id,
+      sender: state.me!.displayName,
+      senderKind: 'human',
+      body: '@cora, about "Trim the sail": Looks good to me',
+      ts: new Date().toISOString(),
+    }]
+    await flushPromises()
     expect(panel.text().toLowerCase()).toContain('sent, waiting for the list')
     expect(panel.text().toLowerCase()).not.toContain('answered')
     w.unmount()

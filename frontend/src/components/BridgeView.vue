@@ -82,6 +82,14 @@ const cardIndex = ref(0)
 const cardOpen = ref(false)
 const mobileShowRoom = ref(false)
 const replySentNote = ref<{ itemId: string; message: string } | null>(null)
+const pendingListReply = ref<{
+  itemId: string
+  roomId: string
+  body: string
+  minNum: number
+  sentAtMs: number
+  localId: string
+} | null>(null)
 const answerBusy = ref(false)
 const answerErr = ref<{ itemId: string; message: string } | null>(null)
 const undoErr = ref<{ cardId: string; message: string } | null>(null)
@@ -105,6 +113,7 @@ function setReplySentNote(targetItemId: string, message: string) {
 
 function clearReplySentNote() {
   replySentNote.value = null
+  pendingListReply.value = null
 }
 
 function replySentNoteFor(i: BridgeItem | null | undefined): string {
@@ -1039,16 +1048,62 @@ function onSendListReply(payload: { item: BridgeItem; text: string; done?: () =>
   const text = payload.text.trim()
   if (!c || !r || !c.ownerSlug || !text) return
   const body = `@${c.ownerSlug}, about "${c.title}": ${text}`
+  const prevMsgs = state.messages[r.id] ?? []
+  const minNum = prevMsgs.reduce((acc, m) => Math.max(acc, m.num ?? 0), 0)
+  const prevLen = prevMsgs.length
   const ok = actions.sendToRoom(r.id, body)
   if (ok) {
     payload.done?.()
     clearPinnedEdit()
-    // Never say "answered" when only a chat message went out.
-    setReplySentNote(c.id, 'Sent, waiting for the list.')
+    const nowMsgs = state.messages[r.id] ?? []
+    const last = nowMsgs.length > prevLen ? nowMsgs[nowMsgs.length - 1] : null
+    const localId = last && last.id.startsWith('local-') && last.body === body ? last.id : ''
+    pendingListReply.value = {
+      itemId: c.id,
+      roomId: r.id,
+      body,
+      minNum,
+      sentAtMs: Date.now(),
+      localId,
+    }
+    // Wait for server echo before saying "Sent, waiting for the list."
+    setReplySentNote(c.id, 'Sending…')
   } else {
+    pendingListReply.value = null
     setReplySentNote(c.id, state.sendError || 'Could not send right now.')
   }
 }
+
+watch(
+  () => {
+    const p = pendingListReply.value
+    if (!p) return null
+    const msgs = state.messages[p.roomId] ?? []
+    const confirmed = msgs.some(
+      (m) =>
+        !m.id.startsWith('local-') &&
+        m.senderId === state.me?.id &&
+        m.body === p.body &&
+        ((m.num ?? 0) > p.minNum || Date.parse(m.ts) >= p.sentAtMs - 5000),
+    )
+    if (confirmed) return { itemId: p.itemId, state: 'sent' as const }
+    const failed =
+      Boolean(p.localId && state.unsentIds[p.localId]) ||
+      msgs.some((m) => m.id.startsWith('local-') && Boolean(state.unsentIds[m.id]) && m.body === p.body)
+    if (failed) return { itemId: p.itemId, state: 'failed' as const }
+    return null
+  },
+  (settled) => {
+    if (!settled) return
+    pendingListReply.value = null
+    if (settled.state === 'sent') {
+      // Never say "answered" when only a chat message went out.
+      setReplySentNote(settled.itemId, 'Sent, waiting for the list.')
+    } else {
+      setReplySentNote(settled.itemId, 'Not sent. Put it back from the strip below or try again.')
+    }
+  },
+)
 
 function onTaskJumpSource(i: BridgeItem, messageId: string) {
   if (i.openItem) {

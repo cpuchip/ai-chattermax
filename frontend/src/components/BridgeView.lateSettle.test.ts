@@ -361,4 +361,60 @@ describe('Bridge undo errors, late lost replies, and entry-scoped feedback', () 
       expect(talk.value).toBe('good morn')
     })
   }
+
+  it('waits for server echo before showing "Sent, waiting for the list." and shows "Not sent" on a dead line', async () => {
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue(cfg([li('T1', 'Entry one')]))
+    vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([]))
+    state.messages['r-gen'] = []
+    state.unsentIds = {}
+    let nextLocal = 0
+    vi.spyOn(actions, 'sendToRoom').mockImplementation((roomId, body) => {
+      const localId = `local-test-${++nextLocal}`
+      ;(state.messages[roomId] ||= []).push({
+        id: localId,
+        senderId: state.me!.id,
+        sender: state.me!.displayName,
+        senderKind: 'human',
+        body,
+        ts: new Date().toISOString(),
+      })
+      return true
+    })
+    phone(true)
+
+    const w = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+
+    // 1. Submit reply while server has not echoed yet -> must say "Sending…", NOT "Sent, waiting for the list."
+    const input = w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-input').element as HTMLInputElement
+    typeInto(input, 'first reply')
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()).toBe('Sending…')
+    expect(w.find('.cm-bridge-mobile-lead-card').text()).not.toContain('Sent, waiting for the list.')
+
+    // Server confirms echo -> now shows "Sent, waiting for the list."
+    state.messages['r-gen'] = [{
+      id: 'srv-1',
+      num: 10,
+      senderId: state.me!.id,
+      sender: state.me!.displayName,
+      senderKind: 'human',
+      body: '@cora, about "Entry one": first reply',
+      ts: new Date().toISOString(),
+    }]
+    await flushPromises()
+    expect(w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()).toBe('Sent, waiting for the list.')
+
+    // 2. Half-open dead line: send fails and marks localId in state.unsentIds -> must say "Not sent", never "Sent, waiting for the list."
+    typeInto(input, 'dead line reply')
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()).toBe('Sending…')
+    state.unsentIds['local-test-2'] = true
+    await flushPromises()
+    const failedNote = w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()
+    expect(failedNote).toContain('Not sent')
+    expect(failedNote).not.toContain('Sent, waiting for the list.')
+  })
 })
