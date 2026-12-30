@@ -6449,6 +6449,22 @@ input, textarea, select { font-family: inherit; }
   border-color: var(--ship-teal-light);
   color: #fff;
 }
+/* A tapped button keeps :hover on a phone, so a coloured one must keep its own colour there. */
+.cm-scene-btn.primary:hover:not(:disabled),
+.cm-scene-btn.primary:focus-visible {
+  background: var(--ship-gold-bright);
+  color: var(--ship-text-on-gold);
+}
+.cm-scene-btn.danger:hover:not(:disabled),
+.cm-scene-btn.danger:focus-visible {
+  background: #b91c1c;
+  border-color: #fecaca;
+}
+.cm-scene-btn.resume:hover:not(:disabled),
+.cm-scene-btn.resume:focus-visible {
+  background: #0f766e;
+  border-color: #fff;
+}
 .cm-scene-alerts {
   display: flex;
   flex-wrap: wrap;
