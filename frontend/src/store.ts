@@ -1326,8 +1326,10 @@ const pendingVerifications = new Map<string, Promise<void>>()
 const desiredChairByRoom = new Map<string, string>()
 const reSitAfterDisconnectRooms = new Set<string>()
 const pendingReSitRooms = new Set<string>()
+const sceneTableLoadSeq = new Map<string, number>()
 let lastServerBootId: string | null = null
 let sawServerRestartNotice = false
+let reconnectEpoch = 0
 
 function chairLabelForRoom(roomId: string, chairName: string): string {
   const place = state.roomScenes[roomId]?.scene?.places.find((p) => p.name === chairName)
@@ -1846,11 +1848,13 @@ function ensureGateway() {
       if (bootId) lastServerBootId = bootId
       sawServerRestartNotice = false
       if (reSitAfterDisconnectRooms.size > 0) {
+        const settleEpoch = reconnectEpoch
         const roomsToSettle = [...reSitAfterDisconnectRooms]
         for (const rid of roomsToSettle) {
           if (!serverRestarted) {
             reSitAfterDisconnectRooms.delete(rid)
             void actions.loadRoomScene(rid).then(() => {
+              if (reconnectEpoch !== settleEpoch) return
               const sc = state.roomScenes[rid]
               const meId = state.me?.id
               if (!sc || !meId) return
@@ -1861,9 +1865,14 @@ function ensureGateway() {
             continue
           }
           void actions.loadRoomScene(rid)
-            .then(() => tryAutoReSit(rid))
+            .then(() => {
+              if (reconnectEpoch !== settleEpoch) return
+              return tryAutoReSit(rid)
+            })
             .finally(() => {
-              reSitAfterDisconnectRooms.delete(rid)
+              if (reconnectEpoch === settleEpoch) {
+                reSitAfterDisconnectRooms.delete(rid)
+              }
             })
         }
       }
@@ -1871,6 +1880,7 @@ function ensureGateway() {
     onStatus: (c) => {
       state.connected = c
       if (!c) {
+        reconnectEpoch++
         lastSentSceneFocus = null
         rollbackAllPendingReactions()
         countedUnreadNums.clear()
@@ -2282,7 +2292,7 @@ function ensureGateway() {
       void actions.loadRoomScene(ch)
       const key = `${ch}:${table}`
       if (state.sceneTables[key]) {
-        void actions.loadSceneTable(ch, table)
+        void actions.loadSceneTable(ch, table).catch(() => {})
       }
     },
     onShipState: (serverId, picture) => {
@@ -2541,8 +2551,10 @@ export const actions = {
     desiredChairByRoom.clear()
     reSitAfterDisconnectRooms.clear()
     pendingReSitRooms.clear()
+    sceneTableLoadSeq.clear()
     lastServerBootId = null
     sawServerRestartNotice = false
+    reconnectEpoch++
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
     state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.sceneTables = {}; state.sceneTableLoading = {}; state.roster = {}
@@ -4646,10 +4658,12 @@ export const actions = {
   async loadSceneTable(roomId: string, table: string) {
     if (!roomId || !table || !state.me) return null
     const key = `${roomId}:${table}`
+    const seq = (sceneTableLoadSeq.get(key) ?? 0) + 1
+    sceneTableLoadSeq.set(key, seq)
     state.sceneTableLoading[key] = true
     try {
       const detail = await api.getSceneTable(roomId, table)
-      if (!state.me) return null
+      if (!state.me || sceneTableLoadSeq.get(key) !== seq) return null
       state.sceneTables[key] = detail
       const sc = state.roomScenes[roomId]
       if (sc?.tables) {
@@ -4658,7 +4672,9 @@ export const actions = {
       }
       return detail
     } finally {
-      state.sceneTableLoading[key] = false
+      if (sceneTableLoadSeq.get(key) === seq) {
+        state.sceneTableLoading[key] = false
+      }
     }
   },
 
@@ -4692,7 +4708,7 @@ export const actions = {
     } catch (err) {
       const apiErr = err as ApiError
       if (apiErr?.status === 409) {
-        await this.loadSceneTable(roomId, table)
+        await this.loadSceneTable(roomId, table).catch(() => {})
       }
       throw err
     }
@@ -4706,7 +4722,7 @@ export const actions = {
     } catch (err) {
       const apiErr = err as ApiError
       if (apiErr?.status === 409) {
-        await this.loadSceneTable(roomId, table)
+        await this.loadSceneTable(roomId, table).catch(() => {})
       }
       throw err
     }

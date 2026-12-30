@@ -475,13 +475,28 @@ func (s *Store) GetRoomScene(ctx context.Context, roomID string, includeReasons 
 	return rec, true, nil
 }
 
-// DeleteRoomScene removes a channel's scene definition.
+// DeleteRoomScene removes a channel's scene definition along with any table
+// items and sticky notes belonging to that room's scene.
 func (s *Store) DeleteRoomScene(ctx context.Context, roomID string) (bool, error) {
 	if !isValidUUID(roomID) {
 		return false, nil
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM room_scenes WHERE room_id = $1::uuid`, roomID)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM scene_table_items WHERE room_id = $1::uuid`, roomID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM scene_sticky_notes WHERE room_id = $1::uuid`, roomID); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM room_scenes WHERE room_id = $1::uuid`, roomID)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil

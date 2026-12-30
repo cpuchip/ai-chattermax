@@ -6670,7 +6670,7 @@ input, textarea, select { font-family: inherit; }
   position: absolute;
   left: 10px;
   right: 10px;
-  bottom: 62px;
+  bottom: 70px;
   z-index: 55;
   padding: 8px 12px;
   border-radius: 10px;
@@ -7040,6 +7040,7 @@ input, textarea, select { font-family: inherit; }
   flex-wrap: wrap;
   min-width: 0;
   flex: 1 1 200px;
+  overflow-wrap: anywhere;
 }
 .cm-table-badge {
   display: inline-block;
@@ -7074,6 +7075,7 @@ input, textarea, select { font-family: inherit; }
 .cm-table-meta {
   font-size: 12px;
   color: var(--ship-text-secondary);
+  overflow-wrap: anywhere;
 }
 .cm-sticky-form {
   display: flex;
@@ -7176,11 +7178,13 @@ input, textarea, select { font-family: inherit; }
   font-size: 12px;
   color: var(--ship-text-secondary);
   font-style: italic;
+  overflow-wrap: anywhere;
 }
 .cm-sticky-src-warn {
   font-size: 12px;
   font-weight: 700;
   color: #fde68a;
+  overflow-wrap: anywhere;
 }
 .cm-sticky-src-warn.danger {
   color: #fca5a5;

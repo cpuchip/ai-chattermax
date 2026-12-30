@@ -302,7 +302,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 		t.Fatalf("sticky note must wake nobody, got %d notifications", notifCount)
 	}
 
-	// 2) Attribution rule (lepton #8): said_by somebody else requires source_message from BOTH agents AND people.
+	// 2) Attribution rule: said_by somebody else requires source_message from BOTH agents AND people.
 	// Agent without source -> 400
 	r = doSceneHTTP(t, srv, "POST", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes", "", helperKey, "", map[string]any{
 		"text": "Keep it simple", "saidByKind": "human", "saidById": alice.ID,
@@ -326,6 +326,14 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 	r.Body.Close()
 	if r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("wrong source author: got %d want 400", r.StatusCode)
+	}
+	// Self-attributed note carrying someone else's message as sourceMessage -> 400!
+	r = doSceneHTTP(t, srv, "POST", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes", tokens["bob"], "", srv.URL, map[string]any{
+		"text": "Claiming Alice's line", "sourceMessage": aliceMsg.ID,
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("self-attributed note with someone else's sourceMessage: got %d want 400", r.StatusCode)
 	}
 
 	// Valid attributed agent note -> 201, state = "faint", sourceStatus = "ok"!
@@ -365,7 +373,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 		t.Fatalf("other agent delete faint note: got %d want 403", r.StatusCode)
 	}
 
-	// 4) Optimistic version conflict on confirm (lepton #6):
+	// 4) Optimistic version conflict on confirm:
 	// Helper updates its faint note (v1 -> v2); Bob tries to confirm with stale v1 -> 409 + fresh note!
 	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+agentNoteRes.Note.ID, "", helperKey, "", map[string]any{
 		"text": "Keep the bridge very simple",
@@ -476,7 +484,7 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 		t.Fatalf("agent delete own faint note: got %d want 200", r.StatusCode)
 	}
 
-	// 8) Agent write guards (lepton #7): paused, stopped, resting, people-only, read-only, rate-limited.
+	// 8) Agent write guards: paused, stopped, resting, people-only, read-only, rate-limited.
 	// 8a) Paused persona -> 403
 	if _, err := env.pool.Exec(ctx, `UPDATE personas SET paused = true WHERE id = $1::uuid`, helper.ID); err != nil {
 		t.Fatal(err)
@@ -548,6 +556,53 @@ func TestSceneStickyNotesRulesVersionConflictAttributionAndGuards(t *testing.T) 
 	r.Body.Close()
 	if r.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("over agent faint cap: got %d want 429", r.StatusCode)
+	}
+
+	// 8g) Agent cannot loop-PATCH its own faint note past SceneStickyMaxAgentEdits -> 429!
+	var loopNote struct{ Note store.SceneStickyNote }
+	r = doSceneHTTP(t, srv, "POST", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes", "", helperKey, "", map[string]any{
+		"text": "Edit cap test",
+	})
+	_ = json.NewDecoder(r.Body).Decode(&loopNote)
+	r.Body.Close()
+	for i := 0; i < store.SceneStickyMaxAgentEdits; i++ {
+		r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+loopNote.Note.ID, "", helperKey, "", map[string]any{
+			"text": fmt.Sprintf("Edit %d", i+1),
+		})
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("agent faint edit %d: got %d want 200", i+1, r.StatusCode)
+		}
+	}
+	r = doSceneHTTP(t, srv, "PATCH", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+loopNote.Note.ID, "", helperKey, "", map[string]any{
+		"text": "Too many edits",
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("agent faint edit past cap: got %d want 429", r.StatusCode)
+	}
+
+	// 9) Removing the room scene deletes its table items/notes so recreating the scene starts clean
+	// and mutations on deleted-scene notes return 404.
+	r = doSceneHTTP(t, srv, "DELETE", "/api/rooms/"+room.ID+"/scene", tokens["alice"], "", srv.URL, nil)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE scene: got %d want 200", r.StatusCode)
+	}
+	r = doSceneHTTP(t, srv, "POST", "/api/rooms/"+room.ID+"/scene/tables/table-ideas/notes/"+loopNote.Note.ID+"/confirm", tokens["alice"], "", srv.URL, map[string]any{
+		"version": 1,
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("confirm note after scene deleted: got %d want 404", r.StatusCode)
+	}
+	setupSceneWithTables(t, env)
+	var afterRecreate store.SceneTableDetail
+	r = doSceneHTTP(t, srv, "GET", "/api/rooms/"+room.ID+"/scene/tables/table-ideas", tokens["alice"], "", "", nil)
+	_ = json.NewDecoder(r.Body).Decode(&afterRecreate)
+	r.Body.Close()
+	if len(afterRecreate.Items) != 0 || len(afterRecreate.Notes) != 0 || len(afterRecreate.History.Notes) != 0 {
+		t.Fatalf("recreated scene must not resurrect deleted table items/notes, got %+v", afterRecreate)
 	}
 }
 

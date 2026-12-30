@@ -65,7 +65,7 @@ const activeRefKeys = computed(() => {
 const quotableMessages = computed(() => {
   const msgs = state.messages[props.room.id] ?? []
   return msgs
-    .filter((m) => !m.deletedAt && !m.systemNotice && m.body.trim().length > 0)
+    .filter((m) => !m.deletedAt && !m.systemNotice && m.senderKind !== 'system' && m.body.trim().length > 0)
     .slice(-30)
     .reverse()
 })
@@ -114,6 +114,9 @@ watch(() => [props.room.id, props.tableId], () => {
   showHistory.value = false
   showAddPicker.value = false
   editingNoteId.value = ''
+  noteText.value = ''
+  quoteMode.value = false
+  quoteMessageId.value = ''
   errMsg.value = ''
   infoMsg.value = ''
   void refresh()

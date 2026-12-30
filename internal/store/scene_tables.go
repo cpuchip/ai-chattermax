@@ -17,6 +17,7 @@ const (
 	SceneStickyMaxRunes            = 500
 	SceneTableMaxPerPersonaPerHour = 30
 	SceneTableMaxFaintPerPersona   = 20
+	SceneStickyMaxAgentEdits       = 10
 )
 
 var (
@@ -177,8 +178,9 @@ func loadSceneDefTx(ctx context.Context, q cardQueryer, roomID string) (SceneDef
 
 // checkPersonaCanWriteTableTx enforces the same write checks as posting a new
 // message: not paused, room allows persona writes, room is not stopped, room is
-// not resting, and (when checkRate is true) within per-persona table limits.
-func checkPersonaCanWriteTableTx(ctx context.Context, tx pgx.Tx, roomID, personaID string, checkRate bool) error {
+// not resting, and (when checkRate / checkFaintCap are true) within per-persona
+// table limits.
+func checkPersonaCanWriteTableTx(ctx context.Context, tx pgx.Tx, roomID, personaID string, checkRate, checkFaintCap bool) error {
 	var paused bool
 	if err := tx.QueryRow(ctx, `SELECT paused FROM personas WHERE id = $1::uuid`, personaID).Scan(&paused); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -213,26 +215,34 @@ func checkPersonaCanWriteTableTx(ctx context.Context, tx pgx.Tx, roomID, persona
 		return ErrSceneTableRoomResting
 	}
 	if checkRate {
-		var recentItems, recentNotes, activeFaint int
+		var recentItemAdds, recentItemRemovals, recentNoteCreates, recentNoteEdits, recentNoteRemovals int
 		if err := tx.QueryRow(ctx, `
-			SELECT COUNT(*) FROM scene_table_items
-			WHERE room_id = $1::uuid AND added_by_kind = 'persona' AND added_by_id = $2::uuid
-			  AND added_at > now() - interval '1 hour'`,
+			SELECT
+				COUNT(*) FILTER (WHERE added_by_kind = 'persona' AND added_by_id = $2::uuid AND added_at > now() - interval '1 hour'),
+				COUNT(*) FILTER (WHERE removed_by_kind = 'persona' AND removed_by_id = $2::uuid AND removed_at > now() - interval '1 hour')
+			FROM scene_table_items
+			WHERE room_id = $1::uuid`,
 			roomID, personaID,
-		).Scan(&recentItems); err != nil {
+		).Scan(&recentItemAdds, &recentItemRemovals); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `
-			SELECT COUNT(*) FROM scene_sticky_notes
-			WHERE room_id = $1::uuid AND written_by_kind = 'persona' AND written_by_id = $2::uuid
-			  AND created_at > now() - interval '1 hour'`,
+			SELECT
+				COUNT(*) FILTER (WHERE written_by_kind = 'persona' AND written_by_id = $2::uuid AND created_at > now() - interval '1 hour'),
+				COUNT(*) FILTER (WHERE edited_by_kind = 'persona' AND edited_by_id = $2::uuid AND edited_at > now() - interval '1 hour'),
+				COUNT(*) FILTER (WHERE removed_by_kind = 'persona' AND removed_by_id = $2::uuid AND removed_at > now() - interval '1 hour')
+			FROM scene_sticky_notes
+			WHERE room_id = $1::uuid`,
 			roomID, personaID,
-		).Scan(&recentNotes); err != nil {
+		).Scan(&recentNoteCreates, &recentNoteEdits, &recentNoteRemovals); err != nil {
 			return err
 		}
-		if recentItems+recentNotes >= SceneTableMaxPerPersonaPerHour {
-			return fmt.Errorf("%w: at most %d table additions per hour", ErrSceneTableRateLimited, SceneTableMaxPerPersonaPerHour)
+		if recentItemAdds+recentItemRemovals+recentNoteCreates+recentNoteEdits+recentNoteRemovals >= SceneTableMaxPerPersonaPerHour {
+			return fmt.Errorf("%w: at most %d table actions per hour", ErrSceneTableRateLimited, SceneTableMaxPerPersonaPerHour)
 		}
+	}
+	if checkFaintCap {
+		var activeFaint int
 		if err := tx.QueryRow(ctx, `
 			SELECT COUNT(*) FROM scene_sticky_notes
 			WHERE room_id = $1::uuid AND written_by_kind = 'persona' AND written_by_id = $2::uuid
@@ -625,7 +635,7 @@ func (s *Store) AddSceneTableItem(ctx context.Context, roomID, tableName string,
 	}
 
 	if actor.Kind == "persona" {
-		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true); err != nil {
+		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true, false); err != nil {
 			return SceneTableItem{}, err
 		}
 	}
@@ -710,7 +720,7 @@ func (s *Store) RemoveSceneTableItem(ctx context.Context, roomID, tableName, ite
 	}
 
 	if actor.Kind == "persona" {
-		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, false); err != nil {
+		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true, false); err != nil {
 			return SceneTableItem{}, err
 		}
 	}
@@ -801,7 +811,7 @@ func (s *Store) CreateSceneStickyNote(ctx context.Context, roomID, tableName str
 	}
 
 	if actor.Kind == "persona" {
-		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true); err != nil {
+		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true, true); err != nil {
 			return SceneStickyNote{}, err
 		}
 	}
@@ -880,14 +890,16 @@ func (s *Store) CreateSceneStickyNote(ctx context.Context, roomID, tableName str
 			return SceneStickyNote{}, fmt.Errorf("%w: source message must be a valid message id", ErrSceneTableInvalid)
 		}
 		var (
-			deletedAt *time.Time
-			editedAt  *time.Time
+			senderUserID    *string
+			senderPersonaID *string
+			deletedAt       *time.Time
+			editedAt        *time.Time
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT deleted_at, edited_at FROM messages
+			SELECT sender_user_id::text, sender_persona_id::text, deleted_at, edited_at FROM messages
 			WHERE id = $1::uuid AND room_id = $2::uuid`,
 			srcMsgID, roomID,
-		).Scan(&deletedAt, &editedAt)
+		).Scan(&senderUserID, &senderPersonaID, &deletedAt, &editedAt)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return SceneStickyNote{}, fmt.Errorf("%w: source message must be in this channel", ErrSceneTableInvalid)
@@ -896,6 +908,15 @@ func (s *Store) CreateSceneStickyNote(ctx context.Context, roomID, tableName str
 		}
 		if deletedAt != nil {
 			return SceneStickyNote{}, fmt.Errorf("%w: source message was deleted", ErrSceneTableInvalid)
+		}
+		if actor.Kind == "human" {
+			if senderUserID == nil || *senderUserID != actor.ID {
+				return SceneStickyNote{}, fmt.Errorf("%w: source message was not written by you", ErrSceneTableInvalid)
+			}
+		} else {
+			if senderPersonaID == nil || *senderPersonaID != actor.ID {
+				return SceneStickyNote{}, fmt.Errorf("%w: source message was not written by you", ErrSceneTableInvalid)
+			}
 		}
 		hadSource = true
 		srcIDParam = &srcMsgID
@@ -971,6 +992,18 @@ func (s *Store) ConfirmSceneStickyNote(ctx context.Context, roomID, tableName, n
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	def, exists, err := loadSceneDefTx(ctx, tx, roomID)
+	if err != nil {
+		return SceneStickyNote{}, err
+	}
+	if !exists {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+	tbl, ok := def.findTable(tableName)
+	if !ok {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+
 	var (
 		curState  string
 		curVer    int
@@ -981,7 +1014,7 @@ func (s *Store) ConfirmSceneStickyNote(ctx context.Context, roomID, tableName, n
 		FROM scene_sticky_notes
 		WHERE id = $1::uuid AND room_id = $2::uuid AND table_name = $3
 		FOR UPDATE`,
-		noteID, roomID, tableName,
+		noteID, roomID, tbl.ID,
 	).Scan(&curState, &curVer, &removedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -990,15 +1023,15 @@ func (s *Store) ConfirmSceneStickyNote(ctx context.Context, roomID, tableName, n
 		return SceneStickyNote{}, err
 	}
 	if removedAt != nil {
-		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 		return current, ErrSceneTableConflict
 	}
 	if curVer != expectedVersion {
-		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 		return current, ErrSceneTableConflict
 	}
 	if curState == "firm" {
-		current, err := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+		current, err := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 		if err != nil {
 			return SceneStickyNote{}, err
 		}
@@ -1015,7 +1048,7 @@ func (s *Store) ConfirmSceneStickyNote(ctx context.Context, roomID, tableName, n
 	); err != nil {
 		return SceneStickyNote{}, err
 	}
-	updated, err := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+	updated, err := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 	if err != nil {
 		return SceneStickyNote{}, err
 	}
@@ -1043,8 +1076,20 @@ func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, no
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	def, exists, err := loadSceneDefTx(ctx, tx, roomID)
+	if err != nil {
+		return SceneStickyNote{}, err
+	}
+	if !exists {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+	tbl, ok := def.findTable(tableName)
+	if !ok {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+
 	if actor.Kind == "persona" {
-		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, false); err != nil {
+		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true, false); err != nil {
 			return SceneStickyNote{}, err
 		}
 	}
@@ -1061,7 +1106,7 @@ func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, no
 		FROM scene_sticky_notes
 		WHERE id = $1::uuid AND room_id = $2::uuid AND table_name = $3
 		FOR UPDATE`,
-		noteID, roomID, tableName,
+		noteID, roomID, tbl.ID,
 	).Scan(&curState, &curVer, &writtenKind, &writtenID, &removedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1070,7 +1115,7 @@ func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, no
 		return SceneStickyNote{}, err
 	}
 	if removedAt != nil {
-		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 		return current, ErrSceneTableConflict
 	}
 	if actor.Kind == "persona" {
@@ -1080,9 +1125,12 @@ func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, no
 		if writtenKind != "persona" || writtenID != actor.ID {
 			return SceneStickyNote{}, fmt.Errorf("%w: an agent can only change its own faint note", ErrSceneTableForbidden)
 		}
+		if curVer > SceneStickyMaxAgentEdits {
+			return SceneStickyNote{}, fmt.Errorf("%w: an agent can edit a faint note at most %d times", ErrSceneTableRateLimited, SceneStickyMaxAgentEdits)
+		}
 	}
 	if expectedVersion > 0 && curVer != expectedVersion {
-		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+		current, _ := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 		return current, ErrSceneTableConflict
 	}
 
@@ -1095,7 +1143,7 @@ func (s *Store) UpdateSceneStickyNote(ctx context.Context, roomID, tableName, no
 	); err != nil {
 		return SceneStickyNote{}, err
 	}
-	updated, err := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+	updated, err := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 	if err != nil {
 		return SceneStickyNote{}, err
 	}
@@ -1118,8 +1166,20 @@ func (s *Store) RemoveSceneStickyNote(ctx context.Context, roomID, tableName, no
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	def, exists, err := loadSceneDefTx(ctx, tx, roomID)
+	if err != nil {
+		return SceneStickyNote{}, err
+	}
+	if !exists {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+	tbl, ok := def.findTable(tableName)
+	if !ok {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+
 	if actor.Kind == "persona" {
-		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, false); err != nil {
+		if err := checkPersonaCanWriteTableTx(ctx, tx, roomID, actor.ID, true, false); err != nil {
 			return SceneStickyNote{}, err
 		}
 	}
@@ -1135,7 +1195,7 @@ func (s *Store) RemoveSceneStickyNote(ctx context.Context, roomID, tableName, no
 		FROM scene_sticky_notes
 		WHERE id = $1::uuid AND room_id = $2::uuid AND table_name = $3
 		FOR UPDATE`,
-		noteID, roomID, tableName,
+		noteID, roomID, tbl.ID,
 	).Scan(&curState, &writtenKind, &writtenID, &removedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1160,7 +1220,7 @@ func (s *Store) RemoveSceneStickyNote(ctx context.Context, roomID, tableName, no
 	); err != nil {
 		return SceneStickyNote{}, err
 	}
-	removed, err := getSceneStickyNoteTx(ctx, tx, roomID, tableName, noteID)
+	removed, err := getSceneStickyNoteTx(ctx, tx, roomID, tbl.ID, noteID)
 	if err != nil {
 		return SceneStickyNote{}, err
 	}

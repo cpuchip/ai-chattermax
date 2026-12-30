@@ -149,7 +149,6 @@ const stopBannerText = computed(() => {
 // Stop only ever stops: repeated taps on Stop can never resume agents.
 async function stopAgents() {
   if (!state.me || workBusy.value || !canPressStop.value) return
-  const alreadyStopped = isWorkingStopped.value
   workBusy.value = true
   workErr.value = ''
   try {
@@ -157,7 +156,7 @@ async function stopAgents() {
     workErr.value = ''
     chairErr.value = ''
   } catch {
-    workErr.value = alreadyStopped ? STOP_TOO_FAILED_MSG : STOP_FAILED_MSG
+    workErr.value = isWorkingStopped.value ? STOP_TOO_FAILED_MSG : STOP_FAILED_MSG
   } finally {
     workBusy.value = false
   }
@@ -411,6 +410,7 @@ function clearDragResetTimer() {
 }
 
 function onStagePointerDown(e: PointerEvent) {
+  if (e.pointerType === 'mouse' && typeof e.button === 'number' && e.button !== 0) return
   const target = e.target as HTMLElement | null
   if (target?.closest('.cm-scene-picture-stop, .cm-scene-zoom-pill, .cm-scene-viewport-status')) return
   clearDragResetTimer()
@@ -576,7 +576,7 @@ async function activateChair(p: ScenePlace) {
   try {
     await actions.sitInChair(props.room.id, p.name)
     chairErr.value = ''
-    if (workErr.value && workErr.value !== STOP_FAILED_MSG) workErr.value = ''
+    if (workErr.value && workErr.value !== STOP_FAILED_MSG && workErr.value !== STOP_TOO_FAILED_MSG) workErr.value = ''
     selectedPlace.value = p.name
     placeStatusMsg.value = `Sitting in ${p.label || p.name}.`
   } catch (err) {
@@ -594,7 +594,7 @@ async function standUp() {
   try {
     await actions.standUpFromChair(props.room.id)
     chairErr.value = ''
-    if (workErr.value && workErr.value !== STOP_FAILED_MSG) workErr.value = ''
+    if (workErr.value && workErr.value !== STOP_FAILED_MSG && workErr.value !== STOP_TOO_FAILED_MSG) workErr.value = ''
     placeStatusMsg.value = 'You stood up.'
   } catch (err) {
     chairErr.value = (err as Error).message || 'Could not stand up'
