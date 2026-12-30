@@ -358,4 +358,61 @@ describe('First-time DM live push and unread badge', () => {
     sb.unmount()
     sh.unmount()
   })
+
+  it('leaves no false unread dot after the latest read DM message is deleted and the page reloads', () => {
+    localStorage.clear()
+    localStorage.setItem('cm.dmReadInit.u-bob', '1')
+    state.dmUnread = {}
+    state.dmHasUnreadDot = {}
+    state.currentDMId = ''
+
+    // Control: a newer message (num 2) after what was read (num 1) shows the dot
+    actions.markDMRead('dm-a', 'm1', 1)
+    actions.syncDMs([{
+      id: 'dm-a',
+      kind: 'user_user',
+      otherId: 'u-alice',
+      otherName: 'Alice',
+      otherKind: 'human',
+      lastMessageId: 'm2',
+      lastMessageNum: 2,
+      lastMessageByOther: true,
+    }])
+    expect(Boolean(state.dmHasUnreadDot['dm-a'])).toBe(true)
+
+    // Bob reads m1 (num 1) and m2 (num 2)
+    state.messages['dm-a'] = [
+      { id: 'm1', num: 1, senderId: 'u-alice', sender: 'Alice', senderKind: 'human', body: 'first', ts: '2026-12-30T10:00:01Z' },
+      { id: 'm2', num: 2, senderId: 'u-alice', sender: 'Alice', senderKind: 'human', body: 'second', ts: '2026-12-30T10:00:02Z' },
+    ]
+    actions.markDMRead('dm-a')
+    expect(localStorage.getItem('cm.lastRead.dm-a')).toBe('m2')
+
+    // Alice deletes m2, Bob reloads (in-memory messages cleared): server now names m1 (num 1)
+    delete state.messages['dm-a']
+    actions.syncDMs([{
+      id: 'dm-a',
+      kind: 'user_user',
+      otherId: 'u-alice',
+      otherName: 'Alice',
+      otherKind: 'human',
+      lastMessageId: 'm1',
+      lastMessageNum: 1,
+      lastMessageByOther: true,
+    }])
+    expect(Boolean(state.dmHasUnreadDot['dm-a'])).toBe(false)
+
+    // When Alice later sends m3 (num 3), the dot appears again
+    actions.syncDMs([{
+      id: 'dm-a',
+      kind: 'user_user',
+      otherId: 'u-alice',
+      otherName: 'Alice',
+      otherKind: 'human',
+      lastMessageId: 'm3',
+      lastMessageNum: 3,
+      lastMessageByOther: true,
+    }])
+    expect(Boolean(state.dmHasUnreadDot['dm-a'])).toBe(true)
+  })
 })

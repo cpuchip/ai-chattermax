@@ -2786,7 +2786,7 @@ function saveLastRead(ch: string) {
     for (let i = list.length - 1; i >= 0; i--) {
       const m = list[i]
       if (m && !m.id.startsWith('local-') && !m.deletedAt) {
-        actions.markDMRead(ch, m.id)
+        actions.markDMRead(ch, m.id, m.num)
         return
       }
     }

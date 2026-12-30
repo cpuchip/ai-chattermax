@@ -96,6 +96,7 @@ const ROOM_READ_THROTTLE_MS = 2000
 const ROOM_READ_RETRY_BASE_MS = 4000
 const ROOM_READ_RETRY_MAX_MS = 60_000
 const LEGACY_READ_PREFIX = 'cm.lastRead.'
+const DM_READ_NUM_PREFIX = 'cm.lastReadNum.'
 const DM_READ_INIT_PREFIX = 'cm.dmReadInit.'
 const countedUnreadNums = new Map<string, Set<number>>()
 const roomCountedToNum = new Map<string, number>()
@@ -125,7 +126,7 @@ function clearAllLegacyReadMarks() {
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && (k.startsWith(LEGACY_READ_PREFIX) || k.startsWith(DM_READ_INIT_PREFIX))) toRemove.push(k)
+      if (k && (k.startsWith(LEGACY_READ_PREFIX) || k.startsWith(DM_READ_NUM_PREFIX) || k.startsWith(DM_READ_INIT_PREFIX))) toRemove.push(k)
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch { /* ignore */ }
@@ -133,6 +134,10 @@ function clearAllLegacyReadMarks() {
 
 function dmReadStorageKey(dmId: string): string {
   return `${LEGACY_READ_PREFIX}${dmId}`
+}
+
+function dmReadNumStorageKey(dmId: string): string {
+  return `${DM_READ_NUM_PREFIX}${dmId}`
 }
 
 function dmReadInitKey(userId: string): string {
@@ -149,15 +154,38 @@ function writeStoredDMReadId(dmId: string, messageId: string) {
   try { localStorage.setItem(dmReadStorageKey(dmId), messageId) } catch { /* private mode */ }
 }
 
-function latestKnownDMMessageId(dmId: string): string {
+function readStoredDMReadNum(dmId: string): number {
+  if (!dmId || typeof localStorage === 'undefined') return 0
+  try {
+    const raw = localStorage.getItem(dmReadNumStorageKey(dmId))
+    const n = raw ? Number(raw) : 0
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+  } catch { return 0 }
+}
+
+function writeStoredDMReadNum(dmId: string, num?: number) {
+  if (!dmId || typeof num !== 'number' || !Number.isFinite(num) || num <= 0 || typeof localStorage === 'undefined') return
+  const next = Math.floor(num)
+  const prev = readStoredDMReadNum(dmId)
+  if (next <= prev) return
+  try { localStorage.setItem(dmReadNumStorageKey(dmId), String(next)) } catch { /* private mode */ }
+}
+
+function latestKnownDMMessage(dmId: string): { id: string; num: number } {
   const list = state.messages[dmId]
   if (list?.length) {
     for (let i = list.length - 1; i >= 0; i--) {
       const m = list[i]
-      if (m && !m.id.startsWith('local-') && !m.deletedAt) return m.id
+      if (m && !m.id.startsWith('local-') && !m.deletedAt) {
+        return { id: m.id, num: typeof m.num === 'number' && m.num > 0 ? m.num : 0 }
+      }
     }
   }
-  return state.dms.find((d) => d.id === dmId)?.lastMessageId ?? ''
+  const summary = state.dms.find((d) => d.id === dmId)
+  return {
+    id: summary?.lastMessageId ?? '',
+    num: typeof summary?.lastMessageNum === 'number' && summary.lastMessageNum > 0 ? summary.lastMessageNum : 0,
+  }
 }
 
 function clearAllRoomReadMarkState() {
@@ -423,8 +451,9 @@ function clearVisibleDMUnread() {
   if (!id || !isDMVisibleToUser(id)) return
   if (state.dmUnread[id]) delete state.dmUnread[id]
   if (state.dmHasUnreadDot[id]) delete state.dmHasUnreadDot[id]
-  const latestId = latestKnownDMMessageId(id)
-  if (latestId) writeStoredDMReadId(id, latestId)
+  const latest = latestKnownDMMessage(id)
+  if (latest.id) writeStoredDMReadId(id, latest.id)
+  if (latest.num > 0) writeStoredDMReadNum(id, latest.num)
 }
 
 export const LIVE_MESSAGE_LIMIT = 300
@@ -3432,6 +3461,7 @@ export const actions = {
     if (!initialized) {
       for (const d of dms) {
         if (d.lastMessageId) writeStoredDMReadId(d.id, d.lastMessageId)
+        if (d.lastMessageNum) writeStoredDMReadNum(d.id, d.lastMessageNum)
       }
       if (typeof localStorage !== 'undefined') {
         try { localStorage.setItem(initKey, '1') } catch { /* private mode */ }
@@ -3443,23 +3473,54 @@ export const actions = {
     for (const d of dms) {
       if (isDMVisibleToUser(d.id)) {
         if (d.lastMessageId) writeStoredDMReadId(d.id, d.lastMessageId)
+        if (d.lastMessageNum) writeStoredDMReadNum(d.id, d.lastMessageNum)
         delete state.dmUnread[d.id]
         continue
       }
       if (d.lastMessageId && d.lastMessageByOther) {
-        const saved = readStoredDMReadId(d.id)
-        if (saved !== d.lastMessageId) {
-          nextDots[d.id] = true
+        const savedId = readStoredDMReadId(d.id)
+        const savedNum = readStoredDMReadNum(d.id)
+        const serverNum = typeof d.lastMessageNum === 'number' && d.lastMessageNum > 0 ? d.lastMessageNum : 0
+        if (serverNum > 0 && savedNum > 0) {
+          if (serverNum > savedNum) nextDots[d.id] = true
+        } else if (savedId === d.lastMessageId) {
+          if (serverNum > 0) writeStoredDMReadNum(d.id, serverNum)
+        } else {
+          // Fallback when lastMessageNum is absent: if the older message sits at or before
+          // the saved read message in loaded history, it was already read.
+          const list = state.messages[d.id]
+          const savedIdx = savedId && list?.length ? list.findIndex((m) => m.id === savedId) : -1
+          const lastIdx = list?.length ? list.findIndex((m) => m.id === d.lastMessageId) : -1
+          if (!(savedIdx >= 0 && lastIdx >= 0 && lastIdx <= savedIdx)) {
+            nextDots[d.id] = true
+          }
         }
       }
     }
     state.dmHasUnreadDot = nextDots
   },
 
-  markDMRead(dmId: string, messageId?: string) {
+  markDMRead(dmId: string, messageId?: string, messageNum?: number) {
     if (!dmId) return
-    const idToStore = messageId && !messageId.startsWith('local-') ? messageId : latestKnownDMMessageId(dmId)
+    const latest = latestKnownDMMessage(dmId)
+    const idToStore = messageId && !messageId.startsWith('local-') ? messageId : latest.id
+    let numToStore = typeof messageNum === 'number' && messageNum > 0 ? messageNum : 0
+    if (numToStore === 0 && idToStore) {
+      if (idToStore === latest.id && latest.num > 0) {
+        numToStore = latest.num
+      } else {
+        const match = state.messages[dmId]?.find((m) => m.id === idToStore)
+        if (match && typeof match.num === 'number' && match.num > 0) numToStore = match.num
+        else {
+          const summary = state.dms.find((d) => d.id === dmId)
+          if (summary && summary.lastMessageId === idToStore && summary.lastMessageNum && summary.lastMessageNum > 0) {
+            numToStore = summary.lastMessageNum
+          }
+        }
+      }
+    }
     if (idToStore) writeStoredDMReadId(dmId, idToStore)
+    if (numToStore > 0) writeStoredDMReadNum(dmId, numToStore)
     if (state.dmUnread[dmId]) delete state.dmUnread[dmId]
     if (state.dmHasUnreadDot[dmId]) delete state.dmHasUnreadDot[dmId]
   },
@@ -3478,6 +3539,7 @@ export const actions = {
     }
     if (isDMVisibleToUser(dm.id)) {
       if (dm.lastMessageId) writeStoredDMReadId(dm.id, dm.lastMessageId)
+      if (dm.lastMessageNum) writeStoredDMReadNum(dm.id, dm.lastMessageNum)
       delete state.dmUnread[dm.id]
       delete state.dmHasUnreadDot[dm.id]
       return

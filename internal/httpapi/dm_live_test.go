@@ -24,9 +24,9 @@ func TestDMLivePushToRecipientAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bob: %v", err)
 	}
-	charlie, err := st.UpsertUserBySubject(ctx, uniq("dev:charlie"), "Charlie", "", "")
+	cora, err := st.UpsertUserBySubject(ctx, uniq("dev:cora"), "Cora", "", "")
 	if err != nil {
-		t.Fatalf("charlie: %v", err)
+		t.Fatalf("cora: %v", err)
 	}
 
 	sv, err := st.CreateServer(ctx, uniq("srv-dm"), "DM Ship", alice.ID)
@@ -36,20 +36,20 @@ func TestDMLivePushToRecipientAndIsolation(t *testing.T) {
 	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
 		t.Fatalf("add bob: %v", err)
 	}
-	if err := st.AddServerMember(ctx, sv.ID, charlie.ID, "member"); err != nil {
-		t.Fatalf("add charlie: %v", err)
+	if err := st.AddServerMember(ctx, sv.ID, cora.ID, "member"); err != nil {
+		t.Fatalf("add cora: %v", err)
 	}
 
 	aliceTok, _ := st.CreateSession(ctx, alice.ID)
 	bobTok, _ := st.CreateSession(ctx, bob.ID)
-	charlieTok, _ := st.CreateSession(ctx, charlie.ID)
+	coraTok, _ := st.CreateSession(ctx, cora.ID)
 
 	aliceWS := dialGateway(t, srv, aliceTok, "")
 	defer aliceWS.Close()
 	bobWS := dialGateway(t, srv, bobTok, "")
 	defer bobWS.Close()
-	charlieWS := dialGateway(t, srv, charlieTok, "")
-	defer charlieWS.Close()
+	coraWS := dialGateway(t, srv, coraTok, "")
+	defer coraWS.Close()
 
 	// 1. Alice opens a brand-new DM with Bob. Bob is NOT subscribed to it.
 	openBody := fmt.Sprintf(`{"kind":"user_user","serverId":%q,"userId":%q}`, sv.ID, bob.ID)
@@ -106,10 +106,10 @@ func TestDMLivePushToRecipientAndIsolation(t *testing.T) {
 		t.Fatalf("expected hasUnread=false for sender on own DM message, got %#v", aliceMsgFrame["hasUnread"])
 	}
 
-	// Outsider Charlie (same server, not in DM) must receive zero dm.added frames.
-	for _, f := range charlieWS.drain(250 * time.Millisecond) {
+	// Outsider Cora (same server, not in DM) must receive zero dm.added frames.
+	for _, f := range coraWS.drain(250 * time.Millisecond) {
 		if f["type"] == "dm.added" {
-			t.Fatalf("outsider Charlie received dm.added: %+v", f)
+			t.Fatalf("outsider Cora received dm.added: %+v", f)
 		}
 	}
 
@@ -207,10 +207,13 @@ func TestListDMsIncludesLastMessageMetadata(t *testing.T) {
 		return nil
 	}
 
-	// Empty DM: explicit empty lastMessageId and lastMessageByOther=false.
+	// Empty DM: explicit empty lastMessageId, lastMessageNum=0, and lastMessageByOther=false.
 	emptyBob := fetchDM(bobTok)
 	if _, ok := emptyBob["lastMessageId"]; !ok {
 		t.Fatalf("expected explicit lastMessageId field in GET /api/dms, got %+v", emptyBob)
+	}
+	if num, ok := emptyBob["lastMessageNum"].(float64); !ok || num != 0 {
+		t.Fatalf("expected explicit lastMessageNum=0 on empty dm, got %#v", emptyBob["lastMessageNum"])
 	}
 	if emptyBob["lastMessageId"] != "" || emptyBob["lastMessageByOther"] != false {
 		t.Fatalf("unexpected empty dm meta: %+v", emptyBob)
@@ -223,11 +226,11 @@ func TestListDMsIncludesLastMessageMetadata(t *testing.T) {
 	}
 	b1 := fetchDM(bobTok)
 	a1 := fetchDM(aliceTok)
-	if b1["lastMessageId"] != m1.ID || b1["lastMessageByOther"] != true {
-		t.Fatalf("bob after alice msg: got %+v, want id=%s byOther=true", b1, m1.ID)
+	if b1["lastMessageId"] != m1.ID || b1["lastMessageNum"] != float64(m1.Num) || b1["lastMessageByOther"] != true {
+		t.Fatalf("bob after alice msg: got %+v, want id=%s num=%d byOther=true", b1, m1.ID, m1.Num)
 	}
-	if a1["lastMessageId"] != m1.ID || a1["lastMessageByOther"] != false {
-		t.Fatalf("alice after own msg: got %+v, want id=%s byOther=false", a1, m1.ID)
+	if a1["lastMessageId"] != m1.ID || a1["lastMessageNum"] != float64(m1.Num) || a1["lastMessageByOther"] != false {
+		t.Fatalf("alice after own msg: got %+v, want id=%s num=%d byOther=false", a1, m1.ID, m1.Num)
 	}
 
 	// Bob replies m2: Alice sees lastMessageByOther=true, Bob sees false.
@@ -237,21 +240,21 @@ func TestListDMsIncludesLastMessageMetadata(t *testing.T) {
 	}
 	b2 := fetchDM(bobTok)
 	a2 := fetchDM(aliceTok)
-	if b2["lastMessageId"] != m2.ID || b2["lastMessageByOther"] != false {
-		t.Fatalf("bob after own reply: got %+v, want id=%s byOther=false", b2, m2.ID)
+	if b2["lastMessageId"] != m2.ID || b2["lastMessageNum"] != float64(m2.Num) || b2["lastMessageByOther"] != false {
+		t.Fatalf("bob after own reply: got %+v, want id=%s num=%d byOther=false", b2, m2.ID, m2.Num)
 	}
-	if a2["lastMessageId"] != m2.ID || a2["lastMessageByOther"] != true {
-		t.Fatalf("alice after bob reply: got %+v, want id=%s byOther=true", a2, m2.ID)
+	if a2["lastMessageId"] != m2.ID || a2["lastMessageNum"] != float64(m2.Num) || a2["lastMessageByOther"] != true {
+		t.Fatalf("alice after bob reply: got %+v, want id=%s num=%d byOther=true", a2, m2.ID, m2.Num)
 	}
 
-	// Deleting m2 falls back to m1 (never treats a deleted message as unread).
+	// Deleting m2 falls back to m1 with m1.Num (never treats a deleted message as unread).
 	delResp := doLockedReq(t, srv, http.MethodDelete, "/api/dms/"+dm.ID+"/messages/"+m2.ID, bobTok, "", "", "", "")
 	delResp.Body.Close()
 	if delResp.StatusCode != http.StatusOK {
 		t.Fatalf("delete m2 status=%d", delResp.StatusCode)
 	}
 	b3 := fetchDM(bobTok)
-	if b3["lastMessageId"] != m1.ID || b3["lastMessageByOther"] != true {
-		t.Fatalf("bob after m2 deleted: got %+v, want fallback id=%s byOther=true", b3, m1.ID)
+	if b3["lastMessageId"] != m1.ID || b3["lastMessageNum"] != float64(m1.Num) || b3["lastMessageByOther"] != true {
+		t.Fatalf("bob after m2 deleted: got %+v, want fallback id=%s num=%d byOther=true", b3, m1.ID, m1.Num)
 	}
 }
