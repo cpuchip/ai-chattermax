@@ -65,6 +65,7 @@ import {
   loadAllUserDrafts,
   loadAllUserPendingSends,
   loadAllUserThreadDrafts,
+  loadCardDraft,
   markUserPendingSendsOwnerClosed,
   parseChannelDraftValue,
   parseDraftKey,
@@ -2045,10 +2046,21 @@ function ensureGateway() {
       upsertCard(ch, card)
       const meId = state.me?.id
       if (meId) {
-        const myAns = (card.answers ?? []).some((a) => a.byId === meId)
+        const myAnsObj = (card.answers ?? []).find((a) => a.byId === meId)
+        const myAns = Boolean(myAnsObj)
         const waitingOnMe = (card.waitingOnIds ?? []).includes(meId)
         if (myAns || card.state !== 'open') {
-          clearCardDraft(meId, card.id)
+          const savedDraft = loadCardDraft(meId, card.id).trim()
+          const savedAnsNote = (myAnsObj?.note ?? '').trim()
+          const canStillUndo = Boolean(
+            myAns &&
+            !card.notifiedAt &&
+            card.state !== 'withdrawn' &&
+            (card.state === 'open' || (card.pendingUntil && Date.parse(card.pendingUntil) > Date.now())),
+          )
+          if (card.state === 'withdrawn' || !savedDraft || savedDraft === savedAnsNote || !canStillUndo) {
+            clearCardDraft(meId, card.id)
+          }
         }
         if (myAns || card.state === 'withdrawn') {
           const nowIso = new Date().toISOString()

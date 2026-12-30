@@ -601,4 +601,66 @@ describe('Waits for me view and QuestionCard', () => {
     expect(loadCardDraft('u1', 'c-other-device-note')).toBe('First note plus extra detail')
     w.unmount()
   })
+
+  it('keeps an unfinished PC note as a draft when phone answers and closes the card, and brings it back on Undo', async () => {
+    const openCard = {
+      id: 'c-phone-close',
+      serverId: 's1',
+      roomId: 'r1',
+      rev: 1,
+      kind: 'question',
+      title: 'Phone close while typing',
+      text: 'Deploy tonight?',
+      choices: ['Yes', 'Wait'],
+      owner: 'Cora',
+      waitingOnIds: ['u1'],
+      waitingOn: [{ id: 'u1', name: 'Alice' }],
+      level: 'needs_answer',
+      state: 'open' as const,
+      answers: [] as Array<{ byId: string; by: string; choice: string; note?: string; at: string }>,
+      disclaimer: 'A tap decides about the work.',
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+    }
+    const w = mount(QuestionCard, {
+      props: { card: openCard, me: state.me },
+    })
+    await flushPromises()
+
+    // Alice starts writing a careful note on PC
+    await w.find('.cm-qcard-note-toggle').trigger('click')
+    await w.find('.cm-qcard-note-input').setValue('Hold until port seal passes pressure check')
+    expect(loadCardDraft('u1', 'c-phone-close')).toBe('Hold until port seal passes pressure check')
+
+    // Phone answers the card (with no note), closing the card into 'answered' with 60s Undo window
+    const answeredCard = {
+      ...openCard,
+      rev: 2,
+      state: 'answered' as const,
+      answers: [{ byId: 'u1', by: 'Alice', choice: 'Yes', note: '', at: '2026-12-29T00:10:00Z' }],
+      pendingUntil: new Date(Date.now() + 60_000).toISOString(),
+    }
+    await w.setProps({ card: answeredCard })
+    await flushPromises()
+
+    // Unfinished words MUST stay saved as a draft while Undo is possible
+    expect(loadCardDraft('u1', 'c-phone-close')).toBe('Hold until port seal passes pressure check')
+
+    // Alice clicks Undo (card returns to 'open' with no answer) -> unfinished words come right back!
+    await w.setProps({
+      card: {
+        ...openCard,
+        rev: 3,
+        state: 'open' as const,
+        answers: [],
+        pendingUntil: undefined,
+      },
+    })
+    await flushPromises()
+
+    const restoredInput = w.find('.cm-qcard-note-input')
+    expect(restoredInput.exists()).toBe(true)
+    expect((restoredInput.element as HTMLTextAreaElement).value).toBe('Hold until port seal passes pressure check')
+    w.unmount()
+  })
 })

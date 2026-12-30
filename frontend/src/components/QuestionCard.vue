@@ -58,12 +58,21 @@ function hydrateCardDraft() {
       noteText.value = ''
       return
     }
+    const saved = loadCardDraft(uid, cid)
     if (props.card.state !== 'open' || myAnswer.value) {
-      clearCardDraft(uid, cid)
+      const savedAnsNote = (myAnswer.value?.note ?? '').trim()
+      const canStillUndo = Boolean(
+        myAnswer.value &&
+        !props.card.notifiedAt &&
+        props.card.state !== 'withdrawn' &&
+        (props.card.state === 'open' || (props.card.pendingUntil && Date.parse(props.card.pendingUntil) > Date.now())),
+      )
+      if (props.card.state === 'withdrawn' || !saved.trim() || saved.trim() === savedAnsNote || !canStillUndo) {
+        clearCardDraft(uid, cid)
+      }
       noteText.value = ''
       return
     }
-    const saved = loadCardDraft(uid, cid)
     noteText.value = saved
     if (saved && !props.directInput) noteOpen.value = true
   } finally {
@@ -103,12 +112,21 @@ watch([() => props.card.id, () => props.me?.id], () => {
   conflict.value = null
   hydrateCardDraft()
 })
-watch(() => props.card.state, (st) => {
+watch(() => props.card.state, (st, prevSt) => {
   if (st !== 'open') {
     internalErr.value = ''
-    clearCurrentCardDraft()
+    const savedNote = (myAnswer.value?.note ?? '').trim()
+    const currentNote = noteText.value.trim()
+    const storedDraft = props.me?.id && props.card.id ? loadCardDraft(props.me.id, props.card.id).trim() : ''
+    const effectiveNote = currentNote || storedDraft
+    if (st === 'withdrawn' || !effectiveNote || effectiveNote === savedNote) {
+      clearCurrentCardDraft()
+    }
     hydratingDraft = true
     try { noteText.value = '' } finally { hydratingDraft = false }
+    noteOpen.value = false
+  } else if (prevSt && prevSt !== 'open') {
+    hydrateCardDraft()
   }
 })
 watch(() => myAnswer.value?.at ?? '', (nextAt, prevAt) => {
@@ -117,12 +135,16 @@ watch(() => myAnswer.value?.at ?? '', (nextAt, prevAt) => {
     if (conflict.value) return
     const savedNote = (myAnswer.value?.note ?? '').trim()
     const currentNote = noteText.value.trim()
-    if (!currentNote || currentNote === savedNote) {
+    const storedDraft = props.me?.id && props.card.id ? loadCardDraft(props.me.id, props.card.id).trim() : ''
+    const effectiveNote = currentNote || storedDraft
+    if (!effectiveNote || effectiveNote === savedNote) {
       clearCurrentCardDraft()
       hydratingDraft = true
       try { noteText.value = '' } finally { hydratingDraft = false }
       noteOpen.value = false
     }
+  } else if (!nextAt && prevAt && props.card.state === 'open') {
+    hydrateCardDraft()
   }
 })
 watch(noteText, (val) => {
