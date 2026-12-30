@@ -206,7 +206,7 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 				if persona != nil && kind == "room" {
 					_, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, f.Channel)
 					if gerr != nil {
-						log.Printf("gateway history grant check %s/%s: %v", persona.ID, f.Channel, gerr)
+						log.Printf("gateway history grant check %s/%q: %v", persona.ID, f.Channel, gerr)
 						continue
 					}
 					isCursored := f.AfterID != "" || f.AfterNum != 0 || f.AfterChangeSeq != nil
@@ -324,7 +324,7 @@ func (h *Handler) handleSceneSit(c *Client, f clientFrame, human *store.User, pe
 	ctx := context.Background()
 	ok, err := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID)
 	if err != nil {
-		log.Printf("gateway scene.sit access check %s/%s: %v", human.ID, f.Channel, err)
+		log.Printf("gateway scene.sit access check %s/%q: %v", human.ID, f.Channel, err)
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
 		return
 	}
@@ -359,7 +359,7 @@ func (h *Handler) handleSceneStand(c *Client, f clientFrame, human *store.User, 
 	ctx := context.Background()
 	ok, err := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID)
 	if err != nil {
-		log.Printf("gateway scene.stand access check %s/%s: %v", human.ID, f.Channel, err)
+		log.Printf("gateway scene.stand access check %s/%q: %v", human.ID, f.Channel, err)
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
 		return
 	}
@@ -377,7 +377,7 @@ func (h *Handler) handleSceneAway(c *Client, f clientFrame, human *store.User) {
 	ctx := context.Background()
 	ok, err := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID)
 	if err != nil {
-		log.Printf("gateway scene.away access check %s/%s: %v", human.ID, f.Channel, err)
+		log.Printf("gateway scene.away access check %s/%q: %v", human.ID, f.Channel, err)
 		return
 	}
 	if !ok {
@@ -396,7 +396,7 @@ func (h *Handler) handleSceneFocus(c *Client, f clientFrame, human *store.User) 
 	if roomID != "" {
 		ok, err := h.store.UserCanAccessRoom(ctx, roomID, human.ID)
 		if err != nil {
-			log.Printf("gateway scene.focus access check %s/%s: %v", human.ID, roomID, err)
+			log.Printf("gateway scene.focus access check %s/%q: %v", human.ID, roomID, err)
 		} else if !ok {
 			h.hub.UnsubscribeUserChannel(human.ID, roomID)
 			roomID = ""
@@ -420,7 +420,7 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 	if persona != nil && kind == "room" {
 		_, effPolicy, gerr := h.store.EffectiveGrantForPersonaRoom(context.Background(), persona.ID, channel)
 		if gerr != nil {
-			log.Printf("gateway subscribe grant check %s/%s: %v", persona.ID, channel, gerr)
+			log.Printf("gateway subscribe grant check %s/%q: %v", persona.ID, channel, gerr)
 			return
 		}
 		isPassive = effPolicy == "passive"
@@ -838,7 +838,7 @@ func (h *Handler) addressedPersonas(ctx context.Context, channel, kind string, m
 	}
 	grants, gerr := h.store.EffectiveGrantsForRoom(ctx, channel)
 	if gerr != nil {
-		log.Printf("gateway addressedPersonas grants %s: %v", channel, gerr)
+		log.Printf("gateway addressedPersonas grants %q: %v", channel, gerr)
 		return nil, nil, true, nil
 	}
 	filtered := make([]string, 0, len(ids))
@@ -1485,7 +1485,7 @@ func (h *Handler) annotateAddressed(ctx context.Context, channel, kind string, m
 	}
 	grants, gerr := h.store.EffectiveGrantsForRoom(ctx, channel)
 	if gerr != nil {
-		log.Printf("gateway annotateAddressed grants %s: %v", channel, gerr)
+		log.Printf("gateway annotateAddressed grants %q: %v", channel, gerr)
 		return
 	}
 	isSuppressedTarget := func(pid string) bool {
