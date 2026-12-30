@@ -599,6 +599,98 @@ describe('Channel list unread counts and read marks', () => {
     expect(state.roomUnread.r1).toBe(2)
   })
 
+  it('does not undercount when a room.unread remove crosses a fresh count in either order, and decrements live post-snapshot adds directly', async () => {
+    await actions.logout().catch(() => {})
+    resetState()
+    let liveWS: { onopen?: () => void; onclose?: () => void; onmessage?: (ev: { data: string }) => void; send: () => void; close: () => void; readyState: number } | null = null
+    ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = class RemoveCrossWS {
+      readyState = 1
+      onopen?: () => void
+      onclose?: () => void
+      onmessage?: (ev: { data: string }) => void
+      constructor() { liveWS = this }
+      send() {}
+      close() {}
+    }
+
+    vi.spyOn(api, 'servers').mockResolvedValue(state.servers)
+    vi.spyOn(api, 'notifications').mockResolvedValue([])
+    vi.spyOn(api, 'commands').mockResolvedValue([])
+    vi.spyOn(api, 'personas').mockResolvedValue([])
+    vi.spyOn(api, 'registry').mockResolvedValue([])
+    vi.spyOn(api, 'listDMs').mockResolvedValue([])
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({ enabled: false })
+    vi.spyOn(api, 'sharedPage').mockResolvedValue({ enabled: false, lines: [], stopped: false } as never)
+    vi.spyOn(api, 'giphyConfig').mockResolvedValue({ enabled: false, apiKey: '', rating: 'g' })
+    vi.spyOn(api, 'meOpen').mockResolvedValue({ waitingCount: 0, waitsForYou: [], stuck: [], working: [], finishedWeek: [], generatedAt: '' })
+    // Fresh snapshot already excludes deleted #12 (only #11 and #13 remain unread, countedToNum=13).
+    vi.spyOn(api, 'rooms').mockResolvedValue([
+      { id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public', hasReadMark: true, lastReadNum: 10, unreadCount: 0, countedToNum: 10 } as Room,
+      { id: 'r2', serverId: 's1', slug: 'updates', name: 'updates', visibility: 'public', hasReadMark: true, lastReadNum: 10, unreadCount: 2, countedToNum: 13 } as Room,
+    ])
+    const unreadsSpy = vi.spyOn(api, 'serverUnreads').mockResolvedValue({
+      rooms: [
+        { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 },
+        { roomId: 'r2', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r2-10', unreadCount: 2, countedToNum: 13 },
+      ],
+    })
+
+    await actions.afterAuth()
+    await flushPromises()
+    liveWS!.onopen?.()
+    expect(state.roomUnread.r2).toBe(2)
+
+    // Order A: delayed room.unread remove for #12 arrives AFTER the fresh count that already excluded #12.
+    // Count must NEVER drop to 1!
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'remove', messageNum: 12 }) })
+    expect(state.roomUnread.r2).toBe(2)
+    await flushPromises()
+    expect(state.roomUnread.r2).toBe(2)
+    expect(unreadsSpy).toHaveBeenCalledTimes(1)
+
+    // Order B: deleting an older message that WAS included in the snapshot reconciles to server truth (2 -> 1).
+    unreadsSpy.mockResolvedValueOnce({
+      rooms: [
+        { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 },
+        { roomId: 'r2', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r2-10', unreadCount: 1, countedToNum: 13 },
+      ],
+    })
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'remove', messageNum: 11 }) })
+    await flushPromises()
+    expect(state.roomUnread.r2).toBe(1)
+
+    // Order C: delete arrives WHILE a refreshServerUnreads call is already in flight with stale pre-delete count (2).
+    // The stale response is discarded and a follow-up fetch settles on the post-delete truth (0).
+    let resolveStale!: (v: { rooms: Array<{ roomId: string; hasReadMark: boolean; lastReadNum: number; lastReadId: string; unreadCount: number; countedToNum: number }> }) => void
+    unreadsSpy
+      .mockImplementationOnce(() => new Promise((r) => { resolveStale = r }))
+      .mockResolvedValueOnce({
+        rooms: [
+          { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 },
+          { roomId: 'r2', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r2-10', unreadCount: 0, countedToNum: 13 },
+        ],
+      })
+    const inflight = actions.refreshServerUnreads('s1')
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'remove', messageNum: 13 }) })
+    resolveStale({
+      rooms: [
+        { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 },
+        { roomId: 'r2', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r2-10', unreadCount: 1, countedToNum: 13 },
+      ],
+    })
+    await inflight
+    await flushPromises()
+    expect(state.roomUnread.r2).toBe(0)
+
+    // Order D: live post-snapshot add (#14) followed by remove (#14) decrements directly without an HTTP refresh.
+    const callsBeforeLive = unreadsSpy.mock.calls.length
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'add', messageNum: 14 }) })
+    expect(state.roomUnread.r2).toBe(1)
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'remove', messageNum: 14 }) })
+    expect(state.roomUnread.r2).toBe(0)
+    expect(unreadsSpy.mock.calls.length).toBe(callsBeforeLive)
+  })
+
   it('clears every cm.lastRead.* entry from localStorage on sign-out while keeping unrelated keys', async () => {
     localStorage.setItem('cm.lastRead.r1', 'm-1')
     localStorage.setItem('cm.lastRead.r2', 'm-2')

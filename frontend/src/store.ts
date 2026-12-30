@@ -92,6 +92,9 @@ const ROOM_READ_RETRY_MAX_MS = 60_000
 const LEGACY_READ_PREFIX = 'cm.lastRead.'
 const countedUnreadNums = new Map<string, Set<number>>()
 const roomCountedToNum = new Map<string, number>()
+let roomUnreadRemoveSeq = 0
+let unreadRefreshInFlightServer = ''
+let unreadRefreshNeedsRerun = false
 const lastReadSentAt = new Map<string, number>()
 const pendingReadMarks = new Map<string, { messageId: string; messageNum: number }>()
 const inFlightReadMarks = new Map<string, { messageId: string; messageNum: number }>()
@@ -126,6 +129,9 @@ function clearAllRoomReadMarkState() {
   state.roomReadMarks = {}
   countedUnreadNums.clear()
   roomCountedToNum.clear()
+  roomUnreadRemoveSeq = 0
+  unreadRefreshInFlightServer = ''
+  unreadRefreshNeedsRerun = false
   pendingReadMarks.clear()
   inFlightReadMarks.clear()
   readMarkRetryDelayMs.clear()
@@ -238,12 +244,23 @@ function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove'
     return
   }
   if (op === 'remove') {
-    countedUnreadNums.get(ch)?.delete(messageNum)
+    if (countedUnreadNums.get(ch)?.delete(messageNum)) {
+      const cur = state.roomUnread[ch] ?? 0
+      if (cur >= 100) {
+        roomUnreadRemoveSeq++
+        void actions.refreshServerUnreads(serverId || state.currentServerId)
+      } else if (cur > 0) {
+        state.roomUnread[ch] = cur - 1
+      }
+      return
+    }
+    // Message was not in the post-snapshot live-add set: a fresh server count
+    // may already have excluded it. Reconcile from the server instead of
+    // subtracting one too many.
     const cur = state.roomUnread[ch] ?? 0
-    if (cur >= 100) {
+    if (cur > 0) {
+      roomUnreadRemoveSeq++
       void actions.refreshServerUnreads(serverId || state.currentServerId)
-    } else if (cur > 0) {
-      state.roomUnread[ch] = cur - 1
     }
   }
 }
@@ -290,6 +307,7 @@ function sendPendingRoomReadMark(roomId: string, keepalive: boolean) {
   const body: { messageId?: string; messageNum?: number } = {}
   if (pending.messageId) body.messageId = pending.messageId
   if (pending.messageNum > 0) body.messageNum = pending.messageNum
+  const startRemoveSeq = roomUnreadRemoveSeq
   void api.markRoomRead(roomId, body, { keepalive }).then((res) => {
     if (inFlightReadMarks.get(roomId) === pending) {
       inFlightReadMarks.delete(roomId)
@@ -303,6 +321,9 @@ function sendPendingRoomReadMark(roomId: string, keepalive: boolean) {
       res.unreadCount,
       res.countedToNum ?? res.lastReadNum,
     )
+    if (roomUnreadRemoveSeq !== startRemoveSeq && state.currentServerId) {
+      void actions.refreshServerUnreads(state.currentServerId)
+    }
     if (pendingReadMarks.has(roomId)) {
       const elapsed = Date.now() - (lastReadSentAt.get(roomId) ?? 0)
       if (elapsed >= ROOM_READ_THROTTLE_MS) {
@@ -2536,11 +2557,15 @@ export const actions = {
     state.sharedError = ''
     state.pinsOpen = false
     if (state.ui.view === 'bridge' || state.ui.view === 'shared') state.ui.view = 'chat'
+    const startRemoveSeq = roomUnreadRemoveSeq
     const fetchedRooms = await api.rooms(id)
     if (!state.me || state.currentServerId !== id) return
     const prevById = new Map(state.rooms.map((r) => [r.id, r]))
     state.rooms = fetchedRooms.map((r) => mergeRoomWithWorkRev(prevById.get(r.id), r))
     syncRoomsUnreadsAndInit(id, fetchedRooms)
+    if (roomUnreadRemoveSeq !== startRemoveSeq) {
+      void actions.refreshServerUnreads(id)
+    }
     try { state.personas = await api.personas(id) } catch { state.personas = [] }
     try { state.registry = await api.registry(id) } catch { state.registry = [] }
     try { state.dms = await api.listDMs() } catch { state.dms = [] }
@@ -2645,11 +2670,15 @@ export const actions = {
   async refreshServerState(serverId: string) {
     if (!serverId || !state.me) return
     try {
+      const startRemoveSeq = roomUnreadRemoveSeq
       const fetched = await api.rooms(serverId)
       if (!state.me || state.currentServerId !== serverId) return
       const prevById = new Map(state.rooms.map((r) => [r.id, r]))
       state.rooms = fetched.map((r) => mergeRoomWithWorkRev(prevById.get(r.id), r))
       syncRoomsUnreadsAndInit(serverId, fetched)
+      if (roomUnreadRemoveSeq !== startRemoveSeq) {
+        void actions.refreshServerUnreads(serverId)
+      }
     } catch {
       // Non-fatal: keep existing room list until next refresh.
     }
@@ -4105,11 +4134,30 @@ export const actions = {
   async refreshServerUnreads(serverId?: string) {
     const sid = serverId || state.currentServerId
     if (!sid || !state.me) return
+    if (unreadRefreshInFlightServer === sid) {
+      unreadRefreshNeedsRerun = true
+      return
+    }
+    unreadRefreshInFlightServer = sid
+    unreadRefreshNeedsRerun = false
     try {
-      const res = await api.serverUnreads(sid)
-      if (!state.me || state.currentServerId !== sid) return
-      applyRoomUnreadRows(res.rooms ?? [])
-    } catch { /* non-fatal */ }
+      for (;;) {
+        const startSeq = roomUnreadRemoveSeq
+        const res = await api.serverUnreads(sid)
+        if (!state.me || state.currentServerId !== sid) return
+        if (roomUnreadRemoveSeq !== startSeq || unreadRefreshNeedsRerun) {
+          unreadRefreshNeedsRerun = false
+          continue
+        }
+        applyRoomUnreadRows(res.rooms ?? [])
+        return
+      }
+    } catch { /* non-fatal */ } finally {
+      if (unreadRefreshInFlightServer === sid) {
+        unreadRefreshInFlightServer = ''
+        unreadRefreshNeedsRerun = false
+      }
+    }
   },
 
   applyRoomUnreadEventForTest(serverId: string, ch: string, op: 'add' | 'remove', messageNum: number) {
