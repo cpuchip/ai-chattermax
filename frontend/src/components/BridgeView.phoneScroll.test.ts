@@ -38,4 +38,11 @@ describe('the Bridge on a narrow screen', () => {
     expect(all).toContain('grid-template-columns: minmax(0, 1fr)')
     expect(all).not.toMatch(/grid-template-columns:\s*1fr/)
   })
+
+  it('disables scroll anchoring on the Bridge scrollers so growing the talk strip while holding never moves a short list up', () => {
+    const gridAll = [...css.matchAll(/\.cm-bridge-grid\s*\{([^}]*)\}/g)].map((m) => m[1]).join('\n')
+    const panelAll = [...css.matchAll(/\.cm-bridge-panel\s*\{([^}]*)\}/g)].map((m) => m[1]).join('\n')
+    expect(gridAll).toMatch(/overflow-anchor:\s*none/)
+    expect(panelAll).toMatch(/overflow-anchor:\s*none/)
+  })
 })

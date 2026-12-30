@@ -3047,7 +3047,7 @@ input, textarea, select { font-family: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .cm-bridge-door { transition: none; }
 }
-.cm-bridge-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
+.cm-bridge-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); overflow-anchor: none; }
 .cm-bridge-room { position: relative; overflow: clip; }
 .cm-bridge-room.unknown .cm-bridge-pic, .cm-bridge-room.unknown .cm-bridge-who { filter: grayscale(1) brightness(0.55); }
 .cm-bridge-stage { position: absolute; top: 0; left: 0; width: 1600px; height: 1080px; transform-origin: 0 0; transition: transform 0.6s ease; }
@@ -3077,7 +3077,7 @@ input, textarea, select { font-family: inherit; }
 .cm-bridge-tag.roadblock b { background: var(--ship-danger-fill); }
 .cm-bridge-tag.needs_answer b, .cm-bridge-tag.waiting b { background: var(--ship-gold-bright); color: var(--ship-text-on-gold); }
 .near .cm-bridge-tag { display: none; }
-.cm-bridge-panel { overflow-y: auto; padding: 18px 18px 36px; border-inline-start: 1px solid rgba(212, 168, 83, 0.42); overflow-wrap: anywhere; }
+.cm-bridge-panel { overflow-y: auto; overflow-anchor: none; padding: 18px 18px 36px; border-inline-start: 1px solid rgba(212, 168, 83, 0.42); overflow-wrap: anywhere; }
 .cm-bridge-panel h2 { margin: 10px 0 8px; font-size: 22px; line-height: 1.2; color: var(--ship-gold-bright); outline: none; }
 .cm-bridge-panel h3 { margin: 20px 0 8px; font-size: 16px; }
 .cm-bridge-panel p { margin-bottom: 12px; }
