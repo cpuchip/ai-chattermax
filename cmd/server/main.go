@@ -34,7 +34,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "release-ship-step1c-off-2026-12-30"
+const buildTag = "release-gray-room-mend-2026-12-30"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
