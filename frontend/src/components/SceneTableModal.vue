@@ -346,6 +346,15 @@ async function takeOffNote(noteId: string) {
                 </template>
                 · taken off by {{ n.removedByName || 'someone' }} at {{ formatShortTime(n.removedAt) }}
               </div>
+              <div v-if="n.sourceStatus === 'edited'" class="cm-sticky-src-warn" data-testid="sticky-src-status">
+                Source message was edited<template v-if="n.sourceExcerpt">: “{{ n.sourceExcerpt }}”</template>
+              </div>
+              <div v-else-if="n.sourceStatus === 'deleted'" class="cm-sticky-src-warn danger" data-testid="sticky-src-status">
+                Source message was deleted
+              </div>
+              <div v-else-if="n.sourceStatus === 'ok' && n.sourceExcerpt" class="cm-sticky-src-ok" data-testid="sticky-src-status">
+                Source: “{{ n.sourceExcerpt }}”
+              </div>
             </li>
           </ul>
         </section>

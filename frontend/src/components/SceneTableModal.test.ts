@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import SceneRoomView from './SceneRoomView.vue'
-import { state, actions } from '../store'
+import { state, actions, applyMessageDeleteToState } from '../store'
 import { api, type ApiError, type Room, type SceneDefinition, type SceneTableDetail } from '../api'
 
 function makeRoom(overrides: Partial<Room> = {}): Room {
@@ -361,6 +361,107 @@ describe('SceneRoomView + SceneTableModal (Slice 2)', () => {
     expect(card.text()).toContain('confirmed by Bob')
     expect(card.text()).toContain('Source: “I like blue”')
     expect(card.text()).not.toContain('confirmed by Alice')
+
+    wrapper.unmount()
+  })
+
+  it('drops deleted source text and updates edited source text live in both open table and history', async () => {
+    const detail = makeDetail({
+      notes: [
+        {
+          id: 'note-live',
+          table: 'table-ideas',
+          text: 'Alice prefers blue',
+          saidByKind: 'human',
+          saidById: 'u-alice',
+          saidByName: 'Alice',
+          writtenByKind: 'persona',
+          writtenById: 'agent-1',
+          writtenByName: 'Helper',
+          sourceMessage: 'msg-1',
+          sourceStatus: 'ok',
+          sourceExcerpt: 'I like blue',
+          state: 'firm',
+          version: 2,
+          tappedBy: 'Alice',
+          at: '2026-12-30T05:01:00Z',
+        },
+      ],
+      history: {
+        items: [],
+        notes: [
+          {
+            id: 'note-hist',
+            table: 'table-ideas',
+            text: 'Earlier note from same message',
+            saidByKind: 'human',
+            saidById: 'u-alice',
+            saidByName: 'Alice',
+            writtenByKind: 'persona',
+            writtenById: 'agent-1',
+            writtenByName: 'Helper',
+            sourceMessage: 'msg-1',
+            sourceStatus: 'ok',
+            sourceExcerpt: 'I like blue',
+            state: 'firm',
+            version: 2,
+            tappedBy: 'Alice',
+            at: '2026-12-30T04:50:00Z',
+            removedAt: '2026-12-30T05:00:00Z',
+            removedByName: 'Alice',
+          },
+        ],
+      },
+    })
+    vi.spyOn(api, 'getSceneTable').mockResolvedValue(detail)
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+
+    const modal = wrapper.find('[data-testid="scene-table-modal"]')
+    expect(modal.text()).toContain('Source: “I like blue”')
+
+    // 1. Source message edited live -> open table and history both take the new text immediately.
+    ;(actions as unknown as { handleHistoryForTest: (ch: string, m: any[], u?: any[], c?: boolean) => void }).handleHistoryForTest(
+      'room-1',
+      [],
+      [{
+        id: 'msg-1',
+        roomId: 'room-1',
+        senderKind: 'human',
+        senderId: 'u-alice',
+        sender: 'Alice',
+        body: 'I like green now',
+        ts: '2026-12-30T05:00:00Z',
+        editedAt: '2026-12-30T05:10:00Z',
+      }],
+      true,
+    )
+    await nextTick()
+    expect(modal.text()).toContain('Source message was edited')
+    expect(modal.text()).toContain('I like green now')
+    expect(modal.text()).not.toContain('I like blue')
+
+    // Check history view reflects the edited source text too.
+    await modal.find('[data-testid="table-history-toggle"]').trigger('click')
+    await nextTick()
+    expect(modal.find('[data-testid="table-history-view"]').text()).toContain('I like green now')
+    expect(modal.find('[data-testid="table-history-view"]').text()).not.toContain('I like blue')
+
+    // 2. Source message deleted live -> both history and open table drop the text immediately.
+    applyMessageDeleteToState('room-1', 'msg-1', '2026-12-30T05:12:00Z')
+    await nextTick()
+    expect(modal.find('[data-testid="table-history-view"]').text()).toContain('Source message was deleted')
+    expect(modal.find('[data-testid="table-history-view"]').text()).not.toContain('I like green now')
+
+    await modal.find('[data-testid="table-history-toggle"]').trigger('click')
+    await nextTick()
+    expect(modal.text()).toContain('Source message was deleted')
+    expect(modal.text()).not.toContain('I like green now')
+    expect(modal.text()).not.toContain('I like blue')
+    expect(state.sceneTables['room-1:table-ideas'].notes[0].sourceExcerpt).toBe('')
+    expect(state.sceneTables['room-1:table-ideas'].history.notes[0].sourceExcerpt).toBe('')
 
     wrapper.unmount()
   })

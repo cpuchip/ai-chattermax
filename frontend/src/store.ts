@@ -1461,6 +1461,13 @@ function shortQuoteText(body: string): string {
   return flat.length > 120 ? flat.slice(0, 117) + '...' : flat
 }
 
+function truncateStickyExcerpt(body: string, max = 120): string {
+  const clean = (body || '').replace(/\n/g, ' ').trim()
+  const chars = Array.from(clean)
+  if (chars.length <= max) return clean
+  return chars.slice(0, max).join('') + '...'
+}
+
 function applyMessageEditToState(ch: string, updated: Message) {
   const mergeMeta = (prev: Message | undefined, next: Message): Message => ({
     ...next,
@@ -1497,6 +1504,25 @@ function applyMessageEditToState(ch: string, updated: Message) {
     for (const m of tlist) {
       if (m.replyTo && m.replyTo.id === updated.id) {
         m.replyTo = { ...m.replyTo, quote: nextQuote, deleted: false }
+      }
+    }
+  }
+  const tablePrefix = `${ch}:`
+  for (const key of Object.keys(state.sceneTables)) {
+    if (!key.startsWith(tablePrefix)) continue
+    const detail = state.sceneTables[key]
+    if (!detail) continue
+    const nextExcerpt = truncateStickyExcerpt(updated.body)
+    for (const n of detail.notes) {
+      if (n.sourceMessage === updated.id && n.sourceStatus !== 'deleted') {
+        n.sourceStatus = 'edited'
+        n.sourceExcerpt = nextExcerpt
+      }
+    }
+    for (const n of detail.history.notes) {
+      if (n.sourceMessage === updated.id && n.sourceStatus !== 'deleted') {
+        n.sourceStatus = 'edited'
+        n.sourceExcerpt = nextExcerpt
       }
     }
   }
@@ -1609,6 +1635,43 @@ export function applyMessageDeleteToState(
   }
   if (state.replyTarget && state.replyTarget.id === messageId) {
     state.replyTarget = null
+  }
+  const tablePrefix = `${ch}:`
+  const attSet = removedAttachmentIds?.length ? new Set(removedAttachmentIds) : null
+  for (const key of Object.keys(state.sceneTables)) {
+    if (!key.startsWith(tablePrefix)) continue
+    const detail = state.sceneTables[key]
+    if (!detail) continue
+    for (const n of detail.notes) {
+      if (n.sourceMessage === messageId) {
+        n.sourceStatus = 'deleted'
+        n.sourceExcerpt = ''
+      }
+    }
+    for (const n of detail.history.notes) {
+      if (n.sourceMessage === messageId) {
+        n.sourceStatus = 'deleted'
+        n.sourceExcerpt = ''
+      }
+    }
+    if (attSet) {
+      for (const it of detail.items) {
+        if (it.refKind === 'picture' && attSet.has(it.refId)) {
+          it.missing = true
+          it.missingText = 'No longer there'
+          it.fileUrl = undefined
+          it.title = undefined
+        }
+      }
+      for (const it of detail.history.items) {
+        if (it.refKind === 'picture' && attSet.has(it.refId)) {
+          it.missing = true
+          it.missingText = 'No longer there'
+          it.fileUrl = undefined
+          it.title = undefined
+        }
+      }
+    }
   }
 }
 
