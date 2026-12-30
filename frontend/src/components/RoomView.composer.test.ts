@@ -173,4 +173,43 @@ describe('RoomView narrow composer, + menu, and auto-grow', () => {
     expect(el.style.overflowY).toBe('hidden')
     w.unmount()
   })
+
+  it('caps multi-line composer height tightly when phone keyboard shrinks viewport to 411x344 and includes border height to prevent text clipping', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 411 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 344 })
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const ta = w.find('textarea.cm-input')
+    const el = ta.element as HTMLTextAreaElement
+
+    // 1. Multi-line draft with natural height 155px on 344px keyboard-open viewport MUST cap <= 88px and scroll
+    let mockScrollHeight = 155
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => mockScrollHeight })
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => 46 })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 44 })
+
+    await ta.setValue('line one\nline two\nline three\nline four\nline five')
+    await flushPromises()
+    const cappedPx = parseInt(el.style.height, 10)
+    expect(cappedPx).toBeLessThanOrEqual(88)
+    expect(cappedPx).toBeGreaterThanOrEqual(64)
+    expect(el.style.overflowY).toBe('auto')
+
+    // 2. Short 2-line draft includes the 2px border (offsetHeight - clientHeight) so top/bottom border never clips text
+    mockScrollHeight = 62
+    await ta.setValue('line one\nline two')
+    await flushPromises()
+    expect(el.style.height).toBe('64px')
+    expect(el.style.overflowY).toBe('hidden')
+
+    // 3. CSS also bounds .cm-input on short keyboard-open viewports (max-height: 460px)
+    const fsMod = (await import(/* @vite-ignore */ 'node:fs' as string)) as {
+      readFileSync: (p: string, enc: string) => string
+    }
+    const shipCss = fsMod.readFileSync('src/styles/ship.css', 'utf8')
+    expect(shipCss).toMatch(/@media\s*\(max-height:\s*460px\)\s*\{[\s\S]*?\.cm-input\s*\{[^}]*max-height:\s*88px/s)
+
+    w.unmount()
+  })
 })

@@ -1377,6 +1377,9 @@ function updateNarrowCol() {
 
 function maxComposerHeight(): number {
   const vh = window.visualViewport?.height || window.innerHeight || 640
+  if (vh <= 460) {
+    return Math.max(64, Math.min(88, Math.floor(vh * 0.24)))
+  }
   return Math.max(96, Math.floor(vh * 0.4))
 }
 
@@ -1386,7 +1389,8 @@ function resizeComposer() {
   const wasAtBottom = nearBottom.value
   el.style.height = 'auto'
   const cap = maxComposerHeight()
-  const natural = el.scrollHeight
+  const borderH = Math.max(0, el.offsetHeight - el.clientHeight)
+  const natural = el.scrollHeight + borderH
   if (natural > cap) {
     el.style.height = `${cap}px`
     el.style.overflowY = 'auto'

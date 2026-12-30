@@ -2243,6 +2243,7 @@ input, textarea, select { font-family: inherit; }
   flex: 1;
   min-width: 0;
   min-height: var(--ship-touch-min);
+  box-sizing: border-box;
   background: var(--ship-navy-deep);
   color: var(--ship-text-primary);
   border: var(--ship-border-subtle);
@@ -2253,6 +2254,14 @@ input, textarea, select { font-family: inherit; }
   line-height: 1.45;
   max-height: 40dvh;
   overflow-y: hidden;
+}
+@media (max-height: 460px) {
+  .cm-composer { padding: 6px; }
+  .cm-input {
+    padding: 8px;
+    line-height: 1.35;
+    max-height: 88px;
+  }
 }
 .cm-input::placeholder {
   color: var(--ship-text-muted);
