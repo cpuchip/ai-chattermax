@@ -23,7 +23,7 @@ export const DEFAULT_SHIP_PLACES = [
 
 export const SHIP_MAX_COORD = 40
 export const SHIP_MAX_YAW = 1000
-export const SHIP_MAX_PITCH = Math.PI
+export const SHIP_MAX_PITCH = 2
 
 export interface ShipCrewMember {
   id: string

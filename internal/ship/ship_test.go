@@ -84,10 +84,10 @@ func TestValidatePoseAndTable(t *testing.T) {
 	if err := ValidatePose("nest", []float64{1.99, -1.02, 0.35}, 0.4, -0.1); err != nil {
 		t.Fatalf("valid pose rejected: %v", err)
 	}
-	if err := ValidatePose("seat", nil, 0, 0); err != nil {
-		t.Fatalf("nil e pose rejected: %v", err)
+	if err := ValidatePose("seat", nil, 999.5, -2.0); err != nil {
+		t.Fatalf("valid unwrapped yaw/pitch pose rejected: %v", err)
 	}
-	// Invalid numbers: NaN, Inf, 1e9, >40, bad place, bad length.
+	// Invalid numbers: NaN, Inf, 1e9, >40, >1000 yaw, >2 pitch, bad place, bad length.
 	badCases := []struct {
 		at string
 		e  []float64
@@ -99,7 +99,8 @@ func TestValidatePoseAndTable(t *testing.T) {
 		{"seat", []float64{1e9, 0, 0}, 0, 0},
 		{"seat", []float64{-40.1, 0, 0}, 0, 0},
 		{"seat", []float64{1, 2}, 0, 0},
-		{"seat", []float64{0, 0, 0}, 1e9, 0},
+		{"seat", []float64{0, 0, 0}, 1000.1, 0},
+		{"seat", []float64{0, 0, 0}, 0, 2.01},
 		{"seat", []float64{0, 0, 0}, 0, math.NaN()},
 		{"beside", nil, 0, 0}, // server-only for partners
 		{"mars", nil, 0, 0},

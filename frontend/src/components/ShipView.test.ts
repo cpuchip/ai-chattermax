@@ -127,7 +127,7 @@ describe('Shared ship step 1', () => {
     sb.unmount()
   })
 
-  it('mounts sandboxed iframe with allow=autoplay (never allow-same-origin), waits for ready + own seat, ignores foreign sources, and cuts bridge on second load', async () => {
+  it('mounts sandboxed iframe without allow-same-origin or autoplay, waits for ready + own seat, ignores foreign sources, and cuts bridge on second load', async () => {
     state.shipOpen = true
     const joinSpy = vi.spyOn(actions, 'sendShipJoin').mockImplementation(() => {})
     const meSpy = vi.spyOn(actions, 'sendShipMe').mockImplementation(() => {})
@@ -142,7 +142,7 @@ describe('Shared ship step 1', () => {
     expect(iframe.exists()).toBe(true)
     expect(iframe.attributes('sandbox')).toBe('allow-scripts')
     expect(iframe.attributes('sandbox')).not.toContain('allow-same-origin')
-    expect(iframe.attributes('allow')).toBe('autoplay')
+    expect(iframe.attributes('allow')).toBeUndefined()
     expect(iframe.attributes('src')).toBe('/api/servers/s1/ship')
 
     const framePostSpy = vi.fn()

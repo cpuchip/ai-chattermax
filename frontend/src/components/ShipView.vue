@@ -232,7 +232,6 @@ onBeforeUnmount(() => {
       :class="{ ready: !loading }"
       :src="shipSrc"
       sandbox="allow-scripts"
-      allow="autoplay"
       title="The ship"
       @load="onFrameLoad"
     />

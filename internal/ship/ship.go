@@ -27,16 +27,17 @@ const (
 	// MaxYaw is the maximum absolute yaw angle (unwrapped radians).
 	MaxYaw = 1000.0
 	// MaxPitch is the maximum absolute pitch angle (radians).
-	MaxPitch = math.Pi
+	MaxPitch = 2.0
 	// MaxSeat is the highest valid chair index in step 1 (0..2).
 	MaxSeat = 2
 )
 
 // PrologueScript is injected as our first inline script ahead of the ship's
-// own script. It removes WebRTC constructors, strips any dynamically added
-// child frames, forwards Escape to close back to chat, and holds audio silent
-// until the first user touch/key inside the frame.
-const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){};const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true});let u=false;const acs=[];const unlock=()=>{if(u)return;u=true;for(const a of acs)try{a.resume&&a.resume()}catch(e){}};for(const ev of ['pointerdown','touchstart','keydown'])window.addEventListener(ev,unlock,{capture:true,once:true,passive:true});window.addEventListener('keydown',e=>{if(e.key==='Escape'&&window.parent!==window){try{window.parent.postMessage({ship:1,word:'escape'},'*')}catch(x){}}},true);for(const n of ['AudioContext','webkitAudioContext']){const C=window[n];if(typeof C==='function'){const W=function(...a){const i=new C(...a);if(!u){acs.push(i);try{i.suspend&&i.suspend()}catch(e){}}return i};W.prototype=C.prototype;try{window[n]=W}catch(e){}}}if(window.HTMLMediaElement){const op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...a){if(!u){this.muted=true;return Promise.resolve()}return op.apply(this,a)}}})()`
+// own script. It removes WebRTC constructors and unsafe HTML/shadow-DOM entry
+// points, strips any dynamically added child frames, forwards Escape to close
+// back to chat, and holds audio silent until the first user touch/key inside
+// the frame.
+const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){}for(const[o,k]of[[Element.prototype,'attachShadow'],[Element.prototype,'setHTMLUnsafe'],[ShadowRoot.prototype,'setHTMLUnsafe'],[Document,'parseHTMLUnsafe']])try{delete o[k];if(k in o)Object.defineProperty(o,k,{value:undefined})}catch(e){}const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true});let u=false;const acs=[];const unlock=()=>{if(u)return;u=true;for(const a of acs)try{a.resume&&a.resume()}catch(e){}};for(const ev of ['pointerdown','touchstart','keydown'])window.addEventListener(ev,unlock,{capture:true,once:true,passive:true});window.addEventListener('keydown',e=>{if(e.key==='Escape'&&window.parent!==window){try{window.parent.postMessage({ship:1,word:'escape'},'*')}catch(x){}}},true);for(const n of ['AudioContext','webkitAudioContext']){const C=window[n];if(typeof C==='function'){const W=function(...a){const i=new C(...a);if(!u){acs.push(i);try{i.suspend&&i.suspend()}catch(e){}}return i};W.prototype=C.prototype;try{window[n]=W}catch(e){}}}if(window.HTMLMediaElement){const op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...a){if(!u){this.muted=true;return Promise.resolve()}return op.apply(this,a)}}})()`
 
 // AllowedTableWhat is the single canonical list of valid table item names in
 // step 1 ("star" or empty/null to clear).
@@ -107,7 +108,7 @@ func ValidatePose(at string, e []float64, y, p float64) error {
 
 // ValidatePoseWithPlaces checks a client-sent pose (at, e, y, p) against the
 // configured allowed deck places. Every number must be finite; e (when non-nil)
-// must be 3 coordinates in [-40, 40]; y in [-1000, 1000]; p in [-pi, pi].
+// must be 3 coordinates in [-40, 40]; y in [-1000, 1000]; p in [-2, 2].
 func ValidatePoseWithPlaces(allowedAt map[string]bool, at string, e []float64, y, p float64) error {
 	if !allowedAt[at] {
 		return errors.New("invalid place")
