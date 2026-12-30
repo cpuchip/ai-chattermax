@@ -1536,6 +1536,13 @@ onUnmounted(() => {
   font-size: 13px;
   min-height: 36px;
 }
+.cm-pic-submit:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+  filter: grayscale(0.35);
+  transform: none;
+}
 .cm-pic-note-meta {
   display: flex;
   align-items: center;

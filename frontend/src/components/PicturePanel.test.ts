@@ -618,4 +618,41 @@ describe('PicturePanel', () => {
 
     w.unmount()
   })
+
+  it('dims and disables Post note when the note box is empty and lights it up once text is entered', async () => {
+    const w = mount(PicturePanel)
+    await nextTick()
+    const img = w.find('img.cm-pic-img')
+    img.element.getBoundingClientRect = () => ({ left: 200, top: 100, width: 800, height: 600, right: 1000, bottom: 700, x: 200, y: 100, toJSON() {} }) as DOMRect
+    await img.trigger('click', { clientX: 500, clientY: 350 })
+    await nextTick()
+
+    const submitBtn = w.find('button.cm-pic-submit')
+    expect(submitBtn.exists()).toBe(true)
+    expect(submitBtn.text()).toBe('Post note')
+    expect((submitBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    await w.find('textarea.cm-pic-note-input').setValue('   ')
+    await nextTick()
+    expect((submitBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    await w.find('textarea.cm-pic-note-input').setValue('Warmer gold here')
+    await nextTick()
+    expect((submitBtn.element as HTMLButtonElement).disabled).toBe(false)
+
+    // Stylesheets must visually dim disabled .cm-send and .cm-pic-submit (no bright glow or hover lift when off)
+    const fsMod = (await import(/* @vite-ignore */ 'node:fs' as string)) as {
+      readFileSync: (p: string, enc: string) => string
+    }
+    const shipCss = fsMod.readFileSync('src/styles/ship.css', 'utf8')
+    expect(shipCss).toMatch(/\.cm-send:disabled\s*\{[^}]*opacity:\s*0\.[3-5]/s)
+    expect(shipCss).toMatch(/\.cm-send:disabled\s*\{[^}]*box-shadow:\s*none/s)
+    expect(shipCss).not.toMatch(/\.cm-send:hover\s*\{/)
+
+    const picVue = fsMod.readFileSync('src/components/PicturePanel.vue', 'utf8')
+    expect(picVue).toMatch(/\.cm-pic-submit:disabled\s*\{[^}]*opacity:\s*0\.[3-5]/s)
+    expect(picVue).toMatch(/\.cm-pic-submit:disabled\s*\{[^}]*box-shadow:\s*none/s)
+
+    w.unmount()
+  })
 })

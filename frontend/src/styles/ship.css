@@ -2270,9 +2270,15 @@ input, textarea, select { font-family: inherit; }
   box-shadow: 0 0 12px rgba(229, 185, 92, 0.35);
   transition: background 0.15s ease, transform 0.12s ease;
 }
-.cm-send:hover {
+.cm-send:hover:not(:disabled) {
   background: var(--ship-gold-bright);
   transform: translateY(-1px);
+}
+.cm-send:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
 }
 .cm-voice-btn {
   flex: none;
