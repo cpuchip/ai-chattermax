@@ -2571,6 +2571,7 @@ input, textarea, select { font-family: inherit; }
   box-shadow: var(--ship-shadow);
 }
 .cm-modal-head {
+  flex: none;
   background: var(--ship-navy-header);
   color: var(--ship-gold-bright);
   border-bottom: 1px solid rgba(212, 168, 83, 0.42);
@@ -5765,6 +5766,7 @@ input, textarea, select { font-family: inherit; }
   min-height: var(--ship-touch-min);
 }
 .cm-search-form {
+  flex: none;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -5818,14 +5820,16 @@ input, textarea, select { font-family: inherit; }
   color-scheme: dark;
 }
 .cm-search-results {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 10px 14px 14px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-height: 120px;
 }
 .cm-search-hit {
+  flex: none;
   width: 100%;
   text-align: left;
   padding: 10px 12px;
@@ -5919,6 +5923,7 @@ input, textarea, select { font-family: inherit; }
   max-height: 55vh;
 }
 .cm-switcher-item {
+  flex: none;
   width: 100%;
   min-height: var(--ship-touch-min);
   display: flex;

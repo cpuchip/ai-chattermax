@@ -361,4 +361,45 @@ describe('Search, Quick Switcher, and Profile Pictures', () => {
     expect(switchBlocks.length).toBe(1)
     expect(switchBlocks[0]).toMatch(/\bwidth\s*:\s*100%/i)
   })
+
+  it('keeps search hit buttons non-shrinking so snippets do not collapse to 0 px when many hits overflow', async () => {
+    const sevenHits = Array.from({ length: 7 }, (_, i) => ({
+      id: `m-${i + 1}`,
+      roomId: 'r-gen',
+      roomName: 'general',
+      roomVisibility: 'public',
+      senderKind: 'human',
+      senderId: 'u-alice',
+      sender: 'Alice',
+      body: `Coat ${i + 1} of clear varnish dried cleanly overnight.`,
+      ts: `2026-12-30T19:0${i}:00Z`,
+    }))
+    vi.spyOn(api, 'searchServer').mockResolvedValue({ hits: sevenHits })
+
+    const w = mount(SearchModal)
+    await w.find('input.cm-search-input').setValue('clear varnish')
+    await w.find('form.cm-search-form').trigger('submit')
+    await flushPromises()
+
+    const hitEls = w.findAll('.cm-search-hit')
+    expect(hitEls).toHaveLength(7)
+    for (let i = 0; i < 7; i++) {
+      expect(hitEls[i].find('.cm-search-snippet').text()).toContain(`Coat ${i + 1} of clear varnish`)
+    }
+    w.unmount()
+
+    const fsMod = (await import(/* @vite-ignore */ 'node:fs' as string)) as { readFileSync: (p: string, enc: string) => string }
+    const shipCss = fsMod.readFileSync('src/styles/ship.css', 'utf8')
+    const hitRule = shipCss.match(/\.cm-search-hit\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(hitRule).toMatch(/\b(flex\s*:\s*none|flex-shrink\s*:\s*0)\b/i)
+
+    const formRule = shipCss.match(/\.cm-search-form\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(formRule).toMatch(/\b(flex\s*:\s*none|flex-shrink\s*:\s*0)\b/i)
+
+    const resultsRule = shipCss.match(/\.cm-search-results\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(resultsRule).toMatch(/\bmin-height\s*:\s*0\b/i)
+
+    const switcherItemRule = shipCss.match(/\.cm-switcher-item\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(switcherItemRule).toMatch(/\b(flex\s*:\s*none|flex-shrink\s*:\s*0)\b/i)
+  })
 })
