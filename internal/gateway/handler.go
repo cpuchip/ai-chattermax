@@ -1552,16 +1552,16 @@ func (h *Handler) channelKind(c *Client, channel string, human *store.User, pers
 // writePump drains the send channel and keeps the connection alive with pings.
 func (h *Handler) handleShipJoin(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
 	if human == nil || persona != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: "only people can board the ship"}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: f.ServerID, Message: "only people can board the ship"}))
 		return
 	}
 	sm := h.hub.ShipManager()
 	if sm == nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: "ship is not available"}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: f.ServerID, Message: "ship is not available"}))
 		return
 	}
 	if err := sm.Join(context.Background(), c, *human, f.ServerID, f.Win); err != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: f.ServerID, Message: err.Error()}))
 	}
 }
 
@@ -1577,7 +1577,7 @@ type shipMeWire struct {
 
 func (h *Handler) handleShipMe(c *Client, raw []byte, human *store.User, persona *store.Persona) {
 	if human == nil || persona != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: "only people can board the ship"}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", Message: "only people can board the ship"}))
 		return
 	}
 	sm := h.hub.ShipManager()
@@ -1586,43 +1586,47 @@ func (h *Handler) handleShipMe(c *Client, raw []byte, human *store.User, persona
 	}
 	var m shipMeWire
 	if err := json.Unmarshal(raw, &m); err != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship pose"}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", Message: "invalid ship pose"}))
 		return
 	}
 	var e []float64
 	eTrim := strings.TrimSpace(string(m.E))
 	if eTrim != "" && eTrim != "null" {
 		if err := json.Unmarshal(m.E, &e); err != nil {
-			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship coordinates"}))
+			c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: m.ServerID, Message: "invalid ship coordinates"}))
 			return
 		}
 	}
 	var y, p float64
 	if len(m.Y) > 0 {
 		if err := json.Unmarshal(m.Y, &y); err != nil {
-			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship yaw"}))
+			c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: m.ServerID, Message: "invalid ship yaw"}))
 			return
 		}
 	}
 	if len(m.P) > 0 {
 		if err := json.Unmarshal(m.P, &p); err != nil {
-			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship pitch"}))
+			c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: m.ServerID, Message: "invalid ship pitch"}))
 			return
 		}
 	}
 	if _, err := sm.UpdatePose(c, m.ServerID, m.Win, m.At, e, y, p, m.Front); err != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+		if errors.Is(err, ErrShipNotAboard) {
+			c.enqueue(marshal(shipRejoinFrame{Type: "ship.rejoin", ServerID: m.ServerID}))
+			return
+		}
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: m.ServerID, Message: err.Error()}))
 	}
 }
 
 func (h *Handler) handleShipTable(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
 	if human == nil || persona != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: "only people can change the ship table"}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: f.ServerID, Message: "only people can change the ship table"}))
 		return
 	}
 	sm := h.hub.ShipManager()
 	if sm == nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: "ship is not available"}))
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: f.ServerID, Message: "ship is not available"}))
 		return
 	}
 	what := ""
@@ -1630,7 +1634,14 @@ func (h *Handler) handleShipTable(c *Client, f clientFrame, human *store.User, p
 		what = *f.What
 	}
 	if err := sm.SetTable(context.Background(), c, f.ServerID, what); err != nil {
-		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+		if errors.Is(err, ErrShipTableThrottled) {
+			return
+		}
+		if errors.Is(err, ErrShipNotAboard) {
+			c.enqueue(marshal(shipRejoinFrame{Type: "ship.rejoin", ServerID: f.ServerID}))
+			return
+		}
+		c.enqueue(marshal(shipErrorFrame{Type: "ship.error", ServerID: f.ServerID, Message: err.Error()}))
 	}
 }
 

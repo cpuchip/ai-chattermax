@@ -10,6 +10,7 @@ import {
 } from '../lib/ship'
 
 const LOAD_TIMEOUT_MS = 20_000
+const REJOIN_MIN_INTERVAL_MS = 2_000
 
 const frameEl = ref<HTMLIFrameElement | null>(null)
 const frameMounted = ref(false)
@@ -24,6 +25,7 @@ const lineUp = computed(() => state.connected && browserOnline.value)
 const winId = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 let joinedSent = false
+let lastRejoinAt = 0
 let pushedHistory = false
 let closingViaPopstate = false
 
@@ -86,10 +88,10 @@ function onFrameLoad() {
     cutBridgeWithReason('The ship closed because the page tried to navigate away.')
     return
   }
-  clearLoadTimer()
-  loading.value = false
-  ensureJoined()
-  postPictureToFrame()
+  if (frameReady.value) {
+    ensureJoined()
+    postPictureToFrame()
+  }
 }
 
 function onWindowMessage(ev: MessageEvent) {
@@ -102,6 +104,9 @@ function onWindowMessage(ev: MessageEvent) {
     clearLoadTimer()
     loading.value = false
     ensureJoined()
+    if (!lineUp.value) {
+      postLineToFrame(false)
+    }
     postPictureToFrame()
   } else if (msg.word === 'me') {
     const front = typeof msg.front === 'boolean'
@@ -145,6 +150,19 @@ watch(() => state.shipKickedReason, (reason) => {
   if (reason) {
     cutBridgeWithReason(reason)
   }
+})
+
+watch(() => state.shipRejoinSeq, () => {
+  if (!state.shipOpen || bridgeCut.value || state.shipKickedReason || !state.shipHasSeat || !lineUp.value) {
+    return
+  }
+  const now = Date.now()
+  if (lastRejoinAt > 0 && now - lastRejoinAt < REJOIN_MIN_INTERVAL_MS) {
+    return
+  }
+  lastRejoinAt = now
+  joinedSent = true
+  actions.sendShipJoin(winId)
 })
 
 function onBrowserOffline() {
@@ -199,7 +217,7 @@ onMounted(() => {
 
   frameMounted.value = true
   loadTimer = setTimeout(() => {
-    if (loadCount.value === 0 && !bridgeCut.value) {
+    if (!frameReady.value && !bridgeCut.value) {
       cutBridgeWithReason('The ship took too long to load.')
     }
   }, LOAD_TIMEOUT_MS)

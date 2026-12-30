@@ -430,6 +430,7 @@ interface State {
   shipOpen: boolean
   shipState: ShipState | null
   shipKickedReason: string
+  shipRejoinSeq: number
   drafts: Record<string, string>
   threadDrafts: Record<string, string>
   unsentIds: Record<string, boolean>
@@ -533,6 +534,7 @@ export const state = reactive<State>({
   shipOpen: false,
   shipState: null,
   shipKickedReason: '',
+  shipRejoinSeq: 0,
   drafts: {},
   threadDrafts: {},
   unsentIds: {},
@@ -2179,6 +2181,10 @@ function ensureGateway() {
       if (serverId !== state.currentServerId) return
       state.shipAboard = count
     },
+    onShipRejoin: (serverId) => {
+      if (serverId !== state.currentServerId) return
+      state.shipRejoinSeq += 1
+    },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
       if (p) p.mood = who.mood
@@ -2416,6 +2422,7 @@ export const actions = {
     state.shipOpen = false
     state.shipState = null
     state.shipKickedReason = ''
+    state.shipRejoinSeq = 0
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
 
@@ -2485,6 +2492,7 @@ export const actions = {
     state.shipOpen = false
     state.shipState = null
     state.shipKickedReason = ''
+    state.shipRejoinSeq = 0
     sharedFetchSeq++
     state.sharedPage = null
     state.sharedPageEnabled = false
@@ -3501,6 +3509,7 @@ export const actions = {
   openShip() {
     if (!state.shipEnabled || !state.currentServerId) return
     state.shipKickedReason = ''
+    state.shipRejoinSeq = 0
     state.shipOpen = true
     state.ui.drawer = false
     state.ui.rosterOpen = false
@@ -3511,6 +3520,7 @@ export const actions = {
     }
     state.shipOpen = false
     state.shipKickedReason = ''
+    state.shipRejoinSeq = 0
   },
   sendShipJoin(win: string) {
     if (!state.currentServerId || !state.me) return

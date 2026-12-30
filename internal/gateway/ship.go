@@ -17,7 +17,17 @@ const (
 	defaultShipTickInterval       = 100 * time.Millisecond // at most 10 pictures/s
 	defaultShipSilenceTimeout     = 150 * time.Second      // 2.5 minutes of silence = gone
 	defaultShipMembershipInterval = 30 * time.Second       // re-check all aboard in ONE query
-	shipMaxMePerSecond            = 8
+	shipMaxMePerSecond            = 12                     // headroom above the ship's 125 ms pace
+	shipTableMinInterval          = 400 * time.Millisecond // per-connection throttle on DB table writes
+)
+
+var (
+	// ErrShipNotAboard reports that a connection sent ship.me or ship.table while
+	// not currently aboard (for example after the 150 s silence sweep).
+	ErrShipNotAboard = errors.New("not aboard the ship")
+	// ErrShipTableThrottled reports that a connection sent ship.table faster than
+	// shipTableMinInterval and the write was dropped silently.
+	ErrShipTableThrottled = errors.New("table update throttled")
 )
 
 // ShipCrewMember is one entry in the ship.state crew array (WORDS.md).
@@ -52,6 +62,17 @@ type shipAboardFrame struct {
 	Count    int    `json:"count"`
 }
 
+type shipRejoinFrame struct {
+	Type     string `json:"type"` // "ship.rejoin"
+	ServerID string `json:"serverId"`
+}
+
+type shipErrorFrame struct {
+	Type     string `json:"type"` // "ship.error"
+	ServerID string `json:"serverId,omitempty"`
+	Message  string `json:"message"`
+}
+
 type shipConnState struct {
 	client       *Client
 	userID       string
@@ -64,6 +85,7 @@ type shipConnState struct {
 	front        bool
 	joinedAt     time.Time
 	lastActivity time.Time
+	lastTable    time.Time
 	meWindow     []time.Time // sliding 1s window for 8 me/s rate limit
 }
 
@@ -88,6 +110,8 @@ type ShipManager struct {
 	hub        *Hub
 
 	mu                 sync.Mutex
+	aboardMu           sync.Mutex // serializes ship.aboard broadcasts so rapid join/leave never sends stale counts
+	tableMu            sync.Mutex // serializes DB ship_table write + in-memory s.table update
 	people             map[string]*shipPersonState
 	connToUser         map[*Client]string
 	table              *store.ShipTableState
@@ -325,20 +349,20 @@ func (s *ShipManager) UpdatePose(c *Client, serverID, win, at string, e []float6
 	uid, ok := s.connToUser[c]
 	if !ok {
 		s.mu.Unlock()
-		return false, errors.New("not aboard the ship")
+		return false, ErrShipNotAboard
 	}
 	person := s.people[uid]
 	if person == nil {
 		s.mu.Unlock()
-		return false, errors.New("not aboard the ship")
+		return false, ErrShipNotAboard
 	}
 	cs := person.conns[c]
 	if cs == nil {
 		s.mu.Unlock()
-		return false, errors.New("not aboard the ship")
+		return false, ErrShipNotAboard
 	}
 
-	// Sliding 1-second rate limit: at most 8 me/s per connection.
+	// Sliding 1-second rate limit: at most 12 me/s per connection.
 	cutoff := now.Add(-time.Second)
 	kept := cs.meWindow[:0]
 	for _, ts := range cs.meWindow {
@@ -380,8 +404,9 @@ func (s *ShipManager) UpdatePose(c *Client, serverID, win, at string, e []float6
 	return true, nil
 }
 
-// SetTable updates the persisted ship table item (star, lighthouse, heart, or
-// empty/null to clear) for an aboard human connection.
+// SetTable updates the persisted ship table item ("star" or empty/null to
+// clear) for an aboard human connection, throttled to once per 400 ms per
+// connection to prevent DB write spam.
 func (s *ShipManager) SetTable(ctx context.Context, c *Client, serverID, what string) error {
 	if s == nil || serverID != s.serverID {
 		return errors.New("ship is not available on this server")
@@ -390,21 +415,37 @@ func (s *ShipManager) SetTable(ctx context.Context, c *Client, serverID, what st
 	if !ship.IsAllowedTableWhat(what) {
 		return errors.New("invalid table item")
 	}
+	now := s.now()
 	s.mu.Lock()
 	uid, ok := s.connToUser[c]
 	byName := ""
+	throttled := false
 	if ok {
 		if p := s.people[uid]; p != nil {
 			byName = p.name
 			if cs := p.conns[c]; cs != nil {
-				cs.lastActivity = s.now()
+				cs.lastActivity = now
+				if !cs.lastTable.IsZero() && now.Sub(cs.lastTable) < shipTableMinInterval {
+					throttled = true
+				} else {
+					cs.lastTable = now
+				}
 			}
 		}
 	}
 	s.mu.Unlock()
 	if !ok {
-		return errors.New("not aboard the ship")
+		return ErrShipNotAboard
 	}
+	if throttled {
+		return ErrShipTableThrottled
+	}
+
+	// Serialize DB write and in-memory state update under tableMu (never holding
+	// s.mu or Hub.mu during Postgres I/O) so concurrent star/clear cannot leave
+	// screen and database disagreeing.
+	s.tableMu.Lock()
+	defer s.tableMu.Unlock()
 
 	var tbl *store.ShipTableState
 	var err error
@@ -716,19 +757,24 @@ func (s *ShipManager) CheckMembership(ctx context.Context) {
 	}
 }
 
-func (s *ShipManager) maybeBroadcastAboard(count int) {
+func (s *ShipManager) maybeBroadcastAboard(_ int) {
 	if s.hub == nil || s.st == nil {
 		return
 	}
-	s.mu.Lock()
-	if count == s.lastBroadcastCount {
+	s.aboardMu.Lock()
+	defer s.aboardMu.Unlock()
+	for {
+		s.mu.Lock()
+		count := len(s.people)
+		if count == s.lastBroadcastCount {
+			s.mu.Unlock()
+			return
+		}
+		s.lastBroadcastCount = count
 		s.mu.Unlock()
-		return
-	}
-	s.lastBroadcastCount = count
-	s.mu.Unlock()
 
-	s.hub.BroadcastShipAboard(context.Background(), s.serverID, count, s.st.FilterServerMembers)
+		s.hub.BroadcastShipAboard(context.Background(), s.serverID, count, s.st.FilterServerMembers)
+	}
 }
 
 func encodeShipTail(crew []ShipCrewMember, tbl *store.ShipTableState) []byte {

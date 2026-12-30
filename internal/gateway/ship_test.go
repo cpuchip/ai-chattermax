@@ -115,19 +115,19 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 	coraC := mkClient(cora.ID, cora.DisplayName, "human")
 	botC := mkClient(persona.ID, persona.DisplayName, "persona")
 
-	// 1. Agent joins -> error, NO ship.state!
+	// 1. Agent joins -> ship.error (never chat error), NO ship.state!
 	h.handleShipJoin(botC, clientFrame{Type: "ship.join", ServerID: sv.ID}, nil, &persona)
-	if errs := drainType(botC, "error"); len(errs) != 1 {
-		t.Fatalf("agent ship.join expected 1 error, got %+v", errs)
+	if errs := drainType(botC, "ship.error"); len(errs) != 1 {
+		t.Fatalf("agent ship.join expected 1 ship.error, got %+v", errs)
 	}
 	if states := drainType(botC, "ship.state"); len(states) != 0 {
 		t.Fatalf("agent must never receive ship.state, got %+v", states)
 	}
 
-	// 2. Non-member Cora joins -> error, NO ship.state!
+	// 2. Non-member Cora joins -> ship.error, NO ship.state!
 	h.handleShipJoin(coraC, clientFrame{Type: "ship.join", ServerID: sv.ID}, &cora, nil)
-	if errs := drainType(coraC, "error"); len(errs) != 1 {
-		t.Fatalf("non-member ship.join expected 1 error, got %+v", errs)
+	if errs := drainType(coraC, "ship.error"); len(errs) != 1 {
+		t.Fatalf("non-member ship.join expected 1 ship.error, got %+v", errs)
 	}
 	if states := drainType(coraC, "ship.state"); len(states) != 0 {
 		t.Fatalf("non-member must never receive ship.state, got %+v", states)
@@ -172,8 +172,8 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 	_ = st.AddServerMember(ctx, sv.ID, unseated.ID, "member")
 	unseatedC := mkClient(unseated.ID, unseated.DisplayName, "human")
 	h.handleShipJoin(unseatedC, clientFrame{Type: "ship.join", ServerID: sv.ID}, &unseated, nil)
-	if errs := drainType(unseatedC, "error"); len(errs) != 1 {
-		t.Fatalf("unseated member ship.join expected 1 error, got %+v", errs)
+	if errs := drainType(unseatedC, "ship.error"); len(errs) != 1 {
+		t.Fatalf("unseated member ship.join expected 1 ship.error, got %+v", errs)
 	}
 	// Idle flush emits ZERO frames when nothing changed.
 	_ = drainType(bobC, "ship.state")
@@ -182,7 +182,7 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("idle FlushIfDirty must emit 0 frames, got %d", len(idle))
 	}
 
-	// 4. Invalid ship.me (NaN/string/1e9/bad at) rejected; forged id/name/seat ignored!
+	// 4. Invalid ship.me (NaN/string/1e9/bad at) rejected with ship.error; forged id/name/seat ignored!
 	for _, badJSON := range []string{
 		fmt.Sprintf(`{"type":"ship.me","serverId":%q,"at":"seat","e":[1e9,0,0],"y":0,"p":0}`, sv.ID),
 		fmt.Sprintf(`{"type":"ship.me","serverId":%q,"at":"seat","e":["NaN",0,0],"y":0,"p":0}`, sv.ID),
@@ -190,8 +190,8 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 		fmt.Sprintf(`{"type":"ship.me","serverId":%q,"at":"mars","e":[1,0,0],"y":0,"p":0}`, sv.ID),
 	} {
 		h.handleShipMe(aliceW1, []byte(badJSON), &alice, nil)
-		if errs := drainType(aliceW1, "error"); len(errs) != 1 {
-			t.Fatalf("expected error for bad pose %s, got %+v", badJSON, errs)
+		if errs := drainType(aliceW1, "ship.error"); len(errs) != 1 {
+			t.Fatalf("expected ship.error for bad pose %s, got %+v", badJSON, errs)
 		}
 	}
 	// Forged id/name/seat in ship.me MUST be ignored (server uses Alice's session identity!).
@@ -229,10 +229,10 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("closing 1 of Alice's 2 windows must keep Alice aboard, count=%d", sm.AboardCount(sv.ID))
 	}
 
-	// 6. Rate limit: >8 me/s from one connection are dropped.
+	// 6. Rate limit: >12 me/s from one connection are dropped.
 	advance(2 * time.Second)
 	accepted := 0
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 16; i++ {
 		ok, err := sm.UpdatePose(bobC, sv.ID, "b1", "table", []float64{float64(i), 0, 0}, 0, 0, nil)
 		if err != nil {
 			t.Fatalf("valid pose %d err: %v", i, err)
@@ -241,17 +241,23 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 			accepted++
 		}
 	}
-	if accepted != 8 {
-		t.Fatalf("expected exactly 8 me/s accepted, got %d", accepted)
+	if accepted != 12 {
+		t.Fatalf("expected exactly 12 me/s accepted, got %d", accepted)
 	}
 
-	// 7. Table persists across server restart while places are gone.
+	// 7. Table persists across server restart while places are gone, and rapid writes (<400ms) are throttled.
 	star := "star"
 	h.handleShipTable(aliceW1, clientFrame{Type: "ship.table", ServerID: sv.ID, What: &star}, &alice, nil)
+	// Immediate second write (within 400ms) to clear is throttled silently so "star" stays.
+	empty := ""
+	h.handleShipTable(aliceW1, clientFrame{Type: "ship.table", ServerID: sv.ID, What: &empty}, &alice, nil)
+	if errs := drainType(aliceW1, "ship.error"); len(errs) != 0 {
+		t.Fatalf("throttled ship.table must drop silently without ship.error, got %+v", errs)
+	}
 	badItem := "spaceship"
 	h.handleShipTable(aliceW1, clientFrame{Type: "ship.table", ServerID: sv.ID, What: &badItem}, &alice, nil)
-	if errs := drainType(aliceW1, "error"); len(errs) != 1 {
-		t.Fatalf("invalid table item expected 1 error, got %+v", errs)
+	if errs := drainType(aliceW1, "ship.error"); len(errs) != 1 {
+		t.Fatalf("invalid table item expected 1 ship.error, got %+v", errs)
 	}
 
 	// 8. Member removed directly from server_members in DB -> CheckMembership evicts Bob!
