@@ -58,6 +58,7 @@ export interface GatewayHandlers {
   onShipKicked?: (serverId: string, reason: string) => void
   onShipAboard?: (serverId: string, count: number) => void
   onShipRejoin?: (serverId: string) => void
+  onShipError?: (serverId: string, message: string) => void
   onNotice?: (n: ServerNotice) => void
   onError?: (message: string) => void
   onStatus?: (connected: boolean) => void
@@ -520,6 +521,10 @@ export class Gateway {
       case 'ship.error':
         // Ship-scoped errors must never route through chat's onError handler
         // (which marks recent chat messages as "Not sent").
+        this.handlers.onShipError?.(
+          typeof f.serverId === 'string' ? f.serverId : '',
+          typeof f.message === 'string' ? f.message : '',
+        )
         break
       case 'notice':
         if (f.code === 'restarting' && typeof f.retryMs === 'number' && f.retryMs > 0) {

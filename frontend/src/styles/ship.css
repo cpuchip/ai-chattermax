@@ -6847,13 +6847,14 @@ input, textarea, select { font-family: inherit; }
   background: var(--ship-navy-deep);
   display: flex;
   flex-direction: column;
+  padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
 }
 /* The bar has its own row: the ship writes who is aboard in its top left corner. */
 .cm-ship-bar {
   position: relative;
   flex: 0 0 auto;
-  padding: max(4px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 4px
-    max(10px, env(safe-area-inset-left));
+  padding: max(4px, env(safe-area-inset-top, 0px)) 10px 4px 10px;
   z-index: 3;
   display: flex;
   align-items: center;
@@ -6916,6 +6917,16 @@ input, textarea, select { font-family: inherit; }
   max-width: 420px;
   font-size: 15px;
   line-height: 1.5;
+}
+.cm-ship-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.cm-ship-error-actions .cm-btn {
+  min-height: var(--ship-touch-min, 44px);
 }
 .cm-ship-frame {
   position: relative;

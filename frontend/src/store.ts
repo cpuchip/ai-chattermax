@@ -431,6 +431,8 @@ interface State {
   shipState: ShipState | null
   shipKickedReason: string
   shipRejoinSeq: number
+  shipErrorSeq: number
+  shipErrorMessage: string
   drafts: Record<string, string>
   threadDrafts: Record<string, string>
   unsentIds: Record<string, boolean>
@@ -535,6 +537,8 @@ export const state = reactive<State>({
   shipState: null,
   shipKickedReason: '',
   shipRejoinSeq: 0,
+  shipErrorSeq: 0,
+  shipErrorMessage: '',
   drafts: {},
   threadDrafts: {},
   unsentIds: {},
@@ -2185,6 +2189,11 @@ function ensureGateway() {
       if (serverId !== state.currentServerId) return
       state.shipRejoinSeq += 1
     },
+    onShipError: (serverId, message) => {
+      if (serverId && serverId !== state.currentServerId) return
+      state.shipErrorMessage = message
+      state.shipErrorSeq += 1
+    },
     onMood: (ch, who) => {
       const p = state.roster[ch]?.find((x) => x.id === who.id)
       if (p) p.mood = who.mood
@@ -2423,6 +2432,8 @@ export const actions = {
     state.shipState = null
     state.shipKickedReason = ''
     state.shipRejoinSeq = 0
+    state.shipErrorSeq = 0
+    state.shipErrorMessage = ''
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
   },
 
@@ -2493,6 +2504,8 @@ export const actions = {
     state.shipState = null
     state.shipKickedReason = ''
     state.shipRejoinSeq = 0
+    state.shipErrorSeq = 0
+    state.shipErrorMessage = ''
     sharedFetchSeq++
     state.sharedPage = null
     state.sharedPageEnabled = false
@@ -3508,8 +3521,11 @@ export const actions = {
   },
   openShip() {
     if (!state.shipEnabled || !state.currentServerId) return
+    state.shipState = null
     state.shipKickedReason = ''
     state.shipRejoinSeq = 0
+    state.shipErrorSeq = 0
+    state.shipErrorMessage = ''
     state.shipOpen = true
     state.ui.drawer = false
     state.ui.rosterOpen = false
@@ -3519,8 +3535,11 @@ export const actions = {
       gateway?.sendShipLeave(state.currentServerId, win)
     }
     state.shipOpen = false
+    state.shipState = null
     state.shipKickedReason = ''
     state.shipRejoinSeq = 0
+    state.shipErrorSeq = 0
+    state.shipErrorMessage = ''
   },
   sendShipJoin(win: string) {
     if (!state.currentServerId || !state.me) return

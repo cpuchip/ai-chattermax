@@ -10,20 +10,25 @@ import {
 } from '../lib/ship'
 
 const LOAD_TIMEOUT_MS = 20_000
+const JOIN_TIMEOUT_MS = 10_000
 const REJOIN_MIN_INTERVAL_MS = 2_000
+const JOIN_FAILED_TEXT = 'Could not come aboard right now.'
 
 const frameEl = ref<HTMLIFrameElement | null>(null)
 const frameMounted = ref(false)
 const frameReady = ref(false)
+const aboard = ref(false)
 const loadCount = ref(0)
 const loading = ref(true)
 const bridgeCut = ref(false)
 const errorText = ref('')
+const joinErrorText = ref('')
 const browserOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
 const lineUp = computed(() => state.connected && browserOnline.value)
 
 const winId = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 let loadTimer: ReturnType<typeof setTimeout> | undefined
+let joinTimer: ReturnType<typeof setTimeout> | undefined
 let joinedSent = false
 let lastRejoinAt = 0
 let pushedHistory = false
@@ -40,15 +45,37 @@ function clearLoadTimer() {
   }
 }
 
+function clearJoinTimer() {
+  if (joinTimer !== undefined) {
+    clearTimeout(joinTimer)
+    joinTimer = undefined
+  }
+}
+
+function armJoinTimer() {
+  clearJoinTimer()
+  if (bridgeCut.value || aboard.value) return
+  joinTimer = setTimeout(() => {
+    joinTimer = undefined
+    if (!aboard.value && !bridgeCut.value && !errorText.value) {
+      loading.value = false
+      joinErrorText.value = JOIN_FAILED_TEXT
+    }
+  }, JOIN_TIMEOUT_MS)
+}
+
 function cutBridgeWithReason(reason: string) {
   if (!bridgeCut.value) {
     bridgeCut.value = true
     if (joinedSent) actions.sendShipLeave(winId)
   }
   clearLoadTimer()
+  clearJoinTimer()
   loading.value = false
+  aboard.value = false
   frameMounted.value = false
   frameReady.value = false
+  joinErrorText.value = ''
   errorText.value = reason
 }
 
@@ -56,8 +83,18 @@ function ensureJoined() {
   if (bridgeCut.value || !state.connected || !state.shipHasSeat) return
   if (!joinedSent) {
     joinedSent = true
+    if (!aboard.value) armJoinTimer()
     actions.sendShipJoin(winId)
   }
+}
+
+function retryJoin() {
+  if (bridgeCut.value || !state.shipHasSeat) return
+  joinErrorText.value = ''
+  loading.value = true
+  joinedSent = true
+  armJoinTimer()
+  actions.sendShipJoin(winId)
 }
 
 function postPictureToFrame() {
@@ -65,6 +102,10 @@ function postPictureToFrame() {
   const target = frameEl.value?.contentWindow
   const pic = state.shipState
   if (!target || !hasOwnSeatInPicture(pic)) return
+  clearJoinTimer()
+  aboard.value = true
+  loading.value = false
+  joinErrorText.value = ''
   try {
     target.postMessage({ ship: 1, state: sanitizeShipPictureForFrame(pic!) }, '*')
   } catch { /* ignore postMessage error */ }
@@ -102,7 +143,6 @@ function onWindowMessage(ev: MessageEvent) {
   if (msg.word === 'ready') {
     frameReady.value = true
     clearLoadTimer()
-    loading.value = false
     ensureJoined()
     if (!lineUp.value) {
       postLineToFrame(false)
@@ -152,6 +192,15 @@ watch(() => state.shipKickedReason, (reason) => {
   }
 })
 
+watch(() => state.shipErrorSeq, () => {
+  if (!state.shipOpen || bridgeCut.value || aboard.value || errorText.value) {
+    return
+  }
+  clearJoinTimer()
+  loading.value = false
+  joinErrorText.value = JOIN_FAILED_TEXT
+})
+
 watch(() => state.shipRejoinSeq, () => {
   if (!state.shipOpen || bridgeCut.value || state.shipKickedReason || !state.shipHasSeat || !lineUp.value) {
     return
@@ -180,8 +229,13 @@ watch(lineUp, (up) => {
 
 watch(() => state.connected, (connected, prev) => {
   if (bridgeCut.value || loadCount.value > 1) return
+  if (!connected && !aboard.value) {
+    clearJoinTimer()
+    return
+  }
   if (connected && !prev && state.shipHasSeat) {
     joinedSent = true
+    if (!aboard.value && !joinErrorText.value) armJoinTimer()
     actions.sendShipJoin(winId)
   }
 })
@@ -225,6 +279,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearLoadTimer()
+  clearJoinTimer()
   if (typeof window !== 'undefined') {
     window.removeEventListener('message', onWindowMessage)
     window.removeEventListener('keydown', onKeydown)
@@ -244,25 +299,35 @@ onBeforeUnmount(() => {
       <button type="button" class="cm-ship-back" @click="closeBackToChat">
         ← Back to the chat
       </button>
-      <span v-if="!lineUp && !errorText" class="cm-ship-status" role="status">
+      <span v-if="!lineUp && !errorText && !joinErrorText" class="cm-ship-status" role="status">
         Line down. Waiting to reconnect…
       </span>
     </div>
 
-    <div v-if="loading && !errorText" class="cm-ship-loading" role="status" aria-live="polite">
+    <div v-if="loading && !errorText && !joinErrorText" class="cm-ship-loading" role="status" aria-live="polite">
       Coming aboard
     </div>
 
-    <div v-if="errorText" class="cm-ship-error" role="alert">
-      <p>{{ errorText }}</p>
-      <button type="button" class="cm-btn" @click="closeBackToChat">Back to the chat</button>
+    <div v-if="errorText || joinErrorText" class="cm-ship-error" role="alert">
+      <p>{{ errorText || joinErrorText }}</p>
+      <div class="cm-ship-error-actions">
+        <button
+          v-if="joinErrorText && !errorText"
+          type="button"
+          class="cm-btn cm-ship-retry"
+          @click="retryJoin"
+        >
+          Try again
+        </button>
+        <button type="button" class="cm-btn" @click="closeBackToChat">Back to the chat</button>
+      </div>
     </div>
 
     <iframe
       v-if="frameMounted && shipSrc"
       ref="frameEl"
       class="cm-ship-frame"
-      :class="{ ready: !loading }"
+      :class="{ ready: !loading && aboard }"
       :src="shipSrc"
       sandbox="allow-scripts"
       title="The ship"
