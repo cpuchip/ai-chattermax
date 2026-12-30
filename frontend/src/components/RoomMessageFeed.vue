@@ -35,6 +35,7 @@ const props = defineProps<{
   editDraft: string
   editSaving: boolean
   editError: string
+  editConflict?: { latestBody: string; latestEditedAt: string } | null
   showEditChecking: boolean
   copiedLinkMsgId: string
   pickerFor: string
@@ -67,6 +68,8 @@ const emit = defineEmits<{
   (e: 'update-edit-draft', value: string): void
   (e: 'edit-keydown', ev: KeyboardEvent, m: Message): void
   (e: 'save-edit', m: Message): void
+  (e: 'save-edit-anyway', m: Message): void
+  (e: 'keep-newer-edit'): void
   (e: 'cancel-edit'): void
   (e: 'body-click', ev: MouseEvent): void
   (e: 'toggle-fold', id: string): void
@@ -133,6 +136,8 @@ function onOpenPicture(m: Message, att: Attachment) { emit('open-picture', m, at
 function onUpdateEditDraft(value: string) { emit('update-edit-draft', value) }
 function onEditKeydown(ev: KeyboardEvent, m: Message) { emit('edit-keydown', ev, m) }
 function onSaveEdit(m: Message) { emit('save-edit', m) }
+function onSaveEditAnyway(m: Message) { emit('save-edit-anyway', m) }
+function onKeepNewerEdit() { emit('keep-newer-edit') }
 function onCancelEdit() { emit('cancel-edit') }
 function onBodyClick(ev: MouseEvent) { emit('body-click', ev) }
 function onToggleFold(id: string) { emit('toggle-fold', id) }
@@ -199,6 +204,7 @@ function onAvatarError(url: string) { emit('avatar-error', url) }
       :edit-draft="editingMsgId === item.message.id ? editDraft : ''"
       :edit-saving="editingMsgId === item.message.id ? editSaving : false"
       :edit-error="editingMsgId === item.message.id ? editError : ''"
+      :edit-conflict="editingMsgId === item.message.id ? (editConflict ?? null) : null"
       :show-edit-checking="editingMsgId === item.message.id ? showEditChecking : false"
       :is-expanded="Boolean(expanded[item.message.id])"
       :is-picker-open="pickerFor === item.message.id"
@@ -233,6 +239,8 @@ function onAvatarError(url: string) { emit('avatar-error', url) }
       @update-edit-draft="onUpdateEditDraft"
       @edit-keydown="onEditKeydown"
       @save-edit="onSaveEdit"
+      @save-edit-anyway="onSaveEditAnyway"
+      @keep-newer-edit="onKeepNewerEdit"
       @cancel-edit="onCancelEdit"
       @body-click="onBodyClick"
       @toggle-fold="onToggleFold"

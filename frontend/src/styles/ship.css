@@ -1828,8 +1828,42 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-edit-acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+}
+.cm-edit-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--ship-radius-sm);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--ship-text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.cm-edit-conflict-title {
+  font-weight: 700;
+  color: var(--ship-gold-bright, #fde68a);
+}
+.cm-edit-conflict-label {
+  font-size: 12px;
+  color: var(--ship-text-muted);
+  margin-top: 2px;
+}
+.cm-edit-conflict-latest {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(11, 22, 38, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.cm-edit-conflict-acts button {
+  min-height: 44px;
 }
 .cm-edit-save,
 .cm-edit-cancel {

@@ -674,6 +674,8 @@ function onTaskCreated(task: TaskView) {
 }
 
 const lastAttemptedEdit = ref<{ id: string; body: string } | null>(null)
+const editExpectedEditedAt = ref('')
+const editConflict = ref<{ latestBody: string; latestEditedAt: string } | null>(null)
 
 function startEdit(m: typeof messages.value[number]) {
   if (!canEditMessage(m)) return
@@ -682,6 +684,8 @@ function startEdit(m: typeof messages.value[number]) {
   editingMsgId.value = m.id
   editDraft.value = m.body
   editError.value = ''
+  editExpectedEditedAt.value = m.editedAt ?? ''
+  editConflict.value = null
   lastAttemptedEdit.value = null
   nextTick(() => {
     const el = scroller.value?.querySelector(`[data-msg-id="${CSS.escape(m.id)}"] textarea.cm-edit-input`) as HTMLTextAreaElement | null
@@ -699,6 +703,8 @@ function cancelEdit() {
   editError.value = ''
   editSaving.value = false
   showEditChecking.value = false
+  editExpectedEditedAt.value = ''
+  editConflict.value = null
   lastAttemptedEdit.value = null
 }
 
@@ -706,7 +712,7 @@ watch(
   () => {
     if (!editingMsgId.value) return null
     const live = messages.value.find((x) => x.id === editingMsgId.value)
-    return live ? { id: live.id, body: live.body, deletedAt: live.deletedAt } : null
+    return live ? { id: live.id, body: live.body, editedAt: live.editedAt, deletedAt: live.deletedAt } : null
   },
   (live) => {
     if (!editingMsgId.value || !live) return
@@ -719,6 +725,8 @@ watch(
       if (editDraft.value.trim() === attempted.body) {
         cancelEdit()
       } else {
+        editExpectedEditedAt.value = live.editedAt ?? ''
+        editConflict.value = null
         editError.value = ''
         lastAttemptedEdit.value = null
       }
@@ -762,9 +770,21 @@ async function saveEdit(m: typeof messages.value[number]) {
     }
   }
   try {
-    await actions.editMessage(ch, !!dm.value, m.id, editDraft.value)
+    await actions.editMessage(ch, !!dm.value, m.id, editDraft.value, editExpectedEditedAt.value)
     cancelEdit()
   } catch (e: unknown) {
+    const apiErr = e as { status?: number; data?: { code?: string; message?: Message } }
+    if (apiErr?.status === 409 && apiErr.data?.code === 'edit_conflict' && apiErr.data.message) {
+      const latest = apiErr.data.message
+      editConflict.value = {
+        latestBody: latest.body,
+        latestEditedAt: latest.editedAt ?? '',
+      }
+      editError.value = ''
+      editSaving.value = false
+      lastAttemptedEdit.value = null
+      return
+    }
     const live = messages.value.find((x) => x.id === m.id)
     if (live && live.deletedAt) {
       cancelEdit()
@@ -774,6 +794,8 @@ async function saveEdit(m: typeof messages.value[number]) {
       if (editDraft.value.trim() === next) {
         cancelEdit()
       } else {
+        editExpectedEditedAt.value = live.editedAt ?? ''
+        editConflict.value = null
         editError.value = ''
         editSaving.value = false
         lastAttemptedEdit.value = null
@@ -783,6 +805,17 @@ async function saveEdit(m: typeof messages.value[number]) {
     editError.value = e instanceof Error ? e.message : 'Could not save edit.'
     editSaving.value = false
   }
+}
+
+async function saveEditAnyway(m: typeof messages.value[number]) {
+  if (!editConflict.value || editSaving.value) return
+  editExpectedEditedAt.value = editConflict.value.latestEditedAt
+  editConflict.value = null
+  await saveEdit(m)
+}
+
+function keepNewerEdit() {
+  cancelEdit()
 }
 
 function onEditKeydown(e: KeyboardEvent, m: typeof messages.value[number]) {
@@ -3557,6 +3590,7 @@ watch(
           :edit-draft="editDraft"
           :edit-saving="editSaving"
           :edit-error="editError"
+          :edit-conflict="editConflict"
           :show-edit-checking="showEditChecking"
           :copied-link-msg-id="copiedLinkMsgId"
           :picker-for="pickerFor"
@@ -3586,6 +3620,8 @@ watch(
           @update-edit-draft="onFeedUpdateEditDraft"
           @edit-keydown="onEditKeydown"
           @save-edit="saveEdit"
+          @save-edit-anyway="saveEditAnyway"
+          @keep-newer-edit="keepNewerEdit"
           @cancel-edit="cancelEdit"
           @body-click="onBodyClick"
           @toggle-fold="toggleFold"

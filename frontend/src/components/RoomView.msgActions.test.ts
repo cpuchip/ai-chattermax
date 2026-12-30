@@ -94,7 +94,7 @@ describe('Message actions: edit, delete, pins, and message links', () => {
     await m1Row.find('button.cm-edit-save').trigger('click')
     await flushPromises()
 
-    expect(editSpy).toHaveBeenCalledWith('r1', 'm1', 'Revised line')
+    expect(editSpy).toHaveBeenCalledWith('r1', 'm1', 'Revised line', '')
     expect(m1Row.text()).toContain('Revised line')
     expect(m1Row.text()).toContain('(edited)')
 
@@ -363,6 +363,85 @@ describe('Message actions: edit, delete, pins, and message links', () => {
     expect((editor.element as HTMLTextAreaElement).value).toBe('First saved text plus more')
     expect(m1Row.text()).not.toContain('Failed to fetch')
 
+    w.unmount()
+  })
+
+  it('F5: shows both newest saved text and user draft on 409 edit_conflict until user chooses Save mine anyway or Keep newer text', async () => {
+    const phoneMsg = {
+      ...state.messages.r1[0],
+      body: 'Phone newer edit text',
+      editedAt: '2026-12-29T12:00:00Z',
+    }
+    const editSpy = vi.spyOn(api, 'editRoomMessage')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('This message was edited on another device.'), {
+          status: 409,
+          data: {
+            error: 'This message was edited on another device.',
+            code: 'edit_conflict',
+            message: phoneMsg,
+          },
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...phoneMsg,
+        body: 'PC chosen edit text',
+        editedAt: '2026-12-29T12:01:00Z',
+      })
+
+    const w = mount(RoomView, { attachTo: document.body })
+    await flushPromises()
+
+    const m1Row = w.find('[data-msg-id="m1"]')
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('PC chosen edit text')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+
+    // First call sent original expectedEditedAt ('')
+    expect(editSpy).toHaveBeenNthCalledWith(1, 'r1', 'm1', 'PC chosen edit text', '')
+    // Both versions MUST stay visible until the person chooses
+    expect(m1Row.find('.cm-edit-conflict').exists()).toBe(true)
+    expect(m1Row.find('.cm-edit-conflict-latest').text()).toContain('Phone newer edit text')
+    expect((m1Row.find('textarea.cm-edit-input').element as HTMLTextAreaElement).value).toBe('PC chosen edit text')
+
+    // Click "Save mine anyway" -> retries with Phone's editedAt and closes edit box cleanly
+    await m1Row.find('button.cm-edit-use-mine').trigger('click')
+    await flushPromises()
+
+    expect(editSpy).toHaveBeenNthCalledWith(2, 'r1', 'm1', 'PC chosen edit text', '2026-12-29T12:00:00Z')
+    expect(m1Row.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(state.messages.r1[0].body).toBe('PC chosen edit text')
+
+    // Second conflict: click "Keep newer text" -> closes edit box and keeps server's newest text
+    const phoneMsg2 = {
+      ...state.messages.r1[0],
+      body: 'Phone second edit',
+      editedAt: '2026-12-29T12:05:00Z',
+    }
+    editSpy.mockRejectedValueOnce(
+      Object.assign(new Error('This message was edited on another device.'), {
+        status: 409,
+        data: {
+          error: 'This message was edited on another device.',
+          code: 'edit_conflict',
+          message: phoneMsg2,
+        },
+      }),
+    )
+    await m1Row.find('button[aria-label="More actions"]').trigger('click')
+    await m1Row.find('button[data-action="edit"]').trigger('click')
+    await m1Row.find('textarea.cm-edit-input').setValue('PC discarded draft')
+    await m1Row.find('button.cm-edit-save').trigger('click')
+    await flushPromises()
+
+    expect(m1Row.find('.cm-edit-conflict-latest').text()).toContain('Phone second edit')
+    await m1Row.find('button.cm-edit-keep-newer').trigger('click')
+    await flushPromises()
+
+    expect(m1Row.find('textarea.cm-edit-input').exists()).toBe(false)
+    expect(state.messages.r1[0].body).toBe('Phone second edit')
     w.unmount()
   })
 })

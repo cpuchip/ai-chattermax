@@ -92,7 +92,7 @@ describe('ThreadPanel', () => {
     await w.find('textarea.cm-thread-edit-input').setValue('Updated thread answer')
     await w.find('button.cm-thread-edit-save').trigger('click')
     await nextTick()
-    expect(editSpy).toHaveBeenCalledWith('r1', false, 'm-rep-1', 'Updated thread answer')
+    expect(editSpy).toHaveBeenCalledWith('r1', false, 'm-rep-1', 'Updated thread answer', '')
     expect(w.text()).toContain('Updated thread answer')
     expect(w.text()).toContain('(edited)')
 
@@ -195,6 +195,49 @@ describe('ThreadPanel', () => {
     expect(editor.exists()).toBe(true)
     expect((editor.element as HTMLTextAreaElement).value).toBe('First thread text and more')
     expect(w.text()).not.toContain('Failed to fetch')
+
+    editSpy.mockRestore()
+    w.unmount()
+  })
+
+  it('F5: shows both newest saved reply and user draft on 409 edit_conflict in thread panel until user chooses', async () => {
+    const phoneReply = {
+      ...state.threadMessages['m-root'][0],
+      body: 'Phone thread edit',
+      editedAt: '2026-12-29T12:10:00Z',
+    }
+    const editSpy = vi.spyOn(actions, 'editMessage')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('This message was edited on another device.'), {
+          status: 409,
+          data: {
+            code: 'edit_conflict',
+            message: phoneReply,
+          },
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...phoneReply,
+        body: 'PC thread override',
+        editedAt: '2026-12-29T12:11:00Z',
+      })
+
+    const w = mount(ThreadPanel)
+    await w.find('button[aria-label="Edit reply"]').trigger('click')
+    await nextTick()
+    await w.find('textarea.cm-thread-edit-input').setValue('PC thread override')
+    await w.find('button.cm-thread-edit-save').trigger('click')
+    await nextTick()
+    await nextTick()
+
+    expect(w.find('.cm-edit-conflict-latest').text()).toContain('Phone thread edit')
+    expect((w.find('textarea.cm-thread-edit-input').element as HTMLTextAreaElement).value).toBe('PC thread override')
+
+    await w.find('button.cm-edit-use-mine').trigger('click')
+    await nextTick()
+    await nextTick()
+    expect(editSpy).toHaveBeenNthCalledWith(2, 'r1', false, 'm-rep-1', 'PC thread override', '2026-12-29T12:10:00Z')
+    expect(w.find('textarea.cm-thread-edit-input').exists()).toBe(false)
 
     editSpy.mockRestore()
     w.unmount()

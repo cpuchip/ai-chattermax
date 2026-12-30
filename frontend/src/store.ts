@@ -2630,12 +2630,21 @@ export const actions = {
     }
   },
 
-  async editMessage(channelId: string, isDM: boolean, messageId: string, body: string) {
-    const updated = isDM
-      ? await api.editDMMessage(channelId, messageId, body)
-      : await api.editRoomMessage(channelId, messageId, body)
-    applyMessageEditToState(channelId, updated)
-    return updated
+  async editMessage(channelId: string, isDM: boolean, messageId: string, body: string, expectedEditedAt?: string) {
+    try {
+      const updated = isDM
+        ? await api.editDMMessage(channelId, messageId, body, expectedEditedAt)
+        : await api.editRoomMessage(channelId, messageId, body, expectedEditedAt)
+      applyMessageEditToState(channelId, updated)
+      return updated
+    } catch (e) {
+      const err = e as ApiError
+      const data = err?.data as { code?: string; message?: Message } | undefined
+      if (err?.status === 409 && data?.code === 'edit_conflict' && data.message?.id) {
+        applyMessageEditToState(channelId, data.message)
+      }
+      throw e
+    }
   },
 
   async deleteMessage(channelId: string, isDM: boolean, messageId: string) {

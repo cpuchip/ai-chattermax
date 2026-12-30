@@ -991,8 +991,12 @@ export const api = {
   messages: (roomId: string) => req<Message[]>('GET', `/api/rooms/${roomId}/messages`),
   roomMessagesAround: (roomId: string, messageId: string) =>
     req<AroundMessagesResponse>('GET', `/api/rooms/${roomId}/messages/around/${messageId}`),
-  editRoomMessage: (roomId: string, messageId: string, body: string) =>
-    req<Message>('PATCH', `/api/rooms/${roomId}/messages/${messageId}`, { body }),
+  editRoomMessage: (roomId: string, messageId: string, body: string, expectedEditedAt?: string) =>
+    req<Message>(
+      'PATCH',
+      `/api/rooms/${roomId}/messages/${messageId}`,
+      expectedEditedAt !== undefined ? { body, expectedEditedAt } : { body },
+    ),
   deleteRoomMessage: (roomId: string, messageId: string) =>
     req<Message>('DELETE', `/api/rooms/${roomId}/messages/${messageId}`),
   listRoomPins: (roomId: string) =>
@@ -1078,8 +1082,12 @@ export const api = {
   dmMessages: (dmId: string) => req<Message[]>('GET', `/api/dms/${dmId}/messages`),
   dmMessagesAround: (dmId: string, messageId: string) =>
     req<AroundMessagesResponse>('GET', `/api/dms/${dmId}/messages/around/${messageId}`),
-  editDMMessage: (dmId: string, messageId: string, body: string) =>
-    req<Message>('PATCH', `/api/dms/${dmId}/messages/${messageId}`, { body }),
+  editDMMessage: (dmId: string, messageId: string, body: string, expectedEditedAt?: string) =>
+    req<Message>(
+      'PATCH',
+      `/api/dms/${dmId}/messages/${messageId}`,
+      expectedEditedAt !== undefined ? { body, expectedEditedAt } : { body },
+    ),
   deleteDMMessage: (dmId: string, messageId: string) =>
     req<Message>('DELETE', `/api/dms/${dmId}/messages/${messageId}`),
   deleteDM: (dmId: string) => req<void>('DELETE', `/api/dms/${dmId}`),

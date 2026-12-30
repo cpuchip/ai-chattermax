@@ -32,6 +32,7 @@ const props = defineProps<{
   editDraft: string
   editSaving: boolean
   editError: string
+  editConflict?: { latestBody: string; latestEditedAt: string } | null
   showEditChecking: boolean
   isExpanded: boolean
   isPickerOpen: boolean
@@ -69,6 +70,8 @@ const emit = defineEmits<{
   (e: 'update-edit-draft', value: string): void
   (e: 'edit-keydown', ev: KeyboardEvent, m: Message): void
   (e: 'save-edit', m: Message): void
+  (e: 'save-edit-anyway', m: Message): void
+  (e: 'keep-newer-edit'): void
   (e: 'cancel-edit'): void
   (e: 'body-click', ev: MouseEvent): void
   (e: 'toggle-fold', id: string): void
@@ -277,6 +280,12 @@ function onMediaLoad() {
           on the picture, spot {{ message.pictureSpot.spotNum }}
         </button>
         <div v-if="isEditing" class="cm-edit-box">
+          <div v-if="editConflict" class="cm-edit-conflict" role="alert">
+            <div class="cm-edit-conflict-title">Changed on another device. Both versions are shown below:</div>
+            <div class="cm-edit-conflict-label">Newest saved:</div>
+            <div class="cm-edit-conflict-latest">{{ editConflict.latestBody }}</div>
+            <div class="cm-edit-conflict-label">Your text:</div>
+          </div>
           <textarea
             :value="editDraft"
             class="cm-edit-input"
@@ -288,7 +297,15 @@ function onMediaLoad() {
           />
           <div class="cm-edit-hint">Edits don't notify or wake anyone.</div>
           <div v-if="editError" class="cm-edit-err" role="alert">{{ editError }}</div>
-          <div class="cm-edit-acts">
+          <div v-if="editConflict" class="cm-edit-acts cm-edit-conflict-acts">
+            <button type="button" class="cm-edit-save cm-edit-use-mine" :disabled="editSaving" @click="emit('save-edit-anyway', message)">
+              {{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save mine anyway' }}
+            </button>
+            <button type="button" class="cm-edit-cancel cm-edit-keep-newer" :disabled="editSaving" @click="emit('keep-newer-edit')">
+              Keep newer text
+            </button>
+          </div>
+          <div v-else class="cm-edit-acts">
             <button type="button" class="cm-edit-save" :disabled="editSaving" @click="emit('save-edit', message)">{{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save' }}</button>
             <button type="button" class="cm-edit-cancel" :disabled="editSaving" @click="emit('cancel-edit')">Cancel</button>
           </div>

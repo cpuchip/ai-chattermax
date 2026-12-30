@@ -58,11 +58,15 @@ const editDraft = ref('')
 const editSaving = ref(false)
 const editError = ref('')
 const lastAttemptedEdit = ref<{ id: string; body: string } | null>(null)
+const editExpectedEditedAt = ref('')
+const editConflict = ref<{ latestBody: string; latestEditedAt: string } | null>(null)
 
 function startEditReply(m: Message) {
   editingId.value = m.id
   editDraft.value = m.body
   editError.value = ''
+  editExpectedEditedAt.value = m.editedAt ?? ''
+  editConflict.value = null
   lastAttemptedEdit.value = null
 }
 
@@ -71,6 +75,8 @@ function cancelEditReply() {
   editDraft.value = ''
   editError.value = ''
   showEditChecking.value = false
+  editExpectedEditedAt.value = ''
+  editConflict.value = null
   lastAttemptedEdit.value = null
 }
 
@@ -78,7 +84,7 @@ watch(
   () => {
     if (!editingId.value) return null
     const live = replies.value.find((x) => x.id === editingId.value)
-    return live ? { id: live.id, body: live.body, deletedAt: live.deletedAt } : null
+    return live ? { id: live.id, body: live.body, editedAt: live.editedAt, deletedAt: live.deletedAt } : null
   },
   (live) => {
     if (!editingId.value || !live) return
@@ -91,6 +97,8 @@ watch(
       if (editDraft.value.trim() === attempted.body) {
         cancelEditReply()
       } else {
+        editExpectedEditedAt.value = live.editedAt ?? ''
+        editConflict.value = null
         editError.value = ''
         lastAttemptedEdit.value = null
       }
@@ -140,9 +148,20 @@ async function saveEditReply(m: Message) {
     }
   }
   try {
-    await actions.editMessage(active.value.roomId, false, m.id, next)
+    await actions.editMessage(active.value.roomId, false, m.id, next, editExpectedEditedAt.value)
     cancelEditReply()
   } catch (e: unknown) {
+    const apiErr = e as { status?: number; data?: { code?: string; message?: Message } }
+    if (apiErr?.status === 409 && apiErr.data?.code === 'edit_conflict' && apiErr.data.message) {
+      const latest = apiErr.data.message
+      editConflict.value = {
+        latestBody: latest.body,
+        latestEditedAt: latest.editedAt ?? '',
+      }
+      editError.value = ''
+      lastAttemptedEdit.value = null
+      return
+    }
     const live = replies.value.find((x) => x.id === m.id)
     if (live && live.deletedAt) {
       cancelEditReply()
@@ -152,6 +171,8 @@ async function saveEditReply(m: Message) {
       if (editDraft.value.trim() === next) {
         cancelEditReply()
       } else {
+        editExpectedEditedAt.value = live.editedAt ?? ''
+        editConflict.value = null
         editError.value = ''
         lastAttemptedEdit.value = null
       }
@@ -161,6 +182,13 @@ async function saveEditReply(m: Message) {
   } finally {
     editSaving.value = false
   }
+}
+
+async function saveEditReplyAnyway(m: Message) {
+  if (!editConflict.value || editSaving.value) return
+  editExpectedEditedAt.value = editConflict.value.latestEditedAt
+  editConflict.value = null
+  await saveEditReply(m)
 }
 
 function onEditKeydown(e: KeyboardEvent, m: Message) {
@@ -796,6 +824,12 @@ onUnmounted(() => {
         </div>
         <div v-if="m.deletedAt" class="cm-thread-removed">Message deleted</div>
         <div v-else-if="editingId === m.id" class="cm-thread-edit">
+          <div v-if="editConflict" class="cm-edit-conflict" role="alert">
+            <div class="cm-edit-conflict-title">Changed on another device. Both versions are shown below:</div>
+            <div class="cm-edit-conflict-label">Newest saved:</div>
+            <div class="cm-edit-conflict-latest">{{ editConflict.latestBody }}</div>
+            <div class="cm-edit-conflict-label">Your text:</div>
+          </div>
           <textarea
             :value="editDraft"
             class="cm-thread-edit-input"
@@ -806,7 +840,13 @@ onUnmounted(() => {
             @keydown="onEditKeydown($event, m)"
           />
           <div v-if="editError" class="cm-thread-edit-err" role="alert">{{ editError }}</div>
-          <div class="cm-thread-edit-acts">
+          <div v-if="editConflict" class="cm-thread-edit-acts cm-edit-conflict-acts">
+            <button type="button" class="cm-thread-act cm-edit-keep-newer" :disabled="editSaving" @click="cancelEditReply">Keep newer text</button>
+            <button type="button" class="cm-send cm-thread-edit-save cm-edit-use-mine" :disabled="editSaving || !editDraft.trim()" @click="saveEditReplyAnyway(m)">
+              {{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save mine anyway' }}
+            </button>
+          </div>
+          <div v-else class="cm-thread-edit-acts">
             <button type="button" class="cm-thread-act" :disabled="editSaving" @click="cancelEditReply">Cancel</button>
             <button type="button" class="cm-send cm-thread-edit-save" :disabled="editSaving || !editDraft.trim()" @click="saveEditReply(m)">
               {{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save' }}
