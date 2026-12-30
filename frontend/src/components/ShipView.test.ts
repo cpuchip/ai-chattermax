@@ -39,6 +39,8 @@ function resetShipTestState() {
   state.sharedPageEnabled = false
   state.shipEnabled = true
   state.shipAboard = 0
+  state.shipHasSeat = true
+  state.shipPlaces = []
   state.shipOpen = false
   state.shipState = null
   state.shipKickedReason = ''
@@ -58,49 +60,55 @@ describe('Shared ship step 1', () => {
     vi.restoreAllMocks()
   })
 
-  it('validates frame messages strictly and strips forged identity fields', () => {
-    // Valid me strips forged id/name/seat.
+  it('validates ship:1 frame messages strictly and strips forged identity fields', () => {
+    // Requires ship: 1 envelope.
+    expect(validateShipMessageFromFrame({ word: 'ready' })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'ready' })).toEqual({ word: 'ready' })
+
+    // Valid me strips forged id/name/seat and honors configured places.
     const valid = validateShipMessageFromFrame({
-      type: 'me',
+      ship: 1,
+      word: 'me',
       id: 'u-bob',
       name: 'Impostor',
-      seat: 6,
+      seat: 2,
       at: 'nest',
       e: [1.5, -1.0, 0.25],
       y: 0.4,
       p: -0.1,
+      front: true,
     })
     expect(valid).toEqual({
-      type: 'me',
+      word: 'me',
       at: 'nest',
       e: [1.5, -1.0, 0.25],
       y: 0.4,
       p: -0.1,
-      win: undefined,
+      front: true,
     })
 
-    // Rejects NaN, 1e9, strings, bad place, unknown message types, invalid table items.
-    expect(validateShipMessageFromFrame({ type: 'me', at: 'seat', e: [Number.NaN, 0, 0], y: 0, p: 0 })).toBeNull()
-    expect(validateShipMessageFromFrame({ type: 'me', at: 'seat', e: [1e9, 0, 0], y: 0, p: 0 })).toBeNull()
-    expect(validateShipMessageFromFrame({ type: 'me', at: 'seat', e: ['bad', 0, 0], y: 0, p: 0 })).toBeNull()
-    expect(validateShipMessageFromFrame({ type: 'me', at: 'seat', e: [0, 0, 0], y: 1e9, p: 0 })).toBeNull()
-    expect(validateShipMessageFromFrame({ type: 'me', at: 'beside', e: null, y: 0, p: 0 })).toBeNull()
-    expect(validateShipMessageFromFrame({ type: 'table', what: 'rocket' })).toBeNull()
-    expect(validateShipMessageFromFrame({ type: 'eval', code: 'alert(1)' })).toBeNull()
+    // Rejects NaN, 1e9, strings, bad place, unknown word, non-star table items in step 1.
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'me', at: 'seat', e: [Number.NaN, 0, 0], y: 0, p: 0 })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'me', at: 'seat', e: [1e9, 0, 0], y: 0, p: 0 })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'me', at: 'seat', e: ['bad', 0, 0], y: 0, p: 0 })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'me', at: 'seat', e: [0, 0, 0], y: 1e9, p: 0 })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'me', at: 'beside', e: null, y: 0, p: 0 })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: 'rocket' })).toBeNull()
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'eval', code: 'alert(1)' })).toBeNull()
 
-    expect(validateShipMessageFromFrame({ type: 'table', what: 'star' })).toEqual({ type: 'table', what: 'star' })
-    expect(validateShipMessageFromFrame({ type: 'table', what: null })).toEqual({ type: 'table', what: null })
-    expect(validateShipMessageFromFrame({ type: 'bye' })).toEqual({ type: 'bye', win: undefined })
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: 'star' })).toEqual({ word: 'table', what: 'star' })
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: null })).toEqual({ word: 'table', what: null })
 
-    // Outbound picture contains ONLY v, you, crew, table.
+    // Outbound picture contains ONLY v, you, crew, table (with byName).
     const pic = sanitizeShipPictureForFrame({
       v: 1,
       you: 'u-alice',
       crew: [{ id: 'u-alice', name: 'Alice', kind: 'person', of: null, seat: 0, at: 'seat', e: null, y: 0, p: 0 }],
-      table: { what: 'star', by: 'u-alice', when: 1700000000000 },
+      table: { what: 'star', by: 'u-alice', byName: 'Alice', when: 1700000000000 },
       extraSecret: 'must-not-leak',
     } as unknown as ShipState)
     expect(Object.keys(pic).sort()).toEqual(['crew', 'table', 'v', 'you'])
+    expect(pic.table?.byName).toBe('Alice')
   })
 
   it('shows The ship entry in Sidebar only when enabled, with aboard count', async () => {
@@ -119,7 +127,7 @@ describe('Shared ship step 1', () => {
     sb.unmount()
   })
 
-  it('mounts sandboxed iframe without allow-same-origin, ignores foreign sources, and cuts bridge on second load', async () => {
+  it('mounts sandboxed iframe with allow=autoplay (never allow-same-origin), waits for ready + own seat, ignores foreign sources, and cuts bridge on second load', async () => {
     state.shipOpen = true
     const joinSpy = vi.spyOn(actions, 'sendShipJoin').mockImplementation(() => {})
     const meSpy = vi.spyOn(actions, 'sendShipMe').mockImplementation(() => {})
@@ -129,59 +137,68 @@ describe('Shared ship step 1', () => {
     const w = mount(ShipView)
     await flushPromises()
 
-    // Quiet loading line before first load.
     expect(w.find('.cm-ship-loading').text()).toBe('Coming aboard')
     const iframe = w.find('iframe.cm-ship-frame')
     expect(iframe.exists()).toBe(true)
     expect(iframe.attributes('sandbox')).toBe('allow-scripts')
     expect(iframe.attributes('sandbox')).not.toContain('allow-same-origin')
-    expect(iframe.attributes('allow')).toBe('')
+    expect(iframe.attributes('allow')).toBe('autoplay')
     expect(iframe.attributes('src')).toBe('/api/servers/s1/ship')
 
     const framePostSpy = vi.fn()
     const fakeFrameWin = { postMessage: framePostSpy } as unknown as Window
     Object.defineProperty(iframe.element, 'contentWindow', { configurable: true, value: fakeFrameWin })
 
-    // First load joins the ship.
+    // First load joins the ship, does NOT post state before frame sends ready!
     await iframe.trigger('load')
     await flushPromises()
-    expect(w.find('.cm-ship-loading').exists()).toBe(false)
     expect(joinSpy).toHaveBeenCalledTimes(1)
 
-    // Picture updates post ONLY sanitized state into the frame.
+    // Picture WITHOUT own seat must NOT be posted into the frame!
     state.shipState = {
       v: 1,
       you: 'u-alice',
-      crew: [{ id: 'u-alice', name: 'Alice', kind: 'person', of: null, seat: 0, at: 'seat', e: null, y: 0, p: 0 }],
+      crew: [{ id: 'u-bob', name: 'Bob', kind: 'person', of: null, seat: 1, at: 'outside', e: null, y: 0, p: 0 }],
+      table: null,
+    }
+    window.dispatchEvent(new MessageEvent('message', { source: fakeFrameWin, data: { ship: 1, word: 'ready' } }))
+    await flushPromises()
+    expect(framePostSpy).toHaveBeenCalledTimes(0)
+
+    // Picture WITH own seat posts { ship: 1, state } into the frame!
+    state.shipState = {
+      v: 1,
+      you: 'u-alice',
+      crew: [{ id: 'u-alice', name: 'Alice', kind: 'person', of: null, seat: 0, at: 'outside', e: null, y: 0, p: 0 }],
       table: null,
     }
     await flushPromises()
     expect(framePostSpy).toHaveBeenCalledTimes(1)
-    expect(framePostSpy.mock.calls[0][0]).toEqual(state.shipState)
+    expect(framePostSpy.mock.calls[0][0]).toEqual({ ship: 1, state: state.shipState })
 
     // Message from ANOTHER frame (wrong ev.source) is dropped without reply!
     window.dispatchEvent(new MessageEvent('message', {
       source: window,
-      data: { type: 'me', at: 'window', e: [1, 2, 3], y: 0.1, p: 0.1 },
+      data: { ship: 1, word: 'me', at: 'window', e: [1, 2, 3], y: 0.1, p: 0.1, front: true },
     }))
     expect(meSpy).not.toHaveBeenCalled()
 
-    // Valid messages from the exact frame window go through; invalid dropped.
+    // Valid ship:1 messages from exact frame window go through; invalid dropped.
     window.dispatchEvent(new MessageEvent('message', {
       source: fakeFrameWin,
-      data: { type: 'me', at: 'nest', e: [1, 0, 0], y: 0.2, p: 0 },
+      data: { ship: 1, word: 'me', at: 'nest', e: [1, 0, 0], y: 0.2, p: 0, front: true },
     }))
     expect(meSpy).toHaveBeenCalledTimes(1)
 
     window.dispatchEvent(new MessageEvent('message', {
       source: fakeFrameWin,
-      data: { type: 'me', at: 'nest', e: [1e9, 0, 0], y: 0.2, p: 0 },
+      data: { ship: 1, word: 'me', at: 'nest', e: [1e9, 0, 0], y: 0.2, p: 0 },
     }))
     expect(meSpy).toHaveBeenCalledTimes(1)
 
     window.dispatchEvent(new MessageEvent('message', {
       source: fakeFrameWin,
-      data: { type: 'table', what: 'star' },
+      data: { ship: 1, word: 'table', what: 'star' },
     }))
     expect(tableSpy).toHaveBeenCalledWith('star')
 
@@ -195,26 +212,35 @@ describe('Shared ship step 1', () => {
     state.shipState = {
       v: 1,
       you: 'u-alice',
-      crew: [],
-      table: { what: 'heart', by: 'u-alice', when: 123 },
+      crew: [{ id: 'u-alice', name: 'Alice', kind: 'person', of: null, seat: 0, at: 'seat', e: null, y: 0, p: 0 }],
+      table: { what: 'star', by: 'u-alice', byName: 'Alice', when: 123 },
     }
     await flushPromises()
-    expect(framePostSpy).toHaveBeenCalledTimes(1) // zero further pictures!
+    expect(framePostSpy).toHaveBeenCalledTimes(1)
     w.unmount()
   })
 
-  it('closes on Escape, Back button, or popstate, preserves draft text, and handles 20s timeout / no WebGL / reconnect', async () => {
+  it('shows plain sentence for unseated member, no WebGL, or 20s timeout, and sends ship:1 line on disconnect/reconnect', async () => {
     vi.useFakeTimers()
-    // 1. No WebGL shows plain sentence without mounting iframe.
-    vi.spyOn(shipSupport, 'hasWebGL').mockReturnValue(false)
+    // 1. Unseated member gets plain sentence instead of mounting iframe.
+    state.shipHasSeat = false
     state.shipOpen = true
+    const wUnseated = mount(ShipView)
+    await flushPromises()
+    expect(wUnseated.find('iframe').exists()).toBe(false)
+    expect(wUnseated.find('.cm-ship-error').text()).toContain('chair')
+    wUnseated.unmount()
+    state.shipHasSeat = true
+
+    // 2. No WebGL shows plain sentence without mounting iframe.
+    vi.spyOn(shipSupport, 'hasWebGL').mockReturnValue(false)
     const wNoGL = mount(ShipView)
     await flushPromises()
     expect(wNoGL.find('iframe').exists()).toBe(false)
     expect(wNoGL.find('.cm-ship-error').text()).toContain('3D')
     wNoGL.unmount()
 
-    // 2. 20s load timeout shows plain sentence + Back to the chat.
+    // 3. 20s load timeout shows plain sentence + Back to the chat.
     vi.spyOn(shipSupport, 'hasWebGL').mockReturnValue(true)
     const wTimeout = mount(ShipView)
     await flushPromises()
@@ -224,14 +250,18 @@ describe('Shared ship step 1', () => {
     expect(wTimeout.find('.cm-ship-error').text()).toContain('too long')
     wTimeout.unmount()
 
-    // 3. Line down keeps ship open; back on the line rejoins with the same winId; Escape closes and keeps composer draft.
+    // 4. Line down sends { ship: 1, line: false }; back on line sends { ship: 1, line: true } and rejoins same winId.
     state.shipOpen = true
     state.drafts.r1 = 'unfinished chat message'
     const joinSpy = vi.spyOn(actions, 'sendShipJoin').mockImplementation(() => {})
     const sh = mount(Shell)
     await flushPromises()
     const iframe = sh.find('iframe.cm-ship-frame')
+    const framePostSpy = vi.fn()
+    const fakeFrameWin = { postMessage: framePostSpy } as unknown as Window
+    Object.defineProperty(iframe.element, 'contentWindow', { configurable: true, value: fakeFrameWin })
     await iframe.trigger('load')
+    window.dispatchEvent(new MessageEvent('message', { source: fakeFrameWin, data: { ship: 1, word: 'ready' } }))
     await flushPromises()
     expect(joinSpy).toHaveBeenCalledTimes(1)
     const firstWin = joinSpy.mock.calls[0][0]
@@ -239,10 +269,11 @@ describe('Shared ship step 1', () => {
     state.connected = false
     await flushPromises()
     expect(sh.find('.cm-ship-status').exists()).toBe(true)
-    expect(sh.find('iframe.cm-ship-frame').exists()).toBe(true)
+    expect(framePostSpy).toHaveBeenCalledWith({ ship: 1, line: false }, '*')
 
     state.connected = true
     await flushPromises()
+    expect(framePostSpy).toHaveBeenCalledWith({ ship: 1, line: true }, '*')
     expect(joinSpy).toHaveBeenCalledTimes(2)
     expect(joinSpy.mock.calls[1][0]).toBe(firstWin)
 
@@ -265,12 +296,10 @@ describe('Shared ship step 1', () => {
     await flushPromises()
     markSpy.mockClear()
 
-    // Open the ship overlay.
     actions.openShip()
     await flushPromises()
     expect(state.shipOpen).toBe(true)
 
-    // New chat message arrives while the ship is open -> counts as unread, NOT marked read!
     actions.applyRoomUnreadEventForTest?.('s1', 'r1', 'add', 11)
     state.messages.r1.push({
       id: 'm-11', num: 11, roomId: 'r1', senderId: 'u-bob', sender: 'Bob', senderKind: 'human', body: 'while aboard', ts: '2026-12-30T00:01:00Z',
@@ -279,7 +308,6 @@ describe('Shared ship step 1', () => {
     expect(state.roomUnread.r1).toBe(1)
     expect(markSpy).not.toHaveBeenCalled()
 
-    // Return to chat -> RoomView sees the message and marks r1 read!
     actions.closeShip()
     await flushPromises()
     expect(markSpy).toHaveBeenCalledWith('r1', 'm-11', 11)

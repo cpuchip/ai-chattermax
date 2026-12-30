@@ -45,7 +45,8 @@ type Config struct {
 	ShipServerID             string // optional server ID that hosts the shared ship (empty = disabled)
 	ShipFile                 string // path to the shared ship HTML file (never in the public repo)
 	ShipSHA256               string // expected hex SHA-256 of the raw ship HTML file
-	ShipSeats                string // optional fixed seat assignments: userId=0,userId2=1
+	ShipSeats                string // optional fixed seat assignments: userId=0,userId2=1 (0..2 in step 1)
+	ShipPlaces               string // optional comma-separated allowed deck places
 	ShipPartners             string // optional partner attachments: userId=id:Name:look (empty in step 1)
 }
 
@@ -129,6 +130,7 @@ func Load() Config {
 		ShipFile:                 strings.TrimSpace(os.Getenv("SHIP_FILE")),
 		ShipSHA256:               strings.TrimSpace(os.Getenv("SHIP_SHA256")),
 		ShipSeats:                strings.TrimSpace(os.Getenv("SHIP_SEATS")),
+		ShipPlaces:               strings.TrimSpace(os.Getenv("SHIP_PLACES")),
 		ShipPartners:             strings.TrimSpace(os.Getenv("SHIP_PARTNERS")),
 	}
 	if c.DatabaseURL == "" {

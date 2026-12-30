@@ -77,9 +77,10 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 	}
 
 	asset := &ship.Asset{
-		ServerID: sv.ID,
-		Seats:    map[string]int{alice.ID: 0},
-		Partners: map[string][]ship.PartnerConfig{}, // empty in step 1
+		ServerID:  sv.ID,
+		Seats:     map[string]int{alice.ID: 0, bob.ID: 1},
+		AllowedAt: ship.DefaultAllowedAt(),
+		Partners:  map[string][]ship.PartnerConfig{}, // empty in step 1
 	}
 
 	hub := NewHub()
@@ -163,8 +164,16 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 	if cAlice == nil || int(cAlice["seat"].(float64)) != 0 {
 		t.Fatalf("alice expected fixed seat 0, got %+v", cAlice)
 	}
-	if cBob == nil || int(cBob["seat"].(float64)) != 3 {
-		t.Fatalf("bob expected first free dynamic seat 3, got %+v", cBob)
+	if cBob == nil || int(cBob["seat"].(float64)) != 1 {
+		t.Fatalf("bob expected fixed seat 1, got %+v", cBob)
+	}
+	// Unseated server member cannot board (step 1: seats 0..2 only).
+	unseated, _ := st.UpsertUserBySubject(ctx, "su-"+suf, "Unseated", "", "")
+	_ = st.AddServerMember(ctx, sv.ID, unseated.ID, "member")
+	unseatedC := mkClient(unseated.ID, unseated.DisplayName, "human")
+	h.handleShipJoin(unseatedC, clientFrame{Type: "ship.join", ServerID: sv.ID}, &unseated, nil)
+	if errs := drainType(unseatedC, "error"); len(errs) != 1 {
+		t.Fatalf("unseated member ship.join expected 1 error, got %+v", errs)
 	}
 	// Idle flush emits ZERO frames when nothing changed.
 	_ = drainType(bobC, "ship.state")
@@ -279,12 +288,12 @@ func TestShipGatewayEndToEnd(t *testing.T) {
 	}
 	rLast := rStates[len(rStates)-1]
 	rCrew := rLast["crew"].([]any)
-	if len(rCrew) != 1 || rCrew[0].(map[string]any)["at"] != "seat" {
-		t.Fatalf("after restart places must reset to fresh join ('seat'), got %+v", rCrew)
+	if len(rCrew) != 1 || rCrew[0].(map[string]any)["at"] != "outside" {
+		t.Fatalf("after restart places must reset to fresh join ('outside'), got %+v", rCrew)
 	}
 	rTable := rLast["table"].(map[string]any)
-	if rTable["what"] != "star" || rTable["by"] != alice.ID {
-		t.Fatalf("after restart ship_table 'star' must persist, got %+v", rTable)
+	if rTable["what"] != "star" || rTable["by"] != alice.ID || rTable["byName"] != "Alice" {
+		t.Fatalf("after restart ship_table 'star' with byName must persist, got %+v", rTable)
 	}
 
 	// 11. Slow line coalescing: Client with shipNotify holds ONLY the newest state!

@@ -109,14 +109,19 @@ func TestValidatePoseAndTable(t *testing.T) {
 			t.Fatalf("expected invalid pose to fail: %+v", tc)
 		}
 	}
-	for _, ok := range []string{"", "star", "lighthouse", "heart"} {
+	for _, ok := range []string{"", "star"} {
 		if !IsAllowedTableWhat(ok) {
 			t.Fatalf("expected %q to be allowed table item", ok)
 		}
 	}
-	for _, bad := range []string{"thing", "rocket", "script"} {
+	for _, bad := range []string{"lighthouse", "heart", "thing", "rocket", "script"} {
 		if IsAllowedTableWhat(bad) {
-			t.Fatalf("expected %q to be rejected as table item", bad)
+			t.Fatalf("expected %q to be rejected as table item in step 1", bad)
 		}
+	}
+	// Custom SHIP_PLACES setting overrides default deck places cleanly.
+	places, allowed := ParsePlaces("seat, custom-spot, window")
+	if len(places) != 3 || !allowed["custom-spot"] || allowed["beside"] {
+		t.Fatalf("unexpected ParsePlaces result: %v %v", places, allowed)
 	}
 }

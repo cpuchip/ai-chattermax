@@ -75,6 +75,13 @@ services:
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       # Optional directory holding pinned browser speech-to-text runtime and model assets.
       VOICE_DIR: ${VOICE_DIR:-/opt/chattermax/voice}
+      # Optional shared ship overlay config (empty = off everywhere).
+      SHIP_SERVER_ID: ${SHIP_SERVER_ID:-}
+      SHIP_FILE: ${SHIP_FILE:-}
+      SHIP_SHA256: ${SHIP_SHA256:-}
+      SHIP_SEATS: ${SHIP_SEATS:-}
+      SHIP_PLACES: ${SHIP_PLACES:-}
+      SHIP_PARTNERS: ${SHIP_PARTNERS:-}
     volumes:
       - chat-files:/data/files
     mem_limit: 768m

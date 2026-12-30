@@ -353,6 +353,7 @@ func main() {
 		FilePath: cfg.ShipFile,
 		SHA256:   cfg.ShipSHA256,
 		Seats:    cfg.ShipSeats,
+		Places:   cfg.ShipPlaces,
 		Partners: cfg.ShipPartners,
 	}); serr != nil {
 		log.Printf("shared ship disabled (%v)", serr)

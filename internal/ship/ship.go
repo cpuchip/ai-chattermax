@@ -24,26 +24,24 @@ const (
 	MaxFileBytes = 16 * 1024 * 1024
 	// MaxCoord is the maximum absolute eye coordinate accepted in ship.me.
 	MaxCoord = 40.0
-	// MaxYaw is the maximum absolute yaw angle (radians, covering [-2pi, 2pi]).
-	MaxYaw = 2.0 * math.Pi
-	// MaxPitch is the maximum absolute pitch angle (radians, covering [-pi, pi]).
+	// MaxYaw is the maximum absolute yaw angle (unwrapped radians).
+	MaxYaw = 1000.0
+	// MaxPitch is the maximum absolute pitch angle (radians).
 	MaxPitch = math.Pi
-	// MaxSeat is the highest valid chair index (0..6).
-	MaxSeat = 6
+	// MaxSeat is the highest valid chair index in step 1 (0..2).
+	MaxSeat = 2
 )
 
 // PrologueScript is injected as our first inline script ahead of the ship's
 // own script. It removes WebRTC constructors, strips any dynamically added
-// child frames, and holds audio silent until the first user touch/key inside
-// the frame, working together with Trusted Types and startup tag refusal.
-const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){};const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true});let u=false;const acs=[];const unlock=()=>{if(u)return;u=true;for(const a of acs)try{a.resume&&a.resume()}catch(e){}};for(const ev of ['pointerdown','touchstart','keydown'])window.addEventListener(ev,unlock,{capture:true,once:true,passive:true});window.addEventListener('keydown',e=>{if(e.key==='Escape'&&window.parent!==window){try{window.parent.postMessage({type:'bye'},'*')}catch(x){}}},true);for(const n of ['AudioContext','webkitAudioContext']){const C=window[n];if(typeof C==='function'){const W=function(...a){const i=new C(...a);if(!u){acs.push(i);try{i.suspend&&i.suspend()}catch(e){}}return i};W.prototype=C.prototype;try{window[n]=W}catch(e){}}}if(window.HTMLMediaElement){const op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...a){if(!u){this.muted=true;return Promise.resolve()}return op.apply(this,a)}}})()`
+// child frames, forwards Escape to close back to chat, and holds audio silent
+// until the first user touch/key inside the frame.
+const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){};const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true});let u=false;const acs=[];const unlock=()=>{if(u)return;u=true;for(const a of acs)try{a.resume&&a.resume()}catch(e){}};for(const ev of ['pointerdown','touchstart','keydown'])window.addEventListener(ev,unlock,{capture:true,once:true,passive:true});window.addEventListener('keydown',e=>{if(e.key==='Escape'&&window.parent!==window){try{window.parent.postMessage({ship:1,word:'escape'},'*')}catch(x){}}},true);for(const n of ['AudioContext','webkitAudioContext']){const C=window[n];if(typeof C==='function'){const W=function(...a){const i=new C(...a);if(!u){acs.push(i);try{i.suspend&&i.suspend()}catch(e){}}return i};W.prototype=C.prototype;try{window[n]=W}catch(e){}}}if(window.HTMLMediaElement){const op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...a){if(!u){this.muted=true;return Promise.resolve()}return op.apply(this,a)}}})()`
 
-// AllowedTableWhat is the single canonical list of valid table item names.
-// Empty string (JSON null) clears the table.
+// AllowedTableWhat is the single canonical list of valid table item names in
+// step 1 ("star" or empty/null to clear).
 var AllowedTableWhat = map[string]bool{
-	"star":       true,
-	"lighthouse": true,
-	"heart":      true,
+	"star": true,
 }
 
 // IsAllowedTableWhat reports whether what is a valid table item name (or empty
@@ -55,28 +53,63 @@ func IsAllowedTableWhat(what string) bool {
 	return AllowedTableWhat[what]
 }
 
-// AllowedAt is the single canonical list of valid client-sent deck places.
-// "beside" is server-emitted for partners only.
-var AllowedAt = map[string]bool{
-	"seat":      true,
-	"table":     true,
-	"nest":      true,
-	"shelf":     true,
-	"window":    true,
-	"outside":   true,
-	"under way": true,
+// DefaultPlaces is the neutral default list of deck places when SHIP_PLACES is
+// unset. Additional deployment-specific places come from SHIP_PLACES.
+var DefaultPlaces = []string{
+	"seat",
+	"table",
+	"window",
+	"roadblocks",
+	"workbench",
+	"ideas",
+	"pictures",
+	"sound",
+	"norush",
+	"shelf",
+	"nest",
+	"outside",
+	"under way",
 }
 
-// IsAllowedAt reports whether at is a valid client-sent deck place.
-func IsAllowedAt(at string) bool {
-	return AllowedAt[at]
+// DefaultAllowedAt returns a fresh lookup map of DefaultPlaces.
+func DefaultAllowedAt() map[string]bool {
+	m := make(map[string]bool, len(DefaultPlaces))
+	for _, p := range DefaultPlaces {
+		m[p] = true
+	}
+	return m
 }
 
-// ValidatePose checks a client-sent pose (at, e, y, p). Every number must be
-// finite; e (when non-nil) must be 3 coordinates in [-40, 40]; y and p must be
-// finite angles within [-2*pi, 2*pi] and [-pi, pi].
+// ParsePlaces parses a comma-separated SHIP_PLACES setting into an ordered
+// slice and lookup map. Falls back to DefaultPlaces when empty.
+func ParsePlaces(raw string) ([]string, map[string]bool) {
+	var list []string
+	seen := make(map[string]bool)
+	for _, entry := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(entry)
+		if p == "" || len(p) > 32 || p == "beside" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		list = append(list, p)
+	}
+	if len(list) == 0 {
+		list = append([]string(nil), DefaultPlaces...)
+		seen = DefaultAllowedAt()
+	}
+	return list, seen
+}
+
+// ValidatePose checks a client-sent pose against DefaultPlaces.
 func ValidatePose(at string, e []float64, y, p float64) error {
-	if !IsAllowedAt(at) {
+	return ValidatePoseWithPlaces(DefaultAllowedAt(), at, e, y, p)
+}
+
+// ValidatePoseWithPlaces checks a client-sent pose (at, e, y, p) against the
+// configured allowed deck places. Every number must be finite; e (when non-nil)
+// must be 3 coordinates in [-40, 40]; y in [-1000, 1000]; p in [-pi, pi].
+func ValidatePoseWithPlaces(allowedAt map[string]bool, at string, e []float64, y, p float64) error {
+	if !allowedAt[at] {
 		return errors.New("invalid place")
 	}
 	if e != nil {
@@ -106,7 +139,7 @@ type PartnerConfig struct {
 }
 
 // Asset holds the validated, prologue-injected ship HTML and its precomputed
-// security headers and ETag.
+// security headers, ETag, seats, and allowed deck places.
 type Asset struct {
 	ServerID   string
 	RawSHA256  string
@@ -114,6 +147,8 @@ type Asset struct {
 	ETag       string
 	CSP        string
 	Seats      map[string]int
+	Places     []string
+	AllowedAt  map[string]bool
 	Partners   map[string][]PartnerConfig
 }
 
@@ -123,6 +158,7 @@ type LoadOptions struct {
 	FilePath string
 	SHA256   string
 	Seats    string
+	Places   string
 	Partners string
 }
 
@@ -134,10 +170,10 @@ var (
 		[]byte("<object"),
 		[]byte("<embed"),
 	}
-	scriptTagRE  = regexp.MustCompile(`(?is)<script(\b[^>]*)>(.*?)</script\s*>`)
-	scriptSrcRE  = regexp.MustCompile(`(?i)\bsrc\s*=`)
-	headOpenRE   = regexp.MustCompile(`(?i)<head\b[^>]*>`)
-	htmlOpenRE   = regexp.MustCompile(`(?i)<html\b[^>]*>`)
+	scriptTagRE = regexp.MustCompile(`(?is)<script(\b[^>]*)>(.*?)</script\s*>`)
+	scriptSrcRE = regexp.MustCompile(`(?i)\bsrc\s*=`)
+	headOpenRE  = regexp.MustCompile(`(?i)<head\b[^>]*>`)
+	htmlOpenRE  = regexp.MustCompile(`(?i)<html\b[^>]*>`)
 )
 
 // Load reads, verifies, checks, and prepares the ship HTML file.
@@ -228,6 +264,7 @@ func Load(opts LoadOptions) (*Asset, error) {
 		"trusted-types 'none'",
 	}, "; ")
 
+	places, allowedAt := ParsePlaces(opts.Places)
 	return &Asset{
 		ServerID:   serverID,
 		RawSHA256:  wantHex,
@@ -235,6 +272,8 @@ func Load(opts LoadOptions) (*Asset, error) {
 		ETag:       etag,
 		CSP:        csp,
 		Seats:      ParseSeats(opts.Seats),
+		Places:     places,
+		AllowedAt:  allowedAt,
 		Partners:   ParsePartners(opts.Partners),
 	}, nil
 }
@@ -261,7 +300,7 @@ func injectPrologue(raw, prologueTag []byte) []byte {
 	return out
 }
 
-// ParseSeats parses "userId=0,userId2=1" into a userId -> seat map (0..6).
+// ParseSeats parses "userId=0,userId2=1" into a userId -> seat map (0..2).
 func ParseSeats(raw string) map[string]int {
 	out := make(map[string]int)
 	for _, entry := range strings.Split(raw, ",") {

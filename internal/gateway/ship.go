@@ -82,6 +82,7 @@ type shipPersonState struct {
 type ShipManager struct {
 	serverID   string
 	fixedSeats map[string]int
+	allowedAt  map[string]bool
 	partners   map[string][]ship.PartnerConfig
 	st         *store.Store
 	hub        *Hub
@@ -109,9 +110,14 @@ func NewShipManager(ctx context.Context, asset *ship.Asset, st *store.Store, hub
 	if asset == nil {
 		return nil
 	}
+	allowedAt := asset.AllowedAt
+	if len(allowedAt) == 0 {
+		allowedAt = ship.DefaultAllowedAt()
+	}
 	sm := &ShipManager{
 		serverID:           asset.ServerID,
 		fixedSeats:         asset.Seats,
+		allowedAt:          allowedAt,
 		partners:           asset.Partners,
 		st:                 st,
 		hub:                hub,
@@ -143,9 +149,14 @@ func NewShipManagerForTest(
 	tickInterval, silenceTimeout, membershipInterval time.Duration,
 	nowFn func() time.Time,
 ) *ShipManager {
+	allowedAt := asset.AllowedAt
+	if len(allowedAt) == 0 {
+		allowedAt = ship.DefaultAllowedAt()
+	}
 	sm := &ShipManager{
 		serverID:           asset.ServerID,
 		fixedSeats:         asset.Seats,
+		allowedAt:          allowedAt,
 		partners:           asset.Partners,
 		st:                 st,
 		hub:                hub,
@@ -224,6 +235,12 @@ func (s *ShipManager) Join(ctx context.Context, c *Client, user store.User, serv
 			return errors.New("not a member of this server")
 		}
 	}
+	// Step 1: seats 0, 1, 2 only from SHIP_SEATS; unseated members see a plain
+	// sentence instead of boarding.
+	fixedSeat, hasSeat := s.fixedSeats[user.ID]
+	if !hasSeat || fixedSeat < 0 || fixedSeat > ship.MaxSeat {
+		return errors.New("you do not have a chair on the ship yet")
+	}
 
 	win = trimShipWin(win)
 	now := s.now()
@@ -245,11 +262,11 @@ func (s *ShipManager) Join(ctx context.Context, c *Client, user store.User, serv
 	}
 	person := s.people[user.ID]
 	if person == nil {
-		seat := s.assignSeatLocked(user.ID)
+		seatVal := fixedSeat
 		person = &shipPersonState{
 			userID:   user.ID,
 			name:     user.DisplayName,
-			seat:     seat,
+			seat:     &seatVal,
 			joinedAt: now,
 			conns:    make(map[*Client]*shipConnState),
 		}
@@ -264,7 +281,7 @@ func (s *ShipManager) Join(ctx context.Context, c *Client, user store.User, serv
 			userID:       user.ID,
 			userName:     user.DisplayName,
 			win:          win,
-			at:           "seat",
+			at:           "outside",
 			e:            nil,
 			y:            0,
 			p:            0,
@@ -299,7 +316,7 @@ func (s *ShipManager) UpdatePose(c *Client, serverID, win, at string, e []float6
 	if s == nil || serverID != s.serverID {
 		return false, errors.New("ship is not available on this server")
 	}
-	if err := ship.ValidatePose(at, e, y, p); err != nil {
+	if err := ship.ValidatePoseWithPlaces(s.allowedAt, at, e, y, p); err != nil {
 		return false, err
 	}
 	now := s.now()
@@ -375,8 +392,10 @@ func (s *ShipManager) SetTable(ctx context.Context, c *Client, serverID, what st
 	}
 	s.mu.Lock()
 	uid, ok := s.connToUser[c]
+	byName := ""
 	if ok {
 		if p := s.people[uid]; p != nil {
+			byName = p.name
 			if cs := p.conns[c]; cs != nil {
 				cs.lastActivity = s.now()
 			}
@@ -390,12 +409,12 @@ func (s *ShipManager) SetTable(ctx context.Context, c *Client, serverID, what st
 	var tbl *store.ShipTableState
 	var err error
 	if s.st != nil {
-		tbl, err = s.st.SetShipTable(ctx, serverID, what, uid)
+		tbl, err = s.st.SetShipTable(ctx, serverID, what, uid, byName)
 		if err != nil {
 			return err
 		}
 	} else if what != "" {
-		tbl = &store.ShipTableState{What: what, By: uid, When: s.now().UTC().UnixMilli()}
+		tbl = &store.ShipTableState{What: what, By: uid, ByName: byName, When: s.now().UTC().UnixMilli()}
 	}
 
 	s.mu.Lock()
@@ -491,26 +510,6 @@ func (s *ShipManager) removeClientLocked(c *Client) (bool, int) {
 	return true, len(s.people)
 }
 
-func (s *ShipManager) assignSeatLocked(userID string) *int {
-	if fixed, ok := s.fixedSeats[userID]; ok && fixed >= 0 && fixed <= ship.MaxSeat {
-		v := fixed
-		return &v
-	}
-	used := make(map[int]bool, 7)
-	for _, p := range s.people {
-		if p.seat != nil {
-			used[*p.seat] = true
-		}
-	}
-	for seat := 3; seat <= ship.MaxSeat; seat++ {
-		if !used[seat] {
-			v := seat
-			return &v
-		}
-	}
-	return nil
-}
-
 func (s *ShipManager) snapshotLocked() ([]ShipCrewMember, *store.ShipTableState, int) {
 	people := make([]*shipPersonState, 0, len(s.people))
 	for _, p := range s.people {
@@ -532,7 +531,7 @@ func (s *ShipManager) snapshotLocked() ([]ShipCrewMember, *store.ShipTableState,
 				break
 			}
 		}
-		at := "seat"
+		at := "outside"
 		var e []float64
 		var y, pitch float64
 		if cs != nil {

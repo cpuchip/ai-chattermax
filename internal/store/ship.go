@@ -10,11 +10,13 @@ import (
 )
 
 // ShipTableState holds the single persisted table item for a server's ship.
-// Only what, who placed it, and when are persisted (no history, no viewer logs).
+// Only what, who placed it (id + display name), and when are persisted (no
+// history, no viewer logs).
 type ShipTableState struct {
-	What string `json:"what"`
-	By   string `json:"by"`
-	When int64  `json:"when"` // Unix milliseconds
+	What   string `json:"what"`
+	By     string `json:"by"`
+	ByName string `json:"byName"`
+	When   int64  `json:"when"` // Unix milliseconds
 }
 
 // GetShipTable loads the current table item for serverID, or nil if empty.
@@ -22,12 +24,12 @@ func (s *Store) GetShipTable(ctx context.Context, serverID string) (*ShipTableSt
 	if !IsValidUUID(serverID) {
 		return nil, nil
 	}
-	var what, by string
+	var what, by, byName string
 	var at time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT what, COALESCE(by_user::text, ''), at
+		SELECT what, COALESCE(by_user::text, ''), COALESCE(by_name, ''), at
 		FROM ship_table
-		WHERE server_id = $1::uuid`, serverID).Scan(&what, &by, &at)
+		WHERE server_id = $1::uuid`, serverID).Scan(&what, &by, &byName, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -38,15 +40,16 @@ func (s *Store) GetShipTable(ctx context.Context, serverID string) (*ShipTableSt
 		return nil, nil
 	}
 	return &ShipTableState{
-		What: what,
-		By:   by,
-		When: at.UTC().UnixMilli(),
+		What:   what,
+		By:     by,
+		ByName: byName,
+		When:   at.UTC().UnixMilli(),
 	}, nil
 }
 
 // SetShipTable upserts (or clears when what == "") the single persisted table
 // item for serverID. Validates what against the canonical ship.AllowedTableWhat.
-func (s *Store) SetShipTable(ctx context.Context, serverID, what, byUserID string) (*ShipTableState, error) {
+func (s *Store) SetShipTable(ctx context.Context, serverID, what, byUserID, byName string) (*ShipTableState, error) {
 	if !IsValidUUID(serverID) || !IsValidUUID(byUserID) {
 		return nil, ErrRoomNotFound
 	}
@@ -61,19 +64,21 @@ func (s *Store) SetShipTable(ctx context.Context, serverID, what, byUserID strin
 	}
 	var at time.Time
 	if err := s.pool.QueryRow(ctx, `
-		INSERT INTO ship_table (server_id, what, by_user, at)
-		VALUES ($1::uuid, $2, $3::uuid, now())
+		INSERT INTO ship_table (server_id, what, by_user, by_name, at)
+		VALUES ($1::uuid, $2, $3::uuid, $4, now())
 		ON CONFLICT (server_id) DO UPDATE SET
 			what = EXCLUDED.what,
 			by_user = EXCLUDED.by_user,
+			by_name = EXCLUDED.by_name,
 			at = now()
-		RETURNING at`, serverID, what, byUserID).Scan(&at); err != nil {
+		RETURNING at`, serverID, what, byUserID, byName).Scan(&at); err != nil {
 		return nil, err
 	}
 	return &ShipTableState{
-		What: what,
-		By:   byUserID,
-		When: at.UTC().UnixMilli(),
+		What:   what,
+		By:     byUserID,
+		ByName: byName,
+		When:   at.UTC().UnixMilli(),
 	}, nil
 }
 

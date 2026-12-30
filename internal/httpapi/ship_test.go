@@ -69,6 +69,7 @@ func TestShipHTTPEndpointsAndSecurityHeaders(t *testing.T) {
 		ServerID: sv1.ID,
 		FilePath: shipFile,
 		SHA256:   hex.EncodeToString(sum[:]),
+		Seats:    alice.ID + "=0",
 	})
 	if err != nil || asset == nil {
 		t.Fatalf("ship.Load failed: %v", err)
@@ -196,12 +197,14 @@ func TestShipHTTPEndpointsAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("sv1 ship/config status=%d", rec.Code)
 	}
 	var cfg1 struct {
-		Enabled bool `json:"enabled"`
-		Aboard  int  `json:"aboard"`
+		Enabled bool     `json:"enabled"`
+		Aboard  int      `json:"aboard"`
+		HasSeat bool     `json:"hasSeat"`
+		Places  []string `json:"places"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &cfg1)
-	if !cfg1.Enabled || cfg1.Aboard != 2 {
-		t.Fatalf("sv1 ship/config want enabled=true aboard=2, got %+v", cfg1)
+	if !cfg1.Enabled || cfg1.Aboard != 2 || !cfg1.HasSeat || len(cfg1.Places) == 0 {
+		t.Fatalf("sv1 ship/config want enabled=true aboard=2 hasSeat=true places>0, got %+v", cfg1)
 	}
 
 	req = httptest.NewRequest("GET", "/api/servers/"+sv2.ID+"/ship/config", nil)

@@ -425,6 +425,8 @@ interface State {
   bridgeEnabled: boolean
   shipEnabled: boolean
   shipAboard: number
+  shipHasSeat: boolean
+  shipPlaces: string[]
   shipOpen: boolean
   shipState: ShipState | null
   shipKickedReason: string
@@ -526,6 +528,8 @@ export const state = reactive<State>({
   bridgeEnabled: false,
   shipEnabled: false,
   shipAboard: 0,
+  shipHasSeat: false,
+  shipPlaces: [],
   shipOpen: false,
   shipState: null,
   shipKickedReason: '',
@@ -2407,6 +2411,8 @@ export const actions = {
     state.bridgeEnabled = false
     state.shipEnabled = false
     state.shipAboard = 0
+    state.shipHasSeat = false
+    state.shipPlaces = []
     state.shipOpen = false
     state.shipState = null
     state.shipKickedReason = ''
@@ -2474,6 +2480,8 @@ export const actions = {
     state.bridgeEnabled = false
     state.shipEnabled = false
     state.shipAboard = 0
+    state.shipHasSeat = false
+    state.shipPlaces = []
     state.shipOpen = false
     state.shipState = null
     state.shipKickedReason = ''
@@ -2501,12 +2509,16 @@ export const actions = {
         if (state.currentServerId === id) {
           state.shipEnabled = !!cfg.enabled
           state.shipAboard = cfg.enabled ? Math.max(0, cfg.aboard ?? 0) : 0
+          state.shipHasSeat = cfg.enabled ? Boolean(cfg.hasSeat) : false
+          state.shipPlaces = cfg.enabled && Array.isArray(cfg.places) ? cfg.places : []
         }
       })
       .catch(() => {
         if (state.currentServerId === id) {
           state.shipEnabled = false
           state.shipAboard = 0
+          state.shipHasSeat = false
+          state.shipPlaces = []
         }
       })
     const sharedSeq = ++sharedFetchSeq

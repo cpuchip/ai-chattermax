@@ -2,12 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { actions, state } from '../store'
-import { sanitizeShipPictureForFrame, shipSupport, validateShipMessageFromFrame } from '../lib/ship'
+import {
+  hasOwnSeatInPicture,
+  sanitizeShipPictureForFrame,
+  shipSupport,
+  validateShipMessageFromFrame,
+} from '../lib/ship'
 
 const LOAD_TIMEOUT_MS = 20_000
 
 const frameEl = ref<HTMLIFrameElement | null>(null)
 const frameMounted = ref(false)
+const frameReady = ref(false)
 const loadCount = ref(0)
 const loading = ref(true)
 const bridgeCut = ref(false)
@@ -15,6 +21,7 @@ const errorText = ref('')
 
 const winId = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 let loadTimer: ReturnType<typeof setTimeout> | undefined
+let joinedSent = false
 let pushedHistory = false
 let closingViaPopstate = false
 
@@ -32,22 +39,40 @@ function clearLoadTimer() {
 function cutBridgeWithReason(reason: string) {
   if (!bridgeCut.value) {
     bridgeCut.value = true
-    actions.sendShipLeave(winId)
+    if (joinedSent) actions.sendShipLeave(winId)
   }
   clearLoadTimer()
   loading.value = false
   frameMounted.value = false
+  frameReady.value = false
   errorText.value = reason
 }
 
+function ensureJoined() {
+  if (bridgeCut.value || !state.connected || !state.shipHasSeat) return
+  if (!joinedSent) {
+    joinedSent = true
+    actions.sendShipJoin(winId)
+  }
+}
+
 function postPictureToFrame() {
-  if (bridgeCut.value || loadCount.value !== 1 || !frameMounted.value) return
+  if (bridgeCut.value || loadCount.value !== 1 || !frameMounted.value || !frameReady.value) return
   const target = frameEl.value?.contentWindow
   const pic = state.shipState
-  if (!target || !pic) return
+  if (!target || !hasOwnSeatInPicture(pic)) return
   try {
-    target.postMessage(sanitizeShipPictureForFrame(pic), '*')
+    target.postMessage({ ship: 1, state: sanitizeShipPictureForFrame(pic!) }, '*')
   } catch { /* ignore postMessage error */ }
+}
+
+function postLineToFrame(online: boolean) {
+  if (bridgeCut.value || loadCount.value !== 1 || !frameMounted.value || !frameReady.value) return
+  const target = frameEl.value?.contentWindow
+  if (!target) return
+  try {
+    target.postMessage({ ship: 1, line: online }, '*')
+  } catch { /* ignore */ }
 }
 
 function onFrameLoad() {
@@ -61,23 +86,32 @@ function onFrameLoad() {
   }
   clearLoadTimer()
   loading.value = false
-  if (state.connected) {
-    actions.sendShipJoin(winId)
-  }
+  ensureJoined()
   postPictureToFrame()
 }
 
 function onWindowMessage(ev: MessageEvent) {
-  if (bridgeCut.value || loadCount.value !== 1 || !frameEl.value) return
+  if (bridgeCut.value || loadCount.value > 1 || !frameEl.value) return
   if (ev.source !== frameEl.value.contentWindow) return
-  const msg = validateShipMessageFromFrame(ev.data)
+  const msg = validateShipMessageFromFrame(ev.data, state.shipPlaces)
   if (!msg) return
-  if (msg.type === 'me') {
-    const front = typeof document === 'undefined' ? true : document.visibilityState === 'visible'
-    actions.sendShipMe(msg.win || winId, msg.at, msg.e, msg.y, msg.p, front)
-  } else if (msg.type === 'table') {
+  if (msg.word === 'ready') {
+    frameReady.value = true
+    if (loadCount.value === 0) {
+      loadCount.value = 1
+      clearLoadTimer()
+      loading.value = false
+    }
+    ensureJoined()
+    postPictureToFrame()
+  } else if (msg.word === 'me') {
+    const front = typeof msg.front === 'boolean'
+      ? msg.front
+      : (typeof document === 'undefined' ? true : document.visibilityState === 'visible')
+    actions.sendShipMe(winId, msg.at, msg.e, msg.y, msg.p, front)
+  } else if (msg.word === 'table') {
     actions.sendShipTable(msg.what)
-  } else if (msg.type === 'bye') {
+  } else if (msg.word === 'escape') {
     closeBackToChat()
   }
 }
@@ -93,7 +127,7 @@ function onPopstate() {
   if (!state.shipOpen) return
   closingViaPopstate = true
   pushedHistory = false
-  actions.closeShip(winId)
+  actions.closeShip(joinedSent ? winId : undefined)
 }
 
 function closeBackToChat() {
@@ -101,7 +135,7 @@ function closeBackToChat() {
     pushedHistory = false
     try { window.history.back() } catch { /* ignore */ }
   }
-  actions.closeShip(winId)
+  actions.closeShip(joinedSent ? winId : undefined)
 }
 
 watch(() => state.shipState, () => {
@@ -115,7 +149,10 @@ watch(() => state.shipKickedReason, (reason) => {
 })
 
 watch(() => state.connected, (connected, prev) => {
-  if (connected && !prev && !bridgeCut.value && loadCount.value === 1) {
+  if (bridgeCut.value || loadCount.value !== 1) return
+  postLineToFrame(connected)
+  if (connected && !prev && state.shipHasSeat) {
+    joinedSent = true
     actions.sendShipJoin(winId)
   }
 })
@@ -129,6 +166,14 @@ onMounted(() => {
       window.history.pushState({ cmShip: true }, '')
       pushedHistory = true
     } catch { /* ignore */ }
+  }
+
+  if (!state.shipHasSeat) {
+    loading.value = false
+    bridgeCut.value = true
+    frameMounted.value = false
+    errorText.value = 'You do not have a chair on the ship yet.'
+    return
   }
 
   if (!shipSupport.hasWebGL()) {
@@ -154,7 +199,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('popstate', onPopstate)
   }
-  if (!bridgeCut.value) {
+  if (!bridgeCut.value && joinedSent) {
     actions.sendShipLeave(winId)
   }
 })
@@ -187,7 +232,7 @@ onBeforeUnmount(() => {
       :class="{ ready: !loading }"
       :src="shipSrc"
       sandbox="allow-scripts"
-      allow=""
+      allow="autoplay"
       title="The ship"
       @load="onFrameLoad"
     />
