@@ -1357,6 +1357,13 @@ func (a *API) mintKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "persona not found")
 		return
 	}
+	if _, ok, err := a.store.ServerRole(r.Context(), p.ServerID, u.ID); err != nil {
+		writeErr(w, 500, "could not verify server membership")
+		return
+	} else if !ok {
+		writeErr(w, 404, "persona not found")
+		return
+	}
 	if p.OwnerUserID != u.ID {
 		writeErr(w, 403, "only the persona's owner can mint a key")
 		return

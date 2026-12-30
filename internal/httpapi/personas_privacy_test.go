@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -312,5 +313,88 @@ func TestListPersonaGrantsMasksHiddenPrivateRooms(t *testing.T) {
 	}
 	if after := getGrants(memberTok); len(after) != 1 || after[0].ID != pubRoom.ID {
 		t.Fatalf("grants after revoke = %+v, want only pubRoom", after)
+	}
+}
+
+func TestMintPersonaKeyHidesCrossServerExistence(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CHATTERMAX_TEST_DSN to run persona key privacy test")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer pool.Close()
+
+	st := store.New(pool)
+	uniq := func(prefix string) string { return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano()) }
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("dev:mk-alice"), "Alice", "", "")
+	if err != nil {
+		t.Fatalf("upsert alice: %v", err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, uniq("dev:mk-bob"), "Bob", "", "")
+	if err != nil {
+		t.Fatalf("upsert bob: %v", err)
+	}
+	erin, err := st.UpsertUserBySubject(ctx, uniq("dev:mk-erin"), "Erin", "", "")
+	if err != nil {
+		t.Fatalf("upsert erin: %v", err)
+	}
+
+	sv1, err := st.CreateServer(ctx, uniq("mk-s1"), "Ship One", alice.ID)
+	if err != nil {
+		t.Fatalf("create sv1: %v", err)
+	}
+	if err := st.AddServerMember(ctx, sv1.ID, bob.ID, "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	if _, err := st.CreateServer(ctx, uniq("mk-s2"), "Ship Two", erin.ID); err != nil {
+		t.Fatalf("create sv2: %v", err)
+	}
+
+	bot, err := st.CreatePersona(ctx, sv1.ID, alice.ID, uniq("mk-bot"), "NavBot", "", "bot")
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+
+	aliceTok, _ := st.CreateSession(ctx, alice.ID)
+	bobTok, _ := st.CreateSession(ctx, bob.ID)
+	erinTok, _ := st.CreateSession(ctx, erin.ID)
+
+	authSvc := auth.NewService(st, auth.NewAuthenticator("google", ""), "", false)
+	api := New(st, "google", dnd.New("", ""))
+	protected := http.NewServeMux()
+	api.Register(protected)
+	handler := authSvc.Required(protected)
+
+	postKey := func(tok, pid string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/personas/"+pid+"/keys", strings.NewReader(`{"label":"probe"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: tok})
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Outsider on another server gets 404 (matching nonexistent UUID, no existence oracle).
+	missingRR := postKey(erinTok, "00000000-0000-0000-0000-000000000001")
+	outRR := postKey(erinTok, bot.ID)
+	if outRR.Code != http.StatusNotFound || outRR.Code != missingRR.Code {
+		t.Fatalf("outsider POST /keys status=%d (missing=%d), want 404; body=%s", outRR.Code, missingRR.Code, outRR.Body.String())
+	}
+
+	// Same-server non-owner still gets 403.
+	bobRR := postKey(bobTok, bot.ID)
+	if bobRR.Code != http.StatusForbidden {
+		t.Fatalf("same-server non-owner POST /keys status=%d, want 403; body=%s", bobRR.Code, bobRR.Body.String())
+	}
+
+	// Persona owner still gets 201.
+	aliceRR := postKey(aliceTok, bot.ID)
+	if aliceRR.Code != http.StatusCreated {
+		t.Fatalf("owner POST /keys status=%d, want 201; body=%s", aliceRR.Code, aliceRR.Body.String())
 	}
 }
