@@ -7,6 +7,7 @@ import { isElementUncovered, isUserAttending, subscribeAttention } from '../lib/
 import AttachmentList from './AttachmentList.vue'
 import { safeAvatarUrl } from '../lib/avatar'
 import VoiceBanner from './VoiceBanner.vue'
+import { isInCall } from '../lib/callSession'
 import {
   voiceState,
   beginVoiceHold,
@@ -564,7 +565,7 @@ watch(
 )
 
 function onThreadVoiceDown(e: PointerEvent) {
-  if (!active.value || !state.voiceEnabled || e.button > 0) return
+  if (!active.value || !state.voiceEnabled || isInCall() || e.button > 0) return
   e.preventDefault()
   const btn = e.currentTarget as HTMLElement | null
   try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
@@ -593,7 +594,7 @@ function onThreadVoiceCancel(e: PointerEvent) {
 }
 
 function onThreadVoiceKeydown(e: KeyboardEvent) {
-  if (!active.value || !state.voiceEnabled) return
+  if (!active.value || !state.voiceEnabled || isInCall()) return
   if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     e.preventDefault()
     threadVoiceKeyHeld = true
@@ -902,9 +903,10 @@ onUnmounted(() => {
           type="button"
           class="cm-voice-btn cm-voice-btn-sm"
           :class="{ listening: threadVoiceListening }"
+          :disabled="isInCall()"
           :aria-pressed="threadVoiceListening"
-          aria-label="Hold to talk in thread"
-          title="Hold to talk in thread"
+          :aria-label="isInCall() ? 'Talk is off while in a call' : 'Hold to talk in thread'"
+          :title="isInCall() ? 'Talk is off while you are in a call' : 'Hold to talk in thread'"
           @pointerdown="onThreadVoiceDown"
           @pointerup="onThreadVoiceUp"
           @pointercancel="onThreadVoiceCancel"
@@ -913,7 +915,7 @@ onUnmounted(() => {
           @keyup="onThreadVoiceKeyup"
           @blur="onThreadVoiceBtnBlur"
           @contextmenu.prevent
-        >{{ threadVoiceListening ? 'Listening' : 'Talk' }}</button>
+        >{{ isInCall() ? 'Talk off (in call)' : (threadVoiceListening ? 'Listening' : 'Talk') }}</button>
         <button type="submit" class="cm-send cm-thread-submit" :disabled="!draft.trim() || checkingReply">{{ showCheckingReply ? 'Checking…' : 'Reply' }}</button>
       </div>
     </form>

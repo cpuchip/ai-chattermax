@@ -14,7 +14,9 @@ import GifPicker from './GifPicker.vue'
 import MakeTaskModal from './MakeTaskModal.vue'
 import RoomMessageFeed, { type RoomFeedItem } from './RoomMessageFeed.vue'
 import SceneRoomView from './SceneRoomView.vue'
+import CallButton from './call/CallButton.vue'
 import VoiceBanner from './VoiceBanner.vue'
+import { isInCall } from '../lib/callSession'
 import {
   voiceState,
   beginVoiceHold,
@@ -2147,7 +2149,7 @@ watch(
 
 function startRoomVoiceHold(eventTrusted: boolean) {
   const ch = activeChannelId.value
-  if (!ch || !state.voiceEnabled) return
+  if (!ch || !state.voiceEnabled || isInCall()) return
   const liveText = taRef.value ? taRef.value.value : text.value
   beginVoiceHold({
     channelId: ch,
@@ -2157,7 +2159,7 @@ function startRoomVoiceHold(eventTrusted: boolean) {
 }
 
 function onVoicePointerDown(e: PointerEvent) {
-  if (!state.voiceEnabled || e.button > 0) return
+  if (!state.voiceEnabled || isInCall() || e.button > 0) return
   e.preventDefault()
   const btn = e.currentTarget as HTMLElement | null
   try { btn?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
@@ -2204,7 +2206,7 @@ function onVoiceBtnBlur() {
 
 function onVoiceShortcutKeydown(e: KeyboardEvent) {
   if (!e.isTrusted) return
-  if (!state.voiceEnabled || state.activeThread || state.ui.view !== 'chat') return
+  if (!state.voiceEnabled || isInCall() || state.activeThread || state.ui.view !== 'chat') return
   if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyV' && !e.repeat) {
     e.preventDefault()
     voiceShortcutHeld = true
@@ -3311,6 +3313,12 @@ watch(
           >
             🔒 Members<span v-if="privateMemberTotal" class="cm-pins-cnt">{{ privateMemberTotal }}</span>
           </button>
+          <CallButton
+            v-if="room && !dm"
+            :room-id="room.id"
+            :room-name="room.name"
+            variant="header"
+          />
           <button
             v-if="room?.hasScene"
             type="button"
@@ -3355,6 +3363,13 @@ watch(
         </span>
       </template>
     </header>
+
+    <CallButton
+      v-if="room && !dm"
+      :room-id="room.id"
+      :room-name="room.name"
+      variant="banner"
+    />
 
     <div v-if="state.roomNotifOpen && !dm && room" class="cm-notif-backdrop" @click.self="actions.closeRoomNotifOpen()">
       <div class="cm-notif-sheet" role="dialog" aria-label="Room alerts">
@@ -3911,9 +3926,10 @@ watch(
         type="button"
         class="cm-voice-btn"
         :class="{ listening: voiceListeningHere, busy: voiceBusyHere }"
+        :disabled="isInCall()"
         :aria-pressed="voiceListeningHere"
-        aria-label="Hold to talk"
-        title="Hold to talk (or hold Alt+V)"
+        :aria-label="isInCall() ? 'Talk is off while in a call' : 'Hold to talk'"
+        :title="isInCall() ? 'Talk is off while you are in a call' : 'Hold to talk (or hold Alt+V)'"
         @pointerdown="onVoicePointerDown"
         @pointerup="onVoicePointerUp"
         @pointercancel="onVoicePointerCancel"
@@ -3922,7 +3938,7 @@ watch(
         @keyup="onVoiceBtnKeyup"
         @blur="onVoiceBtnBlur"
         @contextmenu.prevent
-      >{{ voiceListeningHere ? 'Listening' : 'Talk' }}</button>
+      >{{ isInCall() ? 'Talk off (in call)' : (voiceListeningHere ? 'Listening' : 'Talk') }}</button>
       <button type="submit" class="cm-send" :disabled="uploading || verifyingSend || checkingSend">{{ (verifyingSend || showCheckingSend) ? 'Checking…' : 'Send' }}</button>
     </form>
 

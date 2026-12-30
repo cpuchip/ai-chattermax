@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { state, actions } from '../store'
 import { computeRoomLoudCounts, formatChannelUnreadSR, formatLoudBadge } from '../lib/roomUnread'
+import { callState } from '../lib/callSession'
 import Sidebar from './Sidebar.vue'
 import RoomView from './RoomView.vue'
 import RosterPanel from './RosterPanel.vue'
@@ -12,6 +13,10 @@ import WaitsForMeView from './WaitsForMeView.vue'
 import SharedPageView from './SharedPageView.vue'
 import BridgeView from './BridgeView.vue'
 import ShipView from './ShipView.vue'
+import CallBar from './call/CallBar.vue'
+import CallButton from './call/CallButton.vue'
+import CallFaces from './call/CallFaces.vue'
+import CallScreen from './call/CallScreen.vue'
 import ScripturePanel from './ScripturePanel.vue'
 import CharacterPanel from './CharacterPanel.vue'
 import PicturePanel from './PicturePanel.vue'
@@ -21,6 +26,8 @@ import QuickSwitcher from './QuickSwitcher.vue'
 
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
+const callStageOpen = ref(true)
+const callIsLive = computed(() => callState.status === 'connected' || callState.status === 'connecting')
 const sceneOpen = computed(() =>
   Boolean(state.ui.view === 'chat' && !dm.value && room.value?.hasScene && state.roomViewMode[room.value.id] !== 'chat'),
 )
@@ -257,6 +264,13 @@ onUnmounted(() => {
         >
           📌 Pinned messages<span v-if="roomPinCount"> ({{ roomPinCount }})</span>
         </button>
+        <CallButton
+          v-if="room && !dm"
+          :room-id="room.id"
+          :room-name="room.name"
+          variant="menu"
+          @chosen="channelMenuOpen = false"
+        />
         <button
           v-if="state.currentRoomId && !state.currentDMId"
           type="button"
@@ -331,5 +345,15 @@ onUnmounted(() => {
     <SearchModal v-if="state.ui.searchOpen" />
     <QuickSwitcher v-if="state.ui.switcherOpen" />
     <ShipView v-if="state.shipOpen && state.shipEnabled" />
+    <CallBar :stage-open="callStageOpen" @toggle-stage="callStageOpen = !callStageOpen" />
+    <div
+      v-if="callIsLive && callStageOpen && !state.shipOpen"
+      class="cm-call-stage"
+      :class="{ 'has-screen': Boolean(callState.activeScreen) }"
+      data-testid="call-stage"
+    >
+      <CallScreen />
+      <CallFaces :compact="Boolean(callState.activeScreen)" />
+    </div>
   </div>
 </template>
