@@ -3303,6 +3303,22 @@ input, textarea, select { font-family: inherit; }
   font-size: 12px;
   color: var(--ship-text-muted);
 }
+.cm-bridge-reply-kept {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 168, 83, 0.45);
+  background: rgba(212, 168, 83, 0.12);
+  font-size: 13px;
+}
+.cm-bridge-reply-kept-txt {
+  color: var(--ship-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .cm-bridge-pop-list {
   display: flex;
   flex-direction: column;

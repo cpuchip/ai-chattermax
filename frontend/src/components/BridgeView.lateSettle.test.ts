@@ -406,15 +406,34 @@ describe('Bridge undo errors, late lost replies, and entry-scoped feedback', () 
     await flushPromises()
     expect(w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()).toBe('Sent, waiting for the list.')
 
-    // 2. Half-open dead line: send fails and marks localId in state.unsentIds -> must say "Not sent", never "Sent, waiting for the list."
+    // 2. Half-open dead line: send fails -> words go back into the empty answer box, note says so, and the strip copy is removed
     typeInto(input, 'dead line reply')
     input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
+    expect(input.value).toBe('')
     expect(w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()).toBe('Sending…')
     state.unsentIds['local-test-2'] = true
     await flushPromises()
     const failedNote = w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-note').text()
-    expect(failedNote).toContain('Not sent')
+    expect(failedNote).toBe('Not sent. Your words are back in the box.')
     expect(failedNote).not.toContain('Sent, waiting for the list.')
+    expect(input.value).toBe('dead line reply')
+    expect(state.unsentIds['local-test-2']).toBeUndefined()
+    expect(state.messages['r-gen'].some((m) => m.id === 'local-test-2')).toBe(false)
+
+    // 3. Non-empty answer box when send fails -> keeps newly typed text in the box, shows unsent words underneath, and removes strip copy
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(input.value).toBe('')
+    typeInto(input, 'fresh replacement text')
+    await flushPromises()
+    state.unsentIds['local-test-3'] = true
+    await flushPromises()
+    expect(input.value).toBe('fresh replacement text')
+    const kept = w.find('.cm-bridge-mobile-lead-card .cm-bridge-reply-kept')
+    expect(kept.exists()).toBe(true)
+    expect(kept.text()).toContain('dead line reply')
+    expect(state.unsentIds['local-test-3']).toBeUndefined()
+    expect(state.messages['r-gen'].some((m) => m.id === 'local-test-3')).toBe(false)
   })
 })

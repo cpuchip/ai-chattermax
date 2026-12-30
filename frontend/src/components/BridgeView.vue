@@ -21,7 +21,7 @@ import {
   type BridgeLevel,
   type BridgeList,
 } from '../lib/bridge'
-import { clearCardDraft, pruneCardDraftsByPrefix } from '../lib/drafts'
+import { clearCardDraft, loadCardDraft, pruneCardDraftsByPrefix, saveCardDraft } from '../lib/drafts'
 import { actions, state } from '../store'
 import BridgeAnswerPanel from './BridgeAnswerPanel.vue'
 import roomImg from '../assets/bridge/room.webp'
@@ -82,9 +82,12 @@ const cardIndex = ref(0)
 const cardOpen = ref(false)
 const mobileShowRoom = ref(false)
 const replySentNote = ref<{ itemId: string; message: string } | null>(null)
+const listDraftSyncSeq = ref(0)
+const unsentListReplies = ref<Record<string, string>>({})
 const pendingListReply = ref<{
   itemId: string
   roomId: string
+  rawText: string
   body: string
   minNum: number
   sentAtMs: number
@@ -119,6 +122,13 @@ function clearReplySentNote() {
 function replySentNoteFor(i: BridgeItem | null | undefined): string {
   if (!i || !replySentNote.value) return ''
   return replySentNote.value.itemId === i.id ? replySentNote.value.message : ''
+}
+
+function dismissUnsentListReply(targetItemId: string) {
+  if (!targetItemId || !(targetItemId in unsentListReplies.value)) return
+  const next = { ...unsentListReplies.value }
+  delete next[targetItemId]
+  unsentListReplies.value = next
 }
 
 function setAnswerErr(targetItemId: string, message: string) {
@@ -1061,6 +1071,7 @@ function onSendListReply(payload: { item: BridgeItem; text: string; done?: () =>
     pendingListReply.value = {
       itemId: c.id,
       roomId: r.id,
+      rawText: text,
       body,
       minNum,
       sentAtMs: Date.now(),
@@ -1086,11 +1097,14 @@ watch(
         m.body === p.body &&
         ((m.num ?? 0) > p.minNum || Date.parse(m.ts) >= p.sentAtMs - 5000),
     )
-    if (confirmed) return { itemId: p.itemId, state: 'sent' as const }
-    const failed =
-      Boolean(p.localId && state.unsentIds[p.localId]) ||
-      msgs.some((m) => m.id.startsWith('local-') && Boolean(state.unsentIds[m.id]) && m.body === p.body)
-    if (failed) return { itemId: p.itemId, state: 'failed' as const }
+    if (confirmed) return { itemId: p.itemId, roomId: p.roomId, rawText: p.rawText, failedLocalId: '', state: 'sent' as const }
+    const failedLocalId =
+      p.localId && state.unsentIds[p.localId]
+        ? p.localId
+        : (msgs.find((m) => m.id.startsWith('local-') && Boolean(state.unsentIds[m.id]) && m.body === p.body)?.id ?? '')
+    if (failedLocalId) {
+      return { itemId: p.itemId, roomId: p.roomId, rawText: p.rawText, failedLocalId, state: 'failed' as const }
+    }
     return null
   },
   (settled) => {
@@ -1100,7 +1114,33 @@ watch(
       // Never say "answered" when only a chat message went out.
       setReplySentNote(settled.itemId, 'Sent, waiting for the list.')
     } else {
-      setReplySentNote(settled.itemId, 'Not sent. Put it back from the strip below or try again.')
+      const uid = state.me?.id ?? ''
+      const draftKey = `list:${settled.itemId}`
+      const cur = uid ? loadCardDraft(uid, draftKey) : ''
+      if (!cur.trim()) {
+        if (uid) saveCardDraft(uid, draftKey, settled.rawText)
+        listDraftSyncSeq.value += 1
+        dismissUnsentListReply(settled.itemId)
+        setReplySentNote(settled.itemId, 'Not sent. Your words are back in the box.')
+      } else {
+        const prevKept = unsentListReplies.value[settled.itemId] ?? ''
+        unsentListReplies.value = {
+          ...unsentListReplies.value,
+          [settled.itemId]: prevKept ? `${prevKept}\n${settled.rawText}` : settled.rawText,
+        }
+        setReplySentNote(settled.itemId, 'Not sent. Your words are kept below.')
+      }
+      if (settled.failedLocalId) {
+        actions.dismissUnsent(settled.failedLocalId)
+        if (state.unsentIds[settled.failedLocalId]) {
+          delete state.unsentIds[settled.failedLocalId]
+        }
+        const list = state.messages[settled.roomId]
+        if (list) {
+          const idx = list.findIndex((m) => m.id === settled.failedLocalId)
+          if (idx !== -1) list.splice(idx, 1)
+        }
+      }
     }
   },
 )
@@ -1664,6 +1704,8 @@ onBeforeUnmount(() => {
                 :task-loading="Boolean(activePopCard.taskId && taskLoading[activePopCard.taskId])"
                 :task-error="activePopCard.taskId ? taskErrors[activePopCard.taskId] : ''"
                 :list-sent-note="replySentNoteFor(activePopCard)"
+                :list-draft-sync-seq="listDraftSyncSeq"
+                :kept-unsent-reply="unsentListReplies[activePopCard.id] ?? ''"
                 auto-focus
                 :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
                 @answer="onAnswerCard"
@@ -1673,6 +1715,7 @@ onBeforeUnmount(() => {
                 @close="closeCard"
                 @see-in-chat="seeInChat"
                 @jump-source="(mid) => activePopCard && onTaskJumpSource(activePopCard, mid)"
+                @dismiss-unsent-reply="dismissUnsentListReply"
               />
               <p v-if="waiter && !waiter.me && !activePopCard.card" class="cm-bridge-pop-sub">Waiting for {{ waiter.name }}.</p>
             </div>
@@ -1916,6 +1959,8 @@ onBeforeUnmount(() => {
                 :task-loading="Boolean(activePanelItem.taskId && taskLoading[activePanelItem.taskId])"
                 :task-error="activePanelItem.taskId ? taskErrors[activePanelItem.taskId] : ''"
                 :list-sent-note="replySentNoteFor(activePanelItem)"
+                :list-draft-sync-seq="listDraftSyncSeq"
+                :kept-unsent-reply="unsentListReplies[activePanelItem.id] ?? ''"
                 :show-title="false"
                 :auto-focus="panelAutoFocus"
                 :hide-body-when-working="Boolean(crewName && !activeCrewMember?.handUp)"
@@ -1926,6 +1971,7 @@ onBeforeUnmount(() => {
                 @close="back"
                 @see-in-chat="seeInChat"
                 @jump-source="(mid) => activePanelItem && onTaskJumpSource(activePanelItem, mid)"
+                @dismiss-unsent-reply="dismissUnsentListReply"
               />
             </div>
             <dl>
@@ -2022,6 +2068,8 @@ onBeforeUnmount(() => {
                     :task-loading="Boolean(activeLeadItem.taskId && taskLoading[activeLeadItem.taskId])"
                     :task-error="activeLeadItem.taskId ? taskErrors[activeLeadItem.taskId] : ''"
                     :list-sent-note="replySentNoteFor(activeLeadItem)"
+                    :list-draft-sync-seq="listDraftSyncSeq"
+                    :kept-unsent-reply="unsentListReplies[activeLeadItem.id] ?? ''"
                     :show-key-hints="false"
                     @answer="onAnswerCard"
                     @undo="(p) => onUndoCard(p.card)"
@@ -2029,6 +2077,7 @@ onBeforeUnmount(() => {
                     @send-list="onSendListReply"
                     @see-in-chat="seeInChat"
                     @jump-source="(mid) => activeLeadItem && onTaskJumpSource(activeLeadItem, mid)"
+                    @dismiss-unsent-reply="dismissUnsentListReply"
                   />
                 </template>
               </div>

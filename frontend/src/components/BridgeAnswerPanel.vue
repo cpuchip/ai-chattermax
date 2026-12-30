@@ -22,6 +22,8 @@ const props = withDefaults(defineProps<{
   taskLoading?: boolean
   taskError?: string
   listSentNote?: string
+  listDraftSyncSeq?: number
+  keptUnsentReply?: string
   showKeyHints?: boolean
   showTitle?: boolean
   autoFocus?: boolean
@@ -41,6 +43,7 @@ const emit = defineEmits<{
   close: []
   'see-in-chat': [item: BridgeItem]
   'jump-source': [messageId: string]
+  'dismiss-unsent-reply': [itemId: string]
 }>()
 
 const rootEl = ref<HTMLElement | null>(null)
@@ -118,6 +121,9 @@ function focusFirst() {
 
 onMounted(armFocus)
 watch([() => props.item.id, () => props.me?.id], armFocus)
+watch(() => props.listDraftSyncSeq, () => {
+  hydrateListDraft()
+})
 watch(listReplyText, (val) => {
   if (hydratingListDraft) return
   const uid = props.me?.id ?? ''
@@ -250,6 +256,14 @@ defineExpose({ focusFirst, onPanelKeydown })
         <p class="cm-bridge-reply-note" role="status">
           {{ listSentNote || `Goes to ${ownerLabel} in #${generalRoom.name}` }}
         </p>
+        <div v-if="keptUnsentReply" class="cm-bridge-reply-kept" role="status">
+          <span class="cm-bridge-reply-kept-txt">{{ keptUnsentReply }}</span>
+          <button
+            type="button"
+            class="cm-btn xs alt"
+            @click="emit('dismiss-unsent-reply', item.id)"
+          >Discard</button>
+        </div>
       </form>
     </template>
 
