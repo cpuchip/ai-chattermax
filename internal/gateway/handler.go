@@ -322,7 +322,13 @@ func (h *Handler) handleSceneSit(c *Client, f clientFrame, human *store.User, pe
 		return
 	}
 	ctx := context.Background()
-	if ok, _ := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID); !ok {
+	ok, err := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID)
+	if err != nil {
+		log.Printf("gateway scene.sit access check %s/%s: %v", human.ID, f.Channel, err)
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
+		return
+	}
+	if !ok {
 		h.hub.UnsubscribeUserChannel(human.ID, f.Channel)
 		c.enqueue(marshal(errorFrame{Type: "error", Message: "room not found"}))
 		return
@@ -351,7 +357,13 @@ func (h *Handler) handleSceneStand(c *Client, f clientFrame, human *store.User, 
 		return
 	}
 	ctx := context.Background()
-	if ok, _ := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID); !ok {
+	ok, err := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID)
+	if err != nil {
+		log.Printf("gateway scene.stand access check %s/%s: %v", human.ID, f.Channel, err)
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "temporarily unable to verify access; retry shortly"}))
+		return
+	}
+	if !ok {
 		h.hub.UnsubscribeUserChannel(human.ID, f.Channel)
 		return
 	}
@@ -363,7 +375,12 @@ func (h *Handler) handleSceneAway(c *Client, f clientFrame, human *store.User) {
 		return
 	}
 	ctx := context.Background()
-	if ok, _ := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID); !ok {
+	ok, err := h.store.UserCanAccessRoom(ctx, f.Channel, human.ID)
+	if err != nil {
+		log.Printf("gateway scene.away access check %s/%s: %v", human.ID, f.Channel, err)
+		return
+	}
+	if !ok {
 		h.hub.UnsubscribeUserChannel(human.ID, f.Channel)
 		return
 	}
@@ -377,7 +394,10 @@ func (h *Handler) handleSceneFocus(c *Client, f clientFrame, human *store.User) 
 	ctx := context.Background()
 	roomID := strings.TrimSpace(f.Channel)
 	if roomID != "" {
-		if ok, _ := h.store.UserCanAccessRoom(ctx, roomID, human.ID); !ok {
+		ok, err := h.store.UserCanAccessRoom(ctx, roomID, human.ID)
+		if err != nil {
+			log.Printf("gateway scene.focus access check %s/%s: %v", human.ID, roomID, err)
+		} else if !ok {
 			h.hub.UnsubscribeUserChannel(human.ID, roomID)
 			roomID = ""
 		}

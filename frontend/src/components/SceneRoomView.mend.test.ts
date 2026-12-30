@@ -37,11 +37,14 @@ function makeScene(): SceneDefinition {
   }
 }
 
-function dispatchPointer(el: Element, type: string, init: { pointerId?: number; clientX: number; clientY: number }) {
+function dispatchPointer(el: Element, type: string, init: { pointerId?: number; clientX: number; clientY: number; pointerType?: string }) {
   const ev = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent
   Object.defineProperty(ev, 'pointerId', { value: init.pointerId ?? 1 })
   Object.defineProperty(ev, 'clientX', { value: init.clientX })
   Object.defineProperty(ev, 'clientY', { value: init.clientY })
+  if (init.pointerType !== undefined) {
+    Object.defineProperty(ev, 'pointerType', { value: init.pointerType })
+  }
   el.dispatchEvent(ev)
 }
 
@@ -140,6 +143,35 @@ describe('SceneRoomView gray-room mends', () => {
     await stageChair1.trigger('click')
     expect(sitSpy).toHaveBeenCalledTimes(1)
     expect(sitSpy).toHaveBeenLastCalledWith('room-1', 'chair-1')
+
+    wrapper.unmount()
+  })
+
+  it('mend 1c: touch movement of 10px on a chair still sits (15px threshold), while 24px touch or 10px mouse does not', async () => {
+    const sitSpy = vi.spyOn(actions, 'sitInChair').mockResolvedValue({ chairs: [], here: [] })
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    const stageChair1 = wrapper.find('[data-testid="scene-place-chair-1"]')
+
+    // Touch finger moves 10px on chair -> still counts as a tap and sits (<= 15px).
+    dispatchPointer(stageChair1.element, 'pointerdown', { pointerId: 20, pointerType: 'touch', clientX: 320, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointermove', { pointerId: 20, pointerType: 'touch', clientX: 310, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointerup', { pointerId: 20, pointerType: 'touch', clientX: 310, clientY: 580 })
+    await stageChair1.trigger('click')
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+
+    // Touch finger moves 24px on chair -> drag (> 15px), does NOT sit.
+    dispatchPointer(stageChair1.element, 'pointerdown', { pointerId: 21, pointerType: 'touch', clientX: 320, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointermove', { pointerId: 21, pointerType: 'touch', clientX: 296, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointerup', { pointerId: 21, pointerType: 'touch', clientX: 296, clientY: 580 })
+    await stageChair1.trigger('click')
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+
+    // Mouse moves 10px on chair -> drag (> 6px), does NOT sit.
+    dispatchPointer(stageChair1.element, 'pointerdown', { pointerId: 22, pointerType: 'mouse', clientX: 320, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointermove', { pointerId: 22, pointerType: 'mouse', clientX: 310, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointerup', { pointerId: 22, pointerType: 'mouse', clientX: 310, clientY: 580 })
+    await stageChair1.trigger('click')
+    expect(sitSpy).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()
   })

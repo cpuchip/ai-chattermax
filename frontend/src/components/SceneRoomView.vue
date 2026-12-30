@@ -367,7 +367,7 @@ watch(
 )
 
 // Pointer pan & 2-finger pinch zoom (routed through sceneCamera.ts).
-type StagePointer = { x: number; y: number; startX: number; startY: number; onButton: boolean }
+type StagePointer = { x: number; y: number; startX: number; startY: number; onButton: boolean; pointerType: string }
 const activePointers = new Map<number, StagePointer>()
 let lastPinchDist = 0
 let dragMoved = false
@@ -392,6 +392,7 @@ function onStagePointerDown(e: PointerEvent) {
     startX: e.clientX,
     startY: e.clientY,
     onButton,
+    pointerType: e.pointerType || '',
   })
   if (activePointers.size >= 2) {
     dragMoved = true
@@ -417,11 +418,13 @@ function onStagePointerMove(e: PointerEvent) {
     startX: prev.startX,
     startY: prev.startY,
     onButton: prev.onButton,
+    pointerType: e.pointerType || prev.pointerType,
   }
   const dx = next.x - prev.x
   const dy = next.y - prev.y
   const totalDist = Math.hypot(next.x - prev.startX, next.y - prev.startY)
-  if (prev.onButton ? totalDist > 6 : (totalDist > 4 || Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+  const buttonThreshold = next.pointerType === 'touch' ? 15 : 6
+  if (prev.onButton ? totalDist > buttonThreshold : (totalDist > 4 || Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
     dragMoved = true
   }
   activePointers.set(pid, next)

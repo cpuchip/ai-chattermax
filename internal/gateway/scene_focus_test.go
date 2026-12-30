@@ -316,3 +316,97 @@ func TestSceneFocusUnitSemanticsAndBackwardsCompat(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveSceneDBErrorDoesNotUnsubscribe verifies that a transient DB error in
+// UserCanAccessRoom never unsubscribes a human or empties their chair in
+// scene.focus, scene.away, scene.sit, or scene.stand (while sit/stand return an
+// error frame, focus proceeds, and a clear false still unsubscribes).
+func TestLiveSceneDBErrorDoesNotUnsubscribe(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CHATTERMAX_TEST_DSN to run live DB-error scene handler test")
+	}
+	ctx := context.Background()
+	badPool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	// Closing badPool makes every store.UserCanAccessRoom call return a real DB error.
+	badPool.Close()
+
+	hub := NewHub()
+	gw := NewHandler(hub, store.New(badPool), nil, dnd.New("", ""))
+	human := &store.User{ID: "u-bob", DisplayName: "Bob"}
+	bob := newTestClient("u-bob")
+	hub.register(bob)
+	hub.subscribe(bob, "r1")
+	hub.subscribe(bob, "r2")
+	if _, _, err := hub.SitChair(ctx, "r1", "chair-1", bob.who); err != nil {
+		t.Fatalf("SitChair: %v", err)
+	}
+	drainFrames(bob)
+
+	assertStillSubscribedAndSeated := func(op string) {
+		t.Helper()
+		if !hub.isClientSubscribed(bob, "r1") {
+			t.Fatalf("%s on DB error unsubscribed client from r1", op)
+		}
+		chairs, _ := hub.RoomScenePresence(ctx, "r1")
+		if len(chairs) != 1 || chairs[0].UserID != "u-bob" {
+			t.Fatalf("%s on DB error emptied Bob's chair: %+v", op, chairs)
+		}
+	}
+
+	// 1. scene.focus on DB error: no unsubscribed frame, chair kept, focus proceeds to r2 (so r1 is away).
+	gw.handleSceneFocus(bob, clientFrame{Type: "scene.focus", Channel: "r2"}, human)
+	for _, f := range drainFrames(bob) {
+		if f["type"] == "unsubscribed" {
+			t.Fatalf("scene.focus on DB error sent unsubscribed: %+v", f)
+		}
+	}
+	assertStillSubscribedAndSeated("scene.focus")
+	if chairs, _ := hub.RoomScenePresence(ctx, "r1"); len(chairs) != 1 || !chairs[0].Away {
+		t.Fatalf("scene.focus on DB error did not let focus proceed to r2: %+v", chairs)
+	}
+
+	// 2. scene.away on DB error: no unsubscribed frame, chair kept.
+	gw.handleSceneAway(bob, clientFrame{Type: "scene.away", Channel: "r1", Away: true}, human)
+	for _, f := range drainFrames(bob) {
+		if f["type"] == "unsubscribed" {
+			t.Fatalf("scene.away on DB error sent unsubscribed: %+v", f)
+		}
+	}
+	assertStillSubscribedAndSeated("scene.away")
+
+	// 3. scene.sit on DB error: no unsubscribed frame, answers with an error frame (not "room not found").
+	gw.handleSceneSit(bob, clientFrame{Type: "scene.sit", Channel: "r1", Chair: "chair-2"}, human, nil)
+	sitErr := false
+	for _, f := range drainFrames(bob) {
+		if f["type"] == "unsubscribed" {
+			t.Fatalf("scene.sit on DB error sent unsubscribed: %+v", f)
+		}
+		if f["type"] == "error" && f["message"] != "room not found" {
+			sitErr = true
+		}
+	}
+	if !sitErr {
+		t.Fatalf("scene.sit on DB error must answer with a non-not-found error frame")
+	}
+	assertStillSubscribedAndSeated("scene.sit")
+
+	// 4. scene.stand on DB error: no unsubscribed frame, answers with an error frame, chair kept.
+	gw.handleSceneStand(bob, clientFrame{Type: "scene.stand", Channel: "r1"}, human, nil)
+	standErr := false
+	for _, f := range drainFrames(bob) {
+		if f["type"] == "unsubscribed" {
+			t.Fatalf("scene.stand on DB error sent unsubscribed: %+v", f)
+		}
+		if f["type"] == "error" {
+			standErr = true
+		}
+	}
+	if !standErr {
+		t.Fatalf("scene.stand on DB error must answer with an error frame")
+	}
+	assertStillSubscribedAndSeated("scene.stand")
+}
