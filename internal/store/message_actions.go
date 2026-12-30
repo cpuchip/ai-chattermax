@@ -22,7 +22,32 @@ var (
 	ErrMessageDeleted      = errors.New("message has been deleted")
 	ErrMessageInvalid      = errors.New("message text is required and must be at most 8000 characters")
 	ErrPinLimitReached     = errors.New("this channel already has 25 pinned messages")
+	ErrMessageEditConflict = errors.New("this message was edited on another device")
 )
+
+// MessageEditConflictError wraps ErrMessageEditConflict with the newest saved
+// version of the message so the client can show both versions side by side.
+type MessageEditConflictError struct {
+	Latest Message
+}
+
+func (e *MessageEditConflictError) Error() string { return ErrMessageEditConflict.Error() }
+func (e *MessageEditConflictError) Unwrap() error { return ErrMessageEditConflict }
+
+func matchesExpectedEditedAt(actual *time.Time, expected string) bool {
+	want := strings.TrimSpace(expected)
+	if want == "" {
+		return actual == nil
+	}
+	if actual == nil {
+		return false
+	}
+	wantTime, err := time.Parse(time.RFC3339Nano, want)
+	if err != nil {
+		return false
+	}
+	return actual.UTC().Truncate(time.Microsecond).Equal(wantTime.UTC().Truncate(time.Microsecond))
+}
 
 // RoomPin is a pinned message in a room, resolved with its current message state.
 type RoomPin struct {
@@ -252,6 +277,14 @@ func (s *Store) classifyPersonaMutationFailure(ctx context.Context, messageID, p
 // non-system message in roomID (verifying live membership in the UPDATE WHERE)
 // and updates any paired picture_notes.body copy in the same transaction.
 func (s *Store) EditRoomMessageByUser(ctx context.Context, roomID, messageID, userID, body string) (EditMessageResult, error) {
+	return s.EditRoomMessageByUserChecked(ctx, roomID, messageID, userID, body, nil)
+}
+
+// EditRoomMessageByUserChecked is EditRoomMessageByUser with an optional
+// optimistic concurrency guard on edited_at. When expectedEditedAt is non-nil
+// and differs from the locked row's current edited_at, it returns
+// *MessageEditConflictError carrying the newest saved message.
+func (s *Store) EditRoomMessageByUserChecked(ctx context.Context, roomID, messageID, userID, body string, expectedEditedAt *string) (EditMessageResult, error) {
 	cleanBody, err := validateMessageBody(body)
 	if err != nil {
 		return EditMessageResult{}, err
@@ -265,6 +298,49 @@ func (s *Store) EditRoomMessageByUser(ctx context.Context, roomID, messageID, us
 		return EditMessageResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if expectedEditedAt != nil {
+		checkQ := `
+			WITH locked AS (
+				SELECT m.id, m.num, m.room_id, m.dm_id, m.sender_user_id, m.sender_persona_id,
+				       m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
+				       m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
+				       m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
+				       m.thread_root_id, m.spoken, m.about_card_id
+				FROM messages m
+				WHERE m.id = $1 AND m.room_id = $2
+				FOR UPDATE
+			)
+			SELECT ` + resolvedCols + `, m.body AS prev_body
+			FROM locked m ` + resolvedJoins + `
+			WHERE m.sender_user_id = $3
+			  AND m.sender_system = false
+			  AND m.system_notice = false
+			  AND m.deleted_at IS NULL
+			  AND EXISTS (
+			      SELECT 1 FROM rooms r
+			      JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = $3
+			      WHERE r.id = $2
+			        AND (r.visibility = 'public'
+			             OR EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id AND rm.user_id = $3))
+			  )`
+		cur, _, cerr := scanMessageWithPrev(tx.QueryRow(ctx, checkQ, messageID, roomID, userID))
+		if errors.Is(cerr, pgx.ErrNoRows) {
+			_ = tx.Rollback(ctx)
+			return EditMessageResult{}, s.classifyRoomMutationFailure(ctx, roomID, messageID, userID, true)
+		}
+		if cerr != nil {
+			return EditMessageResult{}, fmt.Errorf("check room message edit conflict: %w", cerr)
+		}
+		if !matchesExpectedEditedAt(cur.EditedAt, *expectedEditedAt) {
+			_ = tx.Rollback(ctx)
+			msgs := []Message{cur}
+			if err := s.hydrateMessages(ctx, msgs, true); err != nil {
+				return EditMessageResult{}, err
+			}
+			return EditMessageResult{}, &MessageEditConflictError{Latest: msgs[0]}
+		}
+	}
 
 	q := `
 		WITH old AS (
@@ -346,6 +422,12 @@ func (s *Store) EditRoomMessageByUser(ctx context.Context, roomID, messageID, us
 
 // EditDMMessageByUser atomically edits a human's own message in a DM.
 func (s *Store) EditDMMessageByUser(ctx context.Context, dmID, messageID, userID, body string) (EditMessageResult, error) {
+	return s.EditDMMessageByUserChecked(ctx, dmID, messageID, userID, body, nil)
+}
+
+// EditDMMessageByUserChecked is EditDMMessageByUser with an optional optimistic
+// concurrency guard on edited_at.
+func (s *Store) EditDMMessageByUserChecked(ctx context.Context, dmID, messageID, userID, body string, expectedEditedAt *string) (EditMessageResult, error) {
 	cleanBody, err := validateMessageBody(body)
 	if err != nil {
 		return EditMessageResult{}, err
@@ -358,6 +440,43 @@ func (s *Store) EditDMMessageByUser(ctx context.Context, dmID, messageID, userID
 		return EditMessageResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if expectedEditedAt != nil {
+		checkQ := `
+			WITH locked AS (
+				SELECT m.id, m.num, m.room_id, m.dm_id, m.sender_user_id, m.sender_persona_id,
+				       m.sub_persona_id, m.reply_to_id, m.body, m.created_at, m.edited_at,
+				       m.deleted_at, m.change_seq, m.system_notice, m.suppressed_addressing,
+				       m.suppressed_persona_ids, m.sender_system, m.system_target_persona_id,
+				       m.thread_root_id, m.spoken, m.about_card_id
+				FROM messages m
+				WHERE m.id = $1 AND m.dm_id = $2
+				FOR UPDATE
+			)
+			SELECT ` + resolvedCols + `, m.body AS prev_body
+			FROM locked m ` + resolvedJoins + `
+			WHERE m.sender_user_id = $3
+			  AND m.sender_system = false
+			  AND m.system_notice = false
+			  AND m.deleted_at IS NULL
+			  AND EXISTS (SELECT 1 FROM dm_participants dp WHERE dp.dm_id = $2 AND dp.user_id = $3)`
+		cur, _, cerr := scanMessageWithPrev(tx.QueryRow(ctx, checkQ, messageID, dmID, userID))
+		if errors.Is(cerr, pgx.ErrNoRows) {
+			_ = tx.Rollback(ctx)
+			return EditMessageResult{}, s.classifyDMMutationFailure(ctx, dmID, messageID, userID, true)
+		}
+		if cerr != nil {
+			return EditMessageResult{}, fmt.Errorf("check dm message edit conflict: %w", cerr)
+		}
+		if !matchesExpectedEditedAt(cur.EditedAt, *expectedEditedAt) {
+			_ = tx.Rollback(ctx)
+			msgs := []Message{cur}
+			if err := s.hydrateMessages(ctx, msgs, false); err != nil {
+				return EditMessageResult{}, err
+			}
+			return EditMessageResult{}, &MessageEditConflictError{Latest: msgs[0]}
+		}
+	}
 
 	q := `
 		WITH old AS (

@@ -227,6 +227,18 @@ func (a *API) writeMessageActionError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, err.Error())
 	case store.IsAgentWriteRefusal(err):
 		writeErr(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, store.ErrMessageEditConflict):
+		var ce *store.MessageEditConflictError
+		if errors.As(err, &ce) {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "This message was edited on another device.",
+				"code":    "edit_conflict",
+				"message": ce.Latest,
+			})
+			return
+		}
+		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrMessageDeleted):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrPinLimitReached):
@@ -242,7 +254,8 @@ func (a *API) editRoomMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Body string `json:"body"`
+		Body             string  `json:"body"`
+		ExpectedEditedAt *string `json:"expectedEditedAt"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32768)).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -250,7 +263,7 @@ func (a *API) editRoomMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	roomID := r.PathValue("id")
 	msgID := r.PathValue("messageId")
-	res, err := a.store.EditRoomMessageByUser(r.Context(), roomID, msgID, u.ID, in.Body)
+	res, err := a.store.EditRoomMessageByUserChecked(r.Context(), roomID, msgID, u.ID, in.Body, in.ExpectedEditedAt)
 	if err != nil {
 		a.writeMessageActionError(w, err)
 		return
@@ -317,7 +330,8 @@ func (a *API) editDMMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Body string `json:"body"`
+		Body             string  `json:"body"`
+		ExpectedEditedAt *string `json:"expectedEditedAt"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32768)).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -325,7 +339,7 @@ func (a *API) editDMMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	dmID := r.PathValue("id")
 	msgID := r.PathValue("messageId")
-	res, err := a.store.EditDMMessageByUser(r.Context(), dmID, msgID, u.ID, in.Body)
+	res, err := a.store.EditDMMessageByUserChecked(r.Context(), dmID, msgID, u.ID, in.Body, in.ExpectedEditedAt)
 	if err != nil {
 		a.writeMessageActionError(w, err)
 		return
