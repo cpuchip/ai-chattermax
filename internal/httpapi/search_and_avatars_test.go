@@ -697,3 +697,71 @@ func TestForeignAndGoogleAvatarURLsAreNeverHandedOut(t *testing.T) {
 		}
 	}
 }
+
+func TestAvatarFetchRequiresSharedServerOrSelf(t *testing.T) {
+	st, _, srv, _, cleanup := setupSearchAndAvatarEnv(t, "dev")
+	defer cleanup()
+
+	ctx := context.Background()
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
+
+	alice, _ := st.UpsertUserBySubject(ctx, uniq("dev:av-alice"), "Alice", "", "")
+	bob, _ := st.UpsertUserBySubject(ctx, uniq("dev:av-bob"), "Bob", "", "")
+	erin, _ := st.UpsertUserBySubject(ctx, uniq("dev:av-erin"), "Erin", "", "")
+	solo, _ := st.UpsertUserBySubject(ctx, uniq("dev:av-solo"), "Solo", "", "")
+
+	sv1, _ := st.CreateServer(ctx, uniq("srv-av1"), "Server One", alice.ID)
+	_ = st.AddServerMember(ctx, sv1.ID, bob.ID, "member")
+	_, _ = st.CreateServer(ctx, uniq("srv-av2"), "Server Two", erin.ID)
+
+	aliceTok, _ := st.CreateSession(ctx, alice.ID)
+	bobTok, _ := st.CreateSession(ctx, bob.ID)
+	erinTok, _ := st.CreateSession(ctx, erin.ID)
+	soloTok, _ := st.CreateSession(ctx, solo.ID)
+
+	pngBytes := makeTestPNG(t, 256, 256, color.RGBA{R: 70, G: 130, B: 180, A: 255})
+	rUpAlice := doAvatarUpload(t, srv, aliceTok, "", srv.URL, "alice.png", pngBytes)
+	var upAlice store.User
+	_ = json.NewDecoder(rUpAlice.Body).Decode(&upAlice)
+	rUpAlice.Body.Close()
+	if rUpAlice.StatusCode != 200 || !strings.HasPrefix(upAlice.AvatarURL, "/api/avatars/av_") {
+		t.Fatalf("alice avatar upload failed: status=%d url=%q", rUpAlice.StatusCode, upAlice.AvatarURL)
+	}
+
+	rUpSolo := doAvatarUpload(t, srv, soloTok, "", srv.URL, "solo.png", pngBytes)
+	var upSolo store.User
+	_ = json.NewDecoder(rUpSolo.Body).Decode(&upSolo)
+	rUpSolo.Body.Close()
+	if rUpSolo.StatusCode != 200 || !strings.HasPrefix(upSolo.AvatarURL, "/api/avatars/av_") {
+		t.Fatalf("solo avatar upload failed: status=%d url=%q", rUpSolo.StatusCode, upSolo.AvatarURL)
+	}
+
+	// Same-server member (Bob) and self (Alice, and Solo with zero servers) -> 200.
+	for _, tc := range []struct {
+		name string
+		tok  string
+		url  string
+	}{
+		{"self alice", aliceTok, upAlice.AvatarURL},
+		{"same-server bob", bobTok, upAlice.AvatarURL},
+		{"self solo with no server", soloTok, upSolo.AvatarURL},
+	} {
+		r := doSearchReq(t, srv, "GET", tc.url, tc.tok, "", "")
+		r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Fatalf("%s GET %s = %d, want 200", tc.name, tc.url, r.StatusCode)
+		}
+	}
+
+	// Outsider on another server (Erin) with zero shared servers -> 404 (not 200).
+	rOut := doSearchReq(t, srv, "GET", upAlice.AvatarURL, erinTok, "", "")
+	rOut.Body.Close()
+	if rOut.StatusCode != 404 {
+		t.Fatalf("cross-server outsider GET %s = %d, want 404", upAlice.AvatarURL, rOut.StatusCode)
+	}
+	rOutSolo := doSearchReq(t, srv, "GET", upSolo.AvatarURL, erinTok, "", "")
+	rOutSolo.Body.Close()
+	if rOutSolo.StatusCode != 404 {
+		t.Fatalf("outsider GET solo avatar %s = %d, want 404", upSolo.AvatarURL, rOutSolo.StatusCode)
+	}
+}

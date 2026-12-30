@@ -146,6 +146,37 @@ func (s *Store) ListUserPeerIDs(ctx context.Context, userID string) ([]string, e
 	return out, rows.Err()
 }
 
+// UserCanViewAvatarURL reports whether viewerID may fetch a server-managed
+// avatar URL (their own avatar, the avatar of any user sharing at least one
+// server, or the avatar of a persona in one of viewerID's servers).
+func (s *Store) UserCanViewAvatarURL(ctx context.Context, viewerID, avatarURL string) (bool, error) {
+	if !isValidUUID(viewerID) || avatarURL == "" {
+		return false, nil
+	}
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM users u
+			WHERE u.avatar_url = $2
+			  AND (
+				  u.id = $1::uuid
+				  OR EXISTS (
+					  SELECT 1
+					  FROM server_members sm1
+					  JOIN server_members sm2 ON sm2.server_id = sm1.server_id
+					  WHERE sm1.user_id = $1::uuid AND sm2.user_id = u.id
+				  )
+			  )
+		) OR EXISTS (
+			SELECT 1
+			FROM personas p
+			JOIN server_members sm ON sm.server_id = p.server_id
+			WHERE p.avatar_url = $2 AND sm.user_id = $1::uuid
+		)`, viewerID, avatarURL).Scan(&allowed)
+	return allowed, err
+}
+
 // DeleteSession removes a session (logout).
 func (s *Store) DeleteSession(ctx context.Context, token string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE token = $1`, token)

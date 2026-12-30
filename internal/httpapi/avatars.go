@@ -150,7 +150,8 @@ func (a *API) deleteMyAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) serveAvatar(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.UserFrom(r.Context()); !ok {
+	u, ok := auth.UserFrom(r.Context())
+	if !ok {
 		writeErr(w, http.StatusUnauthorized, "sign in required")
 		return
 	}
@@ -160,6 +161,15 @@ func (a *API) serveAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	if !avatarKeyRe.MatchString(key) {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	allowed, err := a.store.UserCanViewAvatarURL(r.Context(), u.ID, avatarURLPrefix+key)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "could not load picture")
+		return
+	}
+	if !allowed {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
