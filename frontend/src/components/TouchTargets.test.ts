@@ -42,6 +42,7 @@ describe('Phone touch targets (>= 44px) and non-zooming inputs (>= 16px)', () =>
     expect(minHeightOf(css, '\\.cm-bridge-reply-input')).toBeGreaterThanOrEqual(44)
     expect(minHeightOf(css, '\\.cm-bridge-pop-item')).toBeGreaterThanOrEqual(44)
     expect(minHeightOf(css, '\\.cm-att-orig,\\s*\\.cm-att-act')).toBeGreaterThanOrEqual(44)
+    expect(minHeightOf(css, '\\.cm-about-card-tag')).toBeGreaterThanOrEqual(44)
     expect(minHeightOf(picVue, '\\.cm-pic-quiet')).toBeGreaterThanOrEqual(44)
     expect(picVue).toMatch(/\.cm-pic-zoom-btn,\s*\.cm-pic-close,\s*\.cm-pic-nav-btn\s*\{\s*min-width:\s*44px;\s*min-height:\s*44px;/)
     expect(picVue).toMatch(/\.cm-pic-mini-close\s*\{\s*width:\s*44px;\s*height:\s*44px;/)
