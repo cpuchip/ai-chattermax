@@ -57,7 +57,7 @@ function ensureJoined() {
 }
 
 function postPictureToFrame() {
-  if (bridgeCut.value || loadCount.value !== 1 || !frameMounted.value || !frameReady.value) return
+  if (bridgeCut.value || loadCount.value > 1 || !frameMounted.value || !frameReady.value) return
   const target = frameEl.value?.contentWindow
   const pic = state.shipState
   if (!target || !hasOwnSeatInPicture(pic)) return
@@ -67,7 +67,7 @@ function postPictureToFrame() {
 }
 
 function postLineToFrame(online: boolean) {
-  if (bridgeCut.value || loadCount.value !== 1 || !frameMounted.value || !frameReady.value) return
+  if (bridgeCut.value || loadCount.value > 1 || !frameMounted.value || !frameReady.value) return
   const target = frameEl.value?.contentWindow
   if (!target) return
   try {
@@ -97,11 +97,8 @@ function onWindowMessage(ev: MessageEvent) {
   if (!msg) return
   if (msg.word === 'ready') {
     frameReady.value = true
-    if (loadCount.value === 0) {
-      loadCount.value = 1
-      clearLoadTimer()
-      loading.value = false
-    }
+    clearLoadTimer()
+    loading.value = false
     ensureJoined()
     postPictureToFrame()
   } else if (msg.word === 'me') {
@@ -149,7 +146,7 @@ watch(() => state.shipKickedReason, (reason) => {
 })
 
 watch(() => state.connected, (connected, prev) => {
-  if (bridgeCut.value || loadCount.value !== 1) return
+  if (bridgeCut.value || loadCount.value > 1) return
   postLineToFrame(connected)
   if (connected && !prev && state.shipHasSeat) {
     joinedSent = true

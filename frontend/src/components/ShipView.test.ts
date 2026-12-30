@@ -149,8 +149,10 @@ describe('Shared ship step 1', () => {
     const fakeFrameWin = { postMessage: framePostSpy } as unknown as Window
     Object.defineProperty(iframe.element, 'contentWindow', { configurable: true, value: fakeFrameWin })
 
-    // First load joins the ship, does NOT post state before frame sends ready!
-    await iframe.trigger('load')
+    // Frame sends ready BEFORE the iframe load event fires (inline script order):
+    // must join, post picture once own seat arrives, stay mounted through 1st load,
+    // and still cut the bridge on a 2nd load (navigation).
+    window.dispatchEvent(new MessageEvent('message', { source: fakeFrameWin, data: { ship: 1, word: 'ready' } }))
     await flushPromises()
     expect(joinSpy).toHaveBeenCalledTimes(1)
 
@@ -161,7 +163,6 @@ describe('Shared ship step 1', () => {
       crew: [{ id: 'u-bob', name: 'Bob', kind: 'person', of: null, seat: 1, at: 'outside', e: null, y: 0, p: 0 }],
       table: null,
     }
-    window.dispatchEvent(new MessageEvent('message', { source: fakeFrameWin, data: { ship: 1, word: 'ready' } }))
     await flushPromises()
     expect(framePostSpy).toHaveBeenCalledTimes(0)
 
@@ -175,6 +176,12 @@ describe('Shared ship step 1', () => {
     await flushPromises()
     expect(framePostSpy).toHaveBeenCalledTimes(1)
     expect(framePostSpy.mock.calls[0][0]).toEqual({ ship: 1, state: state.shipState })
+
+    // First DOM load event after inline ready MUST NOT cut the bridge!
+    await iframe.trigger('load')
+    await flushPromises()
+    expect(w.find('iframe.cm-ship-frame').exists()).toBe(true)
+    expect(w.find('.cm-ship-error').exists()).toBe(false)
 
     // Message from ANOTHER frame (wrong ev.source) is dropped without reply!
     window.dispatchEvent(new MessageEvent('message', {
@@ -203,6 +210,7 @@ describe('Shared ship step 1', () => {
     expect(tableSpy).toHaveBeenCalledWith('star')
 
     // Second load event (frame navigated away!) cuts bridge, removes iframe, stops pictures!
+    const countBeforeCut = framePostSpy.mock.calls.length
     await iframe.trigger('load')
     await flushPromises()
     expect(leaveSpy).toHaveBeenCalledTimes(1)
@@ -216,7 +224,7 @@ describe('Shared ship step 1', () => {
       table: { what: 'star', by: 'u-alice', byName: 'Alice', when: 123 },
     }
     await flushPromises()
-    expect(framePostSpy).toHaveBeenCalledTimes(1)
+    expect(framePostSpy).toHaveBeenCalledTimes(countBeforeCut)
     w.unmount()
   })
 
