@@ -27,6 +27,7 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/gateway"
 	"github.com/cpuchip/ai-chattermax/internal/httpapi"
 	"github.com/cpuchip/ai-chattermax/internal/seed"
+	"github.com/cpuchip/ai-chattermax/internal/ship"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 	"github.com/cpuchip/ai-chattermax/internal/voice"
 )
@@ -346,6 +347,21 @@ func main() {
 		voiceHandler.Register(protected)
 		log.Printf("voice assets ready (hash=%s, ~%d MB)", voiceHandler.Hash(), voiceHandler.DownloadMB())
 	}
+	var shipMgr *gateway.ShipManager
+	if shipAsset, serr := ship.Load(ship.LoadOptions{
+		ServerID: cfg.ShipServerID,
+		FilePath: cfg.ShipFile,
+		SHA256:   cfg.ShipSHA256,
+		Seats:    cfg.ShipSeats,
+		Partners: cfg.ShipPartners,
+	}); serr != nil {
+		log.Printf("shared ship disabled (%v)", serr)
+	} else if shipAsset != nil {
+		shipMgr = gateway.NewShipManager(ctx, shipAsset, st, hub)
+		hub.SetShipManager(shipMgr)
+		api.SetShip(shipAsset, shipMgr.AboardCount, authService.UserFromRequest)
+		log.Printf("shared ship ready (server=%s)", shipAsset.ServerID)
+	}
 	protectedHandler := authService.Required(protected)
 
 	staticFS, err := static.FS()
@@ -401,6 +417,7 @@ func main() {
 	api.RegisterSharedLines(root)                                                       // shared-lines key (PUT) + human-only page/keys (403 for personas)
 	api.RegisterAttachPublic(root)                                                      // one-button connect start/poll/cancel/claim
 	api.RegisterSceneRoutes(root)                                                       // per-channel room scenes and chairs
+	api.RegisterShipPublic(root)                                                        // shared ship HTML (people members only; agents 403; others 404)
 	if fileHandlers != nil {
 		fileHandlers.Register(root) // dual cookie + persona-key auth
 	}
@@ -428,6 +445,9 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	if shipMgr != nil {
+		shipMgr.Stop()
+	}
 	hub.BroadcastRestarting("Back in a minute", 1500)
 	time.Sleep(150 * time.Millisecond)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -465,7 +485,7 @@ func personalSlug(name string) string {
 	return fmt.Sprintf("%s-%x", base, time.Now().UnixNano()%0xffffff)
 }
 
-const spaCSP = "frame-ancestors 'none'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-src https://churchofjesuschrist.org https://*.churchofjesuschrist.org"
+const spaCSP = "frame-ancestors 'none'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self' https://churchofjesuschrist.org https://*.churchofjesuschrist.org"
 
 // spaHandler serves embedded static files, falling back to index.html for SPA
 // client-side routes.

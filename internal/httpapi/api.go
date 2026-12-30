@@ -20,6 +20,7 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/bridge"
 	"github.com/cpuchip/ai-chattermax/internal/dnd"
 	"github.com/cpuchip/ai-chattermax/internal/filestore"
+	"github.com/cpuchip/ai-chattermax/internal/ship"
 	"github.com/cpuchip/ai-chattermax/internal/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -68,6 +69,9 @@ type API struct {
 	attachLimOnce          sync.Once
 	attachLim              *attachLimiterState
 	sharedClock            func() time.Time
+	shipAsset              *ship.Asset
+	shipAboardFn           func(serverID string) int
+	shipUserResolver       func(*http.Request) (store.User, bool)
 }
 
 // SetFilesEnabled records whether channel file attachments are active so
@@ -106,6 +110,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/servers/join", a.joinServer)
 	mux.HandleFunc("GET /api/servers/{id}", a.getServer)
 	mux.HandleFunc("GET /api/servers/{id}/bridge", a.getServerBridge)
+	mux.HandleFunc("GET /api/servers/{id}/ship/config", a.getServerShipConfig)
 	mux.HandleFunc("GET /api/servers/{id}/giphy", a.getServerGiphy)
 	mux.HandleFunc("PATCH /api/servers/{id}/giphy", a.updateServerGiphy)
 	mux.HandleFunc("POST /api/servers/{id}/invites", a.createInvite)

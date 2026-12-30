@@ -114,12 +114,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &Client{
-		hub:   h.hub,
-		conn:  conn,
-		send:  make(chan []byte, sendBuffer),
-		who:   who,
-		keyID: keyID,
-		subs:  make(map[string]bool),
+		hub:        h.hub,
+		conn:       conn,
+		send:       make(chan []byte, sendBuffer),
+		shipNotify: make(chan struct{}, 1),
+		who:        who,
+		keyID:      keyID,
+		subs:       make(map[string]bool),
 	}
 	h.hub.register(c)
 	c.enqueue(marshal(readyFrame{Type: "ready", Session: who, Version: h.version}))
@@ -156,6 +157,9 @@ func (h *Handler) authenticate(r *http.Request) (who Participant, human *store.U
 // readPump reads frames until the connection closes, then cleans up presence.
 func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona) {
 	defer func() {
+		if sm := h.hub.ShipManager(); sm != nil {
+			sm.Leave(c)
+		}
 		chans, sceneChans, awayOnlyChans := h.hub.unregister(c)
 		who := h.hub.snapshotWho(c)
 		for _, ch := range chans {
@@ -281,6 +285,14 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			h.handleSceneStand(c, f, human, persona)
 		case "scene.away":
 			h.handleSceneAway(c, f, human)
+		case "ship.join":
+			h.handleShipJoin(c, f, human, persona)
+		case "ship.me":
+			h.handleShipMe(c, data, human, persona)
+		case "ship.table":
+			h.handleShipTable(c, f, human, persona)
+		case "ship.leave":
+			h.handleShipLeave(c, human, persona)
 		}
 	}
 }
@@ -1538,6 +1550,99 @@ func (h *Handler) channelKind(c *Client, channel string, human *store.User, pers
 }
 
 // writePump drains the send channel and keeps the connection alive with pings.
+func (h *Handler) handleShipJoin(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
+	if human == nil || persona != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "only people can board the ship"}))
+		return
+	}
+	sm := h.hub.ShipManager()
+	if sm == nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "ship is not available"}))
+		return
+	}
+	if err := sm.Join(context.Background(), c, *human, f.ServerID, f.Win); err != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+	}
+}
+
+type shipMeWire struct {
+	ServerID string          `json:"serverId"`
+	Win      string          `json:"win"`
+	At       string          `json:"at"`
+	E        json.RawMessage `json:"e"`
+	Y        json.RawMessage `json:"y"`
+	P        json.RawMessage `json:"p"`
+	Front    *bool           `json:"front"`
+}
+
+func (h *Handler) handleShipMe(c *Client, raw []byte, human *store.User, persona *store.Persona) {
+	if human == nil || persona != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "only people can board the ship"}))
+		return
+	}
+	sm := h.hub.ShipManager()
+	if sm == nil {
+		return
+	}
+	var m shipMeWire
+	if err := json.Unmarshal(raw, &m); err != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship pose"}))
+		return
+	}
+	var e []float64
+	eTrim := strings.TrimSpace(string(m.E))
+	if eTrim != "" && eTrim != "null" {
+		if err := json.Unmarshal(m.E, &e); err != nil {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship coordinates"}))
+			return
+		}
+	}
+	var y, p float64
+	if len(m.Y) > 0 {
+		if err := json.Unmarshal(m.Y, &y); err != nil {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship yaw"}))
+			return
+		}
+	}
+	if len(m.P) > 0 {
+		if err := json.Unmarshal(m.P, &p); err != nil {
+			c.enqueue(marshal(errorFrame{Type: "error", Message: "invalid ship pitch"}))
+			return
+		}
+	}
+	if _, err := sm.UpdatePose(c, m.ServerID, m.Win, m.At, e, y, p, m.Front); err != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+	}
+}
+
+func (h *Handler) handleShipTable(c *Client, f clientFrame, human *store.User, persona *store.Persona) {
+	if human == nil || persona != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "only people can change the ship table"}))
+		return
+	}
+	sm := h.hub.ShipManager()
+	if sm == nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: "ship is not available"}))
+		return
+	}
+	what := ""
+	if f.What != nil {
+		what = *f.What
+	}
+	if err := sm.SetTable(context.Background(), c, f.ServerID, what); err != nil {
+		c.enqueue(marshal(errorFrame{Type: "error", Message: err.Error()}))
+	}
+}
+
+func (h *Handler) handleShipLeave(c *Client, human *store.User, persona *store.Persona) {
+	if human == nil || persona != nil {
+		return
+	}
+	if sm := h.hub.ShipManager(); sm != nil {
+		sm.Leave(c)
+	}
+}
+
 func (c *Client) writePump() {
 	ticker := time.NewTicker(pingPeriod)
 	defer ticker.Stop()
@@ -1549,6 +1654,15 @@ func (c *Client) writePump() {
 				_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 				return
 			}
+			if err := c.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+				return
+			}
+		case <-c.shipNotify:
+			payload := c.takeShipState()
+			if len(payload) == 0 {
+				continue
+			}
+			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 				return
 			}

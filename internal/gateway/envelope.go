@@ -12,7 +12,8 @@ import (
 
 // Client→server frame types: "subscribe", "message", "history", "typing",
 // "reaction", "mood", "status", "turn.ack", "room.resting", "scene.sit",
-// "scene.stand", "scene.away". Server→client frame types: "ready", "message",
+// "scene.stand", "scene.away", "ship.join", "ship.me", "ship.table",
+// "ship.leave". Server→client frame types: "ready", "message",
 // "message.edited", "message.deleted", "history", "presence", "typing",
 // "reaction", "mood", "status", "cast", "program", "initiative",
 // "notification", "policy", "notice", "unsubscribed", "room.updated",
@@ -20,7 +21,7 @@ import (
 // "persona.paused", "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
 // "attachment.removed", "emoji.changed", "user.avatar", "scene.state",
-// "scene.updated", "error".
+// "scene.updated", "ship.state", "ship.kicked", "ship.aboard", "error".
 //
 // There is NO "subscribed" ack frame and there never was — an earlier draft of
 // this comment listed one and it survived here long enough to reach a
@@ -84,6 +85,10 @@ type clientFrame struct {
 	// Scene chair / away fields (type == "scene.sit" | "scene.stand" | "scene.away").
 	Chair string `json:"chair,omitempty"`
 	Away  bool   `json:"away,omitempty"`
+	// Shared ship fields (type == "ship.join" | "ship.me" | "ship.table" | "ship.leave").
+	ServerID string  `json:"serverId,omitempty"`
+	Win      string  `json:"win,omitempty"`
+	What     *string `json:"what,omitempty"`
 }
 
 // Participant is a presence/roster entry (deduped by ID across connections).

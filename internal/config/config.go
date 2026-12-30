@@ -42,6 +42,11 @@ type Config struct {
 	BridgeUserMap            string // explicit userID=name mappings for Bridge "me" (no emails)
 	TrustedProxyCIDRs        string // comma-separated proxy CIDRs allowed to supply X-Forwarded-For (empty = never trust)
 	VoiceDir                 string // optional local directory holding pinned voice runtime + model files
+	ShipServerID             string // optional server ID that hosts the shared ship (empty = disabled)
+	ShipFile                 string // path to the shared ship HTML file (never in the public repo)
+	ShipSHA256               string // expected hex SHA-256 of the raw ship HTML file
+	ShipSeats                string // optional fixed seat assignments: userId=0,userId2=1
+	ShipPartners             string // optional partner attachments: userId=id:Name:look (empty in step 1)
 }
 
 // DevMode reports whether the dev authenticator (name-login, no external auth) is in use.
@@ -120,6 +125,11 @@ func Load() Config {
 		BridgeUserMap:            strings.TrimSpace(os.Getenv("BRIDGE_USER_MAP")),
 		TrustedProxyCIDRs:        strings.TrimSpace(os.Getenv("TRUSTED_PROXY_CIDRS")),
 		VoiceDir:                 strings.TrimSpace(os.Getenv("VOICE_DIR")),
+		ShipServerID:             strings.TrimSpace(os.Getenv("SHIP_SERVER_ID")),
+		ShipFile:                 strings.TrimSpace(os.Getenv("SHIP_FILE")),
+		ShipSHA256:               strings.TrimSpace(os.Getenv("SHIP_SHA256")),
+		ShipSeats:                strings.TrimSpace(os.Getenv("SHIP_SEATS")),
+		ShipPartners:             strings.TrimSpace(os.Getenv("SHIP_PARTNERS")),
 	}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = buildDSN()

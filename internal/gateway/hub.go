@@ -19,6 +19,8 @@ type Client struct {
 	keyID  string // persona_keys.id for persona connections; empty for humans
 	mu           sync.Mutex
 	closed       bool
+	shipLatest   []byte        // latest-only coalesced ship.state payload (never queued)
+	shipNotify   chan struct{} // buffered(1) wakeup for writePump; nil in bare unit-test clients
 	subs         map[string]bool      // channels this client is subscribed to
 	passiveRooms map[string]bool      // rooms where this persona is passive (server drops pushes)
 	away         map[string]bool      // channels where this tab is currently hidden/away
@@ -39,7 +41,8 @@ type Hub struct {
 	roomAccess       func(ctx context.Context, roomID string, who Participant) (bool, error)
 	roomAccessFilter func(ctx context.Context, roomID string, userIDs []string) (string, []string, error)
 	roomPeopleOnly   func(ctx context.Context, roomID string) (bool, error)
-	nowFn          func() time.Time
+	shipMgr          *ShipManager
+	nowFn            func() time.Time
 }
 
 // NewHub builds an empty hub.
@@ -1349,6 +1352,103 @@ func (h *Hub) IsSubscribed(channel, participantID string) bool {
 		}
 	}
 	return false
+}
+
+// SetShipManager attaches the shared ship manager so disconnects and ship.*
+// frames route to it without holding Hub.mu during ship encoding.
+func (h *Hub) SetShipManager(sm *ShipManager) {
+	h.mu.Lock()
+	h.shipMgr = sm
+	h.mu.Unlock()
+}
+
+// ShipManager returns the attached ship manager (nil when disabled).
+func (h *Hub) ShipManager() *ShipManager {
+	h.mu.RLock()
+	sm := h.shipMgr
+	h.mu.RUnlock()
+	return sm
+}
+
+// BroadcastShipAboard pushes the live count of distinct people aboard serverID
+// to connected human members of serverID (never personas, never non-members).
+func (h *Hub) BroadcastShipAboard(ctx context.Context, serverID string, count int, filter func(context.Context, string, []string) ([]string, error)) {
+	if serverID == "" || filter == nil {
+		return
+	}
+	h.mu.RLock()
+	seen := make(map[string]struct{})
+	candidates := make([]string, 0, len(h.clients))
+	for c := range h.clients {
+		if c.who.Kind != "human" || c.who.ID == "" {
+			continue
+		}
+		if _, ok := seen[c.who.ID]; ok {
+			continue
+		}
+		seen[c.who.ID] = struct{}{}
+		candidates = append(candidates, c.who.ID)
+	}
+	h.mu.RUnlock()
+	if len(candidates) == 0 {
+		return
+	}
+	allowed, err := filter(ctx, serverID, candidates)
+	if err != nil || len(allowed) == 0 {
+		return
+	}
+	want := make(map[string]struct{}, len(allowed))
+	for _, uid := range allowed {
+		want[uid] = struct{}{}
+	}
+	payload := marshal(shipAboardFrame{
+		Type:     "ship.aboard",
+		ServerID: serverID,
+		Count:    count,
+	})
+	h.mu.RLock()
+	targets := make([]*Client, 0, len(allowed))
+	for c := range h.clients {
+		if c.who.Kind != "human" {
+			continue
+		}
+		if _, ok := want[c.who.ID]; ok {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
+// enqueueShipState stores only the newest ship.state payload for a client
+// (never queuing stale frames on slow lines). Falls back to enqueue for bare
+// unit-test clients that do not run writePump.
+func (c *Client) enqueueShipState(payload []byte) {
+	if c.shipNotify == nil {
+		c.enqueue(payload)
+		return
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.shipLatest = payload
+	select {
+	case c.shipNotify <- struct{}{}:
+	default:
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) takeShipState() []byte {
+	c.mu.Lock()
+	payload := c.shipLatest
+	c.shipLatest = nil
+	c.mu.Unlock()
+	return payload
 }
 
 // enqueue pushes a payload to the client's send buffer, dropping it if the
