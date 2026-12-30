@@ -808,7 +808,7 @@ async function saveEdit(m: typeof messages.value[number]) {
 }
 
 async function saveEditAnyway(m: typeof messages.value[number]) {
-  if (!editConflict.value || editSaving.value) return
+  if (!editConflict.value || editSaving.value || !editDraft.value.trim()) return
   editExpectedEditedAt.value = editConflict.value.latestEditedAt
   editConflict.value = null
   await saveEdit(m)
@@ -827,6 +827,7 @@ function onEditKeydown(e: KeyboardEvent, m: typeof messages.value[number]) {
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
+    if (editConflict.value) return
     void saveEdit(m)
   }
 }

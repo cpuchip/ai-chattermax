@@ -5,7 +5,7 @@ import PicturePanel from './PicturePanel.vue'
 import CustomEmojiSettings from './CustomEmojiSettings.vue'
 import RoomView from './RoomView.vue'
 import { api } from '../api'
-import { state } from '../store'
+import { actions, state } from '../store'
 import * as customEmojiLib from '../lib/customEmoji'
 
 describe('F1 frontend Idempotency-Key per opened form', () => {
@@ -326,5 +326,18 @@ describe('F1 frontend Idempotency-Key per opened form', () => {
     expect(keys[0].length).toBeGreaterThanOrEqual(8)
     expect(keys[1]).toBe(keys[0])
     w.unmount()
+  })
+
+  it('store.createServer and store.createRoom dedupe by id on idempotent replay', async () => {
+    vi.spyOn(api, 'createServer').mockResolvedValue({ id: 's1', slug: 's1', name: 'Ship', ownerUserId: 'u1' })
+    vi.spyOn(api, 'createRoom').mockResolvedValue({ id: 'r1', serverId: 's1', slug: 'general', name: 'general', visibility: 'public' })
+    vi.spyOn(actions, 'selectServer').mockResolvedValue(undefined)
+    vi.spyOn(actions, 'selectRoom').mockImplementation(() => {})
+
+    await actions.createServer('Ship', 'srv-replay-key')
+    await actions.createRoom('general', 'public', 'rm-replay-key')
+
+    expect(state.servers.filter((s) => s.id === 's1')).toHaveLength(1)
+    expect(state.rooms.filter((r) => r.id === 'r1')).toHaveLength(1)
   })
 })

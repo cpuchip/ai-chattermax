@@ -359,8 +359,45 @@ describe('RoomView composer emoji picker', () => {
       vi.advanceTimersByTime(6_500)
       expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🎉' && r.reactorId === 'u1')).toBe(true)
       expect(state.sendError).toBe('')
+
+      // 4. Reconnect history contradicting an optimistic reaction while viewingAround rolls back the chip and shows notice
+      state.viewingAround.r1 = true
+      state.sendError = ''
+      actions.toggleReaction('m-dead-react', '👏')
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '👏' && r.reactorId === 'u1')).toBe(true)
+      ;(actions as unknown as {
+        handleHistoryForTest: (ch: string, msgs: typeof state.messages.r1) => void
+      }).handleHistoryForTest('r1', [
+        {
+          ...state.messages.r1[0],
+          reactions: [
+            { emoji: '🔥', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' },
+            { emoji: '🎉', reactorId: 'u1', reactor: 'Alice', reactorKind: 'human' },
+          ],
+        },
+      ])
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '👏' && r.reactorId === 'u1')).toBe(false)
+      expect(state.sendError).toContain("Couldn't save that reaction")
+      state.viewingAround.r1 = false
+
+      // 5. Quick double-tap (add then remove): earlier add echo updates baseline without clearing pending remove;
+      // if remove is lost on the bad line, 6s timer rolls back to the confirmed add baseline and shows notice.
+      state.sendError = ''
+      actions.toggleReaction('m-dead-react', '🚀')
+      actions.toggleReaction('m-dead-react', '🚀')
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🚀' && r.reactorId === 'u1')).toBe(false)
+      ;(actions as unknown as {
+        handleReactionForTest: (ch: string, msgId: string, emoji: string, op: 'add' | 'remove', who: { id: string; name: string; kind: string }) => void
+      }).handleReactionForTest('r1', 'm-dead-react', '🚀', 'add', { id: 'u1', name: 'Alice', kind: 'human' })
+      // Still optimistically removed while awaiting remove echo
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🚀' && r.reactorId === 'u1')).toBe(false)
+      // Remove frame never arrives -> timer restores server-confirmed 'add' baseline + notice
+      vi.advanceTimersByTime(6_100)
+      expect(state.messages.r1[0].reactions?.some((r) => r.emoji === '🚀' && r.reactorId === 'u1')).toBe(true)
+      expect(state.sendError).toContain("Couldn't save that reaction")
     } finally {
       vi.useRealTimers()
+      state.viewingAround.r1 = false
       state.sendError = ''
     }
   })

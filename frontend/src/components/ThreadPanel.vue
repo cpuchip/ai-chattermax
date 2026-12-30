@@ -185,7 +185,7 @@ async function saveEditReply(m: Message) {
 }
 
 async function saveEditReplyAnyway(m: Message) {
-  if (!editConflict.value || editSaving.value) return
+  if (!editConflict.value || editSaving.value || !editDraft.value.trim()) return
   editExpectedEditedAt.value = editConflict.value.latestEditedAt
   editConflict.value = null
   await saveEditReply(m)
@@ -200,6 +200,7 @@ function onEditKeydown(e: KeyboardEvent, m: Message) {
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
+    if (editConflict.value) return
     void saveEditReply(m)
   }
 }

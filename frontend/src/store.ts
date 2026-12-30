@@ -622,9 +622,23 @@ function reconcilePendingReactionsAgainstMessages(ch: string, serverMsgs: Messag
     if (!sm) continue
     clearTimeout(rec.timer)
     pendingReactions.delete(key)
-    const hasMine = (sm.reactions ?? []).some((r) => r.emoji === rec.emoji && r.reactorId === rec.userId)
+    const serverMine = (sm.reactions ?? []).find((r) => r.emoji === rec.emoji && r.reactorId === rec.userId)
+    const hasMine = !!serverMine
     const wanted = rec.op === 'add'
-    if (hasMine !== wanted) anyFailed = true
+    if (hasMine !== wanted) {
+      anyFailed = true
+      const localMsg = state.messages[ch]?.find((m) => m.id === rec.messageId)
+      if (localMsg) {
+        const rs = (localMsg.reactions ||= [])
+        const idx = rs.findIndex((r) => r.emoji === rec.emoji && r.reactorId === rec.userId)
+        if (serverMine) {
+          if (idx === -1) rs.push({ ...serverMine })
+          else rs[idx] = { ...serverMine }
+        } else if (idx !== -1) {
+          rs.splice(idx, 1)
+        }
+      }
+    }
   }
   if (anyFailed) showTransientSendError(REACTION_FAILED_NOTICE)
 }
@@ -640,6 +654,15 @@ function applyReactionEvent(
   const key = pendingReactionKey(ch, messageId, emoji)
   const pending = pendingReactions.get(key)
   if (pending && pending.userId === who.id) {
+    if (pending.op !== op) {
+      // An earlier opposite op echoed while a newer toggle is still in flight:
+      // update the rollback baseline to the server's confirmed state and keep
+      // waiting for pending.op (or let its timer roll back with the notice).
+      pending.baseline = op === 'add'
+        ? { emoji, ...(emojiName ? { emojiName } : {}), reactorId: who.id, reactor: who.name, reactorKind: who.kind }
+        : undefined
+      return
+    }
     clearTimeout(pending.timer)
     pendingReactions.delete(key)
   }
@@ -4071,13 +4094,13 @@ export const actions = {
 
   async createServer(name: string, idempotencyKey?: string) {
     const sv = await api.createServer(name, idempotencyKey)
-    state.servers.push(sv)
+    if (!state.servers.some((s) => s.id === sv.id)) state.servers.push(sv)
     await this.selectServer(sv.id)
   },
 
   async createRoom(name: string, visibility: string, idempotencyKey?: string) {
     const r = await api.createRoom(state.currentServerId, name, visibility, idempotencyKey)
-    state.rooms.push(r)
+    if (!state.rooms.some((x) => x.id === r.id)) state.rooms.push(r)
     this.selectRoom(r.id)
   },
 

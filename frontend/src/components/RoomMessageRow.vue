@@ -298,7 +298,7 @@ function onMediaLoad() {
           <div class="cm-edit-hint">Edits don't notify or wake anyone.</div>
           <div v-if="editError" class="cm-edit-err" role="alert">{{ editError }}</div>
           <div v-if="editConflict" class="cm-edit-acts cm-edit-conflict-acts">
-            <button type="button" class="cm-edit-save cm-edit-use-mine" :disabled="editSaving" @click="emit('save-edit-anyway', message)">
+            <button type="button" class="cm-edit-save cm-edit-use-mine" :disabled="editSaving || !editDraft.trim()" @click="emit('save-edit-anyway', message)">
               {{ showEditChecking ? 'Checking…' : editSaving ? 'Saving…' : 'Save mine anyway' }}
             </button>
             <button type="button" class="cm-edit-cancel cm-edit-keep-newer" :disabled="editSaving" @click="emit('keep-newer-edit')">

@@ -437,6 +437,17 @@ describe('Message actions: edit, delete, pins, and message links', () => {
     await flushPromises()
 
     expect(m1Row.find('.cm-edit-conflict-latest').text()).toContain('Phone second edit')
+    // Pressing Enter while conflict is showing must NOT fire another edit call
+    const callsBeforeEnter = editSpy.mock.calls.length
+    await m1Row.find('textarea.cm-edit-input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(editSpy).toHaveBeenCalledTimes(callsBeforeEnter)
+    // Clearing draft disables "Save mine anyway" and keeps conflict visible
+    await m1Row.find('textarea.cm-edit-input').setValue('   ')
+    await flushPromises()
+    expect((m1Row.find('button.cm-edit-use-mine').element as HTMLButtonElement).disabled).toBe(true)
+    expect(m1Row.find('.cm-edit-conflict').exists()).toBe(true)
+
     await m1Row.find('button.cm-edit-keep-newer').trigger('click')
     await flushPromises()
 

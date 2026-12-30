@@ -233,6 +233,11 @@ describe('ThreadPanel', () => {
     expect(w.find('.cm-edit-conflict-latest').text()).toContain('Phone thread edit')
     expect((w.find('textarea.cm-thread-edit-input').element as HTMLTextAreaElement).value).toBe('PC thread override')
 
+    // Pressing Enter while conflict is showing must NOT fire another edit call
+    await w.find('textarea.cm-thread-edit-input').trigger('keydown', { key: 'Enter' })
+    await nextTick()
+    expect(editSpy).toHaveBeenCalledTimes(1)
+
     await w.find('button.cm-edit-use-mine').trigger('click')
     await nextTick()
     await nextTick()
