@@ -410,6 +410,7 @@ interface State {
   roomScenes: Record<string, RoomSceneResponse>
   roomViewMode: Record<string, 'scene' | 'chat'>
   sceneChairNotice: Record<string, string>
+  sceneChairBoards: Record<string, OpenBoard>
   sceneTables: Record<string, SceneTableDetail>
   sceneTableLoading: Record<string, boolean>
   roster: Record<string, Participant[]>
@@ -518,6 +519,7 @@ export const state = reactive<State>({
   roomScenes: {},
   roomViewMode: {},
   sceneChairNotice: {},
+  sceneChairBoards: {},
   sceneTables: {},
   sceneTableLoading: {},
   roster: {},
@@ -798,6 +800,9 @@ function scheduleRefreshMeOpen(delayMs = 250) {
   openRefreshTimer = setTimeout(() => {
     openRefreshTimer = undefined
     void actions.loadMeOpen()
+    if (state.currentRoomId && state.roomScenes[state.currentRoomId]?.exists) {
+      void actions.loadRoomSceneChair(state.currentRoomId)
+    }
   }, delayMs)
 }
 
@@ -1693,6 +1698,7 @@ export function mergeRoomWithWorkRev(existing: Room | undefined, incoming: Room)
 }
 
 function pruneRoomFromOpenBoard(ch: string) {
+  if (ch) delete state.sceneChairBoards[ch]
   const board = state.openBoard
   if (!board || !ch) return
   const waitsForYou = board.waitsForYou.filter((item) => item.roomId !== ch)
@@ -2279,6 +2285,7 @@ function ensureGateway() {
         desiredChairByRoom.delete(ch)
         reSitAfterDisconnectRooms.delete(ch)
         delete state.sceneChairNotice[ch]
+        delete state.sceneChairBoards[ch]
         for (const k of Object.keys(state.sceneTables)) {
           if (k.startsWith(ch + ':')) delete state.sceneTables[k]
         }
@@ -2557,7 +2564,7 @@ export const actions = {
     reconnectEpoch++
     deletedTaskIds.clear()
     clearAllDeviceDrafts()
-    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.sceneTables = {}; state.sceneTableLoading = {}; state.roster = {}
+    state.messages = {}; state.tasks = {}; state.cards = {}; state.roomMembers = {}; state.roomScenes = {}; state.roomViewMode = {}; state.sceneChairNotice = {}; state.sceneChairBoards = {}; state.sceneTables = {}; state.sceneTableLoading = {}; state.roster = {}
     state.notifications = []; state.notificationsCapped = false; state.notificationsCappedRooms = {}; state.notificationsServerUnread = null
     state.roomNotifPrefs = {}; state.roomNotifOpen = false
     clearAllRoomReadMarkState()
@@ -4593,8 +4600,25 @@ export const actions = {
       } else if (!res.exists) {
         state.roomViewMode[roomId] = 'chat'
       }
+      if (res.exists) {
+        void this.loadRoomSceneChair(roomId)
+      }
     } catch {
       // Non-fatal: keep existing scene snapshot or chat fallback.
+    }
+  },
+
+  async loadRoomSceneChair(roomId: string) {
+    if (!roomId || !state.me) return
+    const key = `chair:${roomId}`
+    const seq = (sceneTableLoadSeq.get(key) ?? 0) + 1
+    sceneTableLoadSeq.set(key, seq)
+    try {
+      const board = await api.getRoomSceneChair(roomId)
+      if (!state.me || sceneTableLoadSeq.get(key) !== seq) return
+      state.sceneChairBoards[roomId] = board
+    } catch {
+      // Non-fatal: keep previous chair board snapshot until next refresh.
     }
   },
 
@@ -4612,6 +4636,7 @@ export const actions = {
     desiredChairByRoom.delete(roomId)
     reSitAfterDisconnectRooms.delete(roomId)
     delete state.sceneChairNotice[roomId]
+    delete state.sceneChairBoards[roomId]
     const prev = state.roomScenes[roomId]
     state.roomScenes[roomId] = {
       exists: false,

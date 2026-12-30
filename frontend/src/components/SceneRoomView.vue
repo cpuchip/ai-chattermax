@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { state, actions } from '../store'
-import type { ApiError, ChairSeat, Room, SceneDefinition, SceneLayer, SceneLayerStatus, ScenePlace, SceneTableSummary } from '../api'
+import { api, type ApiError, type ChairSeat, type OpenBoard, type OpenItem, type Room, type SceneDefinition, type SceneLayer, type SceneLayerStatus, type ScenePlace, type SceneTableSummary, type TaskView } from '../api'
 import { SceneCameraController, type SceneCameraState } from '../lib/sceneCamera'
 import { defaultRoomScene, resolveRenderedLayers, resolveVisibleFigures } from '../lib/sceneDefaults'
+import QuestionCard from './QuestionCard.vue'
 import SceneTableModal from './SceneTableModal.vue'
+import TaskCard from './TaskCard.vue'
 
 const props = defineProps<{
   room: Room
@@ -107,6 +109,128 @@ const myChair = computed(() => {
   if (!meId) return null
   return chairs.value.find((c) => c.userId === meId) ?? null
 })
+
+// Private per-viewer chair board (only this person's waiting items,
+// plus live room situation for the 10-second check). Uses the same cards/tasks
+// pieces as WaitsForMeView with zero secondary list.
+const expandedTaskId = ref('')
+const foldedCardIds = reactive<Record<string, boolean>>({})
+const loadedTasks = reactive<Record<string, TaskView>>({})
+const taskErrors = reactive<Record<string, string>>({})
+const taskLoading = reactive<Record<string, boolean>>({})
+
+const chairBoard = computed<OpenBoard | null>(() => {
+  const direct = state.sceneChairBoards[props.room.id]
+  if (direct) return direct
+  const ob = state.openBoard
+  if (!ob) return null
+  const rid = props.room.id
+  const waitsForYou = ob.waitsForYou.filter((it) => it.roomId === rid)
+  const stuck = ob.stuck.filter((it) => it.roomId === rid)
+  const working = ob.working.filter((it) => it.roomId === rid)
+  const finishedWeek = ob.finishedWeek.filter((it) => it.roomId === rid)
+  return {
+    serverId: props.room.serverId,
+    waitingCount: waitsForYou.filter((it) => it.countsOnBadge !== false).length,
+    waitsForYou,
+    stuck,
+    working,
+    finishedWeek,
+    generatedAt: ob.generatedAt,
+  }
+})
+
+const waitsForYou = computed<OpenItem[]>(() => chairBoard.value?.waitsForYou ?? [])
+const stuckItems = computed<OpenItem[]>(() => chairBoard.value?.stuck ?? [])
+const workingItems = computed<OpenItem[]>(() => chairBoard.value?.working ?? [])
+const myChairWaitingCount = computed(() => waitsForYou.value.filter((it) => !it.pendingUndo).length)
+
+function displayTask(item: OpenItem): TaskView | undefined {
+  return state.tasks[props.room.id]?.find((t) => t.id === item.id) ?? loadedTasks[item.id]
+}
+
+async function toggleTask(item: OpenItem) {
+  if (item.kind !== 'task') return
+  if (expandedTaskId.value === item.id) {
+    expandedTaskId.value = ''
+    return
+  }
+  expandedTaskId.value = item.id
+  taskLoading[item.id] = true
+  taskErrors[item.id] = ''
+  try {
+    loadedTasks[item.id] = await api.getTask(item.id)
+  } catch (e) {
+    taskErrors[item.id] = (e as Error).message || 'Could not load task.'
+  } finally {
+    taskLoading[item.id] = false
+  }
+}
+
+function onChairUpdated() {
+  void actions.loadRoomSceneChair(props.room.id)
+  void actions.loadMeOpen()
+}
+
+function onTaskJumpSource(item: OpenItem, messageId: string) {
+  void actions.openOpenItem({ ...item, sourceMessageId: messageId })
+}
+
+// Bottom single-line channel tail + inline composer (uses the same actions.send path).
+const chatDraft = ref(state.drafts[props.room.id] ?? '')
+watch(
+  () => props.room.id,
+  (id) => {
+    chatDraft.value = state.drafts[id] ?? ''
+    expandedTaskId.value = ''
+  },
+)
+watch(chatDraft, (val) => {
+  const id = props.room.id
+  if ((state.drafts[id] ?? '') === val) return
+  if (val) state.drafts[id] = val
+  else delete state.drafts[id]
+})
+
+const lastChannelMessage = computed(() => {
+  const list = state.messages[props.room.id] ?? []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const m = list[i]
+    if (m && !m.deletedAt) return m
+  }
+  return null
+})
+
+const lastMessageSnippet = computed(() => {
+  const m = lastChannelMessage.value
+  if (!m) return ''
+  const raw = (m.humanBody || m.body || '').replace(/\s+/g, ' ').trim()
+  if (raw) return raw
+  if (m.attachments?.length) return m.attachments.length === 1 ? `[${m.attachments[0].name || 'attachment'}]` : `[${m.attachments.length} attachments]`
+  return '(empty message)'
+})
+
+function ageShort(iso?: string): string {
+  if (!iso) return ''
+  const ms = Math.max(0, Date.now() - Date.parse(iso))
+  if (!Number.isFinite(ms)) return ''
+  const mins = Math.floor(ms / 60000)
+  if (mins < 1) return 'now'
+  if (mins < 60) return `${mins}m`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 48) return `${hrs}h`
+  return `${Math.floor(hrs / 24)}d`
+}
+
+function submitRoomChat() {
+  const txt = chatDraft.value.trim()
+  if (!txt || !state.me || !state.connected) return
+  if (state.currentRoomId !== props.room.id) state.currentRoomId = props.room.id
+  if (state.currentDMId) state.currentDMId = ''
+  actions.send(txt)
+  chatDraft.value = ''
+  delete state.drafts[props.room.id]
+}
 
 // Own-stops state matching RoomView rules exactly.
 const roomStops = computed(() => props.room.stops ?? [])
@@ -901,6 +1025,10 @@ const stageTransform = computed(() =>
                 <template v-else-if="chairByName.get(p.name)?.away"> · away</template>
               </span>
               <span v-else class="cm-place-sub">Empty · tap to sit</span>
+              <span
+                v-if="state.me && chairByName.get(p.name)?.userId === state.me.id && myChairWaitingCount > 0"
+                class="cm-place-wait-pill"
+              >{{ myChairWaitingCount }} waiting</span>
             </button>
 
             <button
@@ -957,7 +1085,133 @@ const stageTransform = computed(() =>
           {{ placeStatusMsg }}
         </div>
 
-        <section class="cm-scene-section" aria-labelledby="scene-sec-here">
+        <!-- 1. What waits for you (ALWAYS FIRST — stands above chairs and people on phone and desktop; reachable with or without a chair) -->
+        <section class="cm-scene-section cm-scene-waits" data-testid="scene-sec-waits" aria-labelledby="scene-sec-waits">
+          <div class="cm-scene-sec-head">
+            <h3 id="scene-sec-waits">
+              What waits for you
+              <span v-if="myChairWaitingCount > 0" class="cm-scene-cnt">{{ myChairWaitingCount }}</span>
+            </h3>
+            <span v-if="myChair" class="cm-scene-chair-chip">At {{ chairLabel(myChair.chair) }}</span>
+          </div>
+          <p v-if="!waitsForYou.length" class="cm-scene-muted">Nothing is waiting for you right now.</p>
+          <div v-else class="cm-scene-wait-list">
+            <article
+              v-for="item in waitsForYou"
+              :key="`w-${item.kind}-${item.id}`"
+              class="cm-scene-wait-item"
+              :class="{ 'pending-undo': item.pendingUndo }"
+            >
+              <template v-if="item.kind === 'card' && item.card">
+                <div v-if="foldedCardIds[item.id]" class="cm-scene-sit-row">
+                  <span class="cm-scene-sit-title">{{ item.title }}</span>
+                  <button type="button" class="cm-scene-mini-btn" @click="delete foldedCardIds[item.id]">Show</button>
+                </div>
+                <template v-else>
+                  <div class="cm-scene-sit-title">{{ item.title }}</div>
+                  <QuestionCard
+                    :card="item.card"
+                    :me="state.me"
+                    compact
+                    @updated="onChairUpdated"
+                    @later="foldedCardIds[item.id] = true"
+                  />
+                </template>
+              </template>
+              <template v-else-if="item.kind === 'task'">
+                <div class="cm-scene-sit-row">
+                  <div class="cm-scene-sit-copy">
+                    <span class="cm-scene-sit-title">{{ item.title }}</span>
+                    <span class="cm-scene-sit-sub">{{ item.needed }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="cm-scene-mini-btn"
+                    :data-testid="'scene-wait-task-' + item.id"
+                    :aria-expanded="expandedTaskId === item.id"
+                    @click="toggleTask(item)"
+                  >{{ expandedTaskId === item.id ? 'Close' : 'Open task' }}</button>
+                </div>
+                <div v-if="expandedTaskId === item.id" class="cm-scene-inline-task">
+                  <p v-if="taskLoading[item.id] && !displayTask(item)" class="cm-scene-muted">Loading task…</p>
+                  <p v-else-if="taskErrors[item.id]" class="cm-scene-alert danger" role="alert">{{ taskErrors[item.id] }}</p>
+                  <TaskCard
+                    v-else-if="displayTask(item)"
+                    :task="displayTask(item)!"
+                    :me="state.me"
+                    @jump-source="(mid) => onTaskJumpSource(item, mid)"
+                  />
+                </div>
+              </template>
+            </article>
+          </div>
+        </section>
+
+        <!-- 2. Situation: stuck and being worked on, visible in <10 seconds without a tap -->
+        <section class="cm-scene-section" data-testid="scene-sec-situation" aria-labelledby="scene-sec-situation">
+          <h3 id="scene-sec-situation">Situation</h3>
+          <p v-if="!stuckItems.length && !workingItems.length" class="cm-scene-muted">Nothing stuck · no active work right now.</p>
+          <div v-else class="cm-scene-sit-list">
+            <div v-if="stuckItems.length" class="cm-scene-sit-group">
+              <div class="cm-scene-sit-label is-stuck">Stuck ({{ stuckItems.length }})</div>
+              <div v-for="item in stuckItems" :key="`s-${item.kind}-${item.id}`" class="cm-scene-sit-card is-stuck">
+                <div class="cm-scene-sit-row">
+                  <div class="cm-scene-sit-copy">
+                    <span class="cm-scene-sit-title">{{ item.title }}</span>
+                    <span class="cm-scene-sit-sub">{{ item.needed }}</span>
+                  </div>
+                  <button
+                    v-if="item.kind === 'task'"
+                    type="button"
+                    class="cm-scene-mini-btn"
+                    :data-testid="'scene-sit-task-' + item.id"
+                    @click="toggleTask(item)"
+                  >{{ expandedTaskId === item.id ? 'Close' : 'Open' }}</button>
+                </div>
+                <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-scene-inline-task">
+                  <p v-if="taskLoading[item.id] && !displayTask(item)" class="cm-scene-muted">Loading task…</p>
+                  <p v-else-if="taskErrors[item.id]" class="cm-scene-alert danger" role="alert">{{ taskErrors[item.id] }}</p>
+                  <TaskCard
+                    v-else-if="displayTask(item)"
+                    :task="displayTask(item)!"
+                    :me="state.me"
+                    @jump-source="(mid) => onTaskJumpSource(item, mid)"
+                  />
+                </div>
+              </div>
+            </div>
+            <div v-if="workingItems.length" class="cm-scene-sit-group">
+              <div class="cm-scene-sit-label">Being worked on ({{ workingItems.length }})</div>
+              <div v-for="item in workingItems" :key="`a-${item.kind}-${item.id}`" class="cm-scene-sit-card">
+                <div class="cm-scene-sit-row">
+                  <div class="cm-scene-sit-copy">
+                    <span class="cm-scene-sit-title">{{ item.title }}</span>
+                    <span class="cm-scene-sit-sub">{{ item.needed }}</span>
+                  </div>
+                  <button
+                    v-if="item.kind === 'task'"
+                    type="button"
+                    class="cm-scene-mini-btn"
+                    :data-testid="'scene-sit-task-' + item.id"
+                    @click="toggleTask(item)"
+                  >{{ expandedTaskId === item.id ? 'Close' : 'Open' }}</button>
+                </div>
+                <div v-if="item.kind === 'task' && expandedTaskId === item.id" class="cm-scene-inline-task">
+                  <p v-if="taskLoading[item.id] && !displayTask(item)" class="cm-scene-muted">Loading task…</p>
+                  <p v-else-if="taskErrors[item.id]" class="cm-scene-alert danger" role="alert">{{ taskErrors[item.id] }}</p>
+                  <TaskCard
+                    v-else-if="displayTask(item)"
+                    :task="displayTask(item)!"
+                    :me="state.me"
+                    @jump-source="(mid) => onTaskJumpSource(item, mid)"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="cm-scene-section" data-testid="scene-sec-here" aria-labelledby="scene-sec-here">
           <h3 id="scene-sec-here">Who is here ({{ here.length }})</h3>
           <p v-if="!here.length" class="cm-scene-muted">No one else is connected right now.</p>
           <ul v-else class="cm-scene-ul">
@@ -981,9 +1235,10 @@ const stageTransform = computed(() =>
           </ul>
         </section>
 
-        <section class="cm-scene-section" aria-labelledby="scene-sec-chairs">
+        <section class="cm-scene-section" data-testid="scene-sec-chairs" aria-labelledby="scene-sec-chairs">
           <h3 id="scene-sec-chairs">Chairs</h3>
-          <div class="cm-scene-btn-col">
+          <p v-if="!chairPlaces.length" class="cm-scene-muted">No chairs placed in this room.</p>
+          <div v-else class="cm-scene-btn-col">
             <button
               v-for="p in chairPlaces"
               :key="'list-' + p.name"
@@ -993,22 +1248,15 @@ const stageTransform = computed(() =>
                 mine: Boolean(state.me && chairByName.get(p.name)?.userId === state.me.id),
                 reconnecting: chairByName.get(p.name)?.state === 'reconnecting',
               }"
-              :data-testid="'scene-list-' + p.name"
+              :data-testid="state.me && chairByName.get(p.name)?.userId === state.me.id ? 'scene-list-stand' : 'scene-list-' + p.name"
+              :data-chair-name="p.name"
               :disabled="actionBusy"
               @click="activateChair(p)"
             >{{ chairButtonText(p) }}</button>
-            <button
-              v-if="myChair"
-              type="button"
-              class="cm-scene-list-btn alt"
-              data-testid="scene-list-stand"
-              :disabled="actionBusy"
-              @click="standUp"
-            >Stand up</button>
           </div>
         </section>
 
-        <section class="cm-scene-section" aria-labelledby="scene-sec-places">
+        <section class="cm-scene-section" data-testid="scene-sec-places" aria-labelledby="scene-sec-places">
           <h3 id="scene-sec-places">Tables &amp; places</h3>
           <div class="cm-scene-btn-col">
             <button
@@ -1027,19 +1275,6 @@ const stageTransform = computed(() =>
           </div>
         </section>
 
-        <section v-if="canEdit && layerStatuses.length" class="cm-scene-section" aria-labelledby="scene-sec-layers">
-          <h3 id="scene-sec-layers">Layers</h3>
-          <ul class="cm-scene-ul">
-            <li v-for="ls in layerStatuses" :key="'ls-' + ls.name" class="cm-scene-li">
-              <span class="cm-scene-who-name">{{ ls.name }}</span>
-              <span class="cm-scene-who-meta">
-                <template v-if="!ls.missing && !brokenLayers[ls.name]">ok</template>
-                <template v-else>{{ ls.missingReason || 'missing' }}</template>
-              </span>
-            </li>
-          </ul>
-        </section>
-
         <div v-if="canEdit && isPhoneLayout" class="cm-scene-phone-edit-wrap">
           <button
             type="button"
@@ -1051,11 +1286,65 @@ const stageTransform = computed(() =>
       </aside>
     </div>
 
+    <!-- Bottom single-line channel tail + inline composer -->
+    <footer class="cm-scene-chatbar" data-testid="scene-chatbar" aria-label="Channel last message and composer">
+      <button
+        type="button"
+        class="cm-scene-last-msg"
+        data-testid="scene-last-msg"
+        @click="emit('switch-chat')"
+      >
+        <template v-if="lastChannelMessage">
+          <span class="cm-scene-last-who">{{ lastChannelMessage.sender }}:</span>
+          <span class="cm-scene-last-txt">{{ lastMessageSnippet }}</span>
+          <span class="cm-scene-last-age">{{ ageShort(lastChannelMessage.ts) }}</span>
+        </template>
+        <template v-else>
+          <span class="cm-scene-last-txt is-empty">No messages in #{{ room.name }} yet · Open chat</span>
+        </template>
+      </button>
+      <form
+        v-if="state.me"
+        class="cm-scene-chat-form"
+        data-testid="scene-chat-form"
+        @submit.prevent="submitRoomChat"
+      >
+        <input
+          v-model="chatDraft"
+          type="text"
+          class="cm-scene-chat-input"
+          data-testid="scene-chat-input"
+          :placeholder="state.connected ? `Write in #${room.name}…` : 'Offline. Reconnect to write'"
+          :aria-label="`Write a message in ${room.name}`"
+          :disabled="!state.connected"
+        />
+        <button
+          type="submit"
+          class="cm-scene-btn primary cm-scene-chat-send"
+          data-testid="scene-chat-send"
+          :disabled="!state.connected || !chatDraft.trim()"
+        >Send</button>
+      </form>
+      <p v-if="state.sendError" class="cm-scene-alert danger" role="alert">{{ state.sendError }}</p>
+    </footer>
+
     <div v-if="editorOpen && canEdit" class="cm-scene-modal-backdrop" @click.self="closeEditor">
       <div class="cm-scene-modal" role="dialog" aria-modal="true" aria-label="Edit room scene">
         <div class="cm-scene-modal-head">
           <h3>Edit room scene</h3>
           <button type="button" class="cm-scene-btn" data-testid="scene-editor-close" @click="closeEditor">Close</button>
+        </div>
+        <div v-if="layerStatuses.length" class="cm-scene-editor-layers" data-testid="scene-editor-layers">
+          <h4>Layers</h4>
+          <ul class="cm-scene-ul">
+            <li v-for="ls in layerStatuses" :key="'ls-' + ls.name" class="cm-scene-li">
+              <span class="cm-scene-who-name">{{ ls.name }}</span>
+              <span class="cm-scene-who-meta">
+                <template v-if="!ls.missing && !brokenLayers[ls.name]">ok</template>
+                <template v-else>{{ ls.missingReason || 'missing' }}</template>
+              </span>
+            </li>
+          </ul>
         </div>
         <p class="cm-scene-muted">
           Layer files must be picture IDs already sent in a message in this channel. Empty file IDs draw as gray boxes.

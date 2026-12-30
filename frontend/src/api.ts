@@ -1234,6 +1234,8 @@ export const api = {
   // Channel room scenes (live presence, chairs, layers, places).
   getRoomScene: (roomId: string) =>
     req<RoomSceneResponse>('GET', `/api/rooms/${roomId}/scene`),
+  getRoomSceneChair: (roomId: string) =>
+    req<OpenBoard>('GET', `/api/rooms/${roomId}/scene/chair`),
   putRoomScene: (roomId: string, scene: SceneDefinition) =>
     req<RoomSceneResponse>('PUT', `/api/rooms/${roomId}/scene`, scene),
   deleteRoomScene: (roomId: string) =>
