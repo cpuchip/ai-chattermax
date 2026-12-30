@@ -242,7 +242,7 @@ function onMediaLoad() {
     <span class="cm-time">{{ timeLabel }}</span>
     <span v-if="message.num" class="cm-msg-num">#{{ message.num }}</span>
   </div>
-  <div v-else :data-msg-id="message.id" class="cm-msg" :class="{ mine: isMine, grouped, 'calls-me': callsMe }" @click="emit('tap-message', $event, message)">
+  <div v-else :data-msg-id="message.id" class="cm-msg" :class="{ mine: isMine, grouped, 'calls-me': callsMe, editing: isEditing }" @click="emit('tap-message', $event, message)">
     <div class="cm-ava" :class="{ persona: message.senderKind === 'persona' }">
       <img
         v-if="avatarUrl && !avatarBroken"
@@ -425,7 +425,7 @@ function onMediaLoad() {
         <span class="cm-thread-chev" aria-hidden="true">›</span>
       </button>
     </div>
-    <div v-if="!isLocal && !message.deletedAt" class="cm-reactwrap">
+    <div v-if="!isLocal && !message.deletedAt && !isEditing" class="cm-reactwrap">
       <button v-if="!dm" type="button" class="cm-react-btn" title="Reply in thread" aria-label="Reply in thread" @click.stop="emit('open-thread', message)">💬</button>
       <button type="button" class="cm-react-btn" title="Reply" aria-label="Reply" @click.stop="emit('start-reply', message)">↩</button>
       <button type="button" class="cm-react-btn" title="Add reaction" aria-label="Add reaction" @click.stop="emit('toggle-picker', message.id)">☺+</button>

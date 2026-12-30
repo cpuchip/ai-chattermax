@@ -886,6 +886,7 @@ input, textarea, select { font-family: inherit; }
   border: 1.5px solid var(--ship-teal-light);
 }
 .cm-body { max-width: 74%; min-width: 0; }
+.cm-msg.editing .cm-body { flex: 1 1 auto; max-width: min(680px, 100%); }
 .cm-msg.mine .cm-body { text-align: right; }
 .cm-meta { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
 .cm-msg.mine .cm-meta { flex-direction: row-reverse; }
