@@ -1147,6 +1147,8 @@ input, textarea, select { font-family: inherit; }
   background: rgba(212, 168, 83, 0.12);
 }
 .cm-alert:hover { border-color: var(--ship-gold-border-hi); background: var(--ship-navy-hover); }
+/* After a tap :hover stays on a phone: what is unread or mine keeps its gold there. */
+.cm-alert.unread:hover { border-color: var(--ship-gold-bright); background: rgba(212, 168, 83, 0.2); }
 .cm-alert-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; width: 100%; min-width: 0; font-size: var(--ship-text-base); }
 .cm-alert-top .who { font-weight: 800; color: var(--ship-gold-bright); }
 .cm-alert-top .where { color: var(--ship-teal-light); font-weight: 600; }
@@ -1244,6 +1246,7 @@ input, textarea, select { font-family: inherit; }
   background: rgba(229, 185, 92, 0.2);
 }
 .cm-chip:hover { border-color: var(--ship-gold-border-hi); background: var(--ship-navy-hover); }
+.cm-chip.mine:hover { background: rgba(229, 185, 92, 0.3); }
 
 .cm-reactwrap { position: relative; flex: none; align-self: flex-start; margin-top: 24px; display: flex; gap: 4px; }
 .cm-react-btn {
@@ -7111,6 +7114,11 @@ input, textarea, select { font-family: inherit; }
 .cm-scene-list-btn.mine {
   border-color: var(--ship-gold-bright);
   background: rgba(212, 168, 83, 0.18);
+}
+.cm-scene-list-btn.mine:hover:not(:disabled),
+.cm-scene-list-btn.mine:focus-visible {
+  border-color: var(--ship-gold-bright);
+  background: rgba(212, 168, 83, 0.28);
 }
 .cm-scene-list-btn.reconnecting {
   opacity: 0.65;
