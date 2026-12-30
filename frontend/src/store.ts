@@ -62,16 +62,20 @@ import { invalidateCustomEmojiCache, loadCustomEmoji } from './lib/customEmoji'
 import {
   clearAllDeviceDrafts,
   clearCardDraft,
+  clearCardTalkDraftStorage,
   EXPIRED_PICTURE_MESSAGE,
+  loadAllUserCardTalkDrafts,
   loadAllUserDrafts,
   loadAllUserPendingSends,
   loadAllUserThreadDrafts,
   loadCardDraft,
   markUserPendingSendsOwnerClosed,
+  parseCardTalkDraftKey,
   parseChannelDraftValue,
   parseDraftKey,
   parseThreadDraftKey,
   removeUserPendingSend,
+  saveCardTalkDraft,
   saveChannelDraft,
   saveThreadDraft,
   upsertUserPendingSend,
@@ -1354,12 +1358,19 @@ function onDraftStorageEvent(e: StorageEvent) {
   if (e.key === null) {
     state.drafts = {}
     state.threadDrafts = {}
+    state.cardTalkDrafts = {}
     state.pendingAttachments = {}
     state.expiredPictureNotice = {}
     verifiedAttachmentIds.clear()
     return
   }
   if (!state.me) return
+  const parsedCardTalk = parseCardTalkDraftKey(e.key)
+  if (parsedCardTalk && parsedCardTalk.userId === state.me.id) {
+    if (e.newValue) state.cardTalkDrafts[parsedCardTalk.cardKey] = e.newValue
+    else delete state.cardTalkDrafts[parsedCardTalk.cardKey]
+    return
+  }
   const parsedThread = parseThreadDraftKey(e.key)
   if (parsedThread && parsedThread.userId === state.me.id) {
     if (e.newValue) state.threadDrafts[parsedThread.rootId] = e.newValue
@@ -2297,6 +2308,9 @@ export const actions = {
     } else if (unauthenticated) {
       state.drafts = {}
       state.threadDrafts = {}
+      state.cardTalkDrafts = {}
+      state.cardTalkSpoken = {}
+      state.cardTalkMeta = {}
       state.pendingAttachments = {}
       state.expiredPictureNotice = {}
       verifiedAttachmentIds.clear()
@@ -2328,6 +2342,7 @@ export const actions = {
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
     state.threadDrafts = loadAllUserThreadDrafts(state.me.id)
+    state.cardTalkDrafts = loadAllUserCardTalkDrafts(state.me.id)
     const storedPending = loadAllUserPendingSends(state.me.id)
     const now = Date.now()
     for (const item of storedPending) {
@@ -2374,6 +2389,11 @@ export const actions = {
   persistThreadDraft(rootId: string) {
     if (!state.me || !rootId) return
     saveThreadDraft(state.me.id, rootId, state.threadDrafts[rootId] ?? '')
+  },
+
+  persistCardTalkDraft(cardKey: string) {
+    if (!state.me || !cardKey) return
+    saveCardTalkDraft(state.me.id, cardKey, state.cardTalkDrafts[cardKey] ?? '')
   },
 
   hasInFlightVerification(roomId: string): boolean {
@@ -3788,6 +3808,7 @@ export const actions = {
     const prev = state.cardTalkDrafts[cardKey] ?? ''
     state.cardTalkDrafts[cardKey] = prev.trim() ? `${prev.trimEnd()} ${clean}` : clean
     state.cardTalkSpoken[cardKey] = true
+    this.persistCardTalkDraft(cardKey)
     state.composerSyncSeq += 1
   },
 
@@ -3796,6 +3817,7 @@ export const actions = {
     delete state.cardTalkDrafts[cardKey]
     delete state.cardTalkSpoken[cardKey]
     delete state.cardTalkMeta[cardKey]
+    if (state.me) clearCardTalkDraftStorage(state.me.id, cardKey)
   },
 
   appendSpokenDraft(channelId: string, spokenText: string, threadRootId?: string) {

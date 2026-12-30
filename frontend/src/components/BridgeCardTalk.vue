@@ -115,6 +115,7 @@ const draftText = computed({
     if (!cardKey.value) return
     if (v) {
       state.cardTalkDrafts[cardKey.value] = v
+      actions.persistCardTalkDraft(cardKey.value)
       recordCardTalkMeta()
     } else {
       actions.clearCardTalkDraft(cardKey.value)
@@ -162,6 +163,7 @@ function insertSpokenIntoField(spokenText: string): boolean {
   const prev = state.cardTalkDrafts[cardKey.value] ?? ''
   state.cardTalkDrafts[cardKey.value] = prev.trim() ? `${prev.trimEnd()} ${clean}` : clean
   state.cardTalkSpoken[cardKey.value] = true
+  actions.persistCardTalkDraft(cardKey.value)
   recordCardTalkMeta()
   sendErr.value = ''
   return true
@@ -269,6 +271,7 @@ watch(
     if (!failed || !s || s.restoredOnFailure) return
     const cur = (state.cardTalkDrafts[s.cardKey] ?? '').trimEnd()
     state.cardTalkDrafts[s.cardKey] = cur ? `${cur}\n${s.raw}` : s.raw
+    actions.persistCardTalkDraft(s.cardKey)
     if (s.spoken) state.cardTalkSpoken[s.cardKey] = true
     recordCardTalkMeta()
     actions.dismissUnsent(failed.localId)

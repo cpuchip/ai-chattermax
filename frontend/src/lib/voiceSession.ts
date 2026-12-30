@@ -643,6 +643,7 @@ export function applySuggestion(id: string) {
   if (cardKey) {
     const prev = state.cardTalkDrafts[cardKey] ?? ''
     state.cardTalkDrafts[cardKey] = applyVoiceNameSuggestion(prev, s)
+    actions.persistCardTalkDraft(cardKey)
   } else if (threadRootId) {
     const prev = state.threadDrafts[threadRootId] ?? ''
     state.threadDrafts[threadRootId] = applyVoiceNameSuggestion(prev, s)

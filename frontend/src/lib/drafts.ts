@@ -6,6 +6,7 @@ import type { Attachment } from '../api'
 export const DRAFT_KEY_PREFIX = 'cm.drafts.v1.'
 export const THREAD_DRAFT_KEY_PREFIX = 'cm.drafts.thread.v1.'
 export const CARD_DRAFT_KEY_PREFIX = 'cm.drafts.card.v1.'
+export const CARD_TALK_DRAFT_KEY_PREFIX = 'cm.drafts.cardtalk.v1.'
 export const UNSENT_DRAFT_KEY_PREFIX = 'cm.drafts.unsent.v1.'
 export const EXPIRED_PICTURE_MESSAGE = 'The picture waited too long, please add it again'
 
@@ -415,13 +416,79 @@ export function pruneCardDraftsByPrefix(userId: string, cardKeyPrefix: string, a
   }
 }
 
+export function cardTalkDraftKeyFor(userId: string, cardKey: string): string {
+  return `${CARD_TALK_DRAFT_KEY_PREFIX}${encodeURIComponent(userId)}.${encodeURIComponent(cardKey)}`
+}
+
+export function parseCardTalkDraftKey(key: string): { userId: string; cardKey: string } | null {
+  if (!key || !key.startsWith(CARD_TALK_DRAFT_KEY_PREFIX)) return null
+  const rest = key.slice(CARD_TALK_DRAFT_KEY_PREFIX.length)
+  const dot = rest.indexOf('.')
+  if (dot <= 0 || dot >= rest.length - 1) return null
+  try {
+    const userId = decodeURIComponent(rest.slice(0, dot))
+    const cardKey = decodeURIComponent(rest.slice(dot + 1))
+    if (!userId || !cardKey) return null
+    return { userId, cardKey }
+  } catch {
+    return null
+  }
+}
+
+export function loadAllUserCardTalkDrafts(userId: string): Record<string, string> {
+  if (!userId || typeof localStorage === 'undefined') return {}
+  try {
+    const out: Record<string, string> = {}
+    let count = 0
+    for (let i = 0; i < localStorage.length && count < MAX_STORED_CHANNELS; i++) {
+      const k = localStorage.key(i)
+      if (!k) continue
+      const parsed = parseCardTalkDraftKey(k)
+      if (!parsed || parsed.userId !== userId) continue
+      const raw = localStorage.getItem(k)
+      if (!raw) continue
+      const text = raw.slice(0, MAX_TEXT_PER_CHANNEL)
+      if (text) {
+        out[parsed.cardKey] = text
+        count++
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function saveCardTalkDraft(userId: string, cardKey: string, textVal: string): void {
+  if (!userId || !cardKey || typeof localStorage === 'undefined') return
+  try {
+    const key = cardTalkDraftKeyFor(userId, cardKey)
+    const text = typeof textVal === 'string' && textVal.length > 0
+      ? textVal.slice(0, MAX_TEXT_PER_CHANNEL)
+      : ''
+    if (!text) localStorage.removeItem(key)
+    else localStorage.setItem(key, text)
+  } catch {
+    // Private browsing or quota exceeded: degrade quietly.
+  }
+}
+
+export function clearCardTalkDraftStorage(userId: string, cardKey: string): void {
+  if (!userId || !cardKey || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(cardTalkDraftKeyFor(userId, cardKey))
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
 export function clearAllDeviceDrafts(): void {
   if (typeof localStorage === 'undefined') return
   try {
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(THREAD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
+      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(THREAD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_TALK_DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch {

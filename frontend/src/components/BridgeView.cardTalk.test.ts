@@ -882,4 +882,65 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
     w.unmount()
     actions.resetPendingSendsForTest()
   })
+
+  it('persists cardTalkDrafts across page reload, isolates by user, and clears on send or sign-out', async () => {
+    localStorage.clear()
+    const card = makeCard('c-reload-draft', 'r-work', 'Reload draft card')
+    const key = 'open-card-c-reload-draft'
+    const item = {
+      id: key,
+      title: card.title,
+      level: 'needs_answer' as const,
+      owner: 'Cora',
+      waitingOn: 'Alice',
+      updatedAt: card.updatedAt,
+      card,
+    }
+    const w = mount(BridgeCardTalk, {
+      props: { item: item as never, generalRoom: state.rooms[0] },
+    })
+    await flushPromises()
+
+    // Dictate then edit in the card talk composer -> must persist to localStorage
+    actions.appendCardTalkDraft(key, 'Initial spoken line')
+    await flushPromises()
+    const ta = w.find('textarea')
+    expect(ta.exists()).toBe(true)
+    await ta.setValue('Check the torque spec before launch')
+    await flushPromises()
+    expect(state.cardTalkDrafts[key]).toBe('Check the torque spec before launch')
+    w.unmount()
+
+    // Simulate page reload: wipe in-memory state and hydrate drafts for Alice ('u1')
+    state.cardTalkDrafts = {}
+    actions.hydrateDrafts()
+    expect(state.cardTalkDrafts[key]).toBe('Check the torque spec before launch')
+
+    // Another user signing in must NOT see Alice's card-talk draft
+    state.me = { id: 'u-bob', displayName: 'Bob' }
+    state.cardTalkDrafts = {}
+    actions.hydrateDrafts()
+    expect(state.cardTalkDrafts[key]).toBeUndefined()
+
+    // Back to Alice: voice append also persists, and clear removes from storage
+    state.me = { id: 'u1', displayName: 'Alice' }
+    actions.hydrateDrafts()
+    actions.appendCardTalkDraft(key, 'and bring spare bolts')
+    state.cardTalkDrafts = {}
+    actions.hydrateDrafts()
+    expect(state.cardTalkDrafts[key]).toBe('Check the torque spec before launch and bring spare bolts')
+
+    actions.clearCardTalkDraft(key)
+    state.cardTalkDrafts = {}
+    actions.hydrateDrafts()
+    expect(state.cardTalkDrafts[key]).toBeUndefined()
+
+    // Sign-out clears persisted card-talk drafts from localStorage completely
+    actions.appendCardTalkDraft(key, 'Unsent before sign-out')
+    vi.spyOn(api, 'logout').mockResolvedValueOnce(undefined as never)
+    await actions.logout()
+    state.me = { id: 'u1', displayName: 'Alice' }
+    actions.hydrateDrafts()
+    expect(state.cardTalkDrafts[key]).toBeUndefined()
+  })
 })
