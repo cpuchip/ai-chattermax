@@ -1769,6 +1769,12 @@ input, textarea, select { font-family: inherit; }
   flex-direction: column;
   gap: 2px;
 }
+.cm-more-pop.open-up {
+  top: auto;
+  bottom: 100%;
+  margin-top: 0;
+  margin-bottom: 4px;
+}
 .cm-msg.mine .cm-more-pop {
   right: auto;
   left: 0;

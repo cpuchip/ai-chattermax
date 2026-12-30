@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Attachment, CustomEmoji, Message, PictureSpotRef, TaskView, User } from '../api'
 import type { ResolvedGif } from '../lib/giphy'
 import type { StandaloneEmojiToken } from '../lib/customEmoji'
@@ -100,6 +100,33 @@ const avatarUrl = computed(() => safeAvatarUrl(props.message.senderAvatar))
 const senderInitial = computed(() => props.message.sender[0]?.toUpperCase() ?? '?')
 const timeLabel = computed(() => new Date(props.message.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
 const editedTitle = computed(() => (props.message.editedAt ? 'Edited ' + new Date(props.message.editedAt).toLocaleString() : ''))
+
+const moreBtnRef = ref<HTMLElement | null>(null)
+const morePopRef = ref<HTMLElement | null>(null)
+const menuOpenUp = ref(false)
+
+watch(
+  () => props.isMenuOpen,
+  (open) => {
+    if (!open) {
+      menuOpenUp.value = false
+      return
+    }
+    const btn = moreBtnRef.value
+    const pop = morePopRef.value
+    if (!btn || !pop) return
+    const feed = btn.closest('.cm-feed')
+    const bounds = feed
+      ? feed.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight || 768 }
+    const btnRect = btn.getBoundingClientRect()
+    const popH = pop.getBoundingClientRect().height || pop.offsetHeight || 200
+    const spaceBelow = bounds.bottom - btnRect.bottom
+    const spaceAbove = btnRect.top - bounds.top
+    menuOpenUp.value = spaceBelow < popH + 8 && spaceAbove > spaceBelow
+  },
+  { flush: 'post', immediate: true },
+)
 
 function formatSystemNoticeBody(body: string, ts?: string): string {
   if (!body || !body.includes(' UTC')) return body
@@ -402,13 +429,13 @@ function onMediaLoad() {
       <button v-if="!dm" type="button" class="cm-react-btn" title="Reply in thread" aria-label="Reply in thread" @click.stop="emit('open-thread', message)">💬</button>
       <button type="button" class="cm-react-btn" title="Reply" aria-label="Reply" @click.stop="emit('start-reply', message)">↩</button>
       <button type="button" class="cm-react-btn" title="Add reaction" aria-label="Add reaction" @click.stop="emit('toggle-picker', message.id)">☺+</button>
-      <button type="button" class="cm-react-btn" title="More actions" aria-label="More actions"
+      <button ref="moreBtnRef" type="button" class="cm-react-btn" title="More actions" aria-label="More actions"
               aria-haspopup="menu" :aria-expanded="isMenuOpen" @click.stop="emit('toggle-more-menu', message.id)">⋯</button>
       <div v-if="isPickerOpen" class="cm-react-pop">
         <button v-for="e in palette" :key="e" class="cm-react-opt" @click.stop="emit('pick-reaction', message.id, e)">{{ e }}</button>
         <button type="button" class="cm-react-opt cm-react-more" aria-label="More reactions" title="More reactions" @click.stop="emit('open-full-reaction-picker', message.id)">+</button>
       </div>
-      <div v-if="isMenuOpen" class="cm-more-pop" role="menu" aria-label="Message actions">
+      <div v-if="isMenuOpen" ref="morePopRef" class="cm-more-pop" :class="{ 'open-up': menuOpenUp }" role="menu" aria-label="Message actions">
         <button v-if="!dm && me" type="button" class="cm-more-item" role="menuitem" data-action="make-task" @click.stop="emit('open-make-task', message)"><svg class="cm-menu-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M5 8.2L7.1 10.3L11.2 5.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>Make this a task</button>
         <button v-if="canEdit" type="button" class="cm-more-item" role="menuitem" data-action="edit" @click.stop="emit('start-edit', message)">Edit</button>
         <button v-if="!dm" type="button" class="cm-more-item" role="menuitem" :data-action="isPinned ? 'unpin' : 'pin'" @click.stop="emit('toggle-pin', message)">
