@@ -143,4 +143,48 @@ describe('First-time DM live push and unread badge', () => {
     sb.unmount()
     sh.unmount()
   })
+
+  it('clears channel active highlight and shows DM name in desktop top readout when viewing a DM', async () => {
+    state.dms = [
+      { id: 'dm-alice', kind: 'user_user', otherId: 'u-alice', otherName: 'Alice', otherKind: 'human' },
+    ]
+    actions.selectDM('dm-alice')
+
+    const sb = mount(Sidebar)
+    const sh = mount(Shell, {
+      global: {
+        stubs: {
+          Sidebar: true,
+          RoomView: true,
+          RosterPanel: true,
+          SettingsView: true,
+          AttachAgentView: true,
+          AlertsView: true,
+          WaitsForMeView: true,
+          SharedPageView: true,
+          BridgeView: true,
+          ShipView: true,
+          ScripturePanel: true,
+          CharacterPanel: true,
+          PicturePanel: true,
+          ThreadPanel: true,
+          SearchModal: true,
+          QuickSwitcher: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const activePills = sb.findAll('.cm-pill.active').map((el) => el.text())
+    expect(activePills).toHaveLength(1)
+    expect(activePills[0]).toContain('Alice')
+    expect(activePills[0]).not.toContain('porch')
+
+    const readout = sh.find('.cm-readout').text()
+    expect(readout).toContain('@Alice')
+    expect(readout).not.toContain('#porch')
+
+    sb.unmount()
+    sh.unmount()
+  })
 })

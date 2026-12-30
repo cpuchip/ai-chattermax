@@ -278,14 +278,14 @@ onBeforeUnmount(() => {
         v-for="r in state.rooms" :key="r.id"
         type="button"
         class="cm-pill"
-        :class="{ active: r.id === state.currentRoomId && state.ui.view === 'chat', 'has-unread': roomQuietCount(r.id) > 0 }"
+        :class="{ active: r.id === state.currentRoomId && !state.currentDMId && state.ui.view === 'chat', 'has-unread': roomQuietCount(r.id) > 0 }"
         @click="actions.selectRoom(r.id)"
       >
         <span class="ico" aria-hidden="true">{{ r.visibility === 'private' ? '🔒' : '#' }}</span>
         <span class="cm-pill-label">{{ r.name }}</span>
-        <span v-if="hasRoomSigns(r.id, r.id === state.currentRoomId && state.ui.view === 'chat')" class="cm-pill-badges">
+        <span v-if="hasRoomSigns(r.id, r.id === state.currentRoomId && !state.currentDMId && state.ui.view === 'chat')" class="cm-pill-badges">
           <span
-            v-if="showRoomDraft(r.id, r.id === state.currentRoomId && state.ui.view === 'chat')"
+            v-if="showRoomDraft(r.id, r.id === state.currentRoomId && !state.currentDMId && state.ui.view === 'chat')"
             class="cm-draft-badge"
             title="Unsent draft"
           >draft</span>

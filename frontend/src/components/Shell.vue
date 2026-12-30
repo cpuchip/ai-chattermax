@@ -175,6 +175,7 @@ onUnmounted(() => {
           <template v-if="state.ui.view === 'waits'"> · Waits for me</template>
           <template v-else-if="sharedOpen"> · What we're building</template>
           <template v-else-if="bridgeOpen"> · Bridge</template>
+          <template v-else-if="dm"> · {{ dm.otherKind === 'persona' ? '◆ ' : '@' }}{{ dm.otherName }}</template>
           <template v-else-if="room"> · {{ room.visibility === 'private' ? '🔒 ' : '#' }}{{ room.name }}</template>
         </span>
         <svg class="ship-corner-vine" viewBox="0 0 56 40" aria-hidden="true">
