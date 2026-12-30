@@ -95,7 +95,7 @@ const pendingListReply = ref<{
 } | null>(null)
 const answerBusy = ref(false)
 const answerErr = ref<{ itemId: string; message: string } | null>(null)
-const undoErr = ref<{ cardId: string; message: string } | null>(null)
+const undoErr = ref<{ cardId: string; message: string; isNetwork?: boolean } | null>(null)
 const pendingAttempt = ref<{
   cardId: string
   choice: string
@@ -283,6 +283,29 @@ const canUndoNoted = computed(() => {
   return n.card.state === 'open' || notedUndoSeconds.value > 0
 })
 
+function friendlyUndoError(e: unknown): { message: string; isNetwork: boolean } {
+  const apiErr = e as { status?: number; isTimeout?: boolean; message?: string } | undefined
+  const raw = typeof apiErr?.message === 'string' ? apiErr.message.trim() : ''
+  const isNetwork =
+    (!apiErr?.status &&
+      (e instanceof TypeError ||
+        apiErr?.isTimeout ||
+        /failed to fetch|networkerror|load failed|network request failed|timed out|abort/i.test(raw))) ||
+    Boolean(apiErr?.isTimeout)
+  if (isNetwork) {
+    return { message: 'No answer from the server. Try Undo again when the line is back.', isNetwork: true }
+  }
+  if (raw && !/failed to fetch/i.test(raw)) return { message: raw, isNetwork: false }
+  return { message: 'Could not undo answer.', isNetwork: false }
+}
+
+function dismissUndoErr() {
+  undoErr.value = null
+  if (!canUndoNoted.value && !notingPause.value) {
+    lastNoted.value = null
+  }
+}
+
 function syncUndoTicker() {
   const pendingUntil = lastNoted.value?.card.pendingUntil
   const needsTick = Boolean(pendingUntil && Date.parse(pendingUntil) > Date.now())
@@ -291,7 +314,10 @@ function syncUndoTicker() {
       nowMs.value = Date.now()
       if (!lastNoted.value?.card.pendingUntil || Date.parse(lastNoted.value.card.pendingUntil) <= nowMs.value) {
         if (undoTickTimer) { clearInterval(undoTickTimer); undoTickTimer = undefined }
-        if (!canUndoNoted.value && !undoErrForNoted.value) lastNoted.value = null
+        if (!canUndoNoted.value) {
+          if (undoErr.value?.isNetwork) undoErr.value = null
+          if (!undoErrForNoted.value) lastNoted.value = null
+        }
       }
     }, 1000)
   } else if (!needsTick && undoTickTimer) {
@@ -715,11 +741,12 @@ function syncNotedWithFreshCard(fresh: CardView | null) {
     return
   }
   if (fresh.notifiedAt) {
-    if (undoErr.value?.cardId === noted.card.id) {
+    if (undoErr.value?.cardId === noted.card.id && !undoErr.value.isNetwork) {
       lastNoted.value = { ...noted, card: fresh }
     } else {
       clearAdvanceTimer()
       notingPause.value = false
+      if (undoErr.value?.cardId === noted.card.id) undoErr.value = null
       lastNoted.value = null
     }
   }
@@ -1027,9 +1054,9 @@ async function onUndoCard(card: CardView) {
       }
       void readOpen()
     } else {
-      const msg = (e as Error).message || 'Could not undo answer.'
+      const { message: msg, isNetwork } = friendlyUndoError(e)
       if (lastNoted.value?.card.id === card.id) {
-        undoErr.value = { cardId: card.id, message: msg }
+        undoErr.value = { cardId: card.id, message: msg, isNetwork }
       } else {
         setAnswerErr(`open-card-${card.id}`, msg)
       }
@@ -1579,6 +1606,12 @@ onBeforeUnmount(() => {
               :disabled="answerBusy"
               @click="onUndoCard(lastNoted.card)"
             >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+            <button
+              v-else-if="undoErrForNoted"
+              type="button"
+              class="cm-btn xs alt cm-bridge-noted-dismiss"
+              @click="dismissUndoErr"
+            >Dismiss</button>
             <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
           </div>
 
@@ -1844,6 +1877,12 @@ onBeforeUnmount(() => {
               :disabled="answerBusy"
               @click="onUndoCard(lastNoted.card)"
             >{{ notedUndoSeconds > 0 ? `Undo (${notedUndoSeconds}s)` : 'Undo' }}</button>
+            <button
+              v-else-if="undoErrForNoted"
+              type="button"
+              class="cm-btn xs alt cm-bridge-noted-dismiss"
+              @click="dismissUndoErr"
+            >Dismiss</button>
           </div>
           <p v-if="undoErrForNoted" class="cm-err cm-bridge-noted-err" role="alert">{{ undoErrForNoted }}</p>
         </div>

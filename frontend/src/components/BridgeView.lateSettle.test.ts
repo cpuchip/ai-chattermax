@@ -157,7 +157,10 @@ describe('Bridge undo errors, late lost replies, and entry-scoped feedback', () 
         const done = ansd(A, 'Yes, agree')
         vi.spyOn(api, 'answerCard').mockResolvedValue(done)
         vi.spyOn(api, 'undoCardAnswer').mockRejectedValue(
-          Object.assign(new Error(err), err.startsWith('the') ? { status: 409, data: { error: err, card: done } } : {}),
+          Object.assign(
+            err === 'Failed to fetch' ? new TypeError(err) : new Error(err),
+            err.startsWith('the') ? { status: 409, data: { error: err, card: done } } : {},
+          ),
         )
         phone(view === 'phone list')
 
@@ -182,11 +185,86 @@ describe('Bridge undo errors, late lost replies, and entry-scoped feedback', () 
         // The error MUST sit inside the Noted bar itself (never only inside a desktop-only overview block)
         const notedErr = w.find('.cm-bridge-panel-noted .cm-bridge-noted-err')
         expect(notedErr.exists()).toBe(true)
-        expect(notedErr.text()).toContain(err)
+        if (err === 'Failed to fetch') {
+          expect(notedErr.text()).not.toContain('Failed to fetch')
+          expect(notedErr.text()).toMatch(/no answer from the server/i)
+        } else {
+          expect(notedErr.text()).toContain(err)
+        }
         expect(w.find('.cm-bridge-overview-conflict').exists()).toBe(false)
       })
     }
   }
+
+  it('clears failed Undo network notice when the next Undo try works, and when the undo window expires', async () => {
+    // Part A: failed Undo -> plain sentence -> next try works -> error and Noted bar clear cleanly
+    const A = q('card-a', 'Question A')
+    const B = q('card-b', 'Question B')
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue(cfg([]))
+    const open = vi.spyOn(api, 'meOpen').mockResolvedValue(makeOpenBoard([A, B]))
+    const done = ansd(A, 'Yes, agree')
+    const restored: CardView = { ...A, rev: 3, answers: [] }
+    vi.spyOn(api, 'answerCard').mockResolvedValue(done)
+    const undoSpy = vi.spyOn(api, 'undoCardAnswer')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(restored)
+    phone(false)
+
+    const w = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+    open.mockResolvedValue(makeOpenBoard([done, B]))
+
+    vi.useFakeTimers()
+    await w.find('.cm-bridge-mobile-lead-card .cm-qcard-choice').trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(1700)
+    vi.useRealTimers()
+    await flushPromises()
+
+    await w.find('.cm-bridge-panel-noted .cm-bridge-noted-undo').trigger('click')
+    await flushPromises()
+    const errEl = w.find('.cm-bridge-panel-noted .cm-bridge-noted-err')
+    expect(errEl.exists()).toBe(true)
+    expect(errEl.text()).not.toContain('Failed to fetch')
+    expect(errEl.text()).toMatch(/no answer from the server/i)
+
+    // Next Undo try succeeds -> error and Noted line go away
+    open.mockResolvedValue(makeOpenBoard([restored, B]))
+    await w.find('.cm-bridge-panel-noted .cm-bridge-noted-undo').trigger('click')
+    await flushPromises()
+    expect(undoSpy).toHaveBeenCalledTimes(2)
+    expect(w.find('.cm-bridge-noted-err').exists()).toBe(false)
+    expect(w.find('.cm-bridge-panel-noted').exists()).toBe(false)
+
+    // Part B: failed Undo -> undo window expires (notifiedAt arrives) -> stale network error does not stick forever
+    const C = q('card-c', 'Question C')
+    const doneC = ansd(C, 'No, wait')
+    const notifiedC: CardView = { ...doneC, rev: 3, notifiedAt: new Date().toISOString(), pendingUntil: undefined }
+    vi.spyOn(api, 'answerCard').mockResolvedValueOnce(doneC)
+    undoSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    open.mockResolvedValueOnce(makeOpenBoard([C]))
+
+    const w2 = track(mount(BridgeView, { attachTo: document.body }))
+    await flushPromises()
+    open.mockResolvedValue(makeOpenBoard([doneC]))
+    vi.useFakeTimers()
+    await w2.find('.cm-bridge-mobile-lead-card .cm-qcard-choice').trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(1700)
+    vi.useRealTimers()
+    await flushPromises()
+
+    await w2.find('.cm-bridge-panel-noted .cm-bridge-noted-undo').trigger('click')
+    await flushPromises()
+    expect(w2.find('.cm-bridge-panel-noted .cm-bridge-noted-err').exists()).toBe(true)
+
+    // Server delivers notifiedAt -> undo window over -> stale "try again" network error clears cleanly
+    open.mockResolvedValue(makeOpenBoard([notifiedC]))
+    state.openBoard = makeOpenBoard([notifiedC])
+    await flushPromises()
+    expect(w2.find('.cm-bridge-panel-noted').exists()).toBe(false)
+    expect(w2.find('.cm-bridge-noted-err').exists()).toBe(false)
+  })
 
   it('prefers the fresher board copy over an older same-rev room copy on lost reply', async () => {
     for (const stale of [false, true]) {
