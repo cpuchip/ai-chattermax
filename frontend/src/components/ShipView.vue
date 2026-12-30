@@ -121,6 +121,7 @@ function replaceFrameOrStop() {
     joinedSent = false
   }
   aboard.value = false
+  state.shipState = null
   joinErrorText.value = RELOAD_LIMIT_TEXT
 }
 

@@ -134,7 +134,8 @@ describe('Shared ship step 1 mend round 3', () => {
     await flushPromises()
     expect(joinSpy).toHaveBeenCalledTimes(joinsBeforeRejoin)
 
-    // Pressing Try again resets the limit, mounts a fresh iframe, and rejoins cleanly.
+    // Pressing Try again resets the limit, mounts a fresh iframe, and waits for a
+    // FRESH server ship.state (must NOT post stale pre-leave state or clear joinTimer).
     await w.find('button.cm-ship-retry').trigger('click')
     await flushPromises()
     expect(w.find('.cm-ship-error').exists()).toBe(false)
@@ -145,7 +146,14 @@ describe('Shared ship step 1 mend round 3', () => {
     window.dispatchEvent(new MessageEvent('message', { source: retryWin, data: { ship: 1, word: 'ready' } }))
     await flushPromises()
     expect(joinSpy).toHaveBeenCalledTimes(joinsBeforeRejoin + 1)
+    expect(retryPost).toHaveBeenCalledTimes(0)
+    expect(w.find('.cm-ship-loading').exists()).toBe(true)
+
+    // Once the server answers the retry ship.join with a fresh picture, frame receives it!
+    state.shipState = { ...alicePic }
+    await flushPromises()
     expect(retryPost).toHaveBeenCalledWith({ ship: 1, state: state.shipState }, '*')
+    expect(w.find('.cm-ship-loading').exists()).toBe(false)
     w.unmount()
   })
 
