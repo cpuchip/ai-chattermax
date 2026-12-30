@@ -689,6 +689,32 @@ describe('Channel list unread counts and read marks', () => {
     liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'remove', messageNum: 14 }) })
     expect(state.roomUnread.r2).toBe(0)
     expect(unreadsSpy.mock.calls.length).toBe(callsBeforeLive)
+
+    // Order E: live post-snapshot add (#15) is deleted while a fresh count (read before the delete) is held in flight.
+    // The held pre-delete response (unreadCount=1) must be discarded and re-fetched so the count settles at 0, not 1.
+    let resolveHeld!: (v: { rooms: Array<{ roomId: string; hasReadMark: boolean; lastReadNum: number; lastReadId: string; unreadCount: number; countedToNum: number }> }) => void
+    unreadsSpy
+      .mockImplementationOnce(() => new Promise((r) => { resolveHeld = r }))
+      .mockResolvedValueOnce({
+        rooms: [
+          { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 },
+          { roomId: 'r2', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r2-10', unreadCount: 0, countedToNum: 13 },
+        ],
+      })
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'add', messageNum: 15 }) })
+    expect(state.roomUnread.r2).toBe(1)
+    const heldRefresh = actions.refreshServerUnreads('s1')
+    liveWS!.onmessage?.({ data: JSON.stringify({ type: 'room.unread', serverId: 's1', channel: 'r2', op: 'remove', messageNum: 15 }) })
+    expect(state.roomUnread.r2).toBe(0)
+    resolveHeld({
+      rooms: [
+        { roomId: 'r1', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r1-10', unreadCount: 0, countedToNum: 10 },
+        { roomId: 'r2', hasReadMark: true, lastReadNum: 10, lastReadId: 'm-r2-10', unreadCount: 1, countedToNum: 15 },
+      ],
+    })
+    await heldRefresh
+    await flushPromises()
+    expect(state.roomUnread.r2).toBe(0)
   })
 
   it('shows the New messages divider in a brand-new channel with unread messages and omits it when opened empty', async () => {

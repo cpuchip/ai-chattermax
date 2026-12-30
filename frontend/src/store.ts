@@ -249,10 +249,10 @@ function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove'
     return
   }
   if (op === 'remove') {
+    roomUnreadRemoveSeq++
     if (countedUnreadNums.get(ch)?.delete(messageNum)) {
       const cur = state.roomUnread[ch] ?? 0
       if (cur >= 100) {
-        roomUnreadRemoveSeq++
         void actions.refreshServerUnreads(serverId || state.currentServerId)
       } else if (cur > 0) {
         state.roomUnread[ch] = cur - 1
@@ -264,7 +264,6 @@ function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove'
     // subtracting one too many.
     const cur = state.roomUnread[ch] ?? 0
     if (cur > 0) {
-      roomUnreadRemoveSeq++
       void actions.refreshServerUnreads(serverId || state.currentServerId)
     }
   }
