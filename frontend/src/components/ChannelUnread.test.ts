@@ -850,4 +850,83 @@ describe('Channel list unread counts and read marks', () => {
       vi.useRealTimers()
     }
   })
+
+  it('keeps existing unread messages unread when entering a gray room and when two messages arrive in one go', async () => {
+    vi.useFakeTimers()
+    try {
+      const markSpy = vi.spyOn(api, 'markRoomRead').mockImplementation(async (roomId, body) => ({
+        roomId,
+        hasReadMark: true,
+        lastReadNum: body.messageNum ?? 0,
+        lastReadId: body.messageId ?? '',
+        unreadCount: 0,
+        countedToNum: body.messageNum ?? 0,
+      }))
+      vi.spyOn(api, 'getRoomScene').mockResolvedValue({
+        exists: true,
+        roomId: 'r2',
+        scene: defaultRoomScene(),
+      } as never)
+
+      // 1. Entering a gray room with 5 unread messages (only the 5th sits in the one-line strip)
+      state.rooms[1].hasScene = true
+      state.roomViewMode = { r2: 'scene' }
+      state.currentRoomId = 'r1'
+      state.roomReadMarks.r2 = { hasMark: true, lastReadNum: 10, lastReadId: 'm-r2-10' }
+      state.roomUnread.r2 = 5
+      state.messages.r1 = [makeMsg(1, 'r1')]
+      state.messages.r2 = [10, 11, 12, 13, 14, 15].map((n) => makeMsg(n, 'r2'))
+      state.currentRoomId = 'r2'
+
+      const w = mount(RoomView)
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(w.find('[data-testid="scene-chatbar"]').exists()).toBe(true)
+      expect(state.roomUnread.r2).toBe(5)
+      expect(markSpy).not.toHaveBeenCalled()
+
+      // A 6th message arrives while still in the gray room: stays unread and keeps counting
+      state.roomUnread.r2 = 6
+      state.messages.r2 = [...state.messages.r2, makeMsg(16, 'r2', 'u-bob', 'Bob')]
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(state.roomUnread.r2).toBe(6)
+      expect(markSpy).not.toHaveBeenCalled()
+
+      // Opening Chat shows the full feed and marks up to #16 read
+      state.roomViewMode = { r2: 'chat' }
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(state.roomUnread.r2).toBe(0)
+      expect(markSpy).toHaveBeenCalledWith('r2', { messageId: 'm-r2-16', messageNum: 16 }, expect.any(Object))
+      w.unmount()
+
+      // 2. In a gray room with 0 unread, two messages arrive in one go: only #18 is shown, so stays unread
+      markSpy.mockClear()
+      state.roomViewMode = { r2: 'scene' }
+      state.roomReadMarks.r2 = { hasMark: true, lastReadNum: 16, lastReadId: 'm-r2-16' }
+      state.roomUnread.r2 = 0
+      const w2 = mount(RoomView)
+      await flushPromises()
+      markSpy.mockClear()
+      state.roomUnread.r2 = 2
+      state.messages.r2 = [
+        ...state.messages.r2,
+        makeMsg(17, 'r2', 'u-bob', 'Bob'),
+        makeMsg(18, 'r2', 'u-bob', 'Bob'),
+      ]
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+      expect(state.roomUnread.r2).toBe(2)
+      expect(markSpy).not.toHaveBeenCalled()
+
+      w2.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

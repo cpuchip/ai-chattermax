@@ -2733,6 +2733,47 @@ function canMarkRoomReadNow(ch: string): boolean {
   if (state.ui.drawer) return false
   return true
 }
+function sceneReadCandidate(ch: string, list: Message[]): Message | null {
+  if (!ch || !list.length) return null
+  // The gray room renders only one line: the latest non-deleted, non-unsent message.
+  let displayed: Message | null = null
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i]
+    if (m && !m.deletedAt && !state.unsentIds[m.id]) {
+      displayed = m
+      break
+    }
+  }
+  if (!displayed || displayed.id.startsWith('local-')) return null
+
+  const unread = state.roomUnread[ch] ?? 0
+  if (unread > 1) return null
+
+  const mark = state.roomReadMarks[ch]
+  if (!mark?.hasMark) return null
+
+  const myUserId = state.me?.id ?? ''
+  let unreadAfterMark: Message[] = []
+  if (mark.lastReadNum > 0) {
+    unreadAfterMark = list.filter(
+      (m) => isCountableForDivider(m, myUserId) && typeof m.num === 'number' && m.num > mark.lastReadNum,
+    )
+  } else if (mark.lastReadId) {
+    const idx = list.findIndex((m) => m.id === mark.lastReadId)
+    if (idx < 0) return null
+    unreadAfterMark = list.slice(idx + 1).filter((m) => isCountableForDivider(m, myUserId))
+  } else {
+    unreadAfterMark = list.filter((m) => isCountableForDivider(m, myUserId))
+  }
+
+  if (unreadAfterMark.length > 1) return null
+  if (unreadAfterMark.length === 1) {
+    if (unreadAfterMark[0].id !== displayed.id) return null
+    return displayed
+  }
+  if (unread > 0) return null
+  return displayed
+}
 function saveLastRead(ch: string) {
   const list = state.messages[ch]
   if (!ch || !list?.length) return
@@ -2747,6 +2788,13 @@ function saveLastRead(ch: string) {
     return
   }
   if (!canMarkRoomReadNow(ch)) return
+  if (showSceneRoom.value) {
+    const candidate = sceneReadCandidate(ch, list)
+    if (candidate) {
+      actions.markRoomRead(ch, candidate.id, candidate.num ?? 0)
+    }
+    return
+  }
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i]
     if (m && !m.id.startsWith('local-')) {
