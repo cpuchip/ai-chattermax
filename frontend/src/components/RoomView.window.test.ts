@@ -696,4 +696,64 @@ describe('RoomView live bottom window, scroll-up load older, and jump-to-old', (
     expect(Math.abs(midEl.getBoundingClientRect().top - midTopBefore)).toBeLessThanOrEqual(1)
     w.unmount()
   })
+
+  it('keeps keyboard focus off document.body when activating Load earlier messages (both when more remain and at history start)', async () => {
+    state.messages.r1 = Array.from({ length: 50 }, (_, i) => makeMsg(i + 41))
+    state.hasOlder.r1 = true
+    state.connected = true
+
+    const w = mount(RoomView, { attachTo: document.body })
+    const scroller = w.find('.cm-msgs').element as HTMLElement
+    let top = 0
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 500 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => state.messages.r1.length * 40 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => { top = v },
+    })
+
+    let resolveBatch1!: (v: Awaited<ReturnType<typeof api.roomMessagesAround>>) => void
+    let resolveBatch2!: (v: Awaited<ReturnType<typeof api.roomMessagesAround>>) => void
+    vi.spyOn(api, 'roomMessagesAround')
+      .mockImplementationOnce(() => new Promise((r) => { resolveBatch1 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveBatch2 = r }))
+
+    const btn = w.find('button.cm-load-older-btn').element as HTMLButtonElement
+    btn.focus()
+    expect(document.activeElement).toBe(btn)
+
+    // 1. Activate via keyboard/click while more older messages still remain.
+    await w.find('button.cm-load-older-btn').trigger('click')
+    await flushPromises()
+    // Even while loading, focus must NOT drop to document.body.
+    expect(document.activeElement).not.toBe(document.body)
+
+    resolveBatch1({
+      messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 21)), makeMsg(41)],
+      targetId: 'm-41',
+      hasOlder: true,
+      hasNewer: true,
+      changeSeq: 0,
+    })
+    await flushPromises()
+    expect(document.activeElement).toBe(w.find('button.cm-load-older-btn').element)
+
+    // 2. Activate again when this batch reaches the start of history (button unmounts).
+    await w.find('button.cm-load-older-btn').trigger('click')
+    await flushPromises()
+    resolveBatch2({
+      messages: [...Array.from({ length: 20 }, (_, i) => makeMsg(i + 1)), makeMsg(21)],
+      targetId: 'm-21',
+      hasOlder: false,
+      hasNewer: true,
+      changeSeq: 0,
+    })
+    await flushPromises()
+    expect(state.hasOlder.r1).toBe(false)
+    expect(w.find('button.cm-load-older-btn').exists()).toBe(false)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(scroller.contains(document.activeElement)).toBe(true)
+    w.unmount()
+  })
 })

@@ -163,11 +163,12 @@ function onAvatarError(url: string) { emit('avatar-error', url) }
 <template>
   <div v-if="hasOlder" class="cm-load-older-bar">
     <button
-      v-if="!loadingOlder"
       type="button"
       class="cm-load-older-btn"
-      @click="emit('load-older')"
-    >Load earlier messages</button>
+      :class="{ loading: loadingOlder }"
+      :aria-disabled="loadingOlder || undefined"
+      @click="!loadingOlder && emit('load-older')"
+    >{{ loadingOlder ? 'Loading earlier messages…' : 'Load earlier messages' }}</button>
   </div>
   <p v-if="!hasAnyItems" class="cm-empty">No transmissions yet. Say hello.</p>
   <template v-for="item in feedItems" :key="item.key">

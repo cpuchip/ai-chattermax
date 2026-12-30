@@ -2823,6 +2823,9 @@ async function maybeLoadOlder(force = false) {
   if (!state.hasOlder[ch]) return
   const wasViewingAround = Boolean(state.viewingAround[ch])
   const startedNearBottom = nearBottom.value
+  const restoreLoadFocus = Boolean(
+    typeof document !== 'undefined' && document.activeElement?.closest?.('.cm-load-older-btn'),
+  )
   loadingOlder.value = true
   let prevScrollHeight = 0
   let prevScrollTop = 0
@@ -2888,6 +2891,22 @@ async function maybeLoadOlder(force = false) {
           if (Math.abs(drift) > 0.5) {
             el.scrollTop += drift
           }
+        }
+      }
+    }
+    if (restoreLoadFocus && activeCh.value === ch && scroller.value === el) {
+      await nextTick()
+      const loadBtn = el.querySelector('.cm-load-older-btn') as HTMLElement | null
+      if (loadBtn) {
+        loadBtn.focus({ preventScroll: true })
+      } else {
+        const firstRow = el.querySelector('[data-msg-id]') as HTMLElement | null
+        if (firstRow) {
+          if (!firstRow.hasAttribute('tabindex')) firstRow.tabIndex = -1
+          firstRow.focus({ preventScroll: true })
+        } else {
+          if (!el.hasAttribute('tabindex')) el.tabIndex = -1
+          el.focus({ preventScroll: true })
         }
       }
     }
