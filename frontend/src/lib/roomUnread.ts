@@ -12,7 +12,7 @@ export function formatQuietUnread(count: number): string {
 
 export function formatLoudBadge(count: number, capped: boolean): string {
   if (!count || count <= 0) return ''
-  if (capped) return count > 50 ? `${count}+` : '50+'
+  if (capped || count > 50) return '50+'
   return String(count)
 }
 
