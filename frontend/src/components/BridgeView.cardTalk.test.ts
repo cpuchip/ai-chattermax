@@ -943,4 +943,85 @@ describe('Bridge card hold-to-talk (Step 1)', () => {
     actions.hydrateDrafts()
     expect(state.cardTalkDrafts[key]).toBeUndefined()
   })
+
+  it('persists cardTalkMeta and cardTalkSpoken across reload so a closed card shows in the kept-words bar with the voice mark and sends spoken=true, while reading old plain-text entries', async () => {
+    const cardA = makeCard('c-reload-closed', 'r-work', 'Winch tension')
+    const cardB = makeCard('c-other', 'r-work', 'Deck paint')
+    const boardBefore = makeOpenBoard([
+      { card: cardA, roomName: 'workshop', visibility: 'private' },
+      { card: cardB, roomName: 'workshop', visibility: 'private' },
+    ])
+    state.openBoard = boardBefore
+    const meOpenSpy = vi.spyOn(api, 'meOpen').mockResolvedValue(boardBefore)
+    vi.spyOn(api, 'bridgeConfig').mockResolvedValue({
+      enabled: true, as_of: '2026-12-30T09:00:00Z', status: 'ok', me: 'Alice', sample: false, has_more: false, items: [],
+    } as never)
+
+    const w1 = mount(BridgeView)
+    await flushPromises()
+    await w1.findAll('.cm-bridge-row').find((b) => b.text().includes('Needs an answer'))!.trigger('click')
+    await flushPromises()
+    await w1.findAll('.cm-bridge-row').find((b) => b.text().includes('Winch tension'))!.trigger('click')
+    await flushPromises()
+
+    // Speak beside the card
+    worker.nextText = 'Hold the steel shipment'
+    await w1.find('.cm-bridge-card-talk-btn').trigger('pointerdown', { button: 0, pointerId: 31 })
+    await flushPromises()
+    await w1.find('.cm-bridge-card-talk-btn').trigger('pointerup', { pointerId: 31 })
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(state.cardTalkDrafts['open-card-c-reload-closed']).toBe('Hold the steel shipment')
+    expect(state.cardTalkSpoken['open-card-c-reload-closed']).toBe(true)
+    expect(state.cardTalkMeta['open-card-c-reload-closed']?.roomId).toBe('r-work')
+    w1.unmount()
+
+    // Also plant an old plain-text entry in localStorage to prove backward compatibility
+    localStorage.setItem('cm.drafts.cardtalk.v1.u1.legacy-card', 'Legacy plain text note')
+
+    // Simulate reload + cardA closed by someone else meanwhile
+    state.cardTalkDrafts = {}
+    state.cardTalkSpoken = {}
+    state.cardTalkMeta = {}
+    actions.hydrateDrafts()
+
+    expect(state.cardTalkDrafts['legacy-card']).toBe('Legacy plain text note')
+    expect(state.cardTalkSpoken['legacy-card']).toBeUndefined()
+    expect(state.cardTalkDrafts['open-card-c-reload-closed']).toBe('Hold the steel shipment')
+    expect(state.cardTalkSpoken['open-card-c-reload-closed']).toBe(true)
+    expect(state.cardTalkMeta['open-card-c-reload-closed']?.title).toBe('Winch tension')
+    expect(state.cardTalkMeta['open-card-c-reload-closed']?.roomId).toBe('r-work')
+    expect(state.cardTalkMeta['open-card-c-reload-closed']?.roomName).toBe('workshop')
+    expect(state.cardTalkMeta['open-card-c-reload-closed']?.cardId).toBe('c-reload-closed')
+
+    const boardAfter = makeOpenBoard([{ card: cardB, roomName: 'workshop', visibility: 'private' }])
+    state.openBoard = boardAfter
+    meOpenSpy.mockResolvedValue(boardAfter)
+    const sendSpy = vi.spyOn(actions, 'sendToRoom').mockReturnValue(true)
+
+    const w2 = mount(BridgeView)
+    await flushPromises()
+
+    const keptBars = w2.findAll('.cm-bridge-panel .cm-bridge-talk-kept')
+    const winchBar = keptBars.find((el) => el.text().includes('Winch tension'))
+    expect(winchBar).toBeTruthy()
+    expect(winchBar!.text()).toContain('Hold the steel shipment')
+    expect(winchBar!.find('.cm-spoken-tag').exists()).toBe(true)
+    expect(winchBar!.find('.cm-spoken-tag').text()).toBe('by voice')
+    expect(winchBar!.find('.cm-bridge-talk-kept-send').text()).toContain('#workshop')
+
+    await winchBar!.find('.cm-bridge-talk-kept-send').trigger('click')
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledWith(
+      'r-work',
+      'Hold the steel shipment',
+      expect.objectContaining({
+        spoken: true,
+        aboutCardId: 'c-reload-closed',
+        aboutCardTitle: 'Winch tension',
+        cardTalk: true,
+      }),
+    )
+    w2.unmount()
+  })
 })

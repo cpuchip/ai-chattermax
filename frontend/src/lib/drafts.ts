@@ -38,6 +38,27 @@ export interface StoredPendingSend {
   ownerClosed?: boolean
 }
 
+export interface StoredCardTalkMeta {
+  title: string
+  roomId: string
+  roomName: string
+  cardId?: string
+  agentName?: string
+  agentHandle?: string
+}
+
+export interface StoredCardTalkDraft {
+  text: string
+  spoken?: boolean
+  meta?: StoredCardTalkMeta
+}
+
+export interface StoredCardTalkDrafts {
+  text: Record<string, string>
+  spoken: Record<string, boolean>
+  meta: Record<string, StoredCardTalkMeta>
+}
+
 export interface ChannelDraft {
   text: string
   pending: Attachment[]
@@ -435,39 +456,88 @@ export function parseCardTalkDraftKey(key: string): { userId: string; cardKey: s
   }
 }
 
-export function loadAllUserCardTalkDrafts(userId: string): Record<string, string> {
-  if (!userId || typeof localStorage === 'undefined') return {}
+function sanitizeCardTalkMeta(raw: unknown): StoredCardTalkMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  if (typeof r.title !== 'string' || typeof r.roomId !== 'string' || typeof r.roomName !== 'string') return undefined
+  const title = r.title.slice(0, 300)
+  const roomId = r.roomId.slice(0, 200)
+  const roomName = r.roomName.slice(0, 200)
+  if (!title || !roomId || !roomName) return undefined
+  const out: StoredCardTalkMeta = { title, roomId, roomName }
+  if (typeof r.cardId === 'string' && r.cardId) out.cardId = r.cardId.slice(0, 200)
+  if (typeof r.agentName === 'string' && r.agentName) out.agentName = r.agentName.slice(0, 200)
+  if (typeof r.agentHandle === 'string' && r.agentHandle) out.agentHandle = r.agentHandle.slice(0, 200)
+  return out
+}
+
+export function parseCardTalkDraftValue(raw: string | null): StoredCardTalkDraft | null {
+  if (!raw) return null
   try {
-    const out: Record<string, string> = {}
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.v === 1 && typeof parsed.text === 'string') {
+      const text = parsed.text.slice(0, MAX_TEXT_PER_CHANNEL)
+      if (!text) return null
+      const out: StoredCardTalkDraft = { text }
+      if (parsed.spoken === true) out.spoken = true
+      const meta = sanitizeCardTalkMeta(parsed.meta)
+      if (meta) out.meta = meta
+      return out
+    }
+  } catch {
+    // Legacy plain-text card-talk draft entry: fall through below.
+  }
+  const text = raw.slice(0, MAX_TEXT_PER_CHANNEL)
+  return text ? { text } : null
+}
+
+export function loadAllUserCardTalkDrafts(userId: string): StoredCardTalkDrafts {
+  const empty: StoredCardTalkDrafts = { text: {}, spoken: {}, meta: {} }
+  if (!userId || typeof localStorage === 'undefined') return empty
+  try {
+    const text: Record<string, string> = {}
+    const spoken: Record<string, boolean> = {}
+    const meta: Record<string, StoredCardTalkMeta> = {}
     let count = 0
     for (let i = 0; i < localStorage.length && count < MAX_STORED_CHANNELS; i++) {
       const k = localStorage.key(i)
       if (!k) continue
       const parsed = parseCardTalkDraftKey(k)
       if (!parsed || parsed.userId !== userId) continue
-      const raw = localStorage.getItem(k)
-      if (!raw) continue
-      const text = raw.slice(0, MAX_TEXT_PER_CHANNEL)
-      if (text) {
-        out[parsed.cardKey] = text
-        count++
-      }
+      const val = parseCardTalkDraftValue(localStorage.getItem(k))
+      if (!val) continue
+      text[parsed.cardKey] = val.text
+      if (val.spoken) spoken[parsed.cardKey] = true
+      if (val.meta) meta[parsed.cardKey] = val.meta
+      count++
     }
-    return out
+    return { text, spoken, meta }
   } catch {
-    return {}
+    return empty
   }
 }
 
-export function saveCardTalkDraft(userId: string, cardKey: string, textVal: string): void {
+export function saveCardTalkDraft(
+  userId: string,
+  cardKey: string,
+  textVal: string,
+  opts?: { spoken?: boolean; meta?: StoredCardTalkMeta },
+): void {
   if (!userId || !cardKey || typeof localStorage === 'undefined') return
   try {
     const key = cardTalkDraftKeyFor(userId, cardKey)
     const text = typeof textVal === 'string' && textVal.length > 0
       ? textVal.slice(0, MAX_TEXT_PER_CHANNEL)
       : ''
-    if (!text) localStorage.removeItem(key)
-    else localStorage.setItem(key, text)
+    if (!text) {
+      localStorage.removeItem(key)
+      return
+    }
+    const payload: Record<string, unknown> = { v: 1, text }
+    if (opts?.spoken) payload.spoken = true
+    const cleanMeta = sanitizeCardTalkMeta(opts?.meta)
+    if (cleanMeta) payload.meta = cleanMeta
+    localStorage.setItem(key, JSON.stringify(payload))
   } catch {
     // Private browsing or quota exceeded: degrade quietly.
   }

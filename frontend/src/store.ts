@@ -71,6 +71,7 @@ import {
   loadCardDraft,
   markUserPendingSendsOwnerClosed,
   parseCardTalkDraftKey,
+  parseCardTalkDraftValue,
   parseChannelDraftValue,
   parseDraftKey,
   parseThreadDraftKey,
@@ -1359,6 +1360,8 @@ function onDraftStorageEvent(e: StorageEvent) {
     state.drafts = {}
     state.threadDrafts = {}
     state.cardTalkDrafts = {}
+    state.cardTalkSpoken = {}
+    state.cardTalkMeta = {}
     state.pendingAttachments = {}
     state.expiredPictureNotice = {}
     verifiedAttachmentIds.clear()
@@ -1367,8 +1370,18 @@ function onDraftStorageEvent(e: StorageEvent) {
   if (!state.me) return
   const parsedCardTalk = parseCardTalkDraftKey(e.key)
   if (parsedCardTalk && parsedCardTalk.userId === state.me.id) {
-    if (e.newValue) state.cardTalkDrafts[parsedCardTalk.cardKey] = e.newValue
-    else delete state.cardTalkDrafts[parsedCardTalk.cardKey]
+    const next = parseCardTalkDraftValue(e.newValue)
+    if (!next) {
+      delete state.cardTalkDrafts[parsedCardTalk.cardKey]
+      delete state.cardTalkSpoken[parsedCardTalk.cardKey]
+      delete state.cardTalkMeta[parsedCardTalk.cardKey]
+    } else {
+      state.cardTalkDrafts[parsedCardTalk.cardKey] = next.text
+      if (next.spoken) state.cardTalkSpoken[parsedCardTalk.cardKey] = true
+      else delete state.cardTalkSpoken[parsedCardTalk.cardKey]
+      if (next.meta) state.cardTalkMeta[parsedCardTalk.cardKey] = next.meta
+      else delete state.cardTalkMeta[parsedCardTalk.cardKey]
+    }
     return
   }
   const parsedThread = parseThreadDraftKey(e.key)
@@ -2342,7 +2355,10 @@ export const actions = {
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
     state.threadDrafts = loadAllUserThreadDrafts(state.me.id)
-    state.cardTalkDrafts = loadAllUserCardTalkDrafts(state.me.id)
+    const storedCardTalk = loadAllUserCardTalkDrafts(state.me.id)
+    state.cardTalkDrafts = storedCardTalk.text
+    state.cardTalkSpoken = storedCardTalk.spoken
+    state.cardTalkMeta = storedCardTalk.meta
     const storedPending = loadAllUserPendingSends(state.me.id)
     const now = Date.now()
     for (const item of storedPending) {
@@ -2393,7 +2409,10 @@ export const actions = {
 
   persistCardTalkDraft(cardKey: string) {
     if (!state.me || !cardKey) return
-    saveCardTalkDraft(state.me.id, cardKey, state.cardTalkDrafts[cardKey] ?? '')
+    saveCardTalkDraft(state.me.id, cardKey, state.cardTalkDrafts[cardKey] ?? '', {
+      spoken: Boolean(state.cardTalkSpoken[cardKey]),
+      meta: state.cardTalkMeta[cardKey],
+    })
   },
 
   hasInFlightVerification(roomId: string): boolean {

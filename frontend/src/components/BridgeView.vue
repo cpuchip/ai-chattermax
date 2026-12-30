@@ -1403,7 +1403,7 @@ watch(
 
 const keptClosedCardTalks = computed(() => {
   const byId = new Map(items.value.map((i) => [i.id, i]))
-  const out: Array<{ key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string; disabledReason?: string }> = []
+  const out: Array<{ key: string; text: string; title: string; roomId: string; roomName: string; cardId?: string; agentHandle?: string; spoken: boolean; disabledReason?: string }> = []
   const panelShowingCard = !notingPause.value && !answerConflict.value
   for (const [key, raw] of Object.entries(state.cardTalkDrafts)) {
     const text = (raw ?? '').trim()
@@ -1429,6 +1429,7 @@ const keptClosedCardTalks = computed(() => {
       roomName: meta?.roomName || r?.name || generalRoom.value?.name || 'general',
       cardId: meta?.cardId,
       agentHandle: meta?.agentHandle,
+      spoken: Boolean(state.cardTalkSpoken[key]),
       disabledReason,
     })
   }
@@ -1541,7 +1542,10 @@ onBeforeUnmount(() => {
             @click.stop
           >
             <div class="cm-bridge-talk-kept-copy">
-              <strong>Your words about {{ keptClosedCardTalks[0].title }} are still here:</strong>
+              <strong>
+                Your words about {{ keptClosedCardTalks[0].title }} are still here:
+                <span v-if="keptClosedCardTalks[0].spoken" class="cm-spoken-tag" title="Transcribed from voice">by voice</span>
+              </strong>
               <span class="cm-bridge-talk-kept-txt">{{ keptClosedCardTalks[0].text }}</span>
             </div>
             <div class="cm-bridge-talk-kept-acts">
@@ -1799,7 +1803,10 @@ onBeforeUnmount(() => {
           role="status"
         >
           <div class="cm-bridge-talk-kept-copy">
-            <strong>Your words about {{ kept.title }} are still here:</strong>
+            <strong>
+              Your words about {{ kept.title }} are still here:
+              <span v-if="kept.spoken" class="cm-spoken-tag" title="Transcribed from voice">by voice</span>
+            </strong>
             <span class="cm-bridge-talk-kept-txt">{{ kept.text }}</span>
           </div>
           <div class="cm-bridge-talk-kept-acts">
