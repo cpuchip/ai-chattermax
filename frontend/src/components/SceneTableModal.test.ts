@@ -595,4 +595,78 @@ describe('SceneRoomView + SceneTableModal (Slice 2)', () => {
     wrapper.unmount()
     localStorage.clear()
   })
+
+  it('keeps the sticky note Idempotency-Key with the draft across modal close and reopen, and rotates it when text changes or after success', async () => {
+    localStorage.clear()
+    const detail = makeDetail()
+    vi.spyOn(api, 'getSceneTable').mockResolvedValue(detail)
+
+    const sentKeys: Array<{ text: string; key?: string }> = []
+    vi.spyOn(api, 'createSceneStickyNote').mockImplementation(async (_r, _t, body, idemKey) => {
+      sentKeys.push({ text: body.text, key: idemKey })
+      if (sentKeys.length === 1) throw new TypeError('Failed to fetch')
+      return { note: detail.notes[1] }
+    })
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+    const modal1 = wrapper.find('[data-testid="scene-table-modal"]')
+
+    // 1. Submit note -> lost response (Failed to fetch)
+    await modal1.find('[data-testid="sticky-note-input"]').setValue('hold the door')
+    await modal1.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    expect(sentKeys).toHaveLength(1)
+    expect(sentKeys[0].key).toBeTruthy()
+
+    // 2. Close the table modal completely and reopen it fresh
+    await modal1.find('[data-testid="table-close-btn"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="scene-table-modal"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+    const modal2 = wrapper.find('[data-testid="scene-table-modal"]')
+    expect((modal2.find('[data-testid="sticky-note-input"]').element as HTMLTextAreaElement).value).toBe('hold the door')
+
+    // 3. Submit again after reopen -> MUST reuse exact same Idempotency-Key so server deduplicates
+    await modal2.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    expect(sentKeys).toHaveLength(2)
+    expect(sentKeys[1].key).toBe(sentKeys[0].key)
+
+    // 4. After success, the stored key is cleared: submitting the same text as a new note gets a fresh key
+    await modal2.find('[data-testid="sticky-note-input"]').setValue('hold the door')
+    await modal2.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    expect(sentKeys).toHaveLength(3)
+    expect(sentKeys[2].key).toBeTruthy()
+    expect(sentKeys[2].key).not.toBe(sentKeys[0].key)
+
+    // 5. If the user closes, reopens, and edits the failed draft before retrying -> rotates key (no 409 conflict)
+    vi.spyOn(api, 'createSceneStickyNote').mockImplementationOnce(async (_r, _t, body, idemKey) => {
+      sentKeys.push({ text: body.text, key: idemKey })
+      throw new TypeError('Failed to fetch')
+    })
+    await modal2.find('[data-testid="sticky-note-input"]').setValue('draft before edit')
+    await modal2.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    const failedKey = sentKeys[3].key
+    expect(failedKey).toBeTruthy()
+
+    await modal2.find('[data-testid="table-close-btn"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+    const modal3 = wrapper.find('[data-testid="scene-table-modal"]')
+    await modal3.find('[data-testid="sticky-note-input"]').setValue('draft after edit')
+    await modal3.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    expect(sentKeys[4].key).toBeTruthy()
+    expect(sentKeys[4].key).not.toBe(failedKey)
+
+    wrapper.unmount()
+    localStorage.clear()
+  })
 })

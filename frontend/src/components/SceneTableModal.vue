@@ -136,6 +136,16 @@ function stripSentPrefix(current: string, sentRaw: string, sentTrim: string): st
   return current
 }
 
+function makeNoteFingerprint(
+  roomId: string,
+  tableId: string,
+  trimmedText: string,
+  isQuote: boolean,
+  sourceMessageId: string,
+): string {
+  return `${roomId}|${tableId}|${trimmedText}|${isQuote ? sourceMessageId : ''}`
+}
+
 function hydrateTableDraft() {
   hydratingDraft = true
   try {
@@ -144,8 +154,14 @@ function hydrateTableDraft() {
     noteText.value = saved?.text ?? ''
     quoteMode.value = Boolean(saved?.quoteMode)
     quoteMessageId.value = saved?.quoteMessageId ?? ''
-    noteIdemKey.value = ''
-    noteIdemFingerprint.value = ''
+    const fp = makeNoteFingerprint(props.room.id, props.tableId, noteText.value.trim(), quoteMode.value, quoteMessageId.value)
+    if (saved?.idempotencyKey && saved?.idempotencyFingerprint === fp) {
+      noteIdemKey.value = saved.idempotencyKey
+      noteIdemFingerprint.value = saved.idempotencyFingerprint
+    } else {
+      noteIdemKey.value = ''
+      noteIdemFingerprint.value = ''
+    }
   } finally {
     hydratingDraft = false
   }
@@ -155,10 +171,17 @@ function persistCurrentTableDraft() {
   if (hydratingDraft) return
   const uid = state.me?.id ?? ''
   if (!uid) return
+  const fp = makeNoteFingerprint(props.room.id, props.tableId, noteText.value.trim(), quoteMode.value, quoteMessageId.value)
+  if (noteIdemKey.value && noteIdemFingerprint.value !== fp) {
+    noteIdemKey.value = ''
+    noteIdemFingerprint.value = ''
+  }
   saveSceneTableDraft(uid, props.room.id, props.tableId, {
     text: noteText.value,
     quoteMode: quoteMode.value,
     quoteMessageId: quoteMessageId.value,
+    idempotencyKey: noteIdemKey.value || undefined,
+    idempotencyFingerprint: noteIdemFingerprint.value || undefined,
   })
 }
 
@@ -259,12 +282,13 @@ async function submitNote() {
   const targetRoomId = props.room.id
   const targetTableId = props.tableId
   const targetUserId = state.me?.id ?? ''
-  const fp = `${targetRoomId}|${targetTableId}|${txt}|${sentQuoteMode ? sentQuoteMessageId : ''}`
+  const fp = makeNoteFingerprint(targetRoomId, targetTableId, txt, sentQuoteMode, sentQuoteMessageId)
   if (!noteIdemKey.value || noteIdemFingerprint.value !== fp) {
     noteIdemKey.value = makeIdempotencyKey()
     noteIdemFingerprint.value = fp
   }
   const idemKey = noteIdemKey.value
+  persistCurrentTableDraft()
 
   busy.value = true
   try {

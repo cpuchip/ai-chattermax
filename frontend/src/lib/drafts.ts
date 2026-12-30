@@ -557,6 +557,8 @@ export interface StoredSceneTableDraft {
   text: string
   quoteMode?: boolean
   quoteMessageId?: string
+  idempotencyKey?: string
+  idempotencyFingerprint?: string
 }
 
 export function sceneTableDraftKeyFor(userId: string, roomId: string, tableId: string): string {
@@ -574,7 +576,16 @@ export function loadSceneTableDraft(userId: string, roomId: string, tableId: str
     const quoteMode = parsed.quoteMode === true
     const quoteMessageId = typeof parsed.quoteMessageId === 'string' ? parsed.quoteMessageId.slice(0, 200) : ''
     if (!text && !quoteMode && !quoteMessageId) return null
-    return { text, quoteMode, quoteMessageId }
+    const idempotencyKey = typeof parsed.idempotencyKey === 'string' ? parsed.idempotencyKey.trim().slice(0, 128) : ''
+    const idempotencyFingerprint = typeof parsed.idempotencyFingerprint === 'string'
+      ? parsed.idempotencyFingerprint.slice(0, MAX_TEXT_PER_CHANNEL + 512)
+      : ''
+    const out: StoredSceneTableDraft = { text, quoteMode, quoteMessageId }
+    if (idempotencyKey && idempotencyFingerprint) {
+      out.idempotencyKey = idempotencyKey
+      out.idempotencyFingerprint = idempotencyFingerprint
+    }
+    return out
   } catch {
     return null
   }
@@ -595,7 +606,16 @@ export function saveSceneTableDraft(
     if (!text && !quoteMode && !quoteMessageId) {
       localStorage.removeItem(key)
     } else {
-      localStorage.setItem(key, JSON.stringify({ text, quoteMode, quoteMessageId }))
+      const payload: StoredSceneTableDraft = { text, quoteMode, quoteMessageId }
+      const idempotencyKey = typeof draft.idempotencyKey === 'string' ? draft.idempotencyKey.trim().slice(0, 128) : ''
+      const idempotencyFingerprint = typeof draft.idempotencyFingerprint === 'string'
+        ? draft.idempotencyFingerprint.slice(0, MAX_TEXT_PER_CHANNEL + 512)
+        : ''
+      if (idempotencyKey && idempotencyFingerprint) {
+        payload.idempotencyKey = idempotencyKey
+        payload.idempotencyFingerprint = idempotencyFingerprint
+      }
+      localStorage.setItem(key, JSON.stringify(payload))
     }
   } catch {
     // Private browsing or storage quota exceeded: degrade quietly.
