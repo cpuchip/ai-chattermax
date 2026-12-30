@@ -176,6 +176,57 @@ describe('SceneRoomView gray-room mends', () => {
     wrapper.unmount()
   })
 
+  it('point 4: a drag that begins on a stage chair or table moves the picture without activating the button, while clean taps still work', async () => {
+    vi.useFakeTimers()
+    const sitSpy = vi.spyOn(actions, 'sitInChair').mockResolvedValue({ chairs: [], here: [] })
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await vi.advanceTimersByTimeAsync(250)
+    await nextTick()
+    // Zoom in so the stage is larger than the viewport and can pan freely.
+    await wrapper.find('[data-testid="scene-zoom-in"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
+    await nextTick()
+    const stage = wrapper.find('.cm-scene-stage')
+    const stageChair1 = wrapper.find('[data-testid="scene-place-chair-1"]')
+    const stageTable = wrapper.find('[data-testid="scene-place-table-ideas"]')
+
+    const beforeChairDrag = stage.attributes('style') || ''
+
+    // Touch drag starting directly on chair-1 (>15px) must move the picture and NOT sit.
+    dispatchPointer(stageChair1.element, 'pointerdown', { pointerId: 30, pointerType: 'touch', clientX: 320, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointermove', { pointerId: 30, pointerType: 'touch', clientX: 250, clientY: 520 })
+    dispatchPointer(stageChair1.element, 'pointerup', { pointerId: 30, pointerType: 'touch', clientX: 250, clientY: 520 })
+    await stageChair1.trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+    const afterChairDrag = stage.attributes('style') || ''
+    expect(afterChairDrag).not.toBe(beforeChairDrag)
+    expect(sitSpy).not.toHaveBeenCalled()
+
+    // Mouse drag starting directly on table-ideas (>6px) must move the picture and NOT focus/open the table.
+    dispatchPointer(stageTable.element, 'pointerdown', { pointerId: 31, pointerType: 'mouse', clientX: 200, clientY: 180 })
+    dispatchPointer(stageTable.element, 'pointermove', { pointerId: 31, pointerType: 'mouse', clientX: 260, clientY: 225 })
+    dispatchPointer(stageTable.element, 'pointerup', { pointerId: 31, pointerType: 'mouse', clientX: 260, clientY: 225 })
+    await stageTable.trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+    const afterTableDrag = stage.attributes('style') || ''
+    expect(afterTableDrag).not.toBe(afterChairDrag)
+    expect(wrapper.find('.cm-scene-status').exists()).toBe(false)
+
+    // Clean touch tap on chair-1 (8px wobble <= 15px) does NOT move the picture and DOES sit.
+    dispatchPointer(stageChair1.element, 'pointerdown', { pointerId: 32, pointerType: 'touch', clientX: 320, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointermove', { pointerId: 32, pointerType: 'touch', clientX: 312, clientY: 580 })
+    dispatchPointer(stageChair1.element, 'pointerup', { pointerId: 32, pointerType: 'touch', clientX: 312, clientY: 580 })
+    await stageChair1.trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+    expect(stage.attributes('style') || '').toBe(afterTableDrag)
+    expect(sitSpy).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
   it('mend 3: Remove scene asks first, explains what goes permanently, supports Cancel, and removes on confirm', async () => {
     const deleteSpy = vi.spyOn(actions, 'deleteRoomScene').mockResolvedValue(undefined)
     const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })

@@ -367,7 +367,15 @@ watch(
 )
 
 // Pointer pan & 2-finger pinch zoom (routed through sceneCamera.ts).
-type StagePointer = { x: number; y: number; startX: number; startY: number; onButton: boolean; pointerType: string }
+type StagePointer = {
+  x: number
+  y: number
+  startX: number
+  startY: number
+  onButton: boolean
+  dragging: boolean
+  pointerType: string
+}
 const activePointers = new Map<number, StagePointer>()
 let lastPinchDist = 0
 let dragMoved = false
@@ -381,10 +389,11 @@ function clearDragResetTimer() {
 }
 
 function onStagePointerDown(e: PointerEvent) {
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.cm-scene-picture-stop, .cm-scene-zoom-pill')) return
   clearDragResetTimer()
   if (activePointers.size === 0) dragMoved = false
   const pid = e.pointerId ?? 0
-  const target = e.target as HTMLElement | null
   const onButton = Boolean(target?.closest('button'))
   activePointers.set(pid, {
     x: e.clientX,
@@ -392,14 +401,16 @@ function onStagePointerDown(e: PointerEvent) {
     startX: e.clientX,
     startY: e.clientY,
     onButton,
+    dragging: !onButton,
     pointerType: e.pointerType || '',
   })
   if (activePointers.size >= 2) {
     dragMoved = true
+    for (const p of activePointers.values()) p.dragging = true
   }
-  const panPointers = [...activePointers.values()].filter((p) => !p.onButton)
-  if (panPointers.length === 2) {
-    lastPinchDist = Math.hypot(panPointers[1].x - panPointers[0].x, panPointers[1].y - panPointers[0].y)
+  const ptrs = [...activePointers.values()]
+  if (ptrs.length === 2) {
+    lastPinchDist = Math.hypot(ptrs[1].x - ptrs[0].x, ptrs[1].y - ptrs[0].y)
   }
   if (!onButton) {
     try {
@@ -418,28 +429,40 @@ function onStagePointerMove(e: PointerEvent) {
     startX: prev.startX,
     startY: prev.startY,
     onButton: prev.onButton,
+    dragging: prev.dragging,
     pointerType: e.pointerType || prev.pointerType,
   }
   const dx = next.x - prev.x
   const dy = next.y - prev.y
   const totalDist = Math.hypot(next.x - prev.startX, next.y - prev.startY)
   const buttonThreshold = next.pointerType === 'touch' ? 15 : 6
+  const crossedThreshold = !prev.dragging && totalDist > buttonThreshold
   if (prev.onButton ? totalDist > buttonThreshold : (totalDist > 4 || Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
     dragMoved = true
   }
+  if (crossedThreshold) {
+    next.dragging = true
+    try {
+      stageWrapRef.value?.setPointerCapture?.(e.pointerId)
+    } catch { /* ignore */ }
+  }
   activePointers.set(pid, next)
-  if (prev.onButton || !camCtrl) return
-  const panPointers = [...activePointers.values()].filter((p) => !p.onButton)
-  if (panPointers.length === 1) {
-    camCtrl.panBy(dx, dy)
+  if (!next.dragging || !camCtrl) return
+  const ptrs = [...activePointers.values()]
+  if (ptrs.length === 1) {
+    if (crossedThreshold) {
+      camCtrl.panBy(next.x - prev.startX, next.y - prev.startY)
+    } else {
+      camCtrl.panBy(dx, dy)
+    }
     return
   }
-  if (panPointers.length === 2 && stageWrapRef.value) {
-    const dist = Math.hypot(panPointers[1].x - panPointers[0].x, panPointers[1].y - panPointers[0].y)
+  if (ptrs.length === 2 && stageWrapRef.value) {
+    const dist = Math.hypot(ptrs[1].x - ptrs[0].x, ptrs[1].y - ptrs[0].y)
     if (lastPinchDist > 4 && dist > 4) {
       const rect = stageWrapRef.value.getBoundingClientRect()
-      const midX = (panPointers[0].x + panPointers[1].x) / 2 - rect.left
-      const midY = (panPointers[0].y + panPointers[1].y) / 2 - rect.top
+      const midX = (ptrs[0].x + ptrs[1].x) / 2 - rect.left
+      const midY = (ptrs[0].y + ptrs[1].y) / 2 - rect.top
       camCtrl.zoomAt(dist / lastPinchDist, midX, midY, false)
     }
     lastPinchDist = dist
@@ -450,8 +473,7 @@ function onStagePointerUp(e: PointerEvent) {
   const pid = e.pointerId ?? 0
   if (!activePointers.has(pid)) return
   activePointers.delete(pid)
-  const panPointers = [...activePointers.values()].filter((p) => !p.onButton)
-  if (panPointers.length < 2) lastPinchDist = 0
+  if (activePointers.size < 2) lastPinchDist = 0
   if (activePointers.size === 0 && dragMoved) {
     clearDragResetTimer()
     dragResetTimer = setTimeout(() => {
