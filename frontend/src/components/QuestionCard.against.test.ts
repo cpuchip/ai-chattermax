@@ -70,4 +70,79 @@ describe('QuestionCard suggest and against', () => {
     expect(w.find('.cm-qcard-suggest-tag').exists()).toBe(false)
     w.unmount()
   })
+
+  it('hides Waiting for names once answered or withdrawn, and filters out people who already answered', () => {
+    // 1. Open, unanswered -> shows Waiting for Bob
+    const wOpen = mount(QuestionCard, {
+      props: {
+        me: { id: 'u-bob', displayName: 'Bob' },
+        card: makeCard({
+          owner: 'Scout',
+          waitingOnIds: ['u-bob'],
+          waitingOn: [{ id: 'u-bob', name: 'Bob' }],
+          state: 'open',
+          answers: [],
+        }),
+      },
+    })
+    expect(wOpen.find('.cm-qcard-meta').text()).toContain('Waiting for Bob')
+    wOpen.unmount()
+
+    // 2. Answered (both during undo window and after notifiedAt) -> must NOT say Waiting for Bob
+    for (const extra of [
+      { pendingUntil: '2099-01-01T00:00:00Z' },
+      { notifiedAt: '2026-12-30T19:01:00Z' },
+    ]) {
+      const wAns = mount(QuestionCard, {
+        props: {
+          me: { id: 'u-bob', displayName: 'Bob' },
+          card: makeCard({
+            owner: 'Scout',
+            waitingOnIds: ['u-bob'],
+            waitingOn: [{ id: 'u-bob', name: 'Bob' }],
+            state: 'answered',
+            answers: [{ byId: 'u-bob', by: 'Bob', choice: 'Move it', note: '', at: '2026-12-30T19:00:00Z' }],
+            ...extra,
+          }),
+        },
+      })
+      expect(wAns.find('.cm-qcard-meta').text()).toContain('Asked by Scout')
+      expect(wAns.find('.cm-qcard-meta').text()).not.toContain('Waiting for')
+      wAns.unmount()
+    }
+
+    // 3. Multi-person open card: Bob answered, Alice still pending -> shows only Waiting for Alice
+    const wPartial = mount(QuestionCard, {
+      props: {
+        me: { id: 'u-bob', displayName: 'Bob' },
+        card: makeCard({
+          owner: 'Scout',
+          waitingOnIds: ['u-alice', 'u-bob'],
+          waitingOn: [{ id: 'u-alice', name: 'Alice' }, { id: 'u-bob', name: 'Bob' }],
+          state: 'open',
+          answers: [{ byId: 'u-bob', by: 'Bob', choice: 'Move it', note: '', at: '2026-12-30T19:00:00Z' }],
+        }),
+      },
+    })
+    expect(wPartial.find('.cm-qcard-meta').text()).toContain('Waiting for Alice')
+    expect(wPartial.find('.cm-qcard-meta').text()).not.toContain('Waiting for Alice, Bob')
+    expect(wPartial.find('.cm-qcard-meta').text()).not.toContain('Bob')
+    wPartial.unmount()
+
+    // 4. Withdrawn card -> must NOT say Waiting for Bob
+    const wWithdrawn = mount(QuestionCard, {
+      props: {
+        me: { id: 'u-bob', displayName: 'Bob' },
+        card: makeCard({
+          owner: 'Scout',
+          waitingOnIds: ['u-bob'],
+          waitingOn: [{ id: 'u-bob', name: 'Bob' }],
+          state: 'withdrawn',
+          answers: [],
+        }),
+      },
+    })
+    expect(wWithdrawn.find('.cm-qcard-meta').text()).not.toContain('Waiting for')
+    wWithdrawn.unmount()
+  })
 })

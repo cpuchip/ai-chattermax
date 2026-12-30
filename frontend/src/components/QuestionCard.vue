@@ -188,7 +188,14 @@ const undoSecondsLeft = computed(() => {
 })
 const canAnswer = computed(() => isWaitingOnMe.value && !myAnswer.value && props.card.state === 'open')
 const canUndo = computed(() => Boolean(myAnswer.value && !props.card.notifiedAt && props.card.state !== 'withdrawn' && (props.card.state === 'open' || undoSecondsLeft.value > 0)))
-const waitingNames = computed(() => (props.card.waitingOn ?? []).map((w) => w.name).join(', '))
+const waitingNames = computed(() => {
+  if (props.card.state !== 'open') return ''
+  const answeredIds = new Set((props.card.answers ?? []).map((a) => a.byId))
+  return (props.card.waitingOn ?? [])
+    .filter((w) => !answeredIds.has(w.id))
+    .map((w) => w.name)
+    .join(', ')
+})
 const bodyHtml = computed(() => (props.card.text ? renderMarkdown(props.card.text) : ''))
 watch(bodyHtml, () => {
   void nextTick(() => updateBodyScrollable())
