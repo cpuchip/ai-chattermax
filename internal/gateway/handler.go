@@ -731,6 +731,14 @@ func (h *Handler) handleMessage(c *Client, f clientFrame, human *store.User, per
 		}
 		h.hub.BroadcastRoomUnread(ctx, f.Channel, excludeUID, msg.Num, "add")
 	}
+	if kind == "dm" {
+		if summaries, serr := h.store.DMHumanSummaries(ctx, f.Channel); serr == nil {
+			for _, item := range summaries {
+				hasUnread := human == nil || item.UserID != human.ID
+				h.hub.SendDMAdded(item.UserID, item.Summary, hasUnread)
+			}
+		}
+	}
 	for _, nf := range notifFrames {
 		h.hub.sendToUser(nf.uid, nf.frame)
 	}

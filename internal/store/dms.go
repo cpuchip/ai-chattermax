@@ -15,6 +15,43 @@ type DMSummary struct {
 	OtherKind string `json:"otherKind"` // human | persona
 }
 
+// DMUserSummary pairs a human participant's user ID with their perspective of
+// the DM thread (naming the other party).
+type DMUserSummary struct {
+	UserID  string
+	Summary DMSummary
+}
+
+// DMHumanSummaries returns each human participant in dmID along with their
+// DMSummary view (naming the other party).
+func (s *Store) DMHumanSummaries(ctx context.Context, dmID string) ([]DMUserSummary, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT me.user_id::text, d.id, d.kind,
+		       COALESCE(op.id::text, ou.id::text)                        AS other_id,
+		       COALESCE(op.display_name, ou.display_name, '(unknown)')   AS other_name,
+		       CASE WHEN op.id IS NOT NULL THEN 'persona' ELSE 'human' END AS other_kind
+		FROM dms d
+		JOIN dm_participants me    ON me.dm_id = d.id AND me.user_id IS NOT NULL
+		JOIN dm_participants other ON other.dm_id = d.id
+		                          AND (other.user_id IS DISTINCT FROM me.user_id)
+		LEFT JOIN users    ou ON ou.id = other.user_id
+		LEFT JOIN personas op ON op.id = other.persona_id
+		WHERE d.id = $1`, dmID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DMUserSummary
+	for rows.Next() {
+		var item DMUserSummary
+		if err := rows.Scan(&item.UserID, &item.Summary.ID, &item.Summary.Kind, &item.Summary.OtherID, &item.Summary.OtherName, &item.Summary.OtherKind); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // DMOtherPersonaID returns the persona participant id in a DM thread other than
 // senderID, or "" if the DM has no other persona participant.
 func (s *Store) DMOtherPersonaID(ctx context.Context, dmID, senderID string) (string, error) {

@@ -27,6 +27,10 @@ function roomQuietCount(roomId: string): number {
   return state.roomUnread[roomId] ?? 0
 }
 
+function dmUnreadCount(dmId: string): number {
+  return state.dmUnread[dmId] ?? 0
+}
+
 function showRoomDraft(roomId: string, isCurrent: boolean): boolean {
   if (!hasChannelDraft(roomId, isCurrent)) return false
   const signs = (roomQuietCount(roomId) > 0 ? 1 : 0) + (roomLoudEntry(roomId) ? 1 : 0)
@@ -345,16 +349,25 @@ onBeforeUnmount(() => {
       </div>
       <button
         v-for="d in state.dms" :key="d.id"
-        type="button" class="cm-pill" :class="{ active: d.id === state.currentDMId && state.ui.view === 'chat' }"
+        type="button" class="cm-pill"
+        :class="{ active: d.id === state.currentDMId && state.ui.view === 'chat', 'has-unread': dmUnreadCount(d.id) > 0 }"
         @click="actions.selectDM(d.id)"
       >
         <span class="ico">{{ d.otherKind === 'persona' ? '◆' : '@' }}</span>
         <span class="cm-pill-label">{{ d.otherName }}</span>
-        <span
-          v-if="hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')"
-          class="cm-draft-badge"
-          title="Unsent draft"
-        >draft</span>
+        <span v-if="dmUnreadCount(d.id) > 0 || hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')" class="cm-pill-badges">
+          <span
+            v-if="hasChannelDraft(d.id, d.id === state.currentDMId && state.ui.view === 'chat')"
+            class="cm-draft-badge"
+            title="Unsent draft"
+          >draft</span>
+          <span
+            v-if="dmUnreadCount(d.id) > 0"
+            class="cm-room-unread-count"
+            aria-hidden="true"
+          >{{ formatQuietUnread(dmUnreadCount(d.id)) }}</span>
+        </span>
+        <span v-if="dmUnreadCount(d.id) > 0" class="sr-only">, {{ formatQuietUnread(dmUnreadCount(d.id)) }} unread</span>
       </button>
       <p v-if="dmErr" class="cm-rempty cm-err-inline">{{ dmErr }}</p>
     </div>

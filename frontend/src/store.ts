@@ -375,8 +375,18 @@ function ensureReadFlushListeners() {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) flushPendingRoomReadMarks(true)
+      else if (state.currentDMId && isDMVisibleToUser(state.currentDMId)) {
+        delete state.dmUnread[state.currentDMId]
+      }
     })
   }
+}
+
+function isDMVisibleToUser(dmId: string): boolean {
+  if (!dmId || state.ui.view !== 'chat' || state.currentDMId !== dmId) return false
+  if (state.shipOpen || state.ui.drawer) return false
+  if (typeof document !== 'undefined' && document.hidden) return false
+  return true
 }
 
 export const LIVE_MESSAGE_LIMIT = 300
@@ -423,6 +433,7 @@ interface State {
   roomNotifPrefs: Record<string, RoomNotificationPref>
   roomNotifOpen: boolean
   roomUnread: Record<string, number>
+  dmUnread: Record<string, number>
   roomReadMarks: Record<string, { hasMark: boolean; lastReadNum: number; lastReadId: string }>
   openBoard: OpenBoard | null
   openAllWaitingCount: number
@@ -532,6 +543,7 @@ export const state = reactive<State>({
   roomNotifPrefs: {},
   roomNotifOpen: false,
   roomUnread: {},
+  dmUnread: {},
   roomReadMarks: {},
   openBoard: null,
   openAllWaitingCount: 0,
@@ -2030,6 +2042,7 @@ function ensureGateway() {
           if (state.currentServerId) {
             void actions.refreshServerState(state.currentServerId)
           }
+          void api.listDMs().then((dms) => { if (state.me) state.dms = dms }).catch(() => {})
           void actions.loadMeOpen()
           void refreshNotificationsQuiet()
           if (state.filesEnabled && state.currentServerId) {
@@ -2227,6 +2240,9 @@ function ensureGateway() {
       }
       void actions.refreshServerState(state.currentServerId)
       scheduleRefreshMeOpen(0)
+    },
+    onDMAdded: (dm, hasUnread) => {
+      actions.applyDMAdded(dm, hasUnread)
     },
     onRoomUnread: (serverId, ch, op, messageNum) => {
       applyRoomUnreadEvent(serverId, ch, op, messageNum)
@@ -2665,6 +2681,7 @@ export const actions = {
     lastSentSceneFocus = null
     state.me = null
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
+    state.dmUnread = {}
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
     state.drafts = {}; state.threadDrafts = {}; state.unsentIds = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
     resetAllPendingSends()
@@ -3079,6 +3096,7 @@ export const actions = {
 
   selectDM(id: string) {
     state.currentDMId = id
+    delete state.dmUnread[id]
     state.activePicture = null
     state.pinsOpen = false
     state.roomNotifOpen = false
@@ -3345,9 +3363,27 @@ export const actions = {
     try { state.registry = await api.registry(state.currentServerId) } catch { /* ignore */ }
   },
 
+  applyDMAdded(dm: DMSummary, hasUnread: boolean) {
+    if (!state.me || !dm?.id) return
+    const idx = state.dms.findIndex((d) => d.id === dm.id)
+    if (idx === -1) {
+      state.dms.unshift(dm)
+    } else {
+      state.dms.splice(idx, 1, dm)
+      if (hasUnread && idx > 0) {
+        state.dms.splice(idx, 1)
+        state.dms.unshift(dm)
+      }
+    }
+    if (hasUnread && !isDMVisibleToUser(dm.id)) {
+      state.dmUnread[dm.id] = Math.min(100, (state.dmUnread[dm.id] ?? 0) + 1)
+    }
+  },
+
   async deleteDM(id: string) {
     await api.deleteDM(id)
     state.dms = state.dms.filter((d) => d.id !== id)
+    delete state.dmUnread[id]
     delete state.messages[id]
     delete state.drafts[id]
     delete state.pendingAttachments[id]

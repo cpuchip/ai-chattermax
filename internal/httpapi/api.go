@@ -33,6 +33,7 @@ type AccessSyncer interface {
 	UnsubscribePersonaChannel(personaID, channel string)
 	UnsubscribeUserChannel(userID, channel string)
 	SendRoomAdded(userID string, room store.Room)
+	SendDMAdded(userID string, dm store.DMSummary, hasUnread bool)
 	SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int, countedToNum int64)
 	BroadcastRoomMembersChanged(roomID string)
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
@@ -1224,6 +1225,13 @@ func (a *API) openDM(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+		if a.syncer != nil {
+			if summaries, serr := a.store.DMHumanSummaries(r.Context(), dm.ID); serr == nil {
+				for _, item := range summaries {
+					a.syncer.SendDMAdded(item.UserID, item.Summary, false)
+				}
+			}
+		}
 		writeJSON(w, 200, dm)
 	case "user_user":
 		if _, ok := a.member(w, r, in.ServerID, u.ID); !ok {
@@ -1237,6 +1245,13 @@ func (a *API) openDM(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
+		}
+		if a.syncer != nil {
+			if summaries, serr := a.store.DMHumanSummaries(r.Context(), dm.ID); serr == nil {
+				for _, item := range summaries {
+					a.syncer.SendDMAdded(item.UserID, item.Summary, false)
+				}
+			}
 		}
 		writeJSON(w, 200, dm)
 	default:

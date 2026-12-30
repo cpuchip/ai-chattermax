@@ -567,6 +567,27 @@ func (h *Hub) SendRoomAdded(userID string, room store.Room) {
 	h.sendToUser(userID, marshal(roomAddedFrame{Type: "room.added", Room: room}))
 }
 
+// SendDMAdded notifies a human user's open connections about a DM thread
+// (newly opened or incoming DM message) so it appears in their sidebar live
+// without a browser reload. Strictly human connections for userID only.
+func (h *Hub) SendDMAdded(userID string, dm store.DMSummary, hasUnread bool) {
+	if userID == "" || dm.ID == "" {
+		return
+	}
+	payload := marshal(dmAddedFrame{Type: "dm.added", DM: dm, HasUnread: hasUnread})
+	h.mu.RLock()
+	targets := make([]*Client, 0, 2)
+	for c := range h.clients {
+		if c.who.Kind == "human" && c.who.ID == userID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
 // SetRoomAccessFilter wires the per-room human-access filter used for
 // room-level live unread frames (identical access predicate to UserCanAccessRoom).
 func (h *Hub) SetRoomAccessFilter(fn func(ctx context.Context, roomID string, userIDs []string) (string, []string, error)) {

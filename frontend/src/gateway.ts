@@ -1,6 +1,6 @@
 // Gateway client: one multiplexed WebSocket to /gateway. Reconnects with backoff
 // and re-subscribes to the channels it had open.
-import type { CardView, ChairSeat, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, ScenePerson, SubPersona, TaskView, ThreadSummary } from './api'
+import type { CardView, ChairSeat, DMSummary, GifSendItem, InitiativeRound, Message, Notification, Participant, PersonaRoomGrant, PictureNote, Room, RoomPin, RoomStop, ScenePerson, SubPersona, TaskView, ThreadSummary } from './api'
 import type { ShipState } from './lib/ship'
 
 export interface ServerNotice {
@@ -36,6 +36,7 @@ export interface GatewayHandlers {
   onUserAvatar?: (userId: string, avatarUrl: string) => void
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number, peopleOnly?: boolean) => void
   onRoomAdded?: (room: Room) => void
+  onDMAdded?: (dm: DMSummary, hasUnread: boolean) => void
   onRoomUnread?: (serverId: string, channel: string, op: 'add' | 'remove', messageNum: number) => void
   onRoomRead?: (serverId: string, channel: string, lastReadNum: number, lastReadId: string, unreadCount: number, countedToNum: number) => void
   onUnsubscribed?: (channel: string) => void
@@ -417,6 +418,11 @@ export class Gateway {
       case 'room.added':
         if (f.room && typeof f.room.id === 'string') {
           this.handlers.onRoomAdded?.(f.room as Room)
+        }
+        break
+      case 'dm.added':
+        if (f.dm && typeof f.dm.id === 'string') {
+          this.handlers.onDMAdded?.(f.dm as DMSummary, Boolean(f.hasUnread))
         }
         break
       case 'room.unread':
