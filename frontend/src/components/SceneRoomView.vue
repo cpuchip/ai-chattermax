@@ -22,6 +22,7 @@ const brokenLayers = reactive<Record<string, boolean>>({})
 const selectedPlace = ref<string>('')
 const placeStatusMsg = ref<string>('')
 const STOP_FAILED_MSG = 'The agents are NOT stopped. Try again.'
+const STOP_TOO_FAILED_MSG = 'Could not add your stop. Try again.'
 const actionBusy = ref(false)
 const workBusy = ref(false)
 const workErr = ref('')
@@ -140,6 +141,7 @@ const stopBannerText = computed(() => {
 // Stop only ever stops: repeated taps on Stop can never resume agents.
 async function stopAgents() {
   if (!state.me || workBusy.value || !canPressStop.value) return
+  const alreadyStopped = isWorkingStopped.value
   workBusy.value = true
   workErr.value = ''
   try {
@@ -147,7 +149,7 @@ async function stopAgents() {
     workErr.value = ''
     chairErr.value = ''
   } catch {
-    workErr.value = STOP_FAILED_MSG
+    workErr.value = alreadyStopped ? STOP_TOO_FAILED_MSG : STOP_FAILED_MSG
   } finally {
     workBusy.value = false
   }
@@ -169,7 +171,7 @@ async function resumeAgents() {
 }
 
 watch(myStop, (s) => {
-  if (s && workErr.value === STOP_FAILED_MSG) {
+  if (s && (workErr.value === STOP_FAILED_MSG || workErr.value === STOP_TOO_FAILED_MSG)) {
     workErr.value = ''
   }
 })
@@ -390,7 +392,7 @@ function clearDragResetTimer() {
 
 function onStagePointerDown(e: PointerEvent) {
   const target = e.target as HTMLElement | null
-  if (target?.closest('.cm-scene-picture-stop, .cm-scene-zoom-pill')) return
+  if (target?.closest('.cm-scene-picture-stop, .cm-scene-zoom-pill, .cm-scene-viewport-status')) return
   clearDragResetTimer()
   if (activePointers.size === 0) dragMoved = false
   const pid = e.pointerId ?? 0
@@ -573,6 +575,11 @@ async function standUp() {
   } finally {
     actionBusy.value = false
   }
+}
+
+function chairLabel(chairName?: string): string {
+  if (!chairName) return ''
+  return sceneDef.value.places.find((p) => p.name === chairName)?.label || chairName
 }
 
 function chairButtonText(p: ScenePlace): string {
@@ -788,6 +795,10 @@ const stageTransform = computed(() =>
           >{{ resumeActionLabel }}</button>
         </div>
 
+        <div v-if="placeStatusMsg && !showList" class="cm-scene-viewport-status" data-testid="scene-viewport-status" role="status" aria-live="polite">
+          <span>{{ placeStatusMsg }}</span>
+        </div>
+
         <div v-if="isPhoneLayout" class="cm-scene-zoom-pill" data-testid="scene-zoom-pill" role="group" aria-label="Room zoom controls">
           <button type="button" class="cm-scene-btn" data-testid="scene-zoom-in" aria-label="Zoom in" @click="zoomIn">+</button>
           <button type="button" class="cm-scene-btn" data-testid="scene-zoom-out" aria-label="Zoom out" @click="zoomOut">−</button>
@@ -921,8 +932,8 @@ const stageTransform = computed(() =>
             <li v-for="person in connectedPeople" :key="'h-' + person.id" class="cm-scene-li">
               <span class="cm-scene-who-name">{{ person.name }}</span>
               <span class="cm-scene-who-meta">
-                <template v-if="person.state === 'reconnecting'">reconnecting ({{ person.chair }})</template>
-                <template v-else-if="person.chair">sitting in {{ person.chair }}<template v-if="person.away"> · away</template></template>
+                <template v-if="person.state === 'reconnecting'">reconnecting ({{ chairLabel(person.chair) }})</template>
+                <template v-else-if="person.chair">sitting in {{ chairLabel(person.chair) }}<template v-if="person.away"> · away</template></template>
                 <template v-else-if="person.away">here · away</template>
                 <template v-else>here</template>
               </span>

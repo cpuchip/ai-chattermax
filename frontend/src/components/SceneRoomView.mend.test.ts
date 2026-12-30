@@ -262,6 +262,65 @@ describe('SceneRoomView gray-room mends', () => {
 
     wrapper.unmount()
   })
+
+  it('point 6: tapping a table in phone room view shows status inside the viewport, uses chair label in list, and differentiates Stop too failure', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width: 820px'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    state.roomScenes['room-1'].scene!.places.push({
+      name: 'table-pictures',
+      kind: 'table',
+      x: 10,
+      y: 268,
+      w: 172,
+      h: 372,
+      z: 10,
+      label: 'Pictures',
+      open: false,
+    })
+    const workSpy = vi.spyOn(actions, 'updateRoomWork').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const wrapper = mount(SceneRoomView, {
+      props: {
+        room: makeRoom({
+          workingPaused: true,
+          stops: [{ userId: 'u-bob', name: 'Bob', stoppedAt: '2026-12-30T00:00:00Z' }],
+        }),
+      },
+    })
+    await nextTick()
+
+    // In the list, Bob's seat uses the chair label ("Chair 2"), not the raw id ("chair-2").
+    expect(wrapper.find('[data-testid="scene-list"]').text()).toContain('sitting in Chair 2')
+    expect(wrapper.find('[data-testid="scene-list"]').text()).not.toContain('sitting in chair-2')
+
+    // Failing "Stop too" while Bob's stop already stands must NOT falsely claim agents are not stopped.
+    await wrapper.find('[data-testid="scene-stop-btn"]').trigger('click')
+    await Promise.resolve()
+    await nextTick()
+    expect(workSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.cm-scene-alerts').text()).toContain('Could not add your stop. Try again.')
+    expect(wrapper.find('.cm-scene-alerts').text()).not.toContain('The agents are NOT stopped')
+
+    // Switch to phone room picture (list is hidden) and tap open + dark tables.
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="scene-list"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="scene-place-table-ideas"]').trigger('click')
+    await nextTick()
+    const vpStatus = wrapper.find('[data-testid="scene-viewport-status"]')
+    expect(vpStatus.exists()).toBe(true)
+    expect(vpStatus.text()).toContain('Ideas: open table.')
+
+    await wrapper.find('[data-testid="scene-place-table-pictures"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="scene-viewport-status"]').text()).toContain('Pictures: not in use yet.')
+
+    wrapper.unmount()
+  })
 })
 
 describe('store scene.focus tracking (mend 2)', () => {
