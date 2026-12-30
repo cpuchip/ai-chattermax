@@ -633,7 +633,7 @@ function applyReactionEvent(
   ch: string,
   messageId: string,
   emoji: string,
-  op: 'add' | 'remove',
+  op: string,
   who: { id: string; name: string; kind: string },
   emojiName?: string,
 ) {
