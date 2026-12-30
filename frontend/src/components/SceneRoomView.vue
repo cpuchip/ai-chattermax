@@ -1405,7 +1405,7 @@ const stageTransform = computed(() =>
             type="button"
             class="cm-unsent-btn cm-scene-btn"
             data-testid="scene-unsent-putback"
-            @click="actions.putBackUnsent(m.id)"
+            @click="actions.putBackUnsent(m.id, { singleLine: true })"
           >Put it back</button>
         </div>
       </div>

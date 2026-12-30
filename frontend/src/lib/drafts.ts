@@ -7,6 +7,7 @@ export const DRAFT_KEY_PREFIX = 'cm.drafts.v1.'
 export const THREAD_DRAFT_KEY_PREFIX = 'cm.drafts.thread.v1.'
 export const CARD_DRAFT_KEY_PREFIX = 'cm.drafts.card.v1.'
 export const CARD_TALK_DRAFT_KEY_PREFIX = 'cm.drafts.cardtalk.v1.'
+export const SCENE_TABLE_DRAFT_KEY_PREFIX = 'cm.drafts.scenetable.v1.'
 export const UNSENT_DRAFT_KEY_PREFIX = 'cm.drafts.unsent.v1.'
 export const EXPIRED_PICTURE_MESSAGE = 'The picture waited too long, please add it again'
 
@@ -552,13 +553,71 @@ export function clearCardTalkDraftStorage(userId: string, cardKey: string): void
   }
 }
 
+export interface StoredSceneTableDraft {
+  text: string
+  quoteMode?: boolean
+  quoteMessageId?: string
+}
+
+export function sceneTableDraftKeyFor(userId: string, roomId: string, tableId: string): string {
+  return `${SCENE_TABLE_DRAFT_KEY_PREFIX}${encodeURIComponent(userId)}.${encodeURIComponent(roomId)}.${encodeURIComponent(tableId)}`
+}
+
+export function loadSceneTableDraft(userId: string, roomId: string, tableId: string): StoredSceneTableDraft | null {
+  if (!userId || !roomId || !tableId || typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(sceneTableDraftKeyFor(userId, roomId, tableId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const text = typeof parsed.text === 'string' ? parsed.text.slice(0, MAX_TEXT_PER_CHANNEL) : ''
+    const quoteMode = parsed.quoteMode === true
+    const quoteMessageId = typeof parsed.quoteMessageId === 'string' ? parsed.quoteMessageId.slice(0, 200) : ''
+    if (!text && !quoteMode && !quoteMessageId) return null
+    return { text, quoteMode, quoteMessageId }
+  } catch {
+    return null
+  }
+}
+
+export function saveSceneTableDraft(
+  userId: string,
+  roomId: string,
+  tableId: string,
+  draft: StoredSceneTableDraft,
+): void {
+  if (!userId || !roomId || !tableId || typeof localStorage === 'undefined') return
+  try {
+    const key = sceneTableDraftKeyFor(userId, roomId, tableId)
+    const text = typeof draft.text === 'string' ? draft.text.slice(0, MAX_TEXT_PER_CHANNEL) : ''
+    const quoteMode = draft.quoteMode === true
+    const quoteMessageId = typeof draft.quoteMessageId === 'string' ? draft.quoteMessageId.slice(0, 200) : ''
+    if (!text && !quoteMode && !quoteMessageId) {
+      localStorage.removeItem(key)
+    } else {
+      localStorage.setItem(key, JSON.stringify({ text, quoteMode, quoteMessageId }))
+    }
+  } catch {
+    // Private browsing or storage quota exceeded: degrade quietly.
+  }
+}
+
+export function clearSceneTableDraft(userId: string, roomId: string, tableId: string): void {
+  if (!userId || !roomId || !tableId || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(sceneTableDraftKeyFor(userId, roomId, tableId))
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
 export function clearAllDeviceDrafts(): void {
   if (typeof localStorage === 'undefined') return
   try {
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(THREAD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_TALK_DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
+      if (k && (k.startsWith(DRAFT_KEY_PREFIX) || k.startsWith(THREAD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_DRAFT_KEY_PREFIX) || k.startsWith(CARD_TALK_DRAFT_KEY_PREFIX) || k.startsWith(SCENE_TABLE_DRAFT_KEY_PREFIX) || k.startsWith(UNSENT_DRAFT_KEY_PREFIX))) toRemove.push(k)
     }
     for (const k of toRemove) localStorage.removeItem(k)
   } catch {

@@ -1031,11 +1031,12 @@ function findMatchingRecord(map: Map<string, PendingSendRecord>, ch: string, msg
   return undefined
 }
 
-function appendBehindDraft(existing: string, added: string): string {
-  if (!added) return existing
-  if (!existing) return added
-  if (/\s$/.test(existing)) return existing + added
-  return `${existing}\n${added}`
+function appendBehindDraft(existing: string, added: string, sep: '\n' | ' ' = '\n'): string {
+  const cleanAdded = sep === ' ' ? added.replace(/\r?\n+/g, ' ').trim() : added
+  if (!cleanAdded) return existing
+  if (!existing) return cleanAdded
+  if (/\s$/.test(existing)) return existing + cleanAdded
+  return `${existing}${sep}${cleanAdded}`
 }
 
 const loadingOlderChannels = new Set<string>()
@@ -4044,7 +4045,7 @@ export const actions = {
     })
     gateway?.send(roomId, text, undefined, undefined, { threadRootId: rootId, echo: true, spoken: isSpoken || undefined })
   },
-  putBackUnsent(localId: string) {
+  putBackUnsent(localId: string, opts?: { singleLine?: boolean }) {
     const rec = pendingSends.get(localId)
     if (!rec) return
     clearPendingSend(localId)
@@ -4068,7 +4069,11 @@ export const actions = {
       if (idx !== -1) list.splice(idx, 1)
     }
     if (rec.body) {
-      state.drafts[rec.channel] = appendBehindDraft(state.drafts[rec.channel] ?? '', rec.body)
+      state.drafts[rec.channel] = appendBehindDraft(
+        state.drafts[rec.channel] ?? '',
+        rec.body,
+        opts?.singleLine ? ' ' : '\n',
+      )
     }
     if (rec.attachments.length > 0) {
       const curAtts = (state.pendingAttachments[rec.channel] ||= [])
@@ -4782,8 +4787,9 @@ export const actions = {
     roomId: string,
     table: string,
     body: { text: string; saidByKind?: 'human' | 'persona'; saidById?: string; sourceMessage?: string },
+    idempotencyKey?: string,
   ) {
-    const res = await api.createSceneStickyNote(roomId, table, body)
+    const res = await api.createSceneStickyNote(roomId, table, body, idempotencyKey)
     await this.loadSceneTable(roomId, table)
     return res.note
   },

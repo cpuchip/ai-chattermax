@@ -854,3 +854,97 @@ func TestSceneTableReviewMends(t *testing.T) {
 		}
 	})
 }
+
+func TestSceneStickyNoteIdempotencyKey(t *testing.T) {
+	env, cleanup := setupSceneEnv(t)
+	defer cleanup()
+	setupSceneWithTables(t, env)
+	ctx := context.Background()
+	srv, tokens, room, helperKey := env.srv, env.tokens, env.room, env.helperKey
+	tablePath := "/api/rooms/" + room.ID + "/scene/tables/table-ideas/notes"
+
+	postWithKey := func(tok, bearer, idemKey string, body any) (*http.Response, []byte) {
+		var buf strings.Builder
+		_ = json.NewEncoder(&buf).Encode(body)
+		req, err := http.NewRequest("POST", srv.URL+tablePath, strings.NewReader(buf.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: tok})
+			req.Header.Set("Origin", srv.URL)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if idemKey != "" {
+			req.Header.Set("Idempotency-Key", idemKey)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var raw []byte
+		raw, _ = json.Marshal(nil)
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		raw, _ = json.Marshal(out)
+		return resp, raw
+	}
+
+	// 1) Invalid Idempotency-Key -> 400
+	r, _ := postWithKey(tokens["alice"], "", "short", map[string]any{"text": "First thought"})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid Idempotency-Key: got %d want 400", r.StatusCode)
+	}
+
+	// 2) Human retry with same Idempotency-Key + same text -> replays exact same note, 1 row in DB!
+	r1, b1 := postWithKey(tokens["alice"], "", "idem-sticky-human-0001", map[string]any{"text": "First thought"})
+	if r1.StatusCode != http.StatusCreated {
+		t.Fatalf("first POST: got %d body=%s", r1.StatusCode, string(b1))
+	}
+	var n1 struct{ Note store.SceneStickyNote }
+	_ = json.Unmarshal(b1, &n1)
+
+	r2, b2 := postWithKey(tokens["alice"], "", "idem-sticky-human-0001", map[string]any{"text": "First thought"})
+	if r2.StatusCode != http.StatusCreated {
+		t.Fatalf("retry POST: got %d body=%s", r2.StatusCode, string(b2))
+	}
+	var n2 struct{ Note store.SceneStickyNote }
+	_ = json.Unmarshal(b2, &n2)
+	if n1.Note.ID == "" || n2.Note.ID != n1.Note.ID {
+		t.Fatalf("retry created a second note: first=%q retry=%q", n1.Note.ID, n2.Note.ID)
+	}
+	var cnt int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM scene_sticky_notes WHERE room_id=$1::uuid`, room.ID).Scan(&cnt); err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 1 {
+		t.Fatalf("expected 1 sticky note after idempotent retry, got %d", cnt)
+	}
+
+	// 3) Same Idempotency-Key with different text -> 409 Conflict
+	r3, _ := postWithKey(tokens["alice"], "", "idem-sticky-human-0001", map[string]any{"text": "Different thought"})
+	if r3.StatusCode != http.StatusConflict {
+		t.Fatalf("same Idempotency-Key different text: got %d want 409", r3.StatusCode)
+	}
+
+	// 4) Agent retry with same Idempotency-Key -> replays exact same faint note, 2 rows total!
+	ra1, ba1 := postWithKey("", helperKey, "idem-sticky-agent-0001", map[string]any{"text": "Agent thought"})
+	var na1 struct{ Note store.SceneStickyNote }
+	_ = json.Unmarshal(ba1, &na1)
+	ra2, ba2 := postWithKey("", helperKey, "idem-sticky-agent-0001", map[string]any{"text": "Agent thought"})
+	var na2 struct{ Note store.SceneStickyNote }
+	_ = json.Unmarshal(ba2, &na2)
+	if ra1.StatusCode != http.StatusCreated || ra2.StatusCode != http.StatusCreated || na1.Note.ID != na2.Note.ID {
+		t.Fatalf("agent idempotent retry failed: s1=%d id1=%q s2=%d id2=%q", ra1.StatusCode, na1.Note.ID, ra2.StatusCode, na2.Note.ID)
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM scene_sticky_notes WHERE room_id=$1::uuid`, room.ID).Scan(&cnt); err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 2 {
+		t.Fatalf("expected 2 sticky notes total after agent retry, got %d", cnt)
+	}
+}

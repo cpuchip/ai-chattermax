@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { state, actions } from '../store'
-import type { ApiError, Room, SceneStickyNote, SceneTableDetail } from '../api'
+import { makeIdempotencyKey, type ApiError, type Room, type SceneStickyNote, type SceneTableDetail } from '../api'
+import { clearSceneTableDraft, loadSceneTableDraft, saveSceneTableDraft } from '../lib/drafts'
 
 const props = defineProps<{
   room: Room
@@ -24,15 +25,19 @@ const busy = ref(false)
 const errMsg = ref('')
 const infoMsg = ref('')
 
-// Sticky note composer state
+// Sticky note composer state (persisted per person and table)
 const noteText = ref('')
 const quoteMode = ref(false)
 const quoteMessageId = ref('')
+const noteIdemKey = ref('')
+const noteIdemFingerprint = ref('')
+let hydratingDraft = false
 
 // Inline edit state for a note
 const editingNoteId = ref('')
 const editingText = ref('')
 const editingVersion = ref(0)
+const editConflictNote = ref<SceneStickyNote | null>(null)
 
 // Available items from this channel to place on the table by reference (never copied)
 const roomPictures = computed(() => {
@@ -93,12 +98,76 @@ function formatShortTime(iso?: string): string {
   }
 }
 
+function friendlyTableError(
+  err: unknown,
+  kind: 'note' | 'edit' | 'confirm' | 'item' | 'remove' | 'load',
+): string {
+  const apiErr = err as ApiError | undefined
+  const raw = typeof apiErr?.message === 'string' ? apiErr.message.trim() : ''
+  const isNetwork =
+    (!apiErr?.status &&
+      (err instanceof TypeError ||
+        apiErr?.isTimeout ||
+        /failed to fetch|networkerror|load failed|network request failed|timed out|abort/i.test(raw))) ||
+    Boolean(apiErr?.isTimeout)
+  if (isNetwork) {
+    if (kind === 'note' || kind === 'edit') return 'No answer from the server. Your words are still here.'
+    if (kind === 'load') return 'No answer from the server. Try opening this table again when the line is back.'
+    return 'No answer from the server. Try again when the line is back.'
+  }
+  if (raw && !/failed to fetch/i.test(raw)) return raw
+  if (kind === 'note') return 'Could not add sticky note.'
+  if (kind === 'edit') return 'Could not update note.'
+  if (kind === 'confirm') return 'Could not confirm note.'
+  if (kind === 'item') return 'Could not place on table.'
+  if (kind === 'remove') return 'Could not take off table.'
+  return 'Could not load table.'
+}
+
+function stripSentPrefix(current: string, sentRaw: string, sentTrim: string): string {
+  if (current.trim() === sentTrim) return ''
+  if (sentRaw && current.startsWith(sentRaw)) {
+    return current.slice(sentRaw.length).trimStart()
+  }
+  const leadTrimmed = current.trimStart()
+  if (sentTrim && leadTrimmed.startsWith(sentTrim)) {
+    return leadTrimmed.slice(sentTrim.length).trimStart()
+  }
+  return current
+}
+
+function hydrateTableDraft() {
+  hydratingDraft = true
+  try {
+    const uid = state.me?.id ?? ''
+    const saved = uid ? loadSceneTableDraft(uid, props.room.id, props.tableId) : null
+    noteText.value = saved?.text ?? ''
+    quoteMode.value = Boolean(saved?.quoteMode)
+    quoteMessageId.value = saved?.quoteMessageId ?? ''
+    noteIdemKey.value = ''
+    noteIdemFingerprint.value = ''
+  } finally {
+    hydratingDraft = false
+  }
+}
+
+function persistCurrentTableDraft() {
+  if (hydratingDraft) return
+  const uid = state.me?.id ?? ''
+  if (!uid) return
+  saveSceneTableDraft(uid, props.room.id, props.tableId, {
+    text: noteText.value,
+    quoteMode: quoteMode.value,
+    quoteMessageId: quoteMessageId.value,
+  })
+}
+
 async function refresh() {
   errMsg.value = ''
   try {
     await actions.loadSceneTable(props.room.id, props.tableId)
   } catch (err) {
-    errMsg.value = (err as Error).message || 'Could not load table'
+    errMsg.value = friendlyTableError(err, 'load')
   }
 }
 
@@ -111,6 +180,7 @@ function onKeydown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  hydrateTableDraft()
   void refresh()
 })
 
@@ -118,13 +188,15 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
 })
 
-watch(() => [props.room.id, props.tableId], () => {
+watch(() => [noteText.value, quoteMode.value, quoteMessageId.value], () => {
+  persistCurrentTableDraft()
+})
+
+watch(() => [props.room.id, props.tableId, state.me?.id ?? ''], () => {
   showHistory.value = false
   showAddPicker.value = false
-  editingNoteId.value = ''
-  noteText.value = ''
-  quoteMode.value = false
-  quoteMessageId.value = ''
+  cancelEdit()
+  hydrateTableDraft()
   errMsg.value = ''
   infoMsg.value = ''
   void refresh()
@@ -140,7 +212,7 @@ async function addItem(refKind: 'picture' | 'question' | 'task', refId: string) 
     infoMsg.value = 'Placed on table.'
     showAddPicker.value = false
   } catch (err) {
-    errMsg.value = (err as ApiError).message || 'Could not place on table'
+    errMsg.value = friendlyTableError(err, 'item')
   } finally {
     busy.value = false
   }
@@ -155,23 +227,26 @@ async function takeOffItem(itemId: string) {
     await actions.removeSceneTableItem(props.room.id, props.tableId, itemId)
     infoMsg.value = 'Taken off table (kept in history).'
   } catch (err) {
-    errMsg.value = (err as ApiError).message || 'Could not take item off'
+    errMsg.value = friendlyTableError(err, 'remove')
   } finally {
     busy.value = false
   }
 }
 
 async function submitNote() {
-  const txt = noteText.value.trim()
+  const sentRaw = noteText.value
+  const txt = sentRaw.trim()
   if (!txt || busy.value) return
   errMsg.value = ''
   infoMsg.value = ''
 
+  const sentQuoteMode = quoteMode.value
+  const sentQuoteMessageId = quoteMessageId.value
   const body: { text: string; saidByKind?: 'human' | 'persona'; saidById?: string; sourceMessage?: string } = {
     text: txt,
   }
-  if (quoteMode.value) {
-    const src = quotableMessages.value.find((m) => m.id === quoteMessageId.value)
+  if (sentQuoteMode) {
+    const src = quotableMessages.value.find((m) => m.id === sentQuoteMessageId)
     if (!src) {
       errMsg.value = 'Pick a message in this channel when attributing a note to someone else.'
       return
@@ -181,15 +256,51 @@ async function submitNote() {
     body.sourceMessage = src.id
   }
 
+  const targetRoomId = props.room.id
+  const targetTableId = props.tableId
+  const targetUserId = state.me?.id ?? ''
+  const fp = `${targetRoomId}|${targetTableId}|${txt}|${sentQuoteMode ? sentQuoteMessageId : ''}`
+  if (!noteIdemKey.value || noteIdemFingerprint.value !== fp) {
+    noteIdemKey.value = makeIdempotencyKey()
+    noteIdemFingerprint.value = fp
+  }
+  const idemKey = noteIdemKey.value
+
   busy.value = true
   try {
-    await actions.createSceneStickyNote(props.room.id, props.tableId, body)
-    noteText.value = ''
-    quoteMode.value = false
-    quoteMessageId.value = ''
-    infoMsg.value = 'Sticky note added.'
+    await actions.createSceneStickyNote(targetRoomId, targetTableId, body, idemKey)
+    if (noteIdemKey.value === idemKey) {
+      noteIdemKey.value = ''
+      noteIdemFingerprint.value = ''
+    }
+    if (props.room.id === targetRoomId && props.tableId === targetTableId) {
+      const remaining = stripSentPrefix(noteText.value, sentRaw, txt)
+      noteText.value = remaining
+      const sameQuote = quoteMode.value === sentQuoteMode && quoteMessageId.value === sentQuoteMessageId
+      if (!remaining && sameQuote) {
+        quoteMode.value = false
+        quoteMessageId.value = ''
+      }
+      persistCurrentTableDraft()
+      infoMsg.value = remaining ? 'Sticky note added; your newest words are still in the box.' : 'Sticky note added.'
+    } else if (targetUserId) {
+      const stored = loadSceneTableDraft(targetUserId, targetRoomId, targetTableId)
+      if (stored) {
+        const remaining = stripSentPrefix(stored.text, sentRaw, txt)
+        const sameQuote = Boolean(stored.quoteMode) === sentQuoteMode && (stored.quoteMessageId ?? '') === sentQuoteMessageId
+        if (!remaining && sameQuote) {
+          clearSceneTableDraft(targetUserId, targetRoomId, targetTableId)
+        } else {
+          saveSceneTableDraft(targetUserId, targetRoomId, targetTableId, {
+            text: remaining,
+            quoteMode: !remaining && sameQuote ? false : stored.quoteMode,
+            quoteMessageId: !remaining && sameQuote ? '' : stored.quoteMessageId,
+          })
+        }
+      }
+    }
   } catch (err) {
-    errMsg.value = (err as ApiError).message || 'Could not add sticky note'
+    errMsg.value = friendlyTableError(err, 'note')
   } finally {
     busy.value = false
   }
@@ -208,7 +319,7 @@ async function confirmNote(n: SceneStickyNote) {
     if (apiErr.status === 409) {
       errMsg.value = 'This note changed while you were looking. Review the updated text and tap Confirm again.'
     } else {
-      errMsg.value = apiErr.message || 'Could not confirm note'
+      errMsg.value = friendlyTableError(err, 'confirm')
     }
   } finally {
     busy.value = false
@@ -219,6 +330,7 @@ function startEdit(n: SceneStickyNote) {
   editingNoteId.value = n.id
   editingText.value = n.text
   editingVersion.value = n.version
+  editConflictNote.value = null
   errMsg.value = ''
   infoMsg.value = ''
 }
@@ -227,25 +339,40 @@ function cancelEdit() {
   editingNoteId.value = ''
   editingText.value = ''
   editingVersion.value = 0
+  editConflictNote.value = null
 }
 
 async function saveEdit(n: SceneStickyNote) {
-  const txt = editingText.value.trim()
+  const sentRaw = editingText.value
+  const txt = sentRaw.trim()
   if (!txt || busy.value) return
   busy.value = true
   errMsg.value = ''
   infoMsg.value = ''
+  const targetNoteId = n.id
   try {
-    await actions.updateSceneStickyNote(props.room.id, props.tableId, n.id, txt, editingVersion.value)
-    cancelEdit()
-    infoMsg.value = 'Note updated.'
+    const saved = await actions.updateSceneStickyNote(props.room.id, props.tableId, targetNoteId, txt, editingVersion.value)
+    if (editingNoteId.value === targetNoteId) {
+      if (editingText.value.trim() === txt) {
+        cancelEdit()
+        infoMsg.value = 'Note updated.'
+      } else {
+        editingVersion.value = saved.version
+        editConflictNote.value = null
+        infoMsg.value = 'Saved your earlier edit; your newest words are still in the box.'
+      }
+    }
   } catch (err) {
     const apiErr = err as ApiError
     if (apiErr.status === 409) {
-      errMsg.value = 'This note changed meanwhile. Review the new text before saving again.'
-      cancelEdit()
+      const fresh = detail.value?.notes.find((x) => x.id === targetNoteId) ?? null
+      if (editingNoteId.value === targetNoteId) {
+        editConflictNote.value = fresh
+        if (fresh) editingVersion.value = fresh.version
+      }
+      errMsg.value = 'This note changed meanwhile. Compare both versions below; your words are still in the box.'
     } else {
-      errMsg.value = apiErr.message || 'Could not update note'
+      errMsg.value = friendlyTableError(err, 'edit')
     }
   } finally {
     busy.value = false
@@ -262,7 +389,7 @@ async function takeOffNote(noteId: string) {
     if (editingNoteId.value === noteId) cancelEdit()
     infoMsg.value = 'Note taken off (kept in history).'
   } catch (err) {
-    errMsg.value = (err as ApiError).message || 'Could not take note off'
+    errMsg.value = friendlyTableError(err, 'remove')
   } finally {
     busy.value = false
   }
@@ -530,6 +657,12 @@ async function takeOffNote(noteId: string) {
               </div>
 
               <div v-if="editingNoteId === n.id" class="cm-sticky-edit">
+                <div v-if="editConflictNote" class="cm-sticky-conflict" data-testid="sticky-edit-conflict" role="status">
+                  <div class="cm-sticky-conflict-label">
+                    Newest saved version<template v-if="editConflictNote.editedByName"> (changed by {{ editConflictNote.editedByName }})</template>:
+                  </div>
+                  <p class="cm-sticky-text">{{ editConflictNote.text }}</p>
+                </div>
                 <textarea
                   v-model="editingText"
                   class="cm-sticky-ta"

@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import SceneRoomView from './SceneRoomView.vue'
 import { state, actions, applyMessageDeleteToState } from '../store'
 import { api, type ApiError, type Room, type SceneDefinition, type SceneTableDetail } from '../api'
+import { clearAllDeviceDrafts } from '../lib/drafts'
 
 function makeRoom(overrides: Partial<Room> = {}): Room {
   return {
@@ -269,12 +270,17 @@ describe('SceneRoomView + SceneTableModal (Slice 2)', () => {
     await modal.find('[data-testid="sticky-source-select"]').setValue('msg-1')
     await modal.find('form.cm-sticky-form').trigger('submit')
     await flushPromises()
-    expect(createNoteSpy).toHaveBeenCalledWith('room-1', 'table-ideas', {
-      text: 'Simple wins',
-      saidByKind: 'human',
-      saidById: 'u-bob',
-      sourceMessage: 'msg-1',
-    })
+    expect(createNoteSpy).toHaveBeenCalledWith(
+      'room-1',
+      'table-ideas',
+      {
+        text: 'Simple wins',
+        saidByKind: 'human',
+        saidById: 'u-bob',
+        sourceMessage: 'msg-1',
+      },
+      expect.any(String),
+    )
 
     // History view shows taken-off items and notes with who removed them.
     await modal.find('[data-testid="table-history-toggle"]').trigger('click')
@@ -464,5 +470,129 @@ describe('SceneRoomView + SceneTableModal (Slice 2)', () => {
     expect(state.sceneTables['room-1:table-ideas'].history.notes[0].sourceExcerpt).toBe('')
 
     wrapper.unmount()
+  })
+
+  it('preserves words typed during slow submitNote/saveEdit, keeps both versions on 409, persists per-user table drafts, reuses Idempotency-Key on retry, and hides Failed to fetch', async () => {
+    localStorage.clear()
+    const detail = makeDetail()
+    vi.spyOn(api, 'getSceneTable').mockResolvedValue(detail)
+
+    // 1. submitNote: late answer only clears what was sent, preserving newly typed words & changed quote choice.
+    let resolveCreate!: (v: { note: any }) => void
+    const createCalls: Array<{ text: string; key?: string }> = []
+    vi.spyOn(api, 'createSceneStickyNote').mockImplementation((_r, _t, body, idemKey) => {
+      createCalls.push({ text: body.text, key: idemKey })
+      return new Promise((res) => { resolveCreate = res })
+    })
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+    const modal = wrapper.find('[data-testid="scene-table-modal"]')
+
+    const input = modal.find('[data-testid="sticky-note-input"]')
+    await input.setValue('first thought')
+    await modal.find('form.cm-sticky-form').trigger('submit')
+    // While POST is in flight, user keeps typing and enables quote mode
+    await input.setValue('first thought SECOND')
+    await modal.find('[data-testid="sticky-quote-toggle"]').setValue(true)
+    resolveCreate({ note: detail.notes[1] })
+    await flushPromises()
+
+    expect((input.element as HTMLTextAreaElement).value).toBe('SECOND')
+    expect((modal.find('[data-testid="sticky-quote-toggle"]').element as HTMLInputElement).checked).toBe(true)
+
+    // 3. Per-person table draft survives Close / Escape / reopen, and does not leak to another user.
+    await modal.find('[data-testid="table-close-btn"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="scene-table-modal"]').exists()).toBe(false)
+
+    // Reopen as Alice -> "SECOND" is back!
+    await wrapper.find('[data-testid="scene-list-table-ideas"]').trigger('click')
+    await flushPromises()
+    const modal2 = wrapper.find('[data-testid="scene-table-modal"]')
+    expect((modal2.find('[data-testid="sticky-note-input"]').element as HTMLTextAreaElement).value).toBe('SECOND')
+
+    // Another user (Bob) must NOT see Alice's draft; switching back to Alice restores it; clearAllDeviceDrafts wipes it on sign-out.
+    state.me = { id: 'u-bob', displayName: 'Bob' }
+    await nextTick()
+    expect((modal2.find('[data-testid="sticky-note-input"]').element as HTMLTextAreaElement).value).toBe('')
+    state.me = { id: 'u-alice', displayName: 'Alice' }
+    await nextTick()
+    expect((modal2.find('[data-testid="sticky-note-input"]').element as HTMLTextAreaElement).value).toBe('SECOND')
+    clearAllDeviceDrafts()
+    state.me = { id: 'u-bob', displayName: 'Bob' }
+    await nextTick()
+    state.me = { id: 'u-alice', displayName: 'Alice' }
+    await nextTick()
+    expect((modal2.find('[data-testid="sticky-note-input"]').element as HTMLTextAreaElement).value).toBe('')
+
+    // 4 & 5. Lost answer (Failed to fetch) shows calm message (never "Failed to fetch") and reuses Idempotency-Key on retry;
+    // changing the text rotates the Idempotency-Key.
+    const idemKeys: Array<string | undefined> = []
+    vi.spyOn(api, 'createSceneStickyNote').mockImplementation(async (_r, _t, _body, idemKey) => {
+      idemKeys.push(idemKey)
+      if (idemKeys.length === 1) throw new TypeError('Failed to fetch')
+      return { note: detail.notes[1] }
+    })
+    await modal2.find('[data-testid="sticky-quote-toggle"]').setValue(false)
+    await modal2.find('[data-testid="sticky-note-input"]').setValue('retry me')
+    await modal2.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+
+    const errTxt = modal2.find('[data-testid="table-error"]').text()
+    expect(errTxt).not.toContain('Failed to fetch')
+    expect(errTxt).toContain('No answer from the server. Your words are still here.')
+    expect((modal2.find('[data-testid="sticky-note-input"]').element as HTMLTextAreaElement).value).toBe('retry me')
+
+    // Retry same text -> reuses EXACT same Idempotency-Key
+    await modal2.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    expect(idemKeys[0]).toBeTruthy()
+    expect(idemKeys[1]).toBe(idemKeys[0])
+
+    // Submit again after success (or changed text) -> fresh Idempotency-Key
+    await modal2.find('[data-testid="sticky-note-input"]').setValue('brand new text')
+    await modal2.find('form.cm-sticky-form').trigger('submit')
+    await flushPromises()
+    expect(idemKeys[2]).toBeTruthy()
+    expect(idemKeys[2]).not.toBe(idemKeys[0])
+
+    // 2a. saveEdit on 409 Conflict keeps BOTH versions visible and keeps user's text in the box with updated version.
+    const updatedServerNote = { ...detail.notes[1], text: 'Server newer text', version: 5, editedByName: 'Bob' }
+    const conflictErr = Object.assign(new Error('note changed since you saw it'), { status: 409 }) as ApiError
+    const updateSpy = vi.spyOn(api, 'updateSceneStickyNote')
+      .mockRejectedValueOnce(conflictErr)
+      .mockResolvedValueOnce({ note: { ...updatedServerNote, text: 'My edit words', version: 6 } })
+    vi.spyOn(api, 'getSceneTable').mockResolvedValue({ ...detail, notes: [detail.notes[0], updatedServerNote] })
+
+    await modal2.find('[data-testid="sticky-edit-note-firm"]').trigger('click')
+    await modal2.find('[data-testid="sticky-edit-input"]').setValue('My edit words')
+    await modal2.find('[data-testid="sticky-edit-save"]').trigger('click')
+    await flushPromises()
+
+    // Editor stays open with user's text AND shows server's newest saved text!
+    expect((modal2.find('[data-testid="sticky-edit-input"]').element as HTMLTextAreaElement).value).toBe('My edit words')
+    expect(modal2.find('[data-testid="sticky-edit-conflict"]').text()).toContain('Server newer text')
+
+    // Saving again sends the updated version (5)!
+    await modal2.find('[data-testid="sticky-edit-save"]').trigger('click')
+    await flushPromises()
+    expect(updateSpy).toHaveBeenLastCalledWith('room-1', 'table-ideas', 'note-firm', 'My edit words', 5)
+
+    // 2b. saveEdit slow response while hand types more keeps editor open with newly typed text & bumped version.
+    let resolveEdit!: (v: { note: any }) => void
+    vi.spyOn(api, 'updateSceneStickyNote').mockImplementationOnce(() => new Promise((res) => { resolveEdit = res }))
+    await modal2.find('[data-testid="sticky-edit-note-firm"]').trigger('click')
+    await modal2.find('[data-testid="sticky-edit-input"]').setValue('first edit')
+    await modal2.find('[data-testid="sticky-edit-save"]').trigger('click')
+    await modal2.find('[data-testid="sticky-edit-input"]').setValue('first edit EXTRA')
+    resolveEdit({ note: { ...updatedServerNote, text: 'first edit', version: 7 } })
+    await flushPromises()
+    expect(modal2.find('[data-testid="sticky-edit-input"]').exists()).toBe(true)
+    expect((modal2.find('[data-testid="sticky-edit-input"]').element as HTMLTextAreaElement).value).toBe('first edit EXTRA')
+
+    wrapper.unmount()
+    localStorage.clear()
   })
 })

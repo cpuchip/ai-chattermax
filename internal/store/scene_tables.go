@@ -629,6 +629,13 @@ func (s *Store) listSceneStickyNotes(ctx context.Context, q sceneQueryer, roomID
 	return active, removed, nil
 }
 
+func (s *Store) GetSceneStickyNote(ctx context.Context, roomID, tableName, noteID string) (SceneStickyNote, error) {
+	if !isValidUUID(roomID) || !isValidUUID(noteID) {
+		return SceneStickyNote{}, ErrSceneTableNotFound
+	}
+	return getSceneStickyNoteTx(ctx, s.pool, roomID, strings.TrimSpace(tableName), noteID)
+}
+
 func getSceneStickyNoteTx(ctx context.Context, q cardQueryer, roomID, tableName, noteID string) (SceneStickyNote, error) {
 	n, err := scanSceneStickyNote(q.QueryRow(ctx, `SELECT `+selectStickyNoteColumns+`
 		WHERE n.id = $1::uuid AND n.room_id = $2::uuid AND n.table_name = $3`,
@@ -831,7 +838,7 @@ func (s *Store) CreateSceneStickyNote(ctx context.Context, roomID, tableName str
 		return SceneStickyNote{}, fmt.Errorf("%w: sticky note text must be 1..%d characters", ErrSceneTableInvalid, SceneStickyMaxRunes)
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return SceneStickyNote{}, err
 	}

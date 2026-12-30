@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -221,6 +222,10 @@ func (a *API) createRoomSceneStickyNote(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	idemKey, ok := readIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
 	roomID := r.PathValue("id")
 	tableName := r.PathValue("table")
 	if !a.checkSceneTableRoomAccess(w, r, roomID, actor) {
@@ -235,21 +240,65 @@ func (a *API) createRoomSceneStickyNote(w http.ResponseWriter, r *http.Request) 
 	if !decode(w, r, &in) {
 		return
 	}
-	note, err := a.store.CreateSceneStickyNote(r.Context(), roomID, tableName, actor, store.CreateSceneStickyInput{
+	input := store.CreateSceneStickyInput{
 		Text:            in.Text,
 		SaidByKind:      in.SaidByKind,
 		SaidByID:        in.SaidByID,
 		SourceMessageID: in.SourceMessageID,
+	}
+	idemActorKind := "user"
+	if actor.Kind == "persona" {
+		idemActorKind = "persona"
+	}
+	var created store.SceneStickyNote
+	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
+		ActorKind: idemActorKind,
+		ActorID:   actor.ID,
+		OpKind:    "scene.table.note.create",
+		Key:       idemKey,
+		RequestHash: store.CanonicalRequestHash(
+			"scene.table.note.create",
+			roomID,
+			strings.TrimSpace(tableName),
+			strings.TrimSpace(in.Text),
+			strings.TrimSpace(strings.ToLower(in.SaidByKind)),
+			strings.TrimSpace(in.SaidByID),
+			strings.TrimSpace(in.SourceMessageID),
+		),
+	}, func(txCtx context.Context) (int, []string, error) {
+		note, cerr := a.store.CreateSceneStickyNote(txCtx, roomID, tableName, actor, input)
+		if cerr != nil {
+			return 0, nil, cerr
+		}
+		created = note
+		return http.StatusCreated, []string{note.ID}, nil
 	})
 	if err != nil {
+		if writeIdempotencyErr(w, err) {
+			return
+		}
 		writeSceneTableErr(w, err, nil)
+		return
+	}
+	if res.Replayed {
+		if len(res.ResourceIDs) == 0 {
+			writeErr(w, http.StatusNotFound, "table or entry not found")
+			return
+		}
+		fresh, gerr := a.store.GetSceneStickyNote(r.Context(), roomID, tableName, res.ResourceIDs[0])
+		if gerr != nil {
+			writeSceneTableErr(w, gerr, nil)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, res.StatusCode, map[string]any{"note": fresh})
 		return
 	}
 	if a.sceneHub != nil {
 		a.sceneHub.BroadcastSceneTableUpdated(r.Context(), roomID, tableName)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, map[string]any{"note": note})
+	writeJSON(w, res.StatusCode, map[string]any{"note": created})
 }
 
 func (a *API) confirmRoomSceneStickyNote(w http.ResponseWriter, r *http.Request) {

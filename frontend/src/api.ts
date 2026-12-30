@@ -1262,8 +1262,14 @@ export const api = {
     roomId: string,
     table: string,
     body: { text: string; saidByKind?: 'human' | 'persona'; saidById?: string; sourceMessage?: string },
+    idempotencyKey?: string,
   ) =>
-    req<{ note: SceneStickyNote }>('POST', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes`, body),
+    req<{ note: SceneStickyNote }>(
+      'POST',
+      `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes`,
+      body,
+      { idempotencyKey, noTimeout: !idempotencyKey },
+    ),
   confirmSceneStickyNote: (roomId: string, table: string, noteId: string, version: number) =>
     req<{ note: SceneStickyNote }>('POST', `/api/rooms/${roomId}/scene/tables/${encodeURIComponent(table)}/notes/${encodeURIComponent(noteId)}/confirm`, { version }),
   updateSceneStickyNote: (roomId: string, table: string, noteId: string, text: string, version?: number) =>

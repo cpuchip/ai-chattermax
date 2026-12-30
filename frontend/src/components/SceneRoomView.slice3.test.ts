@@ -488,10 +488,11 @@ describe('SceneRoomView Slice 3 (chair waits, situation, phone order, single sta
       expect(putBack.text()).toBe('Put it back')
       expect(wrapper.find('[data-testid="scene-last-msg"]').text()).not.toContain('Did this arrive?')
 
-      // Clicking "Put it back" removes the unsent row and restores the text into the room input.
+      // Clicking "Put it back" when the single-line input already has text joins with a space (never drops \n into "newer wordsa lost line").
+      await input.setValue('newer words')
       await putBack.trigger('click')
       await nextTick()
-      expect((input.element as HTMLInputElement).value).toBe('Did this arrive?')
+      expect((input.element as HTMLInputElement).value).toBe('newer words Did this arrive?')
       expect(wrapper.find('[data-testid="scene-unsent-putback"]').exists()).toBe(false)
 
       wrapper.unmount()
