@@ -23,7 +23,9 @@ type Client struct {
 	shipNotify   chan struct{} // buffered(1) wakeup for writePump; nil in bare unit-test clients
 	subs         map[string]bool      // channels this client is subscribed to
 	passiveRooms map[string]bool      // rooms where this persona is passive (server drops pushes)
-	away         map[string]bool      // channels where this tab is currently hidden/away
+	away         map[string]bool      // channels where this tab is currently hidden/away (legacy scene.away)
+	hasFocus     bool                 // true once client has reported a focused room via scene.focus
+	focusRoom    string               // single room currently viewed by this connection ("" = none)
 	subscribedAt time.Time            // when this client first subscribed to a channel
 	lastTyping   map[string]time.Time // channel -> last typing frame timestamp
 	lastStatus   time.Time            // last non-clear persona status frame timestamp
@@ -37,6 +39,7 @@ type Hub struct {
 	statuses       map[string]personaStatusRec        // personaID -> explicit status
 	chairs         map[string]map[string]*chairRecord // roomID -> chairName -> seat
 	peopleOnly     map[string]bool                    // roomID -> true while room is people-only
+	dmChans        map[string]bool                    // channel IDs known to be DMs (never room scenes)
 	seatGrace      time.Duration
 	roomAccess       func(ctx context.Context, roomID string, who Participant) (bool, error)
 	roomAccessFilter func(ctx context.Context, roomID string, userIDs []string) (string, []string, error)
@@ -53,7 +56,20 @@ func NewHub() *Hub {
 		statuses:   make(map[string]personaStatusRec),
 		chairs:     make(map[string]map[string]*chairRecord),
 		peopleOnly: make(map[string]bool),
+		dmChans:    make(map[string]bool),
 	}
+}
+
+func (h *Hub) markChannelDM(channel string) {
+	if channel == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.dmChans == nil {
+		h.dmChans = make(map[string]bool)
+	}
+	h.dmChans[channel] = true
+	h.mu.Unlock()
 }
 
 func (h *Hub) register(c *Client) {
@@ -90,11 +106,13 @@ func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string, aw
 		}
 		if !stillHere {
 			leftChans = append(leftChans, ch)
-			if c.who.Kind == "human" {
-				h.startChairGraceLocked(ch, c.who.ID)
+			if !h.dmChans[ch] {
+				if c.who.Kind == "human" {
+					h.startChairGraceLocked(ch, c.who.ID)
+				}
+				sceneChans = append(sceneChans, ch)
 			}
-			sceneChans = append(sceneChans, ch)
-		} else if c.who.Kind == "human" && h.isUserAwayLocked(ch, c.who.ID) != wasAway {
+		} else if !h.dmChans[ch] && c.who.Kind == "human" && h.isUserAwayLocked(ch, c.who.ID) != wasAway {
 			awayOnlyChans = append(awayOnlyChans, ch)
 		}
 	}
@@ -102,6 +120,8 @@ func (h *Hub) unregister(c *Client) (leftChans []string, sceneChans []string, aw
 	if c.away != nil {
 		clear(c.away)
 	}
+	c.hasFocus = false
+	c.focusRoom = ""
 	if c.who.Kind == "persona" && !h.hasPersonaConnectionLocked(c.who.ID) {
 		delete(h.statuses, c.who.ID)
 	}

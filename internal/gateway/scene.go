@@ -165,7 +165,11 @@ func (h *Hub) isUserAwayLocked(roomID, userID string) bool {
 	for c := range subs {
 		if c.who.Kind == "human" && c.who.ID == userID {
 			hasAny = true
-			if c.away == nil || !c.away[roomID] {
+			if c.hasFocus {
+				if c.focusRoom == roomID && (c.away == nil || !c.away[roomID]) {
+					return false
+				}
+			} else if c.away == nil || !c.away[roomID] {
 				return false
 			}
 		}
@@ -406,6 +410,41 @@ func (h *Hub) SetUserAway(ctx context.Context, c *Client, roomID string, away bo
 	}
 	h.mu.Unlock()
 	h.BroadcastRoomSceneStateHumans(ctx, roomID)
+}
+
+// SetUserFocus records the single room this human connection is currently
+// looking at (or "" when looking at no room, such as a DM, Settings, Bridge,
+// Ship, or a hidden tab). In every other subscribed room this connection counts
+// as away while keeping any chair it holds. Clients that never send scene.focus
+// continue working under legacy SetUserAway semantics.
+func (h *Hub) SetUserFocus(ctx context.Context, c *Client, roomID string) {
+	if c == nil || c.who.Kind != "human" {
+		return
+	}
+	h.mu.Lock()
+	prevAway := make(map[string]bool, len(c.subs))
+	for ch := range c.subs {
+		if h.dmChans[ch] {
+			continue
+		}
+		prevAway[ch] = h.isUserAwayLocked(ch, c.who.ID)
+	}
+	c.hasFocus = true
+	c.focusRoom = roomID
+	if roomID != "" && c.away != nil {
+		delete(c.away, roomID)
+	}
+	var changedRooms []string
+	for ch, wasAway := range prevAway {
+		if h.isUserAwayLocked(ch, c.who.ID) != wasAway {
+			changedRooms = append(changedRooms, ch)
+		}
+	}
+	h.mu.Unlock()
+	sort.Strings(changedRooms)
+	for _, ch := range changedRooms {
+		h.BroadcastRoomSceneStateHumans(ctx, ch)
+	}
 }
 
 // PruneRoomChairs removes any seats whose chair name is no longer in validChairs.

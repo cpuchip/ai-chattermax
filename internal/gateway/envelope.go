@@ -12,8 +12,8 @@ import (
 
 // Client→server frame types: "subscribe", "message", "history", "typing",
 // "reaction", "mood", "status", "turn.ack", "room.resting", "scene.sit",
-// "scene.stand", "scene.away", "ship.join", "ship.me", "ship.table",
-// "ship.leave". Server→client frame types: "ready", "message",
+// "scene.stand", "scene.away", "scene.focus", "ship.join", "ship.me",
+// "ship.table", "ship.leave". Server→client frame types: "ready", "message",
 // "message.edited", "message.deleted", "history", "presence", "typing",
 // "reaction", "mood", "status", "cast", "program", "initiative",
 // "notification", "policy", "notice", "unsubscribed", "room.updated",
@@ -82,7 +82,8 @@ type clientFrame struct {
 	// AboutCardID (type == "message", room channels): optional decision card UUID
 	// in the same room that this message discusses.
 	AboutCardID string `json:"aboutCardId,omitempty"`
-	// Scene chair / away fields (type == "scene.sit" | "scene.stand" | "scene.away").
+	// Scene chair / away / focus fields (type == "scene.sit" | "scene.stand" |
+	// "scene.away" | "scene.focus"; scene.focus uses Channel, empty means none).
 	Chair string `json:"chair,omitempty"`
 	Away  bool   `json:"away,omitempty"`
 	// Shared ship fields (type == "ship.join" | "ship.me" | "ship.table" | "ship.leave").

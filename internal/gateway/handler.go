@@ -285,6 +285,8 @@ func (h *Handler) readPump(c *Client, human *store.User, persona *store.Persona)
 			h.handleSceneStand(c, f, human, persona)
 		case "scene.away":
 			h.handleSceneAway(c, f, human)
+		case "scene.focus":
+			h.handleSceneFocus(c, f, human)
 		case "ship.join":
 			h.handleShipJoin(c, f, human, persona)
 		case "ship.me":
@@ -368,6 +370,21 @@ func (h *Handler) handleSceneAway(c *Client, f clientFrame, human *store.User) {
 	h.hub.SetUserAway(ctx, c, f.Channel, f.Away)
 }
 
+func (h *Handler) handleSceneFocus(c *Client, f clientFrame, human *store.User) {
+	if human == nil {
+		return
+	}
+	ctx := context.Background()
+	roomID := strings.TrimSpace(f.Channel)
+	if roomID != "" {
+		if ok, _ := h.store.UserCanAccessRoom(ctx, roomID, human.ID); !ok {
+			h.hub.UnsubscribeUserChannel(human.ID, roomID)
+			roomID = ""
+		}
+	}
+	h.hub.SetUserFocus(ctx, c, roomID)
+}
+
 func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, persona *store.Persona, afterChangeSeq *int64, threaded bool) {
 	if channel == "" {
 		return
@@ -375,6 +392,9 @@ func (h *Handler) handleSubscribe(c *Client, channel string, human *store.User, 
 	kind, ok := h.channelKind(c, channel, human, persona)
 	if !ok {
 		return
+	}
+	if kind == "dm" {
+		h.hub.markChannelDM(channel)
 	}
 	isPassive := false
 	if persona != nil && kind == "room" {

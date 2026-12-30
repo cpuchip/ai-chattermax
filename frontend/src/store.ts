@@ -1,6 +1,6 @@
 // The app store: a reactive singleton wiring the REST api + the gateway client
 // into view state. Components read `state` and call `actions`.
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { safeAvatarUrl } from './lib/avatar'
 import type { ShipState } from './lib/ship'
 import {
@@ -1728,6 +1728,31 @@ function handleUnsubscribed(ch: string) {
   }
 }
 
+let lastSentSceneFocus: string | null = null
+
+function currentFocusedSceneRoomId(): string {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return ''
+  if (state.shipOpen) return ''
+  if (state.ui.view !== 'chat') return ''
+  if (state.currentDMId) return ''
+  return state.currentRoomId || ''
+}
+
+function syncSceneFocus(force = false) {
+  if (!gateway || !state.connected) return
+  const next = currentFocusedSceneRoomId()
+  if (!force && lastSentSceneFocus === next) return
+  lastSentSceneFocus = next
+  gateway.sendSceneFocus(next)
+}
+
+watch(
+  () => [state.connected, state.ui.view, state.currentRoomId, state.currentDMId, state.shipOpen] as const,
+  () => {
+    syncSceneFocus()
+  },
+)
+
 function ensureGateway() {
   if (gateway) return
   if (!visibilityHooked && typeof document !== 'undefined') {
@@ -1739,9 +1764,7 @@ function ensureGateway() {
     document.addEventListener('visibilitychange', () => {
       const hidden = document.visibilityState === 'hidden'
       if (!hidden) wakeGateway()
-      if (state.currentRoomId && state.connected) {
-        gateway?.sendSceneAway(state.currentRoomId, hidden)
-      }
+      syncSceneFocus()
     })
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => {
@@ -1764,6 +1787,7 @@ function ensureGateway() {
     onStatus: (c) => {
       state.connected = c
       if (!c) {
+        lastSentSceneFocus = null
         rollbackAllPendingReactions()
         countedUnreadNums.clear()
         roomCountedToNum.clear()
@@ -1778,6 +1802,7 @@ function ensureGateway() {
         if (state.sendError === OFFLINE_SEND_NOTICE) {
           state.sendError = ''
         }
+        syncSceneFocus(true)
         if (hadConnected) {
           invalidateCustomEmojiCache()
           if (pendingReadMarks.size > 0) {
@@ -1805,9 +1830,6 @@ function ensureGateway() {
                 return tryAutoReSit(rid)
               }
             })
-            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-              gateway?.sendSceneAway(rid, true)
-            }
           }
           if (state.activeThread) {
             void actions.refreshActiveThread()
@@ -2397,6 +2419,7 @@ export const actions = {
     }
     try { await api.logout() } catch { /* ignore */ }
     gateway?.close(); gateway = null
+    lastSentSceneFocus = null
     state.me = null
     state.servers = []; state.rooms = []; state.personas = []; state.registry = []; state.dms = []
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
@@ -2601,8 +2624,9 @@ export const actions = {
     state.threadNotice = ''
     state.linkError = ''
     state.activeThread = null
-    gateway?.subscribe(id) // idempotent server-side; ensures presence + history
     state.ui.view = 'chat'
+    syncSceneFocus()
+    gateway?.subscribe(id) // idempotent server-side; ensures presence + history
     state.ui.drawer = false
     state.ui.workPanelOpen = false
     state.ui.membersPanelOpen = false
@@ -2616,9 +2640,6 @@ export const actions = {
       void this.loadRoomMembers(id)
     }
     void this.loadRoomScene(id)
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && state.connected) {
-      gateway?.sendSceneAway(id, true)
-    }
   },
 
   async refreshServerState(serverId: string) {
@@ -2812,8 +2833,9 @@ export const actions = {
     state.threadNotice = ''
     state.linkError = ''
     state.activeThread = null
-    gateway?.subscribe(id)
     state.ui.view = 'chat'
+    syncSceneFocus()
+    gateway?.subscribe(id)
     state.ui.drawer = false
     state.ui.workPanelOpen = false
     state.ui.setupSceneConfirmRoomId = ''
@@ -3130,6 +3152,7 @@ export const actions = {
     state.ui.drawer = false
     state.activePicture = null
     state.activeThread = null
+    syncSceneFocus()
     void refreshNotificationsQuiet()
   },
   openWaits() {
@@ -3139,6 +3162,7 @@ export const actions = {
     state.activeThread = null
     state.openFocusCardId = ''
     state.openFocusNotice = ''
+    syncSceneFocus()
     void this.loadMeOpen()
   },
   openCardById(cardId: string) {
@@ -3149,6 +3173,7 @@ export const actions = {
     state.activeThread = null
     state.openFocusCardId = cardId
     state.openFocusNotice = ''
+    syncSceneFocus()
     void this.loadMeOpen()
   },
   serverWaitingCount(serverId: string): number {
@@ -3511,13 +3536,14 @@ export const actions = {
   toggleRoster() { state.ui.rosterOpen = !state.ui.rosterOpen; if (state.ui.rosterOpen) state.ui.drawer = false },
   toggleWorkPanel() { state.ui.workPanelOpen = !state.ui.workPanelOpen },
   closeDrawers() { state.ui.drawer = false; state.ui.rosterOpen = false },
-  openSettings() { state.ui.view = 'settings'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null },
+  openSettings() { state.ui.view = 'settings'; state.ui.drawer = false; state.activePicture = null; state.activeThread = null; syncSceneFocus() },
   openBridge() {
     if (!state.bridgeEnabled) return
     state.ui.view = 'bridge'
     state.ui.drawer = false
     state.activePicture = null
     state.activeThread = null
+    syncSceneFocus()
   },
   openShip() {
     if (!state.shipEnabled || !state.currentServerId) return
@@ -3529,6 +3555,7 @@ export const actions = {
     state.shipOpen = true
     state.ui.drawer = false
     state.ui.rosterOpen = false
+    syncSceneFocus()
   },
   closeShip(win?: string) {
     if (win && state.currentServerId) {
@@ -3540,6 +3567,7 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
+    syncSceneFocus()
   },
   sendShipJoin(win: string) {
     if (!state.currentServerId || !state.me) return
@@ -3563,6 +3591,7 @@ export const actions = {
     state.ui.drawer = false
     state.activePicture = null
     state.activeThread = null
+    syncSceneFocus()
     void this.loadSharedPage()
   },
   async loadSharedPage(serverId?: string) {

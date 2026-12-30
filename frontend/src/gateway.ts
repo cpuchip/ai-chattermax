@@ -240,6 +240,10 @@ export class Gateway {
     this.rawSend({ type: 'scene.away', channel, away })
   }
 
+  sendSceneFocus(channel: string) {
+    this.rawSend({ type: 'scene.focus', channel })
+  }
+
   sendShipJoin(serverId: string, win: string) {
     this.rawSend({ type: 'ship.join', serverId, win })
   }
