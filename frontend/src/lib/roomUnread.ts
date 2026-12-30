@@ -19,7 +19,8 @@ export function formatLoudBadge(count: number, capped: boolean): string {
 /**
  * Computes per-room "loud" counts: unread ringing notifications (mentions,
  * thread replies, decision cards, tasks) plus open items waiting on the user
- * in that room (deduplicated against unread decision_card notifications by id).
+ * in that room (deduplicated against unread decision_card notifications by id
+ * and against unread task_asked notifications per room).
  */
 export function computeRoomLoudCounts(
   notifications: Notification[],
@@ -28,6 +29,7 @@ export function computeRoomLoudCounts(
 ): Map<string, RoomLoudEntry> {
   const counts = new Map<string, number>()
   const countedCardIds = new Map<string, Set<string>>()
+  const countedTaskNotifs = new Map<string, number>()
 
   for (const n of notifications) {
     if (n.readAt || n.quiet || !n.roomId) continue
@@ -42,6 +44,8 @@ export function computeRoomLoudCounts(
         countedCardIds.set(n.roomId, set)
       }
       set.add(n.cardId)
+    } else if (n.kind === 'task_asked') {
+      countedTaskNotifs.set(n.roomId, (countedTaskNotifs.get(n.roomId) ?? 0) + 1)
     }
   }
 
@@ -49,6 +53,13 @@ export function computeRoomLoudCounts(
     if (!item.roomId || item.countsOnBadge === false) continue
     if (item.kind === 'card' && countedCardIds.get(item.roomId)?.has(item.id)) {
       continue
+    }
+    if (item.kind === 'task') {
+      const rem = countedTaskNotifs.get(item.roomId) ?? 0
+      if (rem > 0) {
+        countedTaskNotifs.set(item.roomId, rem - 1)
+        continue
+      }
     }
     counts.set(item.roomId, (counts.get(item.roomId) ?? 0) + 1)
   }
