@@ -24,10 +24,14 @@ func TestLoadValidationAndCSP(t *testing.T) {
 	sample := `<!doctype html><html><head><meta charset="utf-8"></head><body><script>console.log("ok")</script></body></html>`
 	p, sum := writeTempHTML(t, sample)
 
-	// Missing config disables silently.
+	// Missing config (all empty OR SHIP_FILE unset even with ServerID/SHA256 set) disables silently.
 	a, err := Load(LoadOptions{})
 	if err != nil || a != nil {
 		t.Fatalf("empty config want (nil, nil), got (%v, %v)", a, err)
+	}
+	a, err = Load(LoadOptions{ServerID: "sv1", FilePath: "", SHA256: sum})
+	if err != nil || a != nil {
+		t.Fatalf("unset SHIP_FILE want (nil, nil), got (%v, %v)", a, err)
 	}
 
 	// Wrong checksum refused.

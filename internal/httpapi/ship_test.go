@@ -219,4 +219,38 @@ func TestShipHTTPEndpointsAndSecurityHeaders(t *testing.T) {
 	if cfg2.Enabled || cfg2.Aboard != 0 {
 		t.Fatalf("sv2 ship/config want enabled=false aboard=0, got %+v", cfg2)
 	}
+
+	// 8. When SHIP_FILE is unset (api.SetShip not called / nil asset), the ship
+	// is cleanly switched off: /ship returns 404 and /ship/config returns enabled=false.
+	apiOff := New(st, "dev", dnd.New("", ""))
+	offProtected := http.NewServeMux()
+	apiOff.Register(offProtected)
+	offRoot := http.NewServeMux()
+	apiOff.RegisterShipPublic(offRoot)
+	offRoot.Handle("/api/", authSvc.Required(offProtected))
+
+	req = httptest.NewRequest("GET", "/api/servers/"+sv1.ID+"/ship", nil)
+	req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+	rec = httptest.NewRecorder()
+	offRoot.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("switched-off GET /ship want 404, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/api/servers/"+sv1.ID+"/ship/config", nil)
+	req.AddCookie(&http.Cookie{Name: "chattermax_session", Value: aliceTok})
+	rec = httptest.NewRecorder()
+	offRoot.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switched-off GET /ship/config want 200, got %d", rec.Code)
+	}
+	var cfgOff struct {
+		Enabled bool `json:"enabled"`
+		Aboard  int  `json:"aboard"`
+		HasSeat bool `json:"hasSeat"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &cfgOff)
+	if cfgOff.Enabled || cfgOff.Aboard != 0 || cfgOff.HasSeat {
+		t.Fatalf("switched-off /ship/config want enabled=false aboard=0 hasSeat=false, got %+v", cfgOff)
+	}
 }
