@@ -303,8 +303,8 @@ describe('First-time DM live push and unread badge', () => {
       {
         id: 'dm-mine',
         kind: 'user_user',
-        otherId: 'u-dan',
-        otherName: 'Dan',
+        otherId: 'u-erin',
+        otherName: 'Erin',
         otherKind: 'human',
         lastMessageId: 'm-mine-1',
         lastMessageByOther: false,
