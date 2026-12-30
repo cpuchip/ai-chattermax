@@ -213,7 +213,7 @@ describe('callSession pure logic', () => {
   it('handles quiet_unconfirmed -> Join anyway -> exposes quietWarning immediately', async () => {
     const err = Object.assign(new Error("I can't tell whether your listening device at home is quiet."), {
       status: 409,
-      body: {
+      data: {
         code: 'quiet_unconfirmed',
         error: "I can't tell whether your listening device at home is quiet.",
       },

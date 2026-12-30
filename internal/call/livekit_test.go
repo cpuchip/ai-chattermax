@@ -46,7 +46,7 @@ func TestLiveKitClientRoomServiceCalls(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":             in.Name,
 				"num_participants": 0,
-				"creation_time":    now.Unix(),
+				"creation_time":    "1798673000", // ProtoJSON encodes int64 as string
 			})
 		case "ListRooms":
 			_ = json.NewEncoder(w).Encode(map[string]any{

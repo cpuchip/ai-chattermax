@@ -23,7 +23,7 @@ const (
 	quietFreshWindow    = 5 * time.Second
 	quietStaleAfter     = 45 * time.Second
 	quietDefaultWait    = 8 * time.Second
-	quietDefaultPoll    = 20 * time.Second
+	quietDefaultPoll    = 10 * time.Second
 	quietDefaultFree    = 5 * time.Second
 	quietRateWindow     = time.Minute
 	quietRateMaxPerIP   = 60
@@ -35,7 +35,7 @@ type QuietConfig struct {
 	Keys           string         // CALL_QUIET_KEYS: "userId=<base64-ed25519-pub>,..."
 	TrustedProxies []netip.Prefix // optional reverse-proxy CIDRs for per-IP rate limiting
 	Now            func() time.Time
-	PollTimeout    time.Duration // default 20s
+	PollTimeout    time.Duration // default 10s
 	WaitTimeout    time.Duration // default 8s
 	FreeDelay      time.Duration // default 5s
 	StaleAfter     time.Duration // default 45s
@@ -319,7 +319,7 @@ func (q *QuietCoordinator) Status(userID string) (configured bool, isQuiet bool,
 }
 
 // ServeHTTP handles POST /call/quiet with Ed25519 signature verification,
-// 1 KB cap, per-IP rate limiting, replay protection, and up to 20s long-poll.
+// 1 KB cap, per-IP rate limiting, replay protection, and up to 10s long-poll.
 func (q *QuietCoordinator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if q == nil {
 		w.Header().Set("Content-Type", "application/json")

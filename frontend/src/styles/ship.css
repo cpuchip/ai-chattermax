@@ -7793,7 +7793,7 @@ input, textarea, select { font-family: inherit; }
   left: max(12px, env(safe-area-inset-left, 0px));
   right: max(12px, env(safe-area-inset-right, 0px));
   z-index: 80;
-  background: rgba(13, 24, 42, 0.97);
+  background: #0d182a;
   border: 1px solid rgba(212, 168, 83, 0.62);
   border-radius: 12px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
@@ -7947,10 +7947,10 @@ input, textarea, select { font-family: inherit; }
 .cm-call-stage {
   position: fixed;
   right: max(12px, env(safe-area-inset-right, 0px));
-  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  bottom: max(74px, env(safe-area-inset-bottom, 0px));
   z-index: 55;
   width: min(460px, calc(100vw - 24px));
-  max-height: calc(100dvh - 140px);
+  max-height: calc(100dvh - 255px);
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -7988,7 +7988,7 @@ input, textarea, select { font-family: inherit; }
 .cm-call-screen-viewport {
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 55dvh;
+  max-height: 44dvh;
   background: #02060c;
   display: flex;
   align-items: center;

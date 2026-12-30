@@ -25,7 +25,7 @@ function syncTrack() {
   }
 }
 
-watch(() => screen.value?.track, () => syncTrack())
+watch([() => screen.value?.track, videoRef], () => syncTrack(), { immediate: true, flush: 'post' })
 onMounted(() => syncTrack())
 onBeforeUnmount(() => {
   if (attached && videoRef.value) {

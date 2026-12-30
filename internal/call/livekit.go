@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,21 +41,42 @@ func (c *LiveKitClient) now() time.Time {
 	return time.Now()
 }
 
+// FlexInt64 unmarshals ProtoJSON int64 fields, which LiveKit encodes as
+// quoted strings (e.g. "1798673000") while tests/mocks may send JSON numbers.
+type FlexInt64 int64
+
+func (f *FlexInt64) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*f = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return err
+	}
+	*f = FlexInt64(n)
+	return nil
+}
+
 // LKRoom is the subset of LiveKit's Room JSON we inspect.
 type LKRoom struct {
-	Name            string `json:"name"`
-	NumParticipants uint32 `json:"num_participants"`
-	CreationTime    int64  `json:"creation_time"`
+	Name            string    `json:"name"`
+	NumParticipants uint32    `json:"num_participants"`
+	CreationTime    FlexInt64 `json:"creation_time"`
 }
 
 // LKParticipant is the subset of LiveKit's ParticipantInfo JSON we inspect.
 type LKParticipant struct {
-	Identity   string                `json:"identity"`
-	Name       string                `json:"name"`
-	State      json.RawMessage       `json:"state,omitempty"`
-	JoinedAt   int64                 `json:"joined_at,omitempty"`
+	Identity   string                 `json:"identity"`
+	Name       string                 `json:"name"`
+	State      json.RawMessage        `json:"state,omitempty"`
+	JoinedAt   FlexInt64              `json:"joined_at,omitempty"`
 	Permission *ParticipantPermission `json:"permission,omitempty"`
-	Tracks     []LKTrackInfo         `json:"tracks,omitempty"`
+	Tracks     []LKTrackInfo          `json:"tracks,omitempty"`
 }
 
 // LKTrackInfo is the subset of TrackInfo returned by ListParticipants.

@@ -564,9 +564,10 @@ export async function joinCall(roomId: string, roomName: string, opts?: { joinAn
     joinRes = await api.joinCall(roomId, tabClientId, Boolean(opts?.joinAnyway))
   } catch (e: unknown) {
     if (seq !== joinSeq) return
-    const err = e as { status?: number; body?: { code?: string; error?: string }; message?: string }
-    const code = err?.body?.code
-    const msg = err?.body?.error || err?.message || 'Could not join the call.'
+    const err = e as { status?: number; data?: { code?: string; error?: string }; body?: { code?: string; error?: string }; message?: string }
+    const payload = err?.data ?? err?.body
+    const code = payload?.code
+    const msg = payload?.error || err?.message || 'Could not join the call.'
     if (code === 'quiet_unconfirmed') {
       callState.status = 'quiet_prompt'
       callState.quietPromptRoomId = roomId
@@ -650,6 +651,12 @@ export async function joinCall(roomId: string, roomName: string, opts?: { joinAn
       detachRemoteAudioTrack(tr, `${p?.identity ?? ''}:${pb?.trackSid ?? tr?.sid ?? 'audio'}`)
       syncRoomParticipants()
     })
+    if (ev.TrackUnpublished) {
+      room.on(ev.TrackUnpublished, () => syncRoomParticipants())
+    }
+    if (ev.TrackPublished) {
+      room.on(ev.TrackPublished, () => syncRoomParticipants())
+    }
     room.on(ev.LocalTrackPublished, (pub: unknown) => {
       const pb = pub as LiveKitPublicationLike
       const mst = pb?.track?.mediaStreamTrack
@@ -892,8 +899,8 @@ export async function confirmStartShare() {
     const st = await api.startCallShare(roomId)
     applyServerCallState(st)
   } catch (e: unknown) {
-    const err = e as { body?: { error?: string }; message?: string }
-    callState.error = err?.body?.error || err?.message || 'Someone else is already showing.'
+    const err = e as { data?: { error?: string }; body?: { error?: string }; message?: string }
+    callState.error = err?.data?.error || err?.body?.error || err?.message || 'Someone else is already showing.'
     return
   }
 

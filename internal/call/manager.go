@@ -929,7 +929,7 @@ func (m *Manager) PollOnce(ctx context.Context) {
 			m.mu.Lock()
 			_, exists := m.calls[rid]
 			if !exists {
-				started := time.Unix(lr.CreationTime, 0)
+				started := time.Unix(int64(lr.CreationTime), 0)
 				if lr.CreationTime <= 0 {
 					started = now
 				}
@@ -1104,7 +1104,7 @@ func (m *Manager) pollRoom(ctx context.Context, roomID string, now time.Time) {
 			}
 			joinedAt := now
 			if lp.JoinedAt > 0 {
-				joinedAt = time.Unix(lp.JoinedAt, 0)
+				joinedAt = time.Unix(int64(lp.JoinedAt), 0)
 			}
 			cur.members[uid] = &callMember{
 				userID:      uid,

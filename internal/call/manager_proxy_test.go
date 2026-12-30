@@ -435,7 +435,7 @@ func TestManagerAndProxyFullLifecycle(t *testing.T) {
 	// 10. Chat restart recovery: fresh Manager discovers live LK room via ListRooms + ListParticipants.
 	lk.mu.Lock()
 	lk.rooms[LKRoomName(roomID)] = map[string]LKParticipant{
-		bob.ID: {Identity: bob.ID, Name: "Bob", JoinedAt: getNow().Unix()},
+		bob.ID: {Identity: bob.ID, Name: "Bob", JoinedAt: FlexInt64(getNow().Unix())},
 	}
 	lk.mu.Unlock()
 	mgrRestarted := NewManager(ManagerConfig{
