@@ -584,7 +584,11 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		for _, a := range attachments {
 			attIDs = append(attIDs, a.ID)
 		}
-		claimRes, cerr := ir.ClaimOrReplayIdempotencyKey(r.Context(), store.IdempotencySpec{
+		// The files are stored: finish recording them even if the line drops
+		// now, so a repeat with the same key gets them instead of nothing.
+		claimCtx, cancelClaim := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancelClaim()
+		claimRes, cerr := ir.ClaimOrReplayIdempotencyKey(claimCtx, store.IdempotencySpec{
 			ActorKind:   actorKind,
 			ActorID:     actorID,
 			OpKind:      "file.upload",

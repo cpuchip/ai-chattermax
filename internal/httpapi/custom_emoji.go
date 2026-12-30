@@ -478,9 +478,13 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The blobs are stored: finish the row even if the line drops now, so a
+	// saved row never points at blobs that were cleaned up.
+	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancelSave()
 	if idemKey != "" && ir != nil {
 		var created store.CustomEmoji
-		res, err := ir.RunIdempotent(r.Context(), store.IdempotencySpec{
+		res, err := ir.RunIdempotent(saveCtx, store.IdempotencySpec{
 			ActorKind:   "user",
 			ActorID:     u.ID,
 			OpKind:      "emoji.create",
@@ -515,7 +519,7 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.db.InsertCustomEmoji(r.Context(), insertIn, insertLimits)
+	created, err := h.db.InsertCustomEmoji(saveCtx, insertIn, insertLimits)
 	if err != nil {
 		cleanupBlobs()
 		if r.Context().Err() != nil {
