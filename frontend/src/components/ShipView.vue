@@ -18,6 +18,8 @@ const loadCount = ref(0)
 const loading = ref(true)
 const bridgeCut = ref(false)
 const errorText = ref('')
+const browserOnline = ref(typeof navigator === 'undefined' ? true : navigator.onLine !== false)
+const lineUp = computed(() => state.connected && browserOnline.value)
 
 const winId = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 let loadTimer: ReturnType<typeof setTimeout> | undefined
@@ -145,9 +147,21 @@ watch(() => state.shipKickedReason, (reason) => {
   }
 })
 
+function onBrowserOffline() {
+  browserOnline.value = false
+}
+
+function onBrowserOnline() {
+  browserOnline.value = true
+}
+
+watch(lineUp, (up) => {
+  if (bridgeCut.value || loadCount.value > 1) return
+  postLineToFrame(up)
+})
+
 watch(() => state.connected, (connected, prev) => {
   if (bridgeCut.value || loadCount.value > 1) return
-  postLineToFrame(connected)
   if (connected && !prev && state.shipHasSeat) {
     joinedSent = true
     actions.sendShipJoin(winId)
@@ -159,6 +173,8 @@ onMounted(() => {
     window.addEventListener('message', onWindowMessage)
     window.addEventListener('keydown', onKeydown)
     window.addEventListener('popstate', onPopstate)
+    window.addEventListener('offline', onBrowserOffline)
+    window.addEventListener('online', onBrowserOnline)
     try {
       window.history.pushState({ cmShip: true }, '')
       pushedHistory = true
@@ -195,6 +211,8 @@ onBeforeUnmount(() => {
     window.removeEventListener('message', onWindowMessage)
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('popstate', onPopstate)
+    window.removeEventListener('offline', onBrowserOffline)
+    window.removeEventListener('online', onBrowserOnline)
   }
   if (!bridgeCut.value && joinedSent) {
     actions.sendShipLeave(winId)
@@ -208,7 +226,7 @@ onBeforeUnmount(() => {
       <button type="button" class="cm-ship-back" @click="closeBackToChat">
         ← Back to the chat
       </button>
-      <span v-if="!state.connected && !errorText" class="cm-ship-status" role="status">
+      <span v-if="!lineUp && !errorText" class="cm-ship-status" role="status">
         Line down. Waiting to reconnect…
       </span>
     </div>
