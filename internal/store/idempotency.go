@@ -30,12 +30,15 @@ type IdempotencySpec struct {
 	RequestHash string // hex sha256 of canonical request content
 }
 
-// IdempotencyResult carries the final HTTP status code and JSON body bytes,
-// plus whether the result was replayed from an earlier committed transaction.
+// IdempotencyResult carries the final HTTP status code and the created/updated
+// resource IDs (never a cached response body), plus whether the key was
+// replayed from an earlier committed transaction. On replay, callers re-read
+// the resource live from the database with live access checks so deleted words,
+// redacted goals, and revoked room memberships are never replayed.
 type IdempotencyResult struct {
-	Replayed     bool
-	StatusCode   int
-	ResponseJSON []byte
+	Replayed    bool
+	StatusCode  int
+	ResourceIDs []string
 }
 
 type txCtxKey struct{}
@@ -105,34 +108,152 @@ func CanonicalRequestHash(parts ...any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func validateIdempotencyScope(actorKind, actorID, opKind, rawKey string) (string, string, error) {
+	key, err := ValidateIdempotencyKey(rawKey)
+	if err != nil {
+		return "", "", err
+	}
+	ak := strings.ToLower(strings.TrimSpace(actorKind))
+	if (ak != "user" && ak != "persona") || !isValidUUID(actorID) || strings.TrimSpace(opKind) == "" {
+		return "", "", ErrIdempotencyInvalid
+	}
+	return ak, key, nil
+}
+
+// LookupIdempotencyKey performs a fast, lock-free read of an unexpired
+// idempotency record. Upload routes call this before reading bodies or doing
+// file I/O so new keys still fail fast on early quota checks while replays can
+// skip media processing and storage writes altogether.
+func (s *Store) LookupIdempotencyKey(
+	ctx context.Context,
+	actorKind, actorID, opKind, rawKey string,
+) (found bool, requestHash string, statusCode int, resourceIDs []string, err error) {
+	ak, key, err := validateIdempotencyScope(actorKind, actorID, opKind, rawKey)
+	if err != nil {
+		return false, "", 0, nil, err
+	}
+	if key == "" {
+		return false, "", 0, nil, nil
+	}
+	err = s.pool.QueryRow(ctx, `
+		SELECT request_hash, status_code, resource_ids
+		FROM idempotency_keys
+		WHERE actor_kind = $1 AND actor_id = $2::uuid AND op_kind = $3 AND idem_key = $4
+		  AND expires_at > now()
+	`, ak, actorID, opKind, key).Scan(&requestHash, &statusCode, &resourceIDs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", 0, nil, nil
+	}
+	if err != nil {
+		return false, "", 0, nil, fmt.Errorf("lookup idempotency key: %w", err)
+	}
+	return true, requestHash, statusCode, resourceIDs, nil
+}
+
+// ClaimOrReplayIdempotencyKey atomically records (or replays) an idempotency
+// key inside a short single-roundtrip transaction. Used by file uploads after
+// file I/O completes so no database connection or quota lock is ever held
+// during slot waiting, media processing, or object storage puts.
+func (s *Store) ClaimOrReplayIdempotencyKey(
+	ctx context.Context,
+	spec IdempotencySpec,
+	statusCode int,
+	resourceIDs []string,
+) (IdempotencyResult, error) {
+	ak, key, err := validateIdempotencyScope(spec.ActorKind, spec.ActorID, spec.OpKind, spec.Key)
+	if err != nil {
+		return IdempotencyResult{}, err
+	}
+	if key == "" {
+		return IdempotencyResult{Replayed: false, StatusCode: statusCode, ResourceIDs: resourceIDs}, nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return IdempotencyResult{}, fmt.Errorf("begin claim idempotent tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	lockName := "idem:" + ak + ":" + spec.ActorID + ":" + spec.OpKind + ":" + key
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockName); err != nil {
+		return IdempotencyResult{}, fmt.Errorf("lock idempotency key: %w", err)
+	}
+
+	var existingHash string
+	var existingStatus int
+	var existingIDs []string
+	err = tx.QueryRow(ctx, `
+		SELECT request_hash, status_code, resource_ids
+		FROM idempotency_keys
+		WHERE actor_kind = $1 AND actor_id = $2::uuid AND op_kind = $3 AND idem_key = $4
+		  AND expires_at > now()
+	`, ak, spec.ActorID, spec.OpKind, key).Scan(&existingHash, &existingStatus, &existingIDs)
+	if err == nil {
+		if existingHash != spec.RequestHash {
+			return IdempotencyResult{}, ErrIdempotencyConflict
+		}
+		return IdempotencyResult{
+			Replayed:    true,
+			StatusCode:  existingStatus,
+			ResourceIDs: existingIDs,
+		}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return IdempotencyResult{}, fmt.Errorf("lookup idempotency key: %w", err)
+	}
+
+	if resourceIDs == nil {
+		resourceIDs = []string{}
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO idempotency_keys (
+			actor_kind, actor_id, op_kind, idem_key, request_hash, status_code, resource_ids, created_at, expires_at
+		) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, now(), now() + interval '24 hours')
+		ON CONFLICT (actor_kind, actor_id, op_kind, idem_key) DO UPDATE SET
+			request_hash = EXCLUDED.request_hash,
+			status_code  = EXCLUDED.status_code,
+			resource_ids = EXCLUDED.resource_ids,
+			created_at   = EXCLUDED.created_at,
+			expires_at   = EXCLUDED.expires_at
+	`, ak, spec.ActorID, spec.OpKind, key, spec.RequestHash, statusCode, resourceIDs)
+	if err != nil {
+		return IdempotencyResult{}, fmt.Errorf("store idempotency key: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IdempotencyResult{}, fmt.Errorf("commit claim idempotent tx: %w", err)
+	}
+	return IdempotencyResult{
+		Replayed:    false,
+		StatusCode:  statusCode,
+		ResourceIDs: resourceIDs,
+	}, nil
+}
+
 // RunIdempotent executes fn inside a single Postgres transaction together with
 // an idempotency_keys row keyed by (actor_kind, actor_id, op_kind, idem_key).
 // Concurrent requests carrying the same key serialize on pg_advisory_xact_lock
-// so the second waits and receives the first request's committed response (or
-// ErrIdempotencyConflict if its request hash differs).
+// so the second waits and receives the first request's committed resource IDs
+// (or ErrIdempotencyConflict if its request hash differs). Only short pure-DB
+// work may run inside fn — never file I/O or slot waiting.
 func (s *Store) RunIdempotent(
 	ctx context.Context,
 	spec IdempotencySpec,
-	fn func(txCtx context.Context) (statusCode int, payload any, err error),
+	fn func(txCtx context.Context) (statusCode int, resourceIDs []string, err error),
 ) (IdempotencyResult, error) {
 	key, err := ValidateIdempotencyKey(spec.Key)
 	if err != nil {
 		return IdempotencyResult{}, err
 	}
 	if key == "" {
-		status, payload, err := fn(ctx)
+		status, ids, err := fn(ctx)
 		if err != nil {
 			return IdempotencyResult{}, err
 		}
-		raw, merr := json.Marshal(payload)
-		if merr != nil {
-			return IdempotencyResult{}, fmt.Errorf("marshal response: %w", merr)
-		}
-		return IdempotencyResult{Replayed: false, StatusCode: status, ResponseJSON: raw}, nil
+		return IdempotencyResult{Replayed: false, StatusCode: status, ResourceIDs: ids}, nil
 	}
-	actorKind := strings.ToLower(strings.TrimSpace(spec.ActorKind))
-	if (actorKind != "user" && actorKind != "persona") || !isValidUUID(spec.ActorID) || strings.TrimSpace(spec.OpKind) == "" {
-		return IdempotencyResult{}, ErrIdempotencyInvalid
+	actorKind, key, err := validateIdempotencyScope(spec.ActorKind, spec.ActorID, spec.OpKind, key)
+	if err != nil {
+		return IdempotencyResult{}, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -148,47 +269,46 @@ func (s *Store) RunIdempotent(
 
 	var existingHash string
 	var existingStatus int
-	var existingJSON []byte
+	var existingIDs []string
 	err = tx.QueryRow(ctx, `
-		SELECT request_hash, status_code, response_json
+		SELECT request_hash, status_code, resource_ids
 		FROM idempotency_keys
 		WHERE actor_kind = $1 AND actor_id = $2::uuid AND op_kind = $3 AND idem_key = $4
 		  AND expires_at > now()
-	`, actorKind, spec.ActorID, spec.OpKind, key).Scan(&existingHash, &existingStatus, &existingJSON)
+	`, actorKind, spec.ActorID, spec.OpKind, key).Scan(&existingHash, &existingStatus, &existingIDs)
 	if err == nil {
 		if existingHash != spec.RequestHash {
 			return IdempotencyResult{}, ErrIdempotencyConflict
 		}
 		return IdempotencyResult{
-			Replayed:     true,
-			StatusCode:   existingStatus,
-			ResponseJSON: existingJSON,
+			Replayed:    true,
+			StatusCode:  existingStatus,
+			ResourceIDs: existingIDs,
 		}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return IdempotencyResult{}, fmt.Errorf("lookup idempotency key: %w", err)
 	}
 
-	status, payload, err := fn(withTx(ctx, tx))
+	status, ids, err := fn(withTx(ctx, tx))
 	if err != nil {
 		return IdempotencyResult{}, err
 	}
-	raw, merr := json.Marshal(payload)
-	if merr != nil {
-		return IdempotencyResult{}, fmt.Errorf("marshal idempotent response: %w", merr)
+	if ids == nil {
+		ids = []string{}
 	}
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO idempotency_keys (
-			actor_kind, actor_id, op_kind, idem_key, request_hash, status_code, response_json, created_at, expires_at
-		) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, now(), now() + interval '24 hours')
+			actor_kind, actor_id, op_kind, idem_key, request_hash, status_code, resource_ids, created_at, expires_at
+		) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, now(), now() + interval '24 hours')
 		ON CONFLICT (actor_kind, actor_id, op_kind, idem_key) DO UPDATE SET
-			request_hash  = EXCLUDED.request_hash,
-			status_code   = EXCLUDED.status_code,
-			response_json = EXCLUDED.response_json,
-			created_at    = EXCLUDED.created_at,
-			expires_at    = EXCLUDED.expires_at
-	`, actorKind, spec.ActorID, spec.OpKind, key, spec.RequestHash, status, raw)
+			request_hash = EXCLUDED.request_hash,
+			status_code  = EXCLUDED.status_code,
+			resource_ids = EXCLUDED.resource_ids,
+			created_at   = EXCLUDED.created_at,
+			expires_at   = EXCLUDED.expires_at
+	`, actorKind, spec.ActorID, spec.OpKind, key, spec.RequestHash, status, ids)
 	if err != nil {
 		return IdempotencyResult{}, fmt.Errorf("store idempotency key: %w", err)
 	}
@@ -197,9 +317,9 @@ func (s *Store) RunIdempotent(
 		return IdempotencyResult{}, fmt.Errorf("commit idempotent tx: %w", err)
 	}
 	return IdempotencyResult{
-		Replayed:     false,
-		StatusCode:   status,
-		ResponseJSON: raw,
+		Replayed:    false,
+		StatusCode:  status,
+		ResourceIDs: ids,
 	}, nil
 }
 

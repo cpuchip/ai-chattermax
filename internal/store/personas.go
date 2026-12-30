@@ -605,7 +605,7 @@ func (s *Store) RevokePersonaRoom(ctx context.Context, personaID, roomID string)
 // PersonaCanAccessRoom reports whether a persona is granted into a room.
 func (s *Store) PersonaCanAccessRoom(ctx context.Context, personaID, roomID string) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
+	err := s.q(ctx).QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM persona_room_grants WHERE persona_id = $1 AND room_id = $2)`,
 		personaID, roomID).Scan(&ok)
 	return ok, err

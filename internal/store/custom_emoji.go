@@ -89,7 +89,7 @@ func (s *Store) ServerRoleForUser(ctx context.Context, serverID, userID string) 
 		return "", false, nil
 	}
 	var role string
-	err := s.pool.QueryRow(ctx, `
+	err := s.q(ctx).QueryRow(ctx, `
 		SELECT role FROM server_members WHERE server_id = $1 AND user_id = $2
 	`, serverID, userID).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {

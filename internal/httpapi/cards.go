@@ -339,7 +339,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		OpKind:      "card.create",
 		Key:         idemKey,
 		RequestHash: store.CanonicalRequestHash("card.create", in),
-	}, func(txCtx context.Context) (int, any, error) {
+	}, func(txCtx context.Context) (int, []string, error) {
 		h, pvOut, n, err := a.store.CreateCardWithNotifications(txCtx, p, store.CreateCardInput{
 			RoomID:       in.RoomID,
 			Kind:         in.Kind,
@@ -361,7 +361,7 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		hv = h
 		pv = pvOut
 		notifs = n
-		return http.StatusCreated, pvOut, nil
+		return http.StatusCreated, []string{pvOut.ID}, nil
 	})
 	if err != nil {
 		if writeIdempotencyErr(w, err) {
@@ -385,14 +385,32 @@ func (a *API) PersonaCreateCardHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not create card")
 		return
 	}
-	if !res.Replayed && a.cardBroadcaster != nil {
+	if res.Replayed {
+		if len(res.ResourceIDs) == 0 {
+			writeErr(w, http.StatusNotFound, "card not found")
+			return
+		}
+		fresh, gerr := a.store.GetCardForPersona(r.Context(), p.ID, res.ResourceIDs[0])
+		if errors.Is(gerr, store.ErrCardNotFound) {
+			writeErr(w, http.StatusNotFound, "card not found")
+			return
+		}
+		if gerr != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load card")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, res.StatusCode, fresh)
+		return
+	}
+	if a.cardBroadcaster != nil {
 		a.broadcastCardChanged(r.Context(), hv.RoomID, hv, &pv)
 		for _, cn := range notifs {
 			a.cardBroadcaster.SendNotification(cn.UserID, cn.Notification)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
+	writeJSON(w, res.StatusCode, pv)
 }
 
 // PersonaUpdateCardHandler handles PATCH /api/persona/cards/{id}.

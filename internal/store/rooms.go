@@ -958,7 +958,7 @@ func (s *Store) RemovePrivateRoomPersona(ctx context.Context, roomID, actorUserI
 // member for a public room, or a room member for a private room.
 func (s *Store) UserCanAccessRoom(ctx context.Context, roomID, userID string) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
+	err := s.q(ctx).QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM rooms r
 			JOIN server_members sm ON sm.server_id = r.server_id AND sm.user_id = $2

@@ -510,18 +510,20 @@ func (a *API) createServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := slugify(firstNonEmpty(in.Slug, in.Name))
+	var created store.Server
 	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
 		ActorKind:   "user",
 		ActorID:     u.ID,
 		OpKind:      "server.create",
 		Key:         idemKey,
 		RequestHash: store.CanonicalRequestHash("server.create", slug, in.Name),
-	}, func(txCtx context.Context) (int, any, error) {
+	}, func(txCtx context.Context) (int, []string, error) {
 		sv, err := a.store.CreateServer(txCtx, slug, in.Name, u.ID)
 		if err != nil {
 			return 0, nil, err
 		}
-		return 201, sv, nil
+		created = sv
+		return 201, []string{sv.ID}, nil
 	})
 	if err != nil {
 		if writeIdempotencyErr(w, err) {
@@ -530,7 +532,25 @@ func (a *API) createServer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "could not create server (slug may be taken)")
 		return
 	}
-	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
+	if res.Replayed {
+		if len(res.ResourceIDs) == 0 {
+			writeErr(w, 404, "server not found")
+			return
+		}
+		_, member, merr := a.store.ServerRoleForUser(r.Context(), res.ResourceIDs[0], u.ID)
+		if merr != nil || !member {
+			writeErr(w, 404, "server not found")
+			return
+		}
+		fresh, gerr := a.store.GetServer(r.Context(), res.ResourceIDs[0])
+		if gerr != nil {
+			writeErr(w, 404, "server not found")
+			return
+		}
+		writeJSON(w, res.StatusCode, fresh)
+		return
+	}
+	writeJSON(w, res.StatusCode, created)
 }
 
 func (a *API) joinServer(w http.ResponseWriter, r *http.Request) {
@@ -855,13 +875,14 @@ func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
 		vis = "public"
 	}
 	slug := slugify(firstNonEmpty(in.Slug, in.Name))
+	var created store.Room
 	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
 		ActorKind:   "user",
 		ActorID:     u.ID,
 		OpKind:      "room.create",
 		Key:         idemKey,
 		RequestHash: store.CanonicalRequestHash("room.create", serverID, slug, in.Name, vis, in.Topic),
-	}, func(txCtx context.Context) (int, any, error) {
+	}, func(txCtx context.Context) (int, []string, error) {
 		room, err := a.store.CreateRoom(txCtx, serverID, slug, in.Name, vis, in.Topic, u.ID)
 		if err != nil {
 			return 0, nil, err
@@ -871,7 +892,8 @@ func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
 				return 0, nil, err
 			}
 		}
-		return 201, room, nil
+		created = room
+		return 201, []string{room.ID}, nil
 	})
 	if err != nil {
 		if writeIdempotencyErr(w, err) {
@@ -880,7 +902,25 @@ func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "could not create room (slug may be taken)")
 		return
 	}
-	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
+	if res.Replayed {
+		if len(res.ResourceIDs) == 0 {
+			writeErr(w, 404, "room not found")
+			return
+		}
+		allowed, aerr := a.store.UserCanAccessRoom(r.Context(), res.ResourceIDs[0], u.ID)
+		if aerr != nil || !allowed {
+			writeErr(w, 404, "room not found")
+			return
+		}
+		fresh, gerr := a.store.GetRoom(r.Context(), res.ResourceIDs[0])
+		if gerr != nil || fresh.ServerID != serverID {
+			writeErr(w, 404, "room not found")
+			return
+		}
+		writeJSON(w, res.StatusCode, fresh)
+		return
+	}
+	writeJSON(w, res.StatusCode, created)
 }
 
 func (a *API) roomMessages(w http.ResponseWriter, r *http.Request) {
@@ -1266,18 +1306,20 @@ func (a *API) createPersona(w http.ResponseWriter, r *http.Request) {
 	}
 	slug := slugify(firstNonEmpty(in.Slug, in.DisplayName))
 	avatarURL := store.SanitizeAvatarURL(in.AvatarURL)
+	var created store.Persona
 	res, err := a.store.RunIdempotent(r.Context(), store.IdempotencySpec{
 		ActorKind:   "user",
 		ActorID:     u.ID,
 		OpKind:      "persona.create",
 		Key:         idemKey,
 		RequestHash: store.CanonicalRequestHash("persona.create", serverID, slug, in.DisplayName, avatarURL, in.HostRef),
-	}, func(txCtx context.Context) (int, any, error) {
+	}, func(txCtx context.Context) (int, []string, error) {
 		p, err := a.store.CreatePersona(txCtx, serverID, u.ID, slug, in.DisplayName, avatarURL, in.HostRef)
 		if err != nil {
 			return 0, nil, err
 		}
-		return 201, p, nil
+		created = p
+		return 201, []string{p.ID}, nil
 	})
 	if err != nil {
 		if writeIdempotencyErr(w, err) {
@@ -1286,7 +1328,20 @@ func (a *API) createPersona(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "could not create persona (slug may be taken)")
 		return
 	}
-	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
+	if res.Replayed {
+		if len(res.ResourceIDs) == 0 {
+			writeErr(w, 404, "persona not found")
+			return
+		}
+		fresh, gerr := a.store.GetPersona(r.Context(), res.ResourceIDs[0])
+		if gerr != nil || fresh.ServerID != serverID || fresh.Status != "active" {
+			writeErr(w, 404, "persona not found")
+			return
+		}
+		writeJSON(w, res.StatusCode, fresh)
+		return
+	}
+	writeJSON(w, res.StatusCode, created)
 }
 
 func (a *API) mintKey(w http.ResponseWriter, r *http.Request) {

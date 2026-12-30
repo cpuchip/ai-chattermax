@@ -360,151 +360,185 @@ func (h *CustomEmojiHandlers) create(w http.ResponseWriter, r *http.Request) {
 	rawSum := sha256.Sum256(raw)
 	reqHash := store.CanonicalRequestHash("emoji.create", serverID, name, hex.EncodeToString(rawSum[:]))
 
-	var mainKey, stillKey string
-	cleanupBlobs := func() {
-		if mainKey != "" {
-			_ = h.deleteBlobQuiet(r.Context(), mainKey)
-		}
-		if stillKey != "" {
-			_ = h.deleteBlobQuiet(r.Context(), stillKey)
-		}
-		mainKey, stillKey = "", ""
-	}
-	type emojiHTTPErr struct {
-		status int
-		msg    string
-	}
-	var httpFail *emojiHTTPErr
-	var errEmojiHandled = errors.New("emoji handled")
-
-	runCreate := func(txCtx context.Context) (int, any, error) {
-		// Share the 3-slot cleaning semaphore with normal file uploads and wait
-		// up to slotWait rather than refusing immediately under brief bursts.
-		releaseSlot, ok := h.takeSlot(txCtx)
-		if !ok {
-			if txCtx.Err() != nil {
-				return 0, nil, txCtx.Err()
-			}
-			httpFail = &emojiHTTPErr{http.StatusServiceUnavailable, busyText}
-			return 0, nil, errEmojiHandled
-		}
-		defer releaseSlot()
-
-		cleaned, err := media.ProcessCustomEmoji(txCtx, raw)
-		if err != nil {
-			code := http.StatusBadRequest
-			if errors.Is(err, media.ErrCustomEmojiTooBig) || errors.Is(err, media.ErrImageTooLarge) {
-				code = http.StatusRequestEntityTooLarge
-			}
-			httpFail = &emojiHTTPErr{code, userMediaError(err)}
-			return 0, nil, errEmojiHandled
-		}
-
-		var rnd [16]byte
-		_, _ = rand.Read(rnd[:])
-		stem := "custom-emoji-" + serverID + "-" + hex.EncodeToString(rnd[:])
-		mainKey = stem + cleaned.Ext
-
-		if err := h.fs.Put(txCtx, mainKey, bytes.NewReader(cleaned.Data), int64(len(cleaned.Data)), cleaned.MIME); err != nil {
-			log.Printf("custom emoji put main: %v", err)
-			mainKey = ""
-			httpFail = &emojiHTTPErr{http.StatusServiceUnavailable, "Could not save emoji right now."}
-			return 0, nil, errEmojiHandled
-		}
-		if len(cleaned.StillData) > 0 {
-			stillKey = stem + "-still.png"
-			if err := h.fs.Put(txCtx, stillKey, bytes.NewReader(cleaned.StillData), int64(len(cleaned.StillData)), cleaned.StillMIME); err != nil {
-				log.Printf("custom emoji put still: %v", err)
-				stillKey = ""
-				cleanupBlobs()
-				httpFail = &emojiHTTPErr{http.StatusServiceUnavailable, "Could not save emoji right now."}
-				return 0, nil, errEmojiHandled
-			}
-		}
-
-		created, err := h.db.InsertCustomEmoji(txCtx, store.CustomEmojiInsertInput{
-			ServerID:   serverID,
-			Name:       name,
-			MIME:       cleaned.MIME,
-			SizeBytes:  len(cleaned.Data) + len(cleaned.StillData),
-			Width:      cleaned.Width,
-			Height:     cleaned.Height,
-			Animated:   cleaned.Animated,
-			StorageKey: mainKey,
-			StillKey:   stillKey,
-			CreatedBy:  u.ID,
-		}, store.CustomEmojiLimits{
-			MaxPerServer:     h.limits.MaxPerServer,
-			UserHourlyLimit:  h.limits.UserHourlyLimit,
-			ServerQuotaBytes: h.limits.ServerQuotaBytes,
-		})
-		if err != nil {
-			cleanupBlobs()
-			switch {
-			case errors.Is(err, store.ErrCustomEmojiNameTaken):
-				httpFail = &emojiHTTPErr{http.StatusConflict, "That emoji name is already used on this server."}
-			case errors.Is(err, store.ErrCustomEmojiLimitReached):
-				httpFail = &emojiHTTPErr{http.StatusConflict, "This server already has the maximum number of custom emoji."}
-			case errors.Is(err, store.ErrHourlyLimitReached):
-				httpFail = &emojiHTTPErr{http.StatusTooManyRequests, "You have reached the hourly upload limit (20 per hour). Please wait a bit."}
-			case errors.Is(err, store.ErrServerQuotaReached):
-				httpFail = &emojiHTTPErr{http.StatusInsufficientStorage, "Storage limit reached. Remove old files or emoji first."}
-			default:
-				log.Printf("custom emoji insert: %v", err)
-				httpFail = &emojiHTTPErr{http.StatusInternalServerError, "Could not save emoji."}
-			}
-			return 0, nil, errEmojiHandled
-		}
-		return http.StatusCreated, created, nil
-	}
-
+	var ir idempotencyStore
 	if idemKey != "" {
-		if ir, ok := h.db.(idempotencyRunner); ok {
-			res, err := ir.RunIdempotent(r.Context(), store.IdempotencySpec{
-				ActorKind:   "user",
-				ActorID:     u.ID,
-				OpKind:      "emoji.create",
-				Key:         idemKey,
-				RequestHash: reqHash,
-			}, runCreate)
-			if err != nil {
-				cleanupBlobs()
-				if httpFail != nil {
-					writeJSON(w, httpFail.status, map[string]string{"error": httpFail.msg})
-					return
-				}
-				if writeIdempotencyErr(w, err) {
-					return
-				}
-				if r.Context().Err() != nil {
-					return
-				}
-				log.Printf("custom emoji idempotent insert: %v", err)
+		if runner, ok := h.db.(idempotencyStore); ok {
+			ir = runner
+			found, fHash, fStatus, fIDs, lerr := ir.LookupIdempotencyKey(r.Context(), "user", u.ID, "emoji.create", idemKey)
+			if lerr != nil {
+				log.Printf("custom emoji idempotency lookup: %v", lerr)
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not save emoji."})
 				return
 			}
-			if !res.Replayed {
-				h.notifyChanged(r.Context(), serverID)
+			if found {
+				if fHash != reqHash {
+					writeIdempotencyErr(w, store.ErrIdempotencyConflict)
+					return
+				}
+				h.writeReplayedCustomEmoji(w, r, serverID, fStatus, fIDs)
+				return
 			}
-			writeRawJSON(w, res.StatusCode, res.ResponseJSON)
-			return
 		}
 	}
 
-	status, payload, err := runCreate(r.Context())
-	if err != nil {
-		if httpFail != nil {
-			writeJSON(w, httpFail.status, map[string]string{"error": httpFail.msg})
-			return
+	var mainKey, stillKey string
+	cleanupBlobs := func() {
+		if mainKey != "" {
+			if err := h.deleteBlobQuiet(r.Context(), mainKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+				log.Printf("custom emoji rollback delete main %s: %v", mainKey, err)
+			}
 		}
+		if stillKey != "" {
+			if err := h.deleteBlobQuiet(r.Context(), stillKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+				log.Printf("custom emoji rollback delete still %s: %v", stillKey, err)
+			}
+		}
+		mainKey, stillKey = "", ""
+	}
+
+	// Share the 3-slot cleaning semaphore with normal file uploads and finish
+	// all media processing and blob writes BEFORE opening any DB transaction.
+	releaseSlot, ok := h.takeSlot(r.Context())
+	if !ok {
 		if r.Context().Err() != nil {
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not save emoji."})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": busyText})
+		return
+	}
+	defer releaseSlot()
+
+	cleaned, err := media.ProcessCustomEmoji(r.Context(), raw)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, media.ErrCustomEmojiTooBig) || errors.Is(err, media.ErrImageTooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeJSON(w, code, map[string]string{"error": userMediaError(err)})
+		return
+	}
+
+	var rnd [16]byte
+	_, _ = rand.Read(rnd[:])
+	stem := "custom-emoji-" + serverID + "-" + hex.EncodeToString(rnd[:])
+	mainKey = stem + cleaned.Ext
+
+	if err := h.fs.Put(r.Context(), mainKey, bytes.NewReader(cleaned.Data), int64(len(cleaned.Data)), cleaned.MIME); err != nil {
+		log.Printf("custom emoji put main: %v", err)
+		mainKey = ""
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not save emoji right now."})
+		return
+	}
+	if len(cleaned.StillData) > 0 {
+		stillKey = stem + "-still.png"
+		if err := h.fs.Put(r.Context(), stillKey, bytes.NewReader(cleaned.StillData), int64(len(cleaned.StillData)), cleaned.StillMIME); err != nil {
+			log.Printf("custom emoji put still: %v", err)
+			stillKey = ""
+			cleanupBlobs()
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not save emoji right now."})
+			return
+		}
+	}
+	if r.Context().Err() != nil {
+		cleanupBlobs()
+		return
+	}
+
+	insertIn := store.CustomEmojiInsertInput{
+		ServerID:   serverID,
+		Name:       name,
+		MIME:       cleaned.MIME,
+		SizeBytes:  len(cleaned.Data) + len(cleaned.StillData),
+		Width:      cleaned.Width,
+		Height:     cleaned.Height,
+		Animated:   cleaned.Animated,
+		StorageKey: mainKey,
+		StillKey:   stillKey,
+		CreatedBy:  u.ID,
+	}
+	insertLimits := store.CustomEmojiLimits{
+		MaxPerServer:     h.limits.MaxPerServer,
+		UserHourlyLimit:  h.limits.UserHourlyLimit,
+		ServerQuotaBytes: h.limits.ServerQuotaBytes,
+	}
+
+	writeInsertErr := func(err error) {
+		switch {
+		case errors.Is(err, store.ErrCustomEmojiNameTaken):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "That emoji name is already used on this server."})
+		case errors.Is(err, store.ErrCustomEmojiLimitReached):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "This server already has the maximum number of custom emoji."})
+		case errors.Is(err, store.ErrHourlyLimitReached):
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "You have reached the hourly upload limit (20 per hour). Please wait a bit."})
+		case errors.Is(err, store.ErrServerQuotaReached):
+			writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Storage limit reached. Remove old files or emoji first."})
+		default:
+			log.Printf("custom emoji insert: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not save emoji."})
+		}
+	}
+
+	if idemKey != "" && ir != nil {
+		var created store.CustomEmoji
+		res, err := ir.RunIdempotent(r.Context(), store.IdempotencySpec{
+			ActorKind:   "user",
+			ActorID:     u.ID,
+			OpKind:      "emoji.create",
+			Key:         idemKey,
+			RequestHash: reqHash,
+		}, func(txCtx context.Context) (int, []string, error) {
+			c, err := h.db.InsertCustomEmoji(txCtx, insertIn, insertLimits)
+			if err != nil {
+				return 0, nil, err
+			}
+			created = c
+			return http.StatusCreated, []string{c.ID}, nil
+		})
+		if err != nil {
+			cleanupBlobs()
+			if writeIdempotencyErr(w, err) {
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+			writeInsertErr(err)
+			return
+		}
+		if res.Replayed {
+			cleanupBlobs()
+			h.writeReplayedCustomEmoji(w, r, serverID, res.StatusCode, res.ResourceIDs)
+			return
+		}
+		h.notifyChanged(r.Context(), serverID)
+		writeJSON(w, res.StatusCode, created)
+		return
+	}
+
+	created, err := h.db.InsertCustomEmoji(r.Context(), insertIn, insertLimits)
+	if err != nil {
+		cleanupBlobs()
+		if r.Context().Err() != nil {
+			return
+		}
+		writeInsertErr(err)
 		return
 	}
 	h.notifyChanged(r.Context(), serverID)
-	writeJSON(w, status, payload)
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (h *CustomEmojiHandlers) writeReplayedCustomEmoji(w http.ResponseWriter, r *http.Request, serverID string, status int, ids []string) {
+	if len(ids) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	fresh, err := h.db.GetCustomEmoji(r.Context(), serverID, ids[0])
+	if err != nil || fresh.RemovedAt != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	writeJSON(w, status, fresh)
 }
 
 func (h *CustomEmojiHandlers) remove(w http.ResponseWriter, r *http.Request) {

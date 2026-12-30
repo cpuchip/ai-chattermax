@@ -8,11 +8,21 @@ import (
 	"github.com/cpuchip/ai-chattermax/internal/store"
 )
 
-type idempotencyRunner interface {
+type idempotencyStore interface {
+	LookupIdempotencyKey(
+		ctx context.Context,
+		actorKind, actorID, opKind, rawKey string,
+	) (found bool, requestHash string, statusCode int, resourceIDs []string, err error)
+	ClaimOrReplayIdempotencyKey(
+		ctx context.Context,
+		spec store.IdempotencySpec,
+		statusCode int,
+		resourceIDs []string,
+	) (store.IdempotencyResult, error)
 	RunIdempotent(
 		ctx context.Context,
 		spec store.IdempotencySpec,
-		fn func(txCtx context.Context) (int, any, error),
+		fn func(txCtx context.Context) (int, []string, error),
 	) (store.IdempotencyResult, error)
 }
 
@@ -39,10 +49,4 @@ func writeIdempotencyErr(w http.ResponseWriter, err error) bool {
 		return true
 	}
 	return false
-}
-
-func writeRawJSON(w http.ResponseWriter, status int, raw []byte) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(raw)
 }

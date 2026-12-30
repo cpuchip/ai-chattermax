@@ -379,3 +379,69 @@ func (s *Store) CreatePictureNoteForUser(
 	}
 	return note, msg, nil
 }
+
+// GetPictureNoteWithMessageForUser loads a live picture note and its paired
+// chat message if userID still has access to roomID, the attachment has not
+// been removed, and the message has not been deleted. Used for idempotent
+// replays so deleted words or revoked rooms are never returned.
+func (s *Store) GetPictureNoteWithMessageForUser(
+	ctx context.Context,
+	userID, roomID, attachmentID, noteID string,
+) (PictureNote, Message, error) {
+	if !IsValidUUID(roomID) || !IsValidUUID(attachmentID) || !IsValidUUID(noteID) {
+		return PictureNote{}, Message{}, ErrPictureNoteNotFound
+	}
+	ok, err := s.UserCanAccessRoom(ctx, roomID, userID)
+	if err != nil {
+		return PictureNote{}, Message{}, err
+	}
+	if !ok {
+		return PictureNote{}, Message{}, ErrPictureNoteNotFound
+	}
+
+	var note PictureNote
+	var attName string
+	err = s.pool.QueryRow(ctx, `
+		SELECT pn.id::text, pn.room_id::text, pn.attachment_id::text, pn.message_id::text,
+		       pn.author_id::text, pn.author_name, pn.spot_num, pn.x_pct, pn.y_pct, pn.body, pn.created_at,
+		       COALESCE(a.name, '')
+		FROM picture_notes pn
+		JOIN message_attachments a ON a.id = pn.attachment_id
+		JOIN messages m ON m.id = pn.message_id
+		WHERE pn.id = $1 AND pn.room_id = $2 AND pn.attachment_id = $3
+		  AND a.removed_at IS NULL AND m.deleted_at IS NULL
+	`, noteID, roomID, attachmentID).Scan(
+		&note.ID, &note.RoomID, &note.AttachmentID, &note.MessageID,
+		&note.AuthorID, &note.AuthorName, &note.SpotNum, &note.XPct, &note.YPct, &note.Body, &note.CreatedAt,
+		&attName,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PictureNote{}, Message{}, ErrPictureNoteNotFound
+	}
+	if err != nil {
+		return PictureNote{}, Message{}, err
+	}
+
+	msgQ := `
+		SELECT ` + resolvedCols + `
+		FROM messages m ` + resolvedJoins + `
+		WHERE m.id = $1 AND m.deleted_at IS NULL`
+	msg, err := scanMessage(s.pool.QueryRow(ctx, msgQ, note.MessageID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PictureNote{}, Message{}, ErrPictureNoteNotFound
+	}
+	if err != nil {
+		return PictureNote{}, Message{}, err
+	}
+	note.MessageNum = msg.Num
+	msg.PictureSpot = &PictureSpotRef{
+		NoteID:         note.ID,
+		AttachmentID:   note.AttachmentID,
+		AttachmentName: attName,
+		SpotNum:        note.SpotNum,
+		XPct:           note.XPct,
+		YPct:           note.YPct,
+		Region:         SpotRegionLabel(note.XPct, note.YPct),
+	}
+	return note, msg, nil
+}

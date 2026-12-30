@@ -86,17 +86,14 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		OpKind:      "picture_note.create",
 		Key:         idemKey,
 		RequestHash: store.CanonicalRequestHash("picture_note.create", roomID, attID, in),
-	}, func(txCtx context.Context) (int, any, error) {
+	}, func(txCtx context.Context) (int, []string, error) {
 		n, m, err := a.store.CreatePictureNoteForUser(txCtx, u.ID, u.DisplayName, roomID, attID, in.XPct, in.YPct, in.Body)
 		if err != nil {
 			return 0, nil, err
 		}
 		note = n
 		msg = m
-		return http.StatusCreated, map[string]any{
-			"note":    n,
-			"message": m,
-		}, nil
+		return http.StatusCreated, []string{n.ID}, nil
 	})
 	if err != nil {
 		if writeIdempotencyErr(w, err) {
@@ -114,8 +111,24 @@ func (a *API) createRoomPictureNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.Replayed {
+		if len(res.ResourceIDs) == 0 {
+			writeErr(w, http.StatusNotFound, "picture not found")
+			return
+		}
+		freshNote, freshMsg, gerr := a.store.GetPictureNoteWithMessageForUser(r.Context(), u.ID, roomID, attID, res.ResourceIDs[0])
+		if errors.Is(gerr, store.ErrPictureNoteNotFound) {
+			writeErr(w, http.StatusNotFound, "picture not found")
+			return
+		}
+		if gerr != nil {
+			writeErr(w, http.StatusInternalServerError, "could not load picture note")
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
-		writeRawJSON(w, res.StatusCode, res.ResponseJSON)
+		writeJSON(w, res.StatusCode, map[string]any{
+			"note":    freshNote,
+			"message": freshMsg,
+		})
 		return
 	}
 	// A person leaving a picture note counts as a person speaking in the room:

@@ -303,16 +303,46 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		actorKind, actorID = "persona", *pid
 	}
 
-	// Fast pre-check before reading up to 100 MB of multipart body.
-	// Skip when an Idempotency-Key is supplied so a replay of an already-committed
-	// upload still returns its original 201 even if the user hit their hourly cap.
-	preUserBytes, preUserCount, preServerBytes, err := fh.db.AttachmentUsageTotals(r.Context(), uid, pid, time.Now().Add(-time.Hour))
-	if err != nil {
-		log.Printf("files upload pre-check usage: %v", err)
-		writeErr(w, http.StatusInternalServerError, "could not check storage limits")
-		return
+	var (
+		ir              idempotencyStore
+		idemFound       bool
+		idemFoundHash   string
+		idemFoundStatus int
+		idemFoundIDs    []string
+	)
+	if idemKey != "" {
+		if runner, ok := fh.db.(idempotencyStore); ok {
+			ir = runner
+			found, fHash, fStatus, fIDs, lerr := ir.LookupIdempotencyKey(r.Context(), actorKind, actorID, "file.upload", idemKey)
+			if lerr != nil {
+				log.Printf("files upload idempotency lookup: %v", lerr)
+				writeErr(w, http.StatusInternalServerError, "could not check upload key")
+				return
+			}
+			idemFound = found
+			idemFoundHash = fHash
+			idemFoundStatus = fStatus
+			idemFoundIDs = fIDs
+		}
 	}
-	if idemKey == "" {
+
+	// Fast pre-check before reading up to 100 MB of multipart body.
+	// Skip only when an unexpired Idempotency-Key row already exists, so
+	// replays of an already-committed upload still return their original 201
+	// even if the user later hit their hourly cap, while brand-new keys still
+	// fail fast before reading the upload body.
+	var (
+		preUserBytes   int64
+		preUserCount   int
+		preServerBytes int64
+	)
+	if !idemFound {
+		preUserBytes, preUserCount, preServerBytes, err = fh.db.AttachmentUsageTotals(r.Context(), uid, pid, time.Now().Add(-time.Hour))
+		if err != nil {
+			log.Printf("files upload pre-check usage: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not check storage limits")
+			return
+		}
 		if preUserCount >= fh.limits.UserHourlyLimit {
 			writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
 			return
@@ -367,12 +397,33 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "no files provided")
 		return
 	}
-	if idemKey != "" {
-		if ir, ok := fh.db.(idempotencyRunner); ok {
-			fh.uploadIdempotent(w, r, ir, roomID, actorKind, actorID, uid, pid, idemKey, preUserBytes, preUserCount, preServerBytes, files)
+
+	var reqHash string
+	if idemKey != "" && ir != nil {
+		hashMeta := make([]map[string]any, 0, len(files))
+		for _, f := range files {
+			size, sumHex, herr := sha256File(f.path)
+			if herr != nil {
+				writeErr(w, http.StatusBadRequest, "could not read uploaded file")
+				return
+			}
+			hashMeta = append(hashMeta, map[string]any{
+				"name":   f.name,
+				"size":   size,
+				"sha256": sumHex,
+			})
+		}
+		reqHash = store.CanonicalRequestHash("file.upload", roomID, hashMeta)
+		if idemFound {
+			if idemFoundHash != reqHash {
+				writeIdempotencyErr(w, store.ErrIdempotencyConflict)
+				return
+			}
+			fh.writeReplayedAttachments(w, r, roomID, idemFoundStatus, idemFoundIDs)
 			return
 		}
 	}
+
 	if preUserCount+len(files) > fh.limits.UserHourlyLimit {
 		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit))
 		return
@@ -391,20 +442,33 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		thumbKey string
 	}
 	var created []createdObj
+	// rollback runs on a detached short context so a disconnected client never
+	// prevents deleting newly stored blobs. A DB row is removed only when its
+	// backing blob(s) are confirmed gone; otherwise the row remains so the
+	// sweeper can retry deletion.
 	rollback := func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		for _, c := range created {
-			if err := fh.fs.Delete(r.Context(), c.key); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+			mainGone := true
+			if err := fh.fs.Delete(cleanCtx, c.key); err != nil && !errors.Is(err, filestore.ErrNotFound) {
 				log.Printf("files upload rollback delete %s: %v", c.key, err)
+				mainGone = false
 			}
+			thumbGone := true
 			if c.thumbKey != "" {
-				if err := fh.fs.Delete(r.Context(), c.thumbKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
+				if err := fh.fs.Delete(cleanCtx, c.thumbKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
 					log.Printf("files upload rollback delete thumb %s: %v", c.thumbKey, err)
+					thumbGone = false
 				}
 			}
-			if err := fh.db.DeleteAttachmentRow(r.Context(), c.id); err != nil {
-				log.Printf("files upload rollback delete row %s: %v", c.id, err)
+			if mainGone && thumbGone {
+				if err := fh.db.DeleteAttachmentRow(cleanCtx, c.id); err != nil {
+					log.Printf("files upload rollback delete row %s: %v", c.id, err)
+				}
 			}
 		}
+		created = nil
 	}
 
 	reserveLimits := store.AttachmentReserveLimits{
@@ -440,7 +504,8 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		}
 
 		key := "f_" + randomHex(16)
-		// Reserve count and quota atomically in DB BEFORE storing object bytes.
+		// Reserve count and quota atomically in a short DB tx BEFORE storing
+		// object bytes (releases DB connection and quota lock before file I/O).
 		att, err := fh.db.ReservePendingAttachment(r.Context(), store.PendingAttachmentInput{
 			RoomID:            roomID,
 			UploaderUserID:    uid,
@@ -472,7 +537,11 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 
 		if err := fh.fs.Put(r.Context(), key, bytes.NewReader(res.Data), int64(len(res.Data)), res.MIME); err != nil {
 			log.Printf("files store put %s: %v", key, err)
-			_ = fh.db.DeleteAttachmentRow(r.Context(), att.ID)
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if derr := fh.fs.Delete(cleanCtx, key); derr == nil || errors.Is(derr, filestore.ErrNotFound) {
+				_ = fh.db.DeleteAttachmentRow(cleanCtx, att.ID)
+			}
+			cancel()
 			rollback()
 			if errors.Is(err, filestore.ErrDiskFull) {
 				writeErr(w, http.StatusInsufficientStorage, "Server storage is nearly full. Messages still work.")
@@ -489,7 +558,9 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 				log.Printf("files store put thumb %s: %v", candidate, err)
 			} else if err := fh.db.SetAttachmentThumbKey(r.Context(), att.ID, candidate, res.ThumbMIME); err != nil {
 				log.Printf("files set thumb key %s: %v", att.ID, err)
-				_ = fh.fs.Delete(r.Context(), candidate)
+				cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = fh.fs.Delete(cleanCtx, candidate)
+				cancel()
 			} else {
 				thumbKey = candidate
 				att.ThumbURL = "/api/files/" + att.ID + "/thumb"
@@ -497,9 +568,46 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 		}
 
 		created = append(created, createdObj{id: att.ID, key: key, thumbKey: thumbKey})
+		if r.Context().Err() != nil {
+			rollback()
+			writeErr(w, http.StatusRequestTimeout, "The upload was canceled.")
+			return
+		}
 		attachments = append(attachments, att)
 		if res.HiddenDataWarning {
 			warnings = append(warnings, fmt.Sprintf("%s: We can't remove hidden data from this file.", res.Name))
+		}
+	}
+
+	if idemKey != "" && ir != nil {
+		attIDs := make([]string, 0, len(attachments))
+		for _, a := range attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+		claimRes, cerr := ir.ClaimOrReplayIdempotencyKey(r.Context(), store.IdempotencySpec{
+			ActorKind:   actorKind,
+			ActorID:     actorID,
+			OpKind:      "file.upload",
+			Key:         idemKey,
+			RequestHash: reqHash,
+		}, http.StatusCreated, attIDs)
+		if cerr != nil {
+			rollback()
+			if writeIdempotencyErr(w, cerr) {
+				return
+			}
+			if r.Context().Err() != nil {
+				writeErr(w, http.StatusRequestTimeout, "The upload was canceled.")
+				return
+			}
+			log.Printf("files claim idempotency key: %v", cerr)
+			writeErr(w, http.StatusInternalServerError, "could not record attachment")
+			return
+		}
+		if claimRes.Replayed {
+			rollback()
+			fh.writeReplayedAttachments(w, r, roomID, claimRes.StatusCode, claimRes.ResourceIDs)
+			return
 		}
 	}
 
@@ -509,197 +617,45 @@ func (fh *FileHandlers) upload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (fh *FileHandlers) uploadIdempotent(
-	w http.ResponseWriter,
-	r *http.Request,
-	ir idempotencyRunner,
-	roomID, actorKind, actorID string,
-	uid, pid *string,
-	idemKey string,
-	preUserBytes int64,
-	preUserCount int,
-	preServerBytes int64,
-	files []formFile,
-) {
-	type filePayload struct {
-		name string
-		raw  []byte
-	}
-	payloads := make([]filePayload, 0, len(files))
-	hashMeta := make([]map[string]any, 0, len(files))
-	for _, f := range files {
-		raw, rerr := os.ReadFile(f.path)
-		if rerr != nil {
-			writeErr(w, http.StatusBadRequest, "could not read uploaded file")
-			return
-		}
-		sum := sha256.Sum256(raw)
-		payloads = append(payloads, filePayload{name: f.name, raw: raw})
-		hashMeta = append(hashMeta, map[string]any{
-			"name":   f.name,
-			"size":   len(raw),
-			"sha256": hex.EncodeToString(sum[:]),
-		})
-	}
-
-	type createdObj struct {
-		key      string
-		thumbKey string
-	}
-	var created []createdObj
-	cleanupDisk := func() {
-		for _, c := range created {
-			if err := fh.fs.Delete(r.Context(), c.key); err != nil && !errors.Is(err, filestore.ErrNotFound) {
-				log.Printf("files upload rollback delete %s: %v", c.key, err)
-			}
-			if c.thumbKey != "" {
-				if err := fh.fs.Delete(r.Context(), c.thumbKey); err != nil && !errors.Is(err, filestore.ErrNotFound) {
-					log.Printf("files upload rollback delete thumb %s: %v", c.thumbKey, err)
-				}
-			}
-		}
-		created = nil
-	}
-
-	type uploadHTTPErr struct {
-		status int
-		msg    string
-	}
-	var httpFail *uploadHTTPErr
-	errHandled := errors.New("upload handled")
-
-	res, err := ir.RunIdempotent(r.Context(), store.IdempotencySpec{
-		ActorKind:   actorKind,
-		ActorID:     actorID,
-		OpKind:      "file.upload",
-		Key:         idemKey,
-		RequestHash: store.CanonicalRequestHash("file.upload", roomID, hashMeta),
-	}, func(txCtx context.Context) (int, any, error) {
-		if preUserCount+len(payloads) > fh.limits.UserHourlyLimit {
-			httpFail = &uploadHTTPErr{http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit)}
-			return 0, nil, errHandled
-		}
-		if preUserBytes >= fh.limits.UserQuotaBytes {
-			httpFail = &uploadHTTPErr{http.StatusRequestEntityTooLarge, fmt.Sprintf("Personal storage limit reached (%s).", formatBytes(fh.limits.UserQuotaBytes))}
-			return 0, nil, errHandled
-		}
-		if preServerBytes >= fh.limits.ServerQuotaBytes {
-			httpFail = &uploadHTTPErr{http.StatusRequestEntityTooLarge, fmt.Sprintf("Server storage is full (%s total limit). Remove old files to free space.", formatBytes(fh.limits.ServerQuotaBytes))}
-			return 0, nil, errHandled
-		}
-
-		release, ok := fh.takeSlot(txCtx)
-		if !ok {
-			httpFail = &uploadHTTPErr{http.StatusServiceUnavailable, busyText}
-			return 0, nil, errHandled
-		}
-		defer release()
-
-		reserveLimits := store.AttachmentReserveLimits{
-			UserHourlyLimit:  fh.limits.UserHourlyLimit,
-			UserQuotaBytes:   fh.limits.UserQuotaBytes,
-			ServerQuotaBytes: fh.limits.ServerQuotaBytes,
-		}
-		attachments := make([]store.Attachment, 0, len(payloads))
-		warnings := make([]string, 0)
-
-		for _, f := range payloads {
-			res, err := media.Process(txCtx, f.name, f.raw)
-			if err != nil {
-				cleanupDisk()
-				if errors.Is(err, context.DeadlineExceeded) {
-					httpFail = &uploadHTTPErr{http.StatusServiceUnavailable, busyText}
-					return 0, nil, errHandled
-				}
-				status := http.StatusBadRequest
-				if errors.Is(err, media.ErrImageTooLarge) {
-					status = http.StatusRequestEntityTooLarge
-				}
-				httpFail = &uploadHTTPErr{status, err.Error()}
-				return 0, nil, errHandled
-			}
-
-			key := "f_" + randomHex(16)
-			att, err := fh.db.ReservePendingAttachment(txCtx, store.PendingAttachmentInput{
-				RoomID:            roomID,
-				UploaderUserID:    uid,
-				UploaderPersonaID: pid,
-				Kind:              res.Kind,
-				Name:              res.Name,
-				MIME:              res.MIME,
-				SizeBytes:         int64(len(res.Data)),
-				StorageKey:        key,
-				SHA256:            res.SHA256,
-				Width:             res.Width,
-				Height:            res.Height,
-			}, reserveLimits)
-			if err != nil {
-				cleanupDisk()
-				switch {
-				case errors.Is(err, store.ErrHourlyLimitReached):
-					httpFail = &uploadHTTPErr{http.StatusTooManyRequests, fmt.Sprintf("Upload rate limit reached (%d files per hour).", fh.limits.UserHourlyLimit)}
-				case errors.Is(err, store.ErrUserQuotaReached):
-					httpFail = &uploadHTTPErr{http.StatusRequestEntityTooLarge, fmt.Sprintf("Personal storage limit reached (%s).", formatBytes(fh.limits.UserQuotaBytes))}
-				case errors.Is(err, store.ErrServerQuotaReached):
-					httpFail = &uploadHTTPErr{http.StatusRequestEntityTooLarge, fmt.Sprintf("Server storage is full (%s total limit). Remove old files to free space.", formatBytes(fh.limits.ServerQuotaBytes))}
-				default:
-					log.Printf("files reserve attachment: %v", err)
-					httpFail = &uploadHTTPErr{http.StatusInternalServerError, "could not record attachment"}
-				}
-				return 0, nil, errHandled
-			}
-
-			if err := fh.fs.Put(txCtx, key, bytes.NewReader(res.Data), int64(len(res.Data)), res.MIME); err != nil {
-				log.Printf("files store put %s: %v", key, err)
-				cleanupDisk()
-				if errors.Is(err, filestore.ErrDiskFull) {
-					httpFail = &uploadHTTPErr{http.StatusInsufficientStorage, "Server storage is nearly full. Messages still work."}
-					return 0, nil, errHandled
-				}
-				httpFail = &uploadHTTPErr{http.StatusServiceUnavailable, "Files aren't available right now. Messages still work."}
-				return 0, nil, errHandled
-			}
-
-			thumbKey := ""
-			if len(res.ThumbData) > 0 {
-				candidate := key + "_thumb"
-				if err := fh.fs.Put(txCtx, candidate, bytes.NewReader(res.ThumbData), int64(len(res.ThumbData)), res.ThumbMIME); err != nil {
-					log.Printf("files store put thumb %s: %v", candidate, err)
-				} else if err := fh.db.SetAttachmentThumbKey(txCtx, att.ID, candidate, res.ThumbMIME); err != nil {
-					log.Printf("files set thumb key %s: %v", candidate, err)
-					_ = fh.fs.Delete(txCtx, candidate)
-				} else {
-					thumbKey = candidate
-					att.ThumbURL = "/api/files/" + att.ID + "/thumb"
-				}
-			}
-
-			created = append(created, createdObj{key: key, thumbKey: thumbKey})
-			attachments = append(attachments, att)
-			if res.HiddenDataWarning {
-				warnings = append(warnings, fmt.Sprintf("%s: We can't remove hidden data from this file.", res.Name))
-			}
-		}
-
-		return http.StatusCreated, map[string]any{
-			"attachments": attachments,
-			"warnings":    warnings,
-		}, nil
-	})
+func sha256File(path string) (int64, string, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		cleanupDisk()
-		if httpFail != nil {
-			writeErr(w, httpFail.status, httpFail.msg)
+		return 0, "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return 0, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (fh *FileHandlers) writeReplayedAttachments(w http.ResponseWriter, r *http.Request, roomID string, status int, ids []string) {
+	fresh := make([]store.Attachment, 0, len(ids))
+	for _, id := range ids {
+		sa, err := fh.db.GetAttachment(r.Context(), id)
+		if errors.Is(err, store.ErrAttachmentNotFound) {
+			continue
+		}
+		if err != nil {
+			log.Printf("files replay lookup %s: %v", id, err)
+			writeErr(w, http.StatusInternalServerError, "could not load attachment")
 			return
 		}
-		if writeIdempotencyErr(w, err) {
-			return
+		if sa.RoomID != roomID || sa.RemovedAt != nil {
+			continue
 		}
-		log.Printf("files idempotent upload: %v", err)
-		writeErr(w, http.StatusInternalServerError, "could not record attachment")
+		fresh = append(fresh, sa.Attachment)
+	}
+	if len(fresh) == 0 {
+		writeErr(w, http.StatusNotFound, "file not found")
 		return
 	}
-	writeRawJSON(w, res.StatusCode, res.ResponseJSON)
+	writeJSON(w, status, map[string]any{
+		"attachments": fresh,
+		"warnings":    []string{},
+	})
 }
 
 func (fh *FileHandlers) download(w http.ResponseWriter, r *http.Request) {

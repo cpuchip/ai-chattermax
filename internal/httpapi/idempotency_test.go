@@ -8,10 +8,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -409,4 +411,673 @@ func TestIdempotencyTasksNotesUploadsCardsAndExpiry(t *testing.T) {
 	if room1.ID != room2.ID {
 		t.Fatalf("room create duplicate: %s vs %s", room1.ID, room2.ID)
 	}
+}
+
+type hookStore struct {
+	filestore.Store
+	mu        sync.Mutex
+	delay     time.Duration
+	afterPut  func()
+	failDel   bool
+	keys      map[string]bool
+	inPutCh   chan struct{}
+}
+
+func (s *hookStore) Put(ctx context.Context, k string, r io.Reader, n int64, m string) error {
+	s.mu.Lock()
+	d, a, ch := s.delay, s.afterPut, s.inPutCh
+	s.delay, s.afterPut, s.inPutCh = 0, nil, nil
+	s.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+	if d > 0 {
+		time.Sleep(d)
+	}
+	err := s.Store.Put(ctx, k, r, n, m)
+	if err == nil {
+		s.mu.Lock()
+		s.keys[k] = true
+		s.mu.Unlock()
+	}
+	if a != nil {
+		a()
+	}
+	return err
+}
+
+func (s *hookStore) Delete(ctx context.Context, k string) error {
+	s.mu.Lock()
+	fail := s.failDel
+	s.mu.Unlock()
+	if fail {
+		return fmt.Errorf("simulated delete failure")
+	}
+	err := s.Store.Delete(ctx, k)
+	if err == nil {
+		s.mu.Lock()
+		delete(s.keys, k)
+		s.mu.Unlock()
+	}
+	return err
+}
+
+func TestIdempotencyHardeningAndPoolOfOne(t *testing.T) {
+	dsn := os.Getenv("CHATTERMAX_TEST_DSN")
+	if dsn == "" {
+		t.Skip("CHATTERMAX_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	sep := "&"
+	if !strings.Contains(dsn, "?") {
+		sep = "?"
+	}
+
+	// Part A: pool_max_conns=4 — 12 concurrent keyed notes, slow store, dropped line after Put,
+	// deleted words, redacted task goal, removed locked-room member, early hourly cap.
+	t.Run("pool4_hardening", func(t *testing.T) {
+		pool, err := db.Open(ctx, dsn+sep+"pool_max_conns=4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+			t.Fatal(err)
+		}
+		st := store.New(pool)
+		tag := fmt.Sprintf("h4-%d", time.Now().UnixNano())
+
+		alice, err := st.UpsertUserBySubject(ctx, "h-a-"+tag, "Alice", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bob, err := st.UpsertUserBySubject(ctx, "h-b-"+tag, "Bob", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sv, err := st.CreateServer(ctx, "h-sv-"+tag, "S", alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+		room, err := st.CreateRoom(ctx, sv.ID, "h-r-"+tag, "general", "public", "", alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lk, err := st.CreateRoom(ctx, sv.ID, "h-l-"+tag, "locked", "private", "", alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AddRoomMember(ctx, lk.ID, alice.ID, "moderator"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AddPrivateRoomMember(ctx, lk.ID, alice.ID, bob.ID); err != nil {
+			t.Fatal(err)
+		}
+		at, err := st.CreateSession(ctx, alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bt, err := st.CreateSession(ctx, bob.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+		api := New(st, "dev", nil)
+		api.SetCardUserResolver(authSvc.UserFromRequest)
+		prot := http.NewServeMux()
+		api.Register(prot)
+		root := http.NewServeMux()
+		disk, err := filestore.NewDisk(t.TempDir(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fs := &hookStore{Store: disk, keys: map[string]bool{}}
+		fh := NewFileHandlers(st, fs, authSvc.UserFromRequest, FileLimits{
+			MaxFileBytes: 5 << 20, MaxFilesPerUpload: 4,
+			UserHourlyLimit: 200, UserQuotaBytes: 50 << 20, ServerQuotaBytes: 100 << 20,
+		})
+		fh.Register(root)
+		eh := NewCustomEmojiHandlers(st, fs, authSvc.UserFromRequest, CustomEmojiLimits{
+			MaxPerServer: 100, UserHourlyLimit: 20, ServerQuotaBytes: 100 << 20,
+		}, fh.Slots())
+		eh.Register(root)
+		root.Handle("/api/", authSvc.Required(prot))
+
+		do := func(c context.Context, tok, method, path string, body any, key string) *httptest.ResponseRecorder {
+			var b bytes.Buffer
+			if body != nil {
+				_ = json.NewEncoder(&b).Encode(body)
+			}
+			r := httptest.NewRequest(method, path, &b).WithContext(c)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: tok})
+			r.Header.Set("Content-Type", "application/json")
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			return w
+		}
+		up := func(c context.Context, tok, key string, col uint8) *httptest.ResponseRecorder {
+			var b bytes.Buffer
+			mw := multipart.NewWriter(&b)
+			fw, _ := mw.CreateFormFile("files", "p.png")
+			_, _ = fw.Write(makeTestPNGBytes(t, col, 1, 1))
+			_ = mw.Close()
+			r := httptest.NewRequest("POST", "/api/rooms/"+room.ID+"/files", &b).WithContext(c)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: tok})
+			r.Header.Set("Content-Type", mw.FormDataContentType())
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			return w
+		}
+
+		u := up(ctx, at, "", 9)
+		if u.Code != http.StatusCreated {
+			t.Fatalf("seed upload: %d %s", u.Code, u.Body.String())
+		}
+		var ur struct {
+			Attachments []store.Attachment `json:"attachments"`
+		}
+		_ = json.Unmarshal(u.Body.Bytes(), &ur)
+		att := ur.Attachments[0].ID
+		if _, err := st.InsertRoomMessageWithAttachments(ctx, room.ID, &alice.ID, nil, nil, "pic", []string{att}, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 12 concurrent keyed picture notes on pool of 4: zero deadlock, SELECT 1 succeeds.
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		codes := make([]int, 12)
+		for i := range codes {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				c, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				codes[idx] = do(c, at, "POST", "/api/rooms/"+room.ID+"/attachments/"+att+"/notes",
+					map[string]any{"xPct": 10, "yPct": 10, "body": fmt.Sprintf("n %d", idx)},
+					fmt.Sprintf("note-%s-%d", tag, idx)).Code
+			}(i)
+		}
+		close(start)
+		time.Sleep(100 * time.Millisecond)
+		cPing, cancelPing := context.WithTimeout(ctx, 2*time.Second)
+		var one int
+		if err := pool.QueryRow(cPing, "SELECT 1").Scan(&one); err != nil {
+			cancelPing()
+			t.Fatalf("pool frozen during concurrent keyed picture notes: %v", err)
+		}
+		cancelPing()
+		wg.Wait()
+		for i, code := range codes {
+			if code != http.StatusCreated {
+				t.Fatalf("note[%d] expected 201, got %d (all=%v)", i, code, codes)
+			}
+		}
+
+		// 2. Slow store during keyed upload: Bob's upload does NOT wait and 0 DB conns held during Put.
+		inPut := make(chan struct{})
+		fs.mu.Lock()
+		fs.delay = 1500 * time.Millisecond
+		fs.inPutCh = inPut
+		fs.mu.Unlock()
+		aliceDone := make(chan int, 1)
+		go func() { aliceDone <- up(ctx, at, "slow-up-"+tag, 50).Code }()
+		<-inPut
+		held := pool.Stat().AcquiredConns()
+		t0 := time.Now()
+		bobCode := up(ctx, bt, "", 60).Code
+		bobDur := time.Since(t0)
+		aliceCode := <-aliceDone
+		if held != 0 {
+			t.Fatalf("expected 0 DB conns held during keyed fs.Put, got %d", held)
+		}
+		if bobCode != http.StatusCreated || aliceCode != http.StatusCreated {
+			t.Fatalf("slow store uploads failed: bob=%d alice=%d", bobCode, aliceCode)
+		}
+		if bobDur > 800*time.Millisecond {
+			t.Fatalf("Bob waited %v behind Alice's slow keyed upload (expected < 800ms)", bobDur)
+		}
+
+		// 2b. Slow store during keyed custom emoji upload: 0 DB conns held during Put.
+		inEmojiPut := make(chan struct{})
+		fs.mu.Lock()
+		fs.delay = 800 * time.Millisecond
+		fs.inPutCh = inEmojiPut
+		fs.mu.Unlock()
+		emojiDone := make(chan int, 1)
+		go func() {
+			var b bytes.Buffer
+			mw := multipart.NewWriter(&b)
+			_ = mw.WriteField("name", "slowfox")
+			fw, _ := mw.CreateFormFile("file", "f.png")
+			_, _ = fw.Write(makeTestPNGBytes(t, 12, 34, 56))
+			_ = mw.Close()
+			r := httptest.NewRequest("POST", "/api/servers/"+sv.ID+"/emoji", &b).WithContext(ctx)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: at})
+			r.Header.Set("Content-Type", mw.FormDataContentType())
+			r.Header.Set("Idempotency-Key", "slow-em-"+tag)
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			emojiDone <- w.Code
+		}()
+		<-inEmojiPut
+		if heldEmoji := pool.Stat().AcquiredConns(); heldEmoji != 0 {
+			t.Fatalf("expected 0 DB conns held during keyed emoji fs.Put, got %d", heldEmoji)
+		}
+		if code := <-emojiDone; code != http.StatusCreated {
+			t.Fatalf("slow keyed emoji expected 201, got %d", code)
+		}
+
+		// 3. Line gone right after Put (keyed and unkeyed): zero orphan objects left behind.
+		for _, k := range []string{"", "gone-up-" + tag} {
+			c, cancel := context.WithCancel(ctx)
+			fs.mu.Lock()
+			before := len(fs.keys)
+			fs.afterPut = cancel
+			fs.mu.Unlock()
+			var r0, r1 int
+			_ = pool.QueryRow(ctx, "SELECT count(*) FROM message_attachments").Scan(&r0)
+			_ = up(c, at, k, 70)
+			_ = pool.QueryRow(ctx, "SELECT count(*) FROM message_attachments").Scan(&r1)
+			fs.mu.Lock()
+			after := len(fs.keys)
+			fs.mu.Unlock()
+			if after-before != 0 || r1-r0 != 0 {
+				t.Fatalf("disconnect after Put (key=%q): objects delta=%d rows delta=%d (expected 0/0)", k, after-before, r1-r0)
+			}
+		}
+
+		// 3b. If blob Delete fails during disconnect rollback, keep the DB row so the sweeper cleans it.
+		{
+			c, cancel := context.WithCancel(ctx)
+			fs.mu.Lock()
+			before := len(fs.keys)
+			fs.afterPut = cancel
+			fs.failDel = true
+			fs.mu.Unlock()
+			var r0, r1 int
+			_ = pool.QueryRow(ctx, "SELECT count(*) FROM message_attachments").Scan(&r0)
+			_ = up(c, at, "gone-faildel-"+tag, 71)
+			_ = pool.QueryRow(ctx, "SELECT count(*) FROM message_attachments").Scan(&r1)
+			fs.mu.Lock()
+			after := len(fs.keys)
+			fs.failDel = false
+			fs.mu.Unlock()
+			if after-before != 1 || r1-r0 != 1 {
+				t.Fatalf("failed delete rollback must leave row for sweeper: objects delta=%d rows delta=%d", after-before, r1-r0)
+			}
+		}
+
+		// 4. Deleted picture note words: zero copies in DB, replay returns 404 without secret words.
+		secret := "word-that-goes-away-" + tag
+		wNote := do(ctx, at, "POST", "/api/rooms/"+room.ID+"/attachments/"+att+"/notes",
+			map[string]any{"xPct": 20, "yPct": 20, "body": secret}, "del-note-"+tag)
+		if wNote.Code != http.StatusCreated {
+			t.Fatalf("create note: %d %s", wNote.Code, wNote.Body.String())
+		}
+		var nr struct {
+			Message store.Message `json:"message"`
+		}
+		_ = json.Unmarshal(wNote.Body.Bytes(), &nr)
+		wDel := do(ctx, at, "DELETE", "/api/rooms/"+room.ID+"/messages/"+nr.Message.ID, nil, "")
+		if wDel.Code != http.StatusOK {
+			t.Fatalf("delete note message: %d %s", wDel.Code, wDel.Body.String())
+		}
+		var inMsgs, inNotes int
+		_ = pool.QueryRow(ctx, "SELECT count(*) FROM messages WHERE body LIKE '%'||$1||'%'", secret).Scan(&inMsgs)
+		_ = pool.QueryRow(ctx, "SELECT count(*) FROM picture_notes WHERE body LIKE '%'||$1||'%'", secret).Scan(&inNotes)
+		if inMsgs != 0 || inNotes != 0 {
+			t.Fatalf("deleted secret still in DB: msgs=%d notes=%d", inMsgs, inNotes)
+		}
+		reNote := do(ctx, at, "POST", "/api/rooms/"+room.ID+"/attachments/"+att+"/notes",
+			map[string]any{"xPct": 20, "yPct": 20, "body": secret}, "del-note-"+tag)
+		if reNote.Code != http.StatusNotFound || strings.Contains(reNote.Body.String(), secret) {
+			t.Fatalf("replay of deleted note leaked or wrong status: code=%d body=%s", reNote.Code, reNote.Body.String())
+		}
+
+		// 4b. Redacted task goal: replay returns fresh redacted task without old secret goal text.
+		goalSecret := "redacted-secret-goal-" + tag
+		wTask := do(ctx, at, "POST", "/api/rooms/"+room.ID+"/tasks", map[string]any{
+			"title": "Secret task",
+			"goal": map[string]any{
+				"outcome": goalSecret,
+				"criteria": []map[string]any{
+					{"name": "done", "text": "it is verified"},
+				},
+			},
+		}, "redact-task-"+tag)
+		if wTask.Code != http.StatusCreated {
+			t.Fatalf("create task with goal: %d %s", wTask.Code, wTask.Body.String())
+		}
+		var tv store.TaskView
+		_ = json.Unmarshal(wTask.Body.Bytes(), &tv)
+		wRed := do(ctx, at, "POST", "/api/tasks/"+tv.ID+"/goal/redact", map[string]any{"goalVersion": tv.GoalVersion, "reason": "remove"}, "")
+		if wRed.Code != http.StatusOK {
+			t.Fatalf("redact goal: %d %s", wRed.Code, wRed.Body.String())
+		}
+		reTask := do(ctx, at, "POST", "/api/rooms/"+room.ID+"/tasks", map[string]any{
+			"title": "Secret task",
+			"goal": map[string]any{
+				"outcome": goalSecret,
+				"criteria": []map[string]any{
+					{"name": "done", "text": "it is verified"},
+				},
+			},
+		}, "redact-task-"+tag)
+		if reTask.Code != http.StatusCreated || strings.Contains(reTask.Body.String(), goalSecret) {
+			t.Fatalf("replayed task leaked redacted goal: code=%d body=%s", reTask.Code, reTask.Body.String())
+		}
+
+		// 5. Removed from locked room: Bob's same-key replay returns 404 without task title.
+		b1 := do(ctx, bt, "POST", "/api/rooms/"+lk.ID+"/tasks", map[string]any{"title": "from inside"}, "lk-task-"+tag)
+		if b1.Code != http.StatusCreated {
+			t.Fatalf("bob task in locked room: %d %s", b1.Code, b1.Body.String())
+		}
+		if _, err := st.RemovePrivateRoomMember(ctx, lk.ID, alice.ID, bob.ID); err != nil {
+			t.Fatal(err)
+		}
+		b2 := do(ctx, bt, "POST", "/api/rooms/"+lk.ID+"/tasks", map[string]any{"title": "from inside"}, "lk-task-"+tag)
+		b3 := do(ctx, bt, "POST", "/api/rooms/"+lk.ID+"/tasks", map[string]any{"title": "from inside"}, "lk-task2-"+tag)
+		if b2.Code != http.StatusNotFound || strings.Contains(b2.Body.String(), "from inside") || b3.Code != http.StatusNotFound {
+			t.Fatalf("removed member replay leaked task: sameKey=%d(%s) newKey=%d", b2.Code, b2.Body.String(), b3.Code)
+		}
+
+		// 6. Early hourly limit check: new key at hourly cap fails fast (429) BEFORE reading body,
+		// while replay of an already-committed key still returns 201.
+		carol, err := st.UpsertUserBySubject(ctx, "h-c-"+tag, "Carol", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AddServerMember(ctx, sv.ID, carol.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+		ct, err := st.CreateSession(ctx, carol.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fhCap := NewFileHandlers(st, fs, authSvc.UserFromRequest, FileLimits{
+			MaxFileBytes: 5 << 20, MaxFilesPerUpload: 4,
+			UserHourlyLimit: 1, UserQuotaBytes: 50 << 20, ServerQuotaBytes: 100 << 20,
+		})
+		capMux := http.NewServeMux()
+		fhCap.Register(capMux)
+		upCap := func(key string, rawBody io.Reader, contentType string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest("POST", "/api/rooms/"+room.ID+"/files", rawBody).WithContext(ctx)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: ct})
+			r.Header.Set("Content-Type", contentType)
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			w := httptest.NewRecorder()
+			capMux.ServeHTTP(w, r)
+			return w
+		}
+		makePNGForm := func() (bytes.Buffer, string) {
+			var b bytes.Buffer
+			mw := multipart.NewWriter(&b)
+			fw, _ := mw.CreateFormFile("files", "cap.png")
+			_, _ = fw.Write(makeTestPNGBytes(t, 80, 90, 100))
+			_ = mw.Close()
+			return b, mw.FormDataContentType()
+		}
+		capKey := "cap-key-" + tag
+		b1Form, ct1 := makePNGForm()
+		c1 := upCap(capKey, &b1Form, ct1)
+		if c1.Code != http.StatusCreated {
+			t.Fatalf("cap initial upload: %d %s", c1.Code, c1.Body.String())
+		}
+		// New key with invalid multipart body MUST fail fast with 429 BEFORE parsing body (not 400!).
+		cNew := upCap("cap-new-"+tag, strings.NewReader("not-even-multipart"), "multipart/form-data; boundary=broken")
+		if cNew.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected early 429 before body read for new key at hourly cap, got %d %s", cNew.Code, cNew.Body.String())
+		}
+		// Replay of already-committed key STILL returns 201 even while at hourly cap.
+		b2Form, ct2 := makePNGForm()
+		cReplay := upCap(capKey, &b2Form, ct2)
+		if cReplay.Code != http.StatusCreated {
+			t.Fatalf("expected 201 replay for committed key at hourly cap, got %d %s", cReplay.Code, cReplay.Body.String())
+		}
+	})
+
+	// Part B: pool_max_conns=1 across EVERY single keyed endpoint (all 12 roads).
+	t.Run("pool1_all_keyed_roads", func(t *testing.T) {
+		pool, err := db.Open(ctx, dsn+sep+"pool_max_conns=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		if err := db.Migrate(ctx, pool, static.Migrations); err != nil {
+			t.Fatal(err)
+		}
+		st := store.New(pool)
+		tag := fmt.Sprintf("p1-%d", time.Now().UnixNano())
+
+		alice, err := st.UpsertUserBySubject(ctx, "p1-a-"+tag, "Alice", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bob, err := st.UpsertUserBySubject(ctx, "p1-b-"+tag, "Bob", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sv, err := st.CreateServer(ctx, "p1-sv-"+tag, "S", alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+		room, err := st.CreateRoom(ctx, sv.ID, "p1-r-"+tag, "general", "public", "", alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, err := st.CreateSession(ctx, alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bt, err := st.CreateSession(ctx, bob.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pe, err := st.CreatePersona(ctx, sv.ID, alice.ID, "p1-p-"+tag, "Cora", "", "host")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GrantPersonaRoom(ctx, pe.ID, room.ID, alice.ID); err != nil {
+			t.Fatal(err)
+		}
+		pk, err := st.MintPersonaKey(ctx, pe.ID, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		authSvc := auth.NewService(st, auth.NewAuthenticator("dev", ""), "", false)
+		api := New(st, "dev", nil)
+		api.SetCardUserResolver(authSvc.UserFromRequest)
+		prot := http.NewServeMux()
+		api.Register(prot)
+		root := http.NewServeMux()
+		disk, err := filestore.NewDisk(t.TempDir(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fh := NewFileHandlers(st, disk, authSvc.UserFromRequest, FileLimits{
+			MaxFileBytes: 5 << 20, MaxFilesPerUpload: 4,
+			UserHourlyLimit: 200, UserQuotaBytes: 50 << 20, ServerQuotaBytes: 100 << 20,
+		})
+		fh.Register(root)
+		root.HandleFunc("POST /api/tasks/{id}/check", api.CheckTaskHandler)
+		root.HandleFunc("POST /api/persona/tasks", api.PersonaCreateTaskHandler)
+		root.HandleFunc("POST /api/persona/cards", api.PersonaCreateCardHandler)
+		eh := NewCustomEmojiHandlers(st, disk, authSvc.UserFromRequest, CustomEmojiLimits{
+			MaxPerServer: 100, UserHourlyLimit: 20, ServerQuotaBytes: 100 << 20,
+		}, fh.Slots())
+		eh.Register(root)
+		root.Handle("/api/", authSvc.Required(prot))
+
+		doTok := func(c context.Context, tok, method, path string, body any, key string) *httptest.ResponseRecorder {
+			var b bytes.Buffer
+			_ = json.NewEncoder(&b).Encode(body)
+			r := httptest.NewRequest(method, path, &b).WithContext(c)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: tok})
+			r.Header.Set("Content-Type", "application/json")
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			return w
+		}
+		do := func(c context.Context, method, path string, body any, key string) *httptest.ResponseRecorder {
+			return doTok(c, at, method, path, body, key)
+		}
+		doP := func(c context.Context, path string, body any, key string) *httptest.ResponseRecorder {
+			var b bytes.Buffer
+			_ = json.NewEncoder(&b).Encode(body)
+			r := httptest.NewRequest("POST", path, &b).WithContext(c)
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Authorization", "Bearer "+pk)
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			return w
+		}
+		up := func(c context.Context, key string, col uint8) *httptest.ResponseRecorder {
+			var b bytes.Buffer
+			mw := multipart.NewWriter(&b)
+			fw, _ := mw.CreateFormFile("files", "p.png")
+			_, _ = fw.Write(makeTestPNGBytes(t, col, 1, 1))
+			_ = mw.Close()
+			r := httptest.NewRequest("POST", "/api/rooms/"+room.ID+"/files", &b).WithContext(c)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: at})
+			r.Header.Set("Content-Type", mw.FormDataContentType())
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			return w
+		}
+		emo := func(c context.Context, key string) *httptest.ResponseRecorder {
+			var b bytes.Buffer
+			mw := multipart.NewWriter(&b)
+			_ = mw.WriteField("name", "e"+tag[len(tag)-6:])
+			fw, _ := mw.CreateFormFile("file", "e.png")
+			_, _ = fw.Write(makeTestPNGBytes(t, 3, 3, 3))
+			_ = mw.Close()
+			r := httptest.NewRequest("POST", "/api/servers/"+sv.ID+"/emoji", &b).WithContext(c)
+			r.AddCookie(&http.Cookie{Name: "chattermax_session", Value: at})
+			r.Header.Set("Content-Type", mw.FormDataContentType())
+			r.Header.Set("Idempotency-Key", key)
+			w := httptest.NewRecorder()
+			root.ServeHTTP(w, r)
+			return w
+		}
+
+		u := up(ctx, "", 9)
+		var ur struct {
+			Attachments []store.Attachment `json:"attachments"`
+		}
+		_ = json.Unmarshal(u.Body.Bytes(), &ur)
+		att := ur.Attachments[0].ID
+		if _, err := st.InsertRoomMessageWithAttachments(ctx, room.ID, &alice.ID, nil, nil, "pic", []string{att}, nil); err != nil {
+			t.Fatal(err)
+		}
+		tk := do(ctx, "POST", "/api/rooms/"+room.ID+"/tasks", map[string]any{
+			"title": "t",
+			"goal": map[string]any{
+				"outcome": "ship it",
+				"criteria": []map[string]any{
+					{"name": "works", "text": "everything passes", "personDecides": true},
+				},
+			},
+		}, "")
+		if tk.Code != http.StatusCreated {
+			t.Fatalf("seed task: %d %s", tk.Code, tk.Body.String())
+		}
+		var tv store.TaskView
+		_ = json.Unmarshal(tk.Body.Bytes(), &tv)
+		tk2 := do(ctx, "POST", "/api/rooms/"+room.ID+"/tasks", map[string]any{"title": "t2"}, "")
+		var tv2 store.TaskView
+		_ = json.Unmarshal(tk2.Body.Bytes(), &tv2)
+
+		assertOK := func(name string, want int, fn func(c context.Context) *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+			t.Helper()
+			c, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			w := fn(c)
+			if w.Code != want {
+				t.Fatalf("pool=1 %s: want %d, got %d body=%s", name, want, w.Code, w.Body.String())
+			}
+			// Also verify immediate replay works cleanly on pool=1.
+			c2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel2()
+			w2 := fn(c2)
+			if w2.Code != want {
+				t.Fatalf("pool=1 %s replay: want %d, got %d body=%s", name, want, w2.Code, w2.Body.String())
+			}
+			return w
+		}
+
+		assertOK("note", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/rooms/"+room.ID+"/attachments/"+att+"/notes", map[string]any{"xPct": 1, "yPct": 1, "body": "x"}, "one-note-"+tag)
+		})
+		assertOK("task", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/rooms/"+room.ID+"/tasks", map[string]any{"title": "k"}, "one-task-"+tag)
+		})
+		assertOK("task by agent", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return doP(c, "/api/persona/tasks", map[string]any{"roomId": room.ID, "title": "k"}, "one-ptask-"+tag)
+		})
+		assertOK("card by agent", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return doP(c, "/api/persona/cards", map[string]any{"roomId": room.ID, "title": "q", "text": "x", "choices": []string{"Yes", "No"}, "waitingOnIds": []string{alice.ID}}, "one-card-"+tag)
+		})
+		assertOK("task link", http.StatusOK, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/tasks/"+tv.ID+"/links", map[string]any{"relation": "part_of", "targetKind": "task", "targetId": tv2.ID}, "one-link-"+tag)
+		})
+		hiW := assertOK("hand-in", http.StatusOK, func(c context.Context) *httptest.ResponseRecorder {
+			return doTok(c, bt, "POST", "/api/tasks/"+tv.ID+"/handin", map[string]any{
+				"summary": "done",
+				"answers": []map[string]any{{"criterion": "works", "answer": "verified", "evidence": "all tests green"}},
+			}, "one-hand-"+tag)
+		})
+		var tvAfterHandin store.TaskView
+		_ = json.Unmarshal(hiW.Body.Bytes(), &tvAfterHandin)
+		assertOK("check", http.StatusOK, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/tasks/"+tv.ID+"/check", map[string]any{
+				"goalVersion":   tvAfterHandin.GoalVersion,
+				"handinVersion": tvAfterHandin.HandinVersion,
+				"rev":           tvAfterHandin.Rev,
+				"verdict":       "passed",
+				"criteria":      []string{"works"},
+				"note":          "ok",
+			}, "one-check-"+tag)
+		})
+		assertOK("upload", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return up(c, "one-up-"+tag, 33)
+		})
+		assertOK("emoji", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return emo(c, "one-emoji-"+tag)
+		})
+		assertOK("room", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/servers/"+sv.ID+"/rooms", map[string]any{"name": "zone" + tag, "visibility": "private"}, "one-room-"+tag)
+		})
+		assertOK("server", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/servers", map[string]any{"name": "zsrv" + tag}, "one-srv-"+tag)
+		})
+		assertOK("agent", http.StatusCreated, func(c context.Context) *httptest.ResponseRecorder {
+			return do(c, "POST", "/api/servers/"+sv.ID+"/personas", map[string]any{"displayName": "Dora" + tag}, "one-pers-"+tag)
+		})
+	})
 }
