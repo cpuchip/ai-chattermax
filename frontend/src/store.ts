@@ -375,18 +375,23 @@ function ensureReadFlushListeners() {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) flushPendingRoomReadMarks(true)
-      else if (state.currentDMId && isDMVisibleToUser(state.currentDMId)) {
-        delete state.dmUnread[state.currentDMId]
-      }
+      else clearVisibleDMUnread()
     })
   }
 }
 
-function isDMVisibleToUser(dmId: string): boolean {
+export function isDMVisibleToUser(dmId: string): boolean {
   if (!dmId || state.ui.view !== 'chat' || state.currentDMId !== dmId) return false
-  if (state.shipOpen || state.ui.drawer) return false
+  if (state.shipOpen || state.ui.drawer || state.ui.rosterOpen) return false
+  if (state.viewingAround[dmId]) return false
   if (typeof document !== 'undefined' && document.hidden) return false
   return true
+}
+
+function clearVisibleDMUnread() {
+  const id = state.currentDMId
+  if (!id || !isDMVisibleToUser(id)) return
+  if (state.dmUnread[id]) delete state.dmUnread[id]
 }
 
 export const LIVE_MESSAGE_LIMIT = 300
@@ -1948,6 +1953,20 @@ watch(
   },
 )
 
+watch(
+  () => [
+    state.ui.view,
+    state.currentDMId,
+    state.shipOpen,
+    state.ui.drawer,
+    state.ui.rosterOpen,
+    state.currentDMId ? Boolean(state.viewingAround[state.currentDMId]) : false,
+  ] as const,
+  () => {
+    clearVisibleDMUnread()
+  },
+)
+
 function ensureGateway() {
   if (gateway) return
   if (!visibilityHooked && typeof document !== 'undefined') {
@@ -3096,7 +3115,6 @@ export const actions = {
 
   selectDM(id: string) {
     state.currentDMId = id
-    delete state.dmUnread[id]
     state.activePicture = null
     state.pinsOpen = false
     state.roomNotifOpen = false
@@ -3114,6 +3132,7 @@ export const actions = {
     state.ui.rosterOpen = false
     state.ui.workPanelOpen = false
     state.ui.setupSceneConfirmRoomId = ''
+    clearVisibleDMUnread()
   },
 
   async loadPins(roomId: string) {

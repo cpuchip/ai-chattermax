@@ -187,4 +187,51 @@ describe('First-time DM live push and unread badge', () => {
     sb.unmount()
     sh.unmount()
   })
+
+  it('clears DM unread whenever the open DM becomes visible again (from Waits for me, phone drawer, or DM link)', async () => {
+    const dm = { id: 'dm-bob', kind: 'user_user', otherId: 'u-bob', otherName: 'Bob', otherKind: 'human' }
+    state.dms = [dm]
+    state.dmUnread = {}
+
+    // 1. Coming back from "Waits for me" clears unread on the active DM
+    actions.selectDM('dm-bob')
+    state.ui.view = 'waits'
+    actions.applyDMAdded(dm, true)
+    expect(state.dmUnread['dm-bob']).toBe(1)
+    actions.openChat()
+    await flushPromises()
+    expect(state.currentDMId).toBe('dm-bob')
+    expect(state.dmUnread['dm-bob'] ?? 0).toBe(0)
+
+    // 2. Closing the phone drawer clears unread on the active DM
+    state.ui.drawer = true
+    actions.applyDMAdded(dm, true)
+    expect(state.dmUnread['dm-bob']).toBe(1)
+    state.ui.drawer = false
+    await flushPromises()
+    expect(state.dmUnread['dm-bob'] ?? 0).toBe(0)
+
+    // 3. Following a link to a DM message (at live tail) clears unread
+    actions.selectRoom('room-porch')
+    actions.applyDMAdded(dm, true)
+    expect(state.dmUnread['dm-bob']).toBe(1)
+    vi.spyOn(api, 'dmMessagesAround').mockResolvedValue({
+      targetId: 'm-dm-1',
+      messages: [{
+        id: 'm-dm-1',
+        senderId: 'u-bob',
+        sender: 'Bob',
+        senderKind: 'human',
+        body: 'hi',
+        ts: '2026-12-30T21:00:00Z',
+      }],
+      hasOlder: false,
+      hasNewer: false,
+      changeSeq: 1,
+    })
+    await actions.openDMMessageLink('dm-bob', 'm-dm-1')
+    await flushPromises()
+    expect(state.currentDMId).toBe('dm-bob')
+    expect(state.dmUnread['dm-bob'] ?? 0).toBe(0)
+  })
 })
