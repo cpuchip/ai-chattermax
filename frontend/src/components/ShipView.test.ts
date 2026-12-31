@@ -323,4 +323,79 @@ describe('Shared ship step 1', () => {
     expect(markSpy).toHaveBeenCalledWith('r1', 'm-11', 11)
     sh.unmount()
   })
+
+  it('defers prologue Escape so a ship that calls preventDefault stays open, while Back to the chat always closes', async () => {
+    const fsSpec: string = 'node:fs'
+    const fsMod = (await import(/* @vite-ignore */ fsSpec)) as { readFileSync(p: string, enc: string): string }
+    const goSrc = fsMod.readFileSync('../internal/ship/ship.go', 'utf8')
+    const m = goSrc.match(/const PrologueScript = `([^`]+)`/)
+    expect(m).toBeTruthy()
+    const prologue = m![1]
+
+    const runCase = async (mode: 'nothing' | 'window' | 'document+stop') => {
+      const iframe = document.createElement('iframe')
+      document.body.appendChild(iframe)
+      try {
+        const win = iframe.contentWindow!
+        const doc = iframe.contentDocument!
+        const posted: unknown[] = []
+        Object.defineProperty(win, 'parent', {
+          configurable: true,
+          value: { postMessage: (msg: unknown) => posted.push(msg) },
+        })
+        const input = doc.createElement('input')
+        input.value = 'draft aboard'
+        doc.body.appendChild(input)
+
+        // Install the exact server-injected prologue first (capture phase on window).
+        ;(win as unknown as { eval: (s: string) => void }).eval(prologue)
+
+        // Then install the ship's own Escape listener (just like a real ship file).
+        if (mode === 'window') {
+          win.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key === 'Escape') e.preventDefault()
+          })
+        } else if (mode === 'document+stop') {
+          doc.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+            }
+          })
+        }
+
+        input.focus()
+        const ev = new (win as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+        input.dispatchEvent(ev)
+        await new Promise((r) => setTimeout(r, 25))
+        return { posted, text: input.value }
+      } finally {
+        iframe.remove()
+      }
+    }
+
+    const nothingRes = await runCase('nothing')
+    expect(nothingRes.posted).toEqual([{ ship: 1, word: 'escape' }])
+
+    const winRes = await runCase('window')
+    expect(winRes.posted).toEqual([])
+    expect(winRes.text).toBe('draft aboard')
+
+    const docRes = await runCase('document+stop')
+    expect(docRes.posted).toEqual([])
+    expect(docRes.text).toBe('draft aboard')
+
+    // Even when a ship swallows every Escape, "Back to the chat" still closes ShipView.
+    state.shipOpen = true
+    const w = mount(ShipView)
+    await flushPromises()
+    await w.find('.cm-ship-back').trigger('click')
+    await flushPromises()
+    expect(state.shipOpen).toBe(false)
+    w.unmount()
+  })
 })

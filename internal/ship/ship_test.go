@@ -130,3 +130,11 @@ func TestValidatePoseAndTable(t *testing.T) {
 		t.Fatalf("unexpected ParsePlaces result: %v %v", places, allowed)
 	}
 }
+
+func TestPrologueEscapeDefersToPreventDefault(t *testing.T) {
+	if !strings.Contains(PrologueScript, "setTimeout(") ||
+		!strings.Contains(PrologueScript, "!e.defaultPrevented") ||
+		!strings.Contains(PrologueScript, "word:'escape'") {
+		t.Fatalf("PrologueScript must defer Escape check via setTimeout and honor defaultPrevented: %s", PrologueScript)
+	}
+}
