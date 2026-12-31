@@ -7786,21 +7786,57 @@ input, textarea, select { font-family: inherit; }
   font-weight: 600;
 }
 
-/* Always-on-top active call bar (above ShipView z-index: 60) */
+/* In-flow active call bar: pushes the page down instead of covering the channel header,
+   while staying z-index 80 above ShipView (z-index 60). */
+.cm-app.has-call {
+  grid-template-rows: auto var(--ship-topbar) 1fr;
+}
+.cm-app.has-call.has-update {
+  grid-template-rows: auto var(--ship-topbar) auto 1fr;
+}
+.cm-app.has-call .cm-ship-overlay {
+  top: var(--cm-call-bar-bottom, 64px);
+}
 .cm-call-bar {
-  position: fixed;
-  top: max(8px, env(safe-area-inset-top, 0px));
-  left: max(12px, env(safe-area-inset-left, 0px));
-  right: max(12px, env(safe-area-inset-right, 0px));
+  grid-column: 1 / -1;
+  position: relative;
   z-index: 80;
   background: #0d182a;
   border: 1px solid rgba(212, 168, 83, 0.62);
   border-radius: 12px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
   color: var(--ship-ink, #e8eef7);
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
+  gap: 6px;
+}
+.cm-call-mobile-only,
+.cm-call-land-exp-only {
+  display: none;
+}
+.cm-call-more-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(9, 17, 30, 0.96);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.cm-call-more-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.cm-call-more-privacy {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.cm-call-more-actions {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .cm-call-bar-row {
@@ -7915,6 +7951,10 @@ input, textarea, select { font-family: inherit; }
   border: 1px solid rgba(248, 113, 113, 0.55);
   color: #fecaca;
 }
+.cm-call-subbar.cm-call-mobile-only,
+.cm-call-land-exp-only {
+  display: none;
+}
 
 .cm-call-devices {
   display: flex;
@@ -7950,7 +7990,7 @@ input, textarea, select { font-family: inherit; }
   bottom: max(74px, env(safe-area-inset-bottom, 0px));
   z-index: 55;
   width: min(460px, calc(100vw - 24px));
-  max-height: calc(100dvh - 255px);
+  max-height: calc(100dvh - var(--cm-call-bar-bottom, 64px) - 140px);
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -7964,17 +8004,39 @@ input, textarea, select { font-family: inherit; }
 .cm-call-stage.has-screen {
   width: min(760px, calc(100vw - 24px));
 }
+.cm-call-stage.is-expanded {
+  top: var(--cm-call-bar-bottom, 64px);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 75;
+  width: 100vw;
+  height: calc(100dvh - var(--cm-call-bar-bottom, 64px));
+  max-height: calc(100dvh - var(--cm-call-bar-bottom, 64px));
+  border-radius: 0;
+  border: 0;
+  padding: 6px max(8px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  background: #040912;
+  overflow: hidden;
+}
 
 .cm-call-screen {
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  min-height: 0;
   background: #050a14;
   border: 1px solid rgba(56, 178, 172, 0.45);
   border-radius: 10px;
   overflow: hidden;
 }
+.cm-call-screen.is-expanded {
+  flex: 1 1 auto;
+  height: 100%;
+  border-radius: 8px;
+}
 .cm-call-screen-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -7986,21 +8048,36 @@ input, textarea, select { font-family: inherit; }
   color: #e8eef7;
 }
 .cm-call-screen-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
-  aspect-ratio: 16 / 9;
-  max-height: 44dvh;
+  height: min(36dvh, 320px);
   background: #02060c;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+.cm-call-screen.is-expanded .cm-call-screen-viewport {
+  height: 100%;
+  max-height: none;
 }
 .cm-call-screen-video {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.cm-call-screen.is-expanded .cm-call-screen-video {
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
 .cm-call-faces {
+  flex: none;
   display: grid;
   gap: 8px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -8129,28 +8206,74 @@ input, textarea, select { font-family: inherit; }
   cursor: not-allowed;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 460px) {
+  .cm-call-bar {
+    padding: 5px 8px;
+    gap: 5px;
+  }
+  .cm-call-bar-meta {
+    display: none;
+  }
+  .cm-call-desktop-only {
+    display: none;
+  }
+  .cm-call-mobile-only {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cm-call-subbar.cm-call-mobile-only {
+    display: flex;
+  }
+  .cm-call-bar-row {
+    flex-wrap: nowrap;
+  }
+  .cm-call-bar-controls {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
   .cm-call-bar-controls .cm-btn,
   .cm-call-join-btn,
-  .cm-call-modal-actions .cm-btn {
+  .cm-call-modal-actions .cm-btn,
+  .cm-call-expand-btn {
     min-height: 44px;
   }
-  .cm-call-stage {
+  .cm-call-stage:not(.is-expanded) {
     left: max(8px, env(safe-area-inset-left, 0px));
     right: max(8px, env(safe-area-inset-right, 0px));
     width: auto;
+    bottom: max(68px, env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - 150px);
   }
 }
 
 @media (max-height: 460px) {
-  .cm-call-bar {
-    padding: 5px 8px;
-    gap: 4px;
+  .cm-call-bar-controls .cm-btn {
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 12px;
   }
-  .cm-call-privacy {
+  .cm-call-bar.is-expanded-bar {
+    padding: 3px 8px;
+    gap: 3px;
+  }
+  .cm-call-bar.is-expanded-bar .cm-call-hide-on-land-exp {
     display: none;
   }
-  .cm-call-stage {
-    max-height: calc(100dvh - 88px);
+  .cm-call-bar.is-expanded-bar .cm-call-land-exp-only {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cm-call-screen.is-expanded .cm-call-screen-head {
+    display: none;
+  }
+  .cm-call-stage:not(.is-expanded) {
+    max-height: calc(100dvh - 110px);
+  }
+  .cm-call-screen:not(.is-expanded) .cm-call-screen-viewport {
+    height: min(44dvh, 180px);
   }
 }

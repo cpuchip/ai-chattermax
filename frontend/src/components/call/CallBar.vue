@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   callState,
   cancelShareConfirm,
@@ -22,17 +22,27 @@ import {
 
 const props = withDefaults(defineProps<{
   stageOpen?: boolean
+  screenExpanded?: boolean
 }>(), {
   stageOpen: true,
+  screenExpanded: false,
 })
 
 const emit = defineEmits<{
   (e: 'toggle-stage'): void
+  (e: 'exit-expand'): void
 }>()
 
 const devicesOpen = ref(false)
+const moreOpen = ref(false)
 
 const active = computed(() => callState.status === 'connecting' || callState.status === 'connected')
+watch(active, (isActive) => {
+  if (!isActive) {
+    moreOpen.value = false
+    devicesOpen.value = false
+  }
+})
 const somebodyElseShowing = computed(
   () => Boolean(callState.presenterUserId && !callState.sharing && callState.presenterName),
 )
@@ -40,6 +50,13 @@ const somebodyElseShowing = computed(
 function toggleDevices() {
   devicesOpen.value = !devicesOpen.value
   if (devicesOpen.value) {
+    void refreshCallDevices()
+  }
+}
+
+function toggleMore() {
+  moreOpen.value = !moreOpen.value
+  if (moreOpen.value) {
     void refreshCallDevices()
   }
 }
@@ -136,6 +153,7 @@ function joinAnywayQuiet() {
   <section
     v-if="active"
     class="cm-call-bar"
+    :class="{ 'is-expanded-bar': props.screenExpanded }"
     aria-label="Active call"
     data-testid="call-bar"
   >
@@ -143,7 +161,7 @@ function joinAnywayQuiet() {
       <div class="cm-call-bar-meta">
         <span class="cm-call-bar-room">#{{ callState.roomName }}</span>
         <span v-if="callState.status === 'connecting'" class="cm-call-pill">Connecting&hellip;</span>
-        <span v-else-if="callState.reconnecting" class="cm-call-pill warn">Reconnecting&hellip;</span>
+        <span v-else-if="callState.reconnecting" class="cm-call-pill warn">Connecting again&hellip;</span>
         <span v-else class="cm-call-pill ok">{{ callState.tiles.length }} in call</span>
         <span class="cm-call-privacy">Nothing is recorded or written down.</span>
       </div>
@@ -161,30 +179,32 @@ function joinAnywayQuiet() {
           type="button"
           class="cm-btn xs alt cm-call-ctrl"
           :class="{ on: callState.micOn }"
+          :disabled="callState.status !== 'connected'"
           :aria-pressed="callState.micOn"
           data-testid="call-mic-btn"
           @click="toggleMic"
         >
-          <span>{{ callState.micOn ? 'Mic on' : 'Mic off' }}</span>
-          <span v-if="callState.micOn" class="cm-call-meter" aria-hidden="true">
+          <span>{{ callState.micPending ? 'Asking…' : (callState.micOn ? 'Mic on' : 'Mic off') }}</span>
+          <span v-if="callState.micOn && !callState.micPending" class="cm-call-meter" aria-hidden="true">
             <span class="cm-call-meter-fill" :style="{ width: `${Math.round(callState.micLevel * 100)}%` }" />
           </span>
         </button>
 
         <button
           type="button"
-          class="cm-btn xs alt cm-call-ctrl"
+          class="cm-btn xs alt cm-call-ctrl cm-call-hide-on-land-exp"
           :class="{ on: callState.camOn }"
+          :disabled="callState.status !== 'connected'"
           :aria-pressed="callState.camOn"
           data-testid="call-cam-btn"
           @click="toggleCam"
-        >{{ callState.camOn ? 'Camera on' : 'Camera off' }}</button>
+        >{{ callState.camPending ? 'Asking…' : (callState.camOn ? 'Camera on' : 'Camera off') }}</button>
 
         <button
           v-if="callState.canShareScreen && !callState.sharing"
           type="button"
-          class="cm-btn xs alt cm-call-ctrl"
-          :disabled="somebodyElseShowing"
+          class="cm-btn xs alt cm-call-ctrl cm-call-desktop-only"
+          :disabled="callState.status !== 'connected' || somebodyElseShowing"
           data-testid="call-share-btn"
           :title="somebodyElseShowing ? `${callState.presenterName} is showing` : 'Show a window or your screen'"
           @click="requestShareConfirm"
@@ -192,7 +212,7 @@ function joinAnywayQuiet() {
 
         <button
           type="button"
-          class="cm-btn xs alt cm-call-ctrl"
+          class="cm-btn xs alt cm-call-ctrl cm-call-desktop-only"
           :aria-expanded="devicesOpen"
           data-testid="call-devices-btn"
           @click="toggleDevices"
@@ -200,10 +220,26 @@ function joinAnywayQuiet() {
 
         <button
           type="button"
-          class="cm-btn xs alt cm-call-ctrl"
+          class="cm-btn xs alt cm-call-ctrl cm-call-desktop-only"
           data-testid="call-stage-toggle"
           @click="emit('toggle-stage')"
         >{{ props.stageOpen ? 'Hide view' : 'Show view' }}</button>
+
+        <button
+          type="button"
+          class="cm-btn xs alt cm-call-ctrl cm-call-mobile-only cm-call-hide-on-land-exp"
+          :aria-expanded="moreOpen"
+          data-testid="call-more-btn"
+          @click="toggleMore"
+        >More</button>
+
+        <button
+          v-if="props.screenExpanded"
+          type="button"
+          class="cm-btn xs alt cm-call-ctrl cm-call-land-exp-only"
+          data-testid="call-bar-exit-expand"
+          @click="emit('exit-expand')"
+        >Back</button>
 
         <button
           type="button"
@@ -212,6 +248,39 @@ function joinAnywayQuiet() {
           @click="hangUp"
         >Hang up</button>
       </div>
+    </div>
+
+    <!-- Phone "More" drawer keeping the main bar to one clean line -->
+    <div v-if="moreOpen" class="cm-call-more-panel" data-testid="call-more-panel">
+      <div class="cm-call-more-meta">
+        <span class="cm-call-bar-room">#{{ callState.roomName }}</span>
+        <span class="cm-call-pill ok">{{ callState.tiles.length }} in call</span>
+        <span class="cm-call-more-privacy">Nothing is recorded or written down.</span>
+      </div>
+      <div class="cm-call-more-actions">
+        <button
+          v-if="callState.canShareScreen && !callState.sharing"
+          type="button"
+          class="cm-btn xs alt"
+          :disabled="callState.status !== 'connected' || somebodyElseShowing"
+          @click="moreOpen = false; requestShareConfirm()"
+        >{{ somebodyElseShowing ? `${callState.presenterName} is showing` : 'Show a window or your screen' }}</button>
+        <button
+          type="button"
+          class="cm-btn xs alt"
+          @click="toggleDevices"
+        >Devices</button>
+        <button
+          type="button"
+          class="cm-btn xs alt"
+          @click="moreOpen = false; emit('toggle-stage')"
+        >{{ props.stageOpen ? 'Hide view' : 'Show view' }}</button>
+      </div>
+    </div>
+
+    <!-- Reconnecting notice on phone where the top meta strip is folded into More -->
+    <div v-if="callState.reconnecting" class="cm-call-subbar warn cm-call-mobile-only" data-testid="call-reconnecting-mobile">
+      <span>Connecting again&hellip;</span>
     </div>
 
     <!-- Sharing bar -->

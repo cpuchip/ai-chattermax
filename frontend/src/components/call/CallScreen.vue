@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CallMediaTrack } from '../../lib/callSession'
-import { callState, stopShare } from '../../lib/callSession'
+import { callState } from '../../lib/callSession'
+
+const props = withDefaults(defineProps<{
+  expanded?: boolean
+}>(), {
+  expanded: false,
+})
+
+const emit = defineEmits<{
+  (e: 'toggle-expand'): void
+}>()
 
 const screen = computed(() => callState.activeScreen)
 const videoRef = ref<HTMLVideoElement | null>(null)
@@ -36,18 +46,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="screen && screen.track" class="cm-call-screen" data-testid="call-screen">
+  <div v-if="screen && screen.track" class="cm-call-screen" :class="{ 'is-expanded': props.expanded }" data-testid="call-screen">
     <div class="cm-call-screen-head">
       <span class="cm-call-screen-who">
-        {{ screen.isLocal ? "You're showing this." : `${screen.displayName} is showing` }}
+        {{ screen.isLocal ? 'Shared view' : `${screen.displayName} is showing` }}
       </span>
       <button
-        v-if="screen.isLocal"
         type="button"
-        class="cm-btn xs danger"
-        data-testid="call-screen-stop"
-        @click="stopShare"
-      >Stop</button>
+        class="cm-btn xs alt cm-call-expand-btn"
+        :aria-pressed="props.expanded"
+        data-testid="call-screen-expand"
+        @click="emit('toggle-expand')"
+      >{{ props.expanded ? 'Back' : 'Full size' }}</button>
     </div>
     <div class="cm-call-screen-viewport">
       <video

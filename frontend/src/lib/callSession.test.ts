@@ -109,17 +109,22 @@ class FakeRoom implements LiveKitRoomLike {
 
 describe('callSession pure logic', () => {
   let fakeRoom: FakeRoom
+  let lastRoomOptions: Record<string, unknown> | undefined
   let loaderCount = 0
 
   beforeEach(async () => {
     await hangUp()
     vi.restoreAllMocks()
     loaderCount = 0
+    lastRoomOptions = undefined
     fakeRoom = new FakeRoom()
     setCallSelfUser('u-alice', 'Alice')
     const fakeModule: LiveKitModuleLike = {
       Room: class {
-        constructor() { return fakeRoom }
+        constructor(opts?: Record<string, unknown>) {
+          lastRoomOptions = opts
+          return fakeRoom
+        }
       } as unknown as LiveKitModuleLike['Room'],
       RoomEvent: {
         ParticipantConnected: 'participantConnected',
@@ -134,6 +139,8 @@ describe('callSession pure logic', () => {
         AudioPlaybackStatusChanged: 'audioPlaybackStatusChanged',
         Reconnecting: 'reconnecting',
         Reconnected: 'reconnected',
+        SignalReconnecting: 'signalReconnecting',
+        SignalConnected: 'signalConnected',
         MediaDevicesError: 'mediaDevicesError',
         Disconnected: 'disconnected',
       },
@@ -332,5 +339,362 @@ describe('callSession pure logic', () => {
     handleServerCallKicked('r-1', 'replaced', 'Ended because you joined on another device.', 'jti-3')
     expect(callState.status).toBe('idle')
     expect(callState.notice).toBe('Ended because you joined on another device.')
+  })
+
+  it('passes a reconnectPolicy lasting at least 3 minutes so a 63 s chat deploy never drops a call', async () => {
+    vi.spyOn(api, 'joinCall').mockResolvedValue({
+      token: 'tok-rc',
+      roomName: 'call-r-1',
+      ticketId: 'jti-rc',
+      iceServers: [],
+      state: {
+        roomId: 'r-1',
+        active: true,
+        participants: [{ userId: 'u-alice', displayName: 'Alice' }],
+        maxParticipants: 4,
+      },
+    })
+    await joinCall('r-1', 'general')
+    const pol = lastRoomOptions?.reconnectPolicy as { nextRetryDelayInMs?: (c: { retryCount: number; elapsedMs: number }) => number | null } | undefined
+    expect(pol).toBeDefined()
+    expect(typeof pol?.nextRetryDelayInMs).toBe('function')
+    // Still retrying at 65 s and at 180 s (3 minutes)
+    const at65 = pol!.nextRetryDelayInMs!({ retryCount: 15, elapsedMs: 65_000 })
+    const at180 = pol!.nextRetryDelayInMs!({ retryCount: 40, elapsedMs: 180_000 })
+    const at210 = pol!.nextRetryDelayInMs!({ retryCount: 50, elapsedMs: 210_000 })
+    expect(typeof at65).toBe('number')
+    expect(typeof at180).toBe('number')
+    expect(at210).toBeNull()
+
+    // SignalReconnecting (chat server restart while UDP media flows) toggles reconnecting state
+    expect(callState.reconnecting).toBe(false)
+    fakeRoom.emit('signalReconnecting')
+    expect(callState.reconnecting).toBe(true)
+    fakeRoom.emit('signalConnected')
+    expect(callState.reconnecting).toBe(false)
+  })
+
+  it('ignores call.kicked for old ticket while new tab is still joining, and preserves kick notice if LiveKit disconnects first', async () => {
+    let resolveJoin!: (v: CallJoinResult) => void
+    const pendingJoin = new Promise<CallJoinResult>((res) => { resolveJoin = res })
+    vi.spyOn(api, 'joinCall').mockReturnValueOnce(pendingJoin)
+
+    const joinPromise = joinCall('r-1', 'general')
+    // While join HTTP is still in flight (callState.ticketId === ''), server broadcasts kick for oldJTI
+    handleServerCallKicked('r-1', 'replaced', 'Ended because you joined on another device.', 'jti-old')
+
+    resolveJoin({
+      token: 'tok-new',
+      roomName: 'call-r-1',
+      ticketId: 'jti-new',
+      iceServers: [],
+      state: {
+        roomId: 'r-1',
+        active: true,
+        participants: [{ userId: 'u-alice', displayName: 'Alice' }],
+        maxParticipants: 4,
+      },
+    })
+    await joinPromise
+    expect(callState.status).toBe('connected')
+    expect(callState.ticketId).toBe('jti-new')
+    expect(callState.notice).toBe('')
+
+    // Reverse race on old device: LiveKit WS disconnects BEFORE call.kicked arrives
+    fakeRoom.emit('disconnected')
+    expect(callState.status).toBe('idle')
+    expect(callState.notice).toBe('Call disconnected.')
+    handleServerCallKicked('r-1', 'replaced', 'Ended because you joined on another device.', 'jti-new')
+    expect(callState.notice).toBe('Ended because you joined on another device.')
+  })
+
+  it('recovers mic cleanly after NotAllowedError via createTracks+publishTrack, flips buttons off when cam/mic ends, clears stale presenter error, and beacons leave on pagehide', async () => {
+    // Wire createTracks/publishTrack/unpublishTrack on fakeRoom to mirror real livekit-client
+    const endedListeners = new Map<string, Array<() => void>>()
+    const makeFakeMST = (id: string) => {
+      const listeners: Array<() => void> = []
+      endedListeners.set(id, listeners)
+      const mst = {
+        id,
+        readyState: 'live' as 'live' | 'ended',
+        stop: vi.fn(() => { mst.readyState = 'ended' }),
+        addEventListener: vi.fn((ev: string, fn: () => void) => {
+          if (ev === 'ended') listeners.push(fn)
+        }),
+      }
+      return mst
+    }
+
+    let micAttempt = 0
+    const unpublishCalls: unknown[] = []
+    const publishCalls: unknown[] = []
+    const lp = fakeRoom.localParticipant as unknown as Record<string, unknown>
+    lp.createTracks = vi.fn(async (opts: { audio?: unknown; video?: unknown }) => {
+      if (opts?.audio) {
+        micAttempt++
+        if (micAttempt === 1) {
+          throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' })
+        }
+        const mst = makeFakeMST('mic-mst-2')
+        return [{
+          sid: 'mic-2',
+          kind: 'audio',
+          source: 'microphone',
+          mediaStreamTrack: mst,
+          attach: () => document.createElement('audio'),
+          detach: () => [],
+          stop: () => mst.stop(),
+        }]
+      }
+      if (opts?.video) {
+        const mst = makeFakeMST('cam-mst-1')
+        return [{
+          sid: 'cam-1',
+          kind: 'video',
+          source: 'camera',
+          mediaStreamTrack: mst,
+          attach: () => document.createElement('video'),
+          detach: () => [],
+          stop: () => mst.stop(),
+        }]
+      }
+      return []
+    })
+    lp.publishTrack = vi.fn(async (tr: { mediaStreamTrack: unknown; source?: string; kind?: string }) => {
+      publishCalls.push(tr)
+      const isCam = tr.source === 'camera' || tr.kind === 'video'
+      if (isCam) {
+        fakeRoom.localParticipant.isCameraEnabled = true
+        const pub: LiveKitPublicationLike = {
+          trackSid: 'cam-pub-1',
+          source: 'camera',
+          isMuted: false,
+          track: tr as never,
+        }
+        fakeRoom.localParticipant.trackPublications.set('cam', pub)
+        fakeRoom.emit('localTrackPublished', pub)
+        return pub
+      }
+      fakeRoom.localParticipant.isMicrophoneEnabled = true
+      const pub: LiveKitPublicationLike = {
+        trackSid: 'mic-pub-2',
+        source: 'microphone',
+        isMuted: false,
+        track: tr as never,
+      }
+      fakeRoom.localParticipant.trackPublications.set('mic', pub)
+      fakeRoom.emit('localTrackPublished', pub)
+      return pub
+    })
+    lp.unpublishTrack = vi.fn(async (tr: { source?: string }) => {
+      unpublishCalls.push(tr)
+      for (const [k, p] of fakeRoom.localParticipant.trackPublications.entries()) {
+        if (p.track === (tr as never)) {
+          fakeRoom.localParticipant.trackPublications.delete(k)
+          if (k === 'mic') fakeRoom.localParticipant.isMicrophoneEnabled = false
+          if (k === 'cam') fakeRoom.localParticipant.isCameraEnabled = false
+        }
+      }
+    })
+    fakeRoom.localParticipant.setCameraEnabled = vi.fn(async (enabled: boolean) => {
+      fakeRoom.localParticipant.isCameraEnabled = enabled
+      if (enabled) {
+        const mst = makeFakeMST('cam-mst-1')
+        const pub: LiveKitPublicationLike = {
+          trackSid: 'cam-pub-1',
+          source: 'camera',
+          isMuted: false,
+          track: {
+            sid: 'cam-1',
+            kind: 'video',
+            source: 'camera',
+            mediaStreamTrack: mst as unknown as MediaStreamTrack,
+            attach: () => document.createElement('video'),
+            detach: () => [],
+            stop: () => mst.stop(),
+          },
+        }
+        fakeRoom.localParticipant.trackPublications.set('cam', pub)
+        fakeRoom.emit('localTrackPublished', pub)
+      } else {
+        fakeRoom.localParticipant.trackPublications.delete('cam')
+      }
+    })
+
+    vi.spyOn(api, 'joinCall').mockResolvedValue({
+      token: 'tok-m2',
+      roomName: 'call-r-1',
+      ticketId: 'jti-m2',
+      iceServers: [],
+      state: {
+        roomId: 'r-1',
+        active: true,
+        participants: [
+          { userId: 'u-alice', displayName: 'Alice' },
+          { userId: 'u-bob', displayName: 'Bob', sharing: true },
+        ],
+        presenterUserId: 'u-bob',
+        maxParticipants: 4,
+      },
+    })
+    await joinCall('r-1', 'general')
+
+    // 1. Stale "<Name> is showing" error clears automatically when presenter stops
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getDisplayMedia: vi.fn(), enumerateDevices: vi.fn(async () => []) },
+    })
+    callState.canShareScreen = true
+    requestShareConfirm()
+    expect(callState.error).toBe('Bob is showing')
+    applyServerCallState({
+      roomId: 'r-1',
+      active: true,
+      participants: [
+        { userId: 'u-alice', displayName: 'Alice' },
+        { userId: 'u-bob', displayName: 'Bob' },
+      ],
+      presenterUserId: '',
+      maxParticipants: 4,
+    })
+    expect(callState.error).toBe('')
+
+    // 2. Mic NotAllowedError -> retry succeeds cleanly via createTracks + publishTrack
+    await toggleMic()
+    expect(callState.micOn).toBe(false)
+    expect(publishCalls.length).toBe(0)
+    expect(callState.error).toContain('Microphone access was refused')
+    await toggleMic()
+    expect(callState.micOn).toBe(true)
+    expect(publishCalls.length).toBe(1)
+    expect(callState.error).toBe('')
+
+    // 3. Camera pulled out mid-call -> button flips OFF + plain notice
+    await toggleCam()
+    expect(callState.camOn).toBe(true)
+    const camPub = fakeRoom.localParticipant.trackPublications.get('cam')!
+    ;(camPub.track!.mediaStreamTrack as unknown as { readyState: string }).readyState = 'ended'
+    for (const fn of endedListeners.get('cam-mst-1') ?? []) fn()
+    await Promise.resolve()
+    expect(callState.camOn).toBe(false)
+    expect(callState.error).toContain('camera')
+
+    // 4. Mic pulled out mid-call -> button flips OFF + plain notice
+    const micPub = fakeRoom.localParticipant.trackPublications.get('mic')!
+    ;(micPub.track!.mediaStreamTrack as unknown as { readyState: string }).readyState = 'ended'
+    for (const fn of endedListeners.get('mic-mst-2') ?? []) fn()
+    await Promise.resolve()
+    expect(callState.micOn).toBe(false)
+    expect(callState.error).toContain('microphone')
+    expect(unpublishCalls.length).toBeGreaterThanOrEqual(2)
+
+    // 5. pagehide fires sendBeacon BEFORE room.disconnect
+    const order: string[] = []
+    const beaconSpy = vi.fn(() => { order.push('beacon'); return true })
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: beaconSpy })
+    const origDisc = fakeRoom.disconnect.bind(fakeRoom)
+    fakeRoom.disconnect = async () => { order.push('disconnect'); return origDisc() }
+    window.dispatchEvent(new Event('pagehide'))
+    expect(beaconSpy).toHaveBeenCalledWith('/api/rooms/r-1/call/leave', expect.any(Blob))
+    expect(order[0]).toBe('beacon')
+  })
+
+  it('stops late tracks if hung up while asking, deduplicates double-tap mic, re-watches switched mic, and reflects muted server peers immediately', async () => {
+    const stoppedTracks: string[] = []
+    const endedListeners = new Map<string, Array<() => void>>()
+    const makeTrack = (id: string, kind: 'audio' | 'video') => {
+      const ls: Array<() => void> = []
+      endedListeners.set(id, ls)
+      const mst = {
+        id,
+        readyState: 'live' as 'live' | 'ended',
+        stop: vi.fn(() => { mst.readyState = 'ended'; stoppedTracks.push(id) }),
+        addEventListener: vi.fn((ev: string, fn: () => void) => {
+          if (ev === 'ended') ls.push(fn)
+        }),
+      }
+      return {
+        sid: id,
+        kind,
+        source: kind === 'audio' ? 'microphone' : 'camera',
+        mediaStreamTrack: mst as unknown as MediaStreamTrack,
+        attach: () => document.createElement(kind),
+        detach: () => [],
+        stop: () => mst.stop(),
+      }
+    }
+
+    let resolveCapture!: (tracks: unknown[]) => void
+    let createCalls = 0
+    const publishCalls: unknown[] = []
+    const lp = fakeRoom.localParticipant as unknown as Record<string, unknown>
+    lp.createTracks = vi.fn(() => {
+      createCalls++
+      return new Promise((res) => { resolveCapture = res })
+    })
+    lp.publishTrack = vi.fn(async (tr: { sid: string }) => {
+      publishCalls.push(tr)
+      const pub: LiveKitPublicationLike = {
+        trackSid: tr.sid,
+        source: 'microphone',
+        isMuted: false,
+        track: tr as never,
+      }
+      fakeRoom.localParticipant.trackPublications.set('mic', pub)
+      fakeRoom.localParticipant.isMicrophoneEnabled = true
+      return pub
+    })
+    lp.unpublishTrack = vi.fn(async () => {
+      fakeRoom.localParticipant.trackPublications.delete('mic')
+      fakeRoom.localParticipant.isMicrophoneEnabled = false
+    })
+
+    vi.spyOn(api, 'joinCall').mockResolvedValue({
+      token: 'tok-v3',
+      roomName: 'call-r-1',
+      ticketId: 'jti-v3',
+      iceServers: [],
+      state: {
+        roomId: 'r-1',
+        active: true,
+        participants: [
+          { userId: 'u-alice', displayName: 'Alice' },
+          { userId: 'u-bob', displayName: 'Bob' },
+        ],
+        maxParticipants: 4,
+      },
+    })
+    vi.spyOn(api, 'leaveCall').mockResolvedValue({
+      roomId: 'r-1',
+      active: false,
+      participants: [],
+      maxParticipants: 4,
+    })
+
+    await joinCall('r-1', 'general')
+
+    // Muted server peer Bob is already in callState.tiles even before LiveKit remoteParticipants updates
+    expect(callState.tiles.map((t) => t.userId)).toEqual(['u-alice', 'u-bob'])
+
+    // 1. Double-tap Mic while browser is still asking -> single createTracks, track stopped, never published
+    const p1 = toggleMic()
+    expect(callState.micPending).toBe(true)
+    const p2 = toggleMic() // flips wish back to OFF
+    resolveCapture([makeTrack('mic-dbl', 'audio')])
+    await Promise.all([p1, p2])
+    expect(createCalls).toBe(1)
+    expect(publishCalls.length).toBe(0)
+    expect(stoppedTracks).toContain('mic-dbl')
+    expect(callState.micOn).toBe(false)
+    expect(callState.micPending).toBe(false)
+
+    // 2. Hang up while asking -> late resolved track is stopped immediately and never published
+    const pHang = toggleMic()
+    await hangUp()
+    resolveCapture([makeTrack('mic-late', 'audio')])
+    await pHang
+    expect(publishCalls.length).toBe(0)
+    expect(stoppedTracks).toContain('mic-late')
+    expect(callState.status).toBe('idle')
   })
 })

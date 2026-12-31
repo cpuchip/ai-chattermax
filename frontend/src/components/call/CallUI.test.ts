@@ -5,7 +5,7 @@ import CallBar from './CallBar.vue'
 import CallFaces from './CallFaces.vue'
 import CallScreen from './CallScreen.vue'
 import RoomView from '../RoomView.vue'
-import { state } from '../../store'
+import { actions, state } from '../../store'
 import { callState, hangUp } from '../../lib/callSession'
 
 describe('Call UI components (4 movable parts + RoomView integration)', () => {
@@ -151,6 +151,57 @@ describe('Call UI components (4 movable parts + RoomView integration)', () => {
     expect(fakeTrack.attach).toHaveBeenCalled()
     wScreen.unmount()
 
+    // Local screen preview must NOT repeat "You're showing this. Stop" (#9) and MUST offer one-tap expand (#7)
+    callState.activeScreen = {
+      userId: 'u-alice',
+      displayName: 'Alice',
+      isLocal: true,
+      track: fakeTrack,
+    }
+    const wLocalScreen = mount(CallScreen, { props: { expanded: false } })
+    expect(wLocalScreen.text()).not.toContain("You're showing this")
+    expect(wLocalScreen.text()).not.toContain('You\u2019re showing this')
+    expect(wLocalScreen.find('[data-testid="call-screen-stop"]').exists()).toBe(false)
+    const expBtn = wLocalScreen.find('[data-testid="call-screen-expand"]')
+    expect(expBtn.exists()).toBe(true)
+    await expBtn.trigger('click')
+    expect(wLocalScreen.emitted('toggle-expand')?.length).toBe(1)
+    wLocalScreen.unmount()
+
+    // CallBar has mobile "More" toggle (#8), "Connecting again..." wording (#4),
+    // and disables Mic/Cam/Share while status === 'connecting' (keeping Hang up enabled)
+    callState.status = 'connecting'
+    callState.reconnecting = false
+    const wBarConn = mount(CallBar)
+    expect((wBarConn.find('[data-testid="call-mic-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wBarConn.find('[data-testid="call-cam-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wBarConn.find('[data-testid="call-hangup-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    wBarConn.unmount()
+
+    // CallBar shows Asking... while pending and resets More drawer when call ends
+    callState.status = 'connected'
+    callState.reconnecting = true
+    callState.micPending = true
+    callState.camPending = true
+    const wBarMore = mount(CallBar)
+    expect(wBarMore.text()).toContain('Connecting again')
+    expect(wBarMore.find('[data-testid="call-mic-btn"]').text()).toContain('Asking')
+    expect(wBarMore.find('[data-testid="call-cam-btn"]').text()).toContain('Asking')
+    callState.micPending = false
+    callState.camPending = false
+    expect(wBarMore.find('[data-testid="call-reconnecting-mobile"]').exists()).toBe(true)
+    const moreBtn = wBarMore.find('[data-testid="call-more-btn"]')
+    expect(moreBtn.exists()).toBe(true)
+    expect(wBarMore.find('[data-testid="call-more-panel"]').exists()).toBe(false)
+    await moreBtn.trigger('click')
+    expect(wBarMore.find('[data-testid="call-more-panel"]').exists()).toBe(true)
+    callState.status = 'idle'
+    await flushPromises()
+    callState.status = 'connected'
+    await flushPromises()
+    expect(wBarMore.find('[data-testid="call-more-panel"]').exists()).toBe(false)
+    wBarMore.unmount()
+
     // RoomView Talk button is disabled and explains why while in a call
     const wRoom = mount(RoomView)
     await flushPromises()
@@ -159,5 +210,20 @@ describe('Call UI components (4 movable parts + RoomView integration)', () => {
     expect((talkBtn.element as HTMLButtonElement).disabled).toBe(true)
     expect(talkBtn.text()).toContain('Talk off (in call)')
     wRoom.unmount()
+
+    // openShip() and closeShip() must NOT wipe state.roomCalls
+    state.shipEnabled = true
+    state.roomCalls = {
+      r1: {
+        roomId: 'r1',
+        active: true,
+        participants: [{ userId: 'u-alice', displayName: 'Alice' }],
+        maxParticipants: 4,
+      },
+    }
+    actions.openShip()
+    expect(state.roomCalls.r1?.active).toBe(true)
+    actions.closeShip()
+    expect(state.roomCalls.r1?.active).toBe(true)
   })
 })

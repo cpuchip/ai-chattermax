@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { state, actions } from '../store'
 import { computeRoomLoudCounts, formatChannelUnreadSR, formatLoudBadge } from '../lib/roomUnread'
 import { callState } from '../lib/callSession'
@@ -27,7 +27,56 @@ import QuickSwitcher from './QuickSwitcher.vue'
 const room = computed(() => actions.currentRoom())
 const dm = computed(() => actions.currentDM())
 const callStageOpen = ref(true)
+const callScreenExpanded = ref(false)
 const callIsLive = computed(() => callState.status === 'connected' || callState.status === 'connecting')
+const appEl = ref<HTMLElement | null>(null)
+const callBarBottomPx = ref(0)
+let callBarRO: ResizeObserver | null = null
+
+function measureCallBarBottom() {
+  if (!callIsLive.value || !appEl.value) {
+    callBarBottomPx.value = 0
+    return
+  }
+  const bar = appEl.value.querySelector('[data-testid="call-bar"]') as HTMLElement | null
+  if (!bar) {
+    callBarBottomPx.value = 0
+    return
+  }
+  const rect = bar.getBoundingClientRect()
+  callBarBottomPx.value = rect.bottom > 0 ? Math.ceil(rect.bottom) : 0
+}
+
+function attachCallBarObserver() {
+  callBarRO?.disconnect()
+  callBarRO = null
+  if (!callIsLive.value || !appEl.value) {
+    callBarBottomPx.value = 0
+    return
+  }
+  const bar = appEl.value.querySelector('[data-testid="call-bar"]') as HTMLElement | null
+  if (!bar) {
+    callBarBottomPx.value = 0
+    return
+  }
+  measureCallBarBottom()
+  if (typeof ResizeObserver !== 'undefined') {
+    callBarRO = new ResizeObserver(() => measureCallBarBottom())
+    callBarRO.observe(bar)
+  }
+}
+
+watch([callIsLive, callScreenExpanded], async () => {
+  await nextTick()
+  attachCallBarObserver()
+})
+
+watch(
+  () => [callIsLive.value, Boolean(callState.activeScreen)],
+  ([live, hasScreen]) => {
+    if (!live || !hasScreen) callScreenExpanded.value = false
+  },
+)
 const sceneOpen = computed(() =>
   Boolean(state.ui.view === 'chat' && !dm.value && room.value?.hasScene && state.roomViewMode[room.value.id] !== 'chat'),
 )
@@ -117,6 +166,11 @@ const menuAriaLabel = computed(() => {
 })
 
 function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && callScreenExpanded.value) {
+    e.preventDefault()
+    callScreenExpanded.value = false
+    return
+  }
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return
   const key = e.key.toLowerCase()
   if (key === 'k' && !e.shiftKey) {
@@ -132,14 +186,30 @@ function onGlobalKeydown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('resize', measureCallBarBottom)
+  attachCallBarObserver()
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('resize', measureCallBarBottom)
+  callBarRO?.disconnect()
+  callBarRO = null
 })
 </script>
 
 <template>
-  <div class="cm-app" :class="{ 'has-update': state.updateAvailable, 'has-picture': !!state.activeThread, 'has-scene': sceneOpen }">
+  <div
+    ref="appEl"
+    class="cm-app"
+    :class="{ 'has-call': callIsLive, 'has-update': state.updateAvailable, 'has-picture': !!state.activeThread, 'has-scene': sceneOpen }"
+    :style="callBarBottomPx ? { '--cm-call-bar-bottom': `${callBarBottomPx}px` } : undefined"
+  >
+    <CallBar
+      :stage-open="callStageOpen"
+      :screen-expanded="callScreenExpanded && Boolean(callState.activeScreen)"
+      @toggle-stage="callStageOpen = !callStageOpen"
+      @exit-expand="callScreenExpanded = false"
+    />
     <header class="cm-topbar">
       <button type="button" class="cm-iconbtn cm-menu-btn" :aria-label="menuAriaLabel" @click="actions.toggleDrawer()">
         ☰<span v-if="menuOtherLoud.count > 0" class="cm-bell-badge cm-menu-badge" aria-hidden="true">{{ formatLoudBadge(menuOtherLoud.count, menuOtherLoud.capped) }}</span><span v-else-if="menuOtherQuiet > 0" class="cm-menu-dot" aria-hidden="true" />
@@ -345,15 +415,14 @@ onUnmounted(() => {
     <SearchModal v-if="state.ui.searchOpen" />
     <QuickSwitcher v-if="state.ui.switcherOpen" />
     <ShipView v-if="state.shipOpen && state.shipEnabled" />
-    <CallBar :stage-open="callStageOpen" @toggle-stage="callStageOpen = !callStageOpen" />
     <div
       v-if="callIsLive && callStageOpen && !state.shipOpen"
       class="cm-call-stage"
-      :class="{ 'has-screen': Boolean(callState.activeScreen) }"
+      :class="{ 'has-screen': Boolean(callState.activeScreen), 'is-expanded': callScreenExpanded && Boolean(callState.activeScreen) }"
       data-testid="call-stage"
     >
-      <CallScreen />
-      <CallFaces :compact="Boolean(callState.activeScreen)" />
+      <CallScreen :expanded="callScreenExpanded" @toggle-expand="callScreenExpanded = !callScreenExpanded" />
+      <CallFaces v-if="!callScreenExpanded || !callState.activeScreen" :compact="Boolean(callState.activeScreen)" />
     </div>
   </div>
 </template>

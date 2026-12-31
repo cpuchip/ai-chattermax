@@ -4059,7 +4059,6 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
-    state.roomCalls = {}
     state.shipOpen = true
     state.ui.drawer = false
     state.ui.rosterOpen = false
@@ -4075,7 +4074,6 @@ export const actions = {
     state.shipRejoinSeq = 0
     state.shipErrorSeq = 0
     state.shipErrorMessage = ''
-    state.roomCalls = {}
     syncSceneFocus()
   },
   sendShipJoin(win: string) {
