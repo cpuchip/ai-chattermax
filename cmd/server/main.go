@@ -38,7 +38,19 @@ import (
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
 const buildTag = "release-calls-2027-01-01"
 
+func handleCLIArgs(args []string, stdout, stderr io.Writer) (handled bool, exitCode int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	fmt.Fprintf(stderr, "chattermax: unknown command %q\n", strings.Join(args, " "))
+	return true, 2
+}
+
 func main() {
+	if handled, code := handleCLIArgs(os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
+
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("chattermax: ")
 	cfg := config.Load()
