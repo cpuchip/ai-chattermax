@@ -52,6 +52,7 @@ type quietUserState struct {
 	waiters      map[chan struct{}]struct{} // long-poll waiters (woken when seq changes)
 	quietWaiters map[chan struct{}]struct{} // join waiters (woken when a report arrives)
 	freeTimer    *time.Timer
+	freeGen      uint64
 }
 
 // QuietCoordinator manages signed POST /call/quiet heartbeats/long-polls for
@@ -68,6 +69,8 @@ type QuietCoordinator struct {
 	freeDelay      time.Duration
 	staleAfter     time.Duration
 	onStateChange  func(userID string)
+	readyFn        func() bool
+	busyFn         func(userID string) bool
 	closed         bool
 }
 
@@ -148,6 +151,29 @@ func (q *QuietCoordinator) SetOnStateChange(fn func(userID string)) {
 	q.mu.Unlock()
 }
 
+// SetReadyChecker registers a readiness probe. While it returns false (before the
+// first full call-server poll round completes after startup), POST /call/quiet
+// answers 503 so home helpers treat it as no answer instead of "free".
+func (q *QuietCoordinator) SetReadyChecker(fn func() bool) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.readyFn = fn
+	q.mu.Unlock()
+}
+
+// SetBusyChecker registers a callback reporting whether userID is currently in a
+// call or mid-join. Checked when the 5-second free timer fires and during reconcile.
+func (q *QuietCoordinator) SetBusyChecker(fn func(userID string) bool) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.busyFn = fn
+	q.mu.Unlock()
+}
+
 // Stop cancels pending free timers and wakes all waiting long-polls.
 func (q *QuietCoordinator) Stop() {
 	if q == nil {
@@ -201,6 +227,7 @@ func (q *QuietCoordinator) RequestQuiet(userID string) bool {
 		us.freeTimer.Stop()
 		us.freeTimer = nil
 	}
+	us.freeGen++
 	if us.want == "quiet" && us.lastState == "quiet" && !us.lastReportAt.IsZero() && !us.lastReportAt.Before(us.wishAt) && now.Sub(us.lastReportAt) < quietFreshWindow {
 		return true
 	}
@@ -265,13 +292,17 @@ func (q *QuietCoordinator) removeQuietWaiter(userID string, ch chan struct{}) {
 }
 
 // ScheduleFree schedules want="free" after q.freeDelay (5s) unless RequestQuiet
-// is called again before the timer fires.
+// is called again or busyFn reports the user is in a call / joining when the timer fires.
 func (q *QuietCoordinator) ScheduleFree(userID string) {
 	if q == nil {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.scheduleFreeLocked(userID)
+}
+
+func (q *QuietCoordinator) scheduleFreeLocked(userID string) {
 	us, ok := q.users[userID]
 	if !ok || q.closed {
 		return
@@ -279,28 +310,97 @@ func (q *QuietCoordinator) ScheduleFree(userID string) {
 	if us.freeTimer != nil {
 		us.freeTimer.Stop()
 	}
+	us.freeGen++
+	gen := us.freeGen
 	us.freeTimer = time.AfterFunc(q.freeDelay, func() {
+		q.mu.Lock()
+		busyFn := q.busyFn
+		closed := q.closed
+		q.mu.Unlock()
+		if closed {
+			return
+		}
+		if busyFn != nil && busyFn(userID) {
+			// User rejoined or is mid-join; never flip to "free" mid-call.
+			q.mu.Lock()
+			if cur, ok := q.users[userID]; ok && cur.freeGen == gen {
+				cur.freeTimer = nil
+			}
+			q.mu.Unlock()
+			return
+		}
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		if q.closed {
 			return
 		}
 		cur, ok := q.users[userID]
-		if !ok {
+		if !ok || cur.freeGen != gen {
 			return
 		}
 		cur.freeTimer = nil
 		if cur.want != "free" {
 			cur.want = "free"
+			// Forget prior quiet confirmation when releasing so a later call never
+			// treats the previous call's quiet report as fresh.
+			cur.lastState = ""
+			cur.lastReportAt = time.Time{}
 			cur.seq++
 			wakeAll(cur.waiters)
 		}
 	})
 }
 
+// Reconcile compares every configured user's busy state (in a call or mid-join)
+// against their quiet wish so no error exit can leak "quiet" forever and no
+// running call can ever stay on "free".
+func (q *QuietCoordinator) Reconcile(isBusy func(userID string) bool) {
+	if q == nil || isBusy == nil {
+		return
+	}
+	q.mu.Lock()
+	uids := make([]string, 0, len(q.users))
+	for uid := range q.users {
+		uids = append(uids, uid)
+	}
+	q.mu.Unlock()
+
+	for _, uid := range uids {
+		busy := isBusy(uid)
+		q.mu.Lock()
+		if q.closed {
+			q.mu.Unlock()
+			return
+		}
+		us, ok := q.users[uid]
+		if !ok {
+			q.mu.Unlock()
+			continue
+		}
+		if busy {
+			if us.freeTimer != nil {
+				us.freeTimer.Stop()
+				us.freeTimer = nil
+			}
+			us.freeGen++
+			if us.want != "quiet" {
+				us.want = "quiet"
+				us.wishAt = q.nowFn()
+				us.seq++
+				wakeAll(us.waiters)
+			}
+		} else {
+			if us.want == "quiet" && us.freeTimer == nil {
+				q.scheduleFreeLocked(uid)
+			}
+		}
+		q.mu.Unlock()
+	}
+}
+
 // Status reports (configured, isQuiet, warning) for a participant in a call.
-// warning is true whenever the user has a configured listening device and its
-// last confirmed "quiet" state is missing, non-quiet, or older than 45 seconds.
+// A quiet confirmation only counts if it arrived after the active quiet wish
+// and is no older than 45 seconds.
 func (q *QuietCoordinator) Status(userID string) (configured bool, isQuiet bool, warning bool) {
 	if q == nil {
 		return false, false, false
@@ -312,7 +412,7 @@ func (q *QuietCoordinator) Status(userID string) (configured bool, isQuiet bool,
 	if !ok {
 		return false, false, false
 	}
-	if us.lastState == "quiet" && !us.lastReportAt.IsZero() && now.Sub(us.lastReportAt) <= q.staleAfter {
+	if us.want == "quiet" && us.lastState == "quiet" && !us.lastReportAt.IsZero() && !us.lastReportAt.Before(us.wishAt) && now.Sub(us.lastReportAt) <= q.staleAfter {
 		return true, true, false
 	}
 	return true, false, true
@@ -333,18 +433,29 @@ func (q *QuietCoordinator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"method not allowed"}`))
 		return
 	}
-	if !q.allowIP(q.clientIP(r)) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"error":"too many requests"}`))
-		return
+	ip := q.clientIP(r)
+	refuse := func() {
+		if !q.allowIP(ip) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests"}`))
+			return
+		}
+		writeQuietUnauthorized(w)
 	}
+
 	body, err := io.ReadAll(io.LimitReader(r.Body, quietMaxBodyBytes+1))
 	if err != nil {
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	if len(body) > quietMaxBodyBytes {
+		if !q.allowIP(ip) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests"}`))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		_, _ = w.Write([]byte(`{"error":"body too large"}`))
@@ -354,12 +465,12 @@ func (q *QuietCoordinator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	userID := strings.TrimSpace(r.Header.Get("X-Quiet-User"))
 	sigB64 := strings.TrimSpace(r.Header.Get("X-Quiet-Signature"))
 	if userID == "" || sigB64 == "" {
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	sig, err := decodeBase64Flexible(sigB64)
 	if err != nil || len(sig) != ed25519.SignatureSize {
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 
@@ -371,33 +482,35 @@ func (q *QuietCoordinator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Seen  int64  `json:"seen"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	if req.V != 1 || len(req.Nonce) < quietNonceMinLen {
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	switch req.State {
 	case "quiet", "listening", "unknown":
 	default:
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 
 	now := q.nowFn()
 	diff := now.Sub(time.UnixMilli(req.At))
 	if diff < -quietMaxClockSkew || diff > quietMaxClockSkew {
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 
 	// Verify Ed25519 signature over "call-quiet\n" + exact raw body bytes.
+	// A good signature always gets through (stranger floods only count refused requests).
 	q.mu.Lock()
 	us, ok := q.users[userID]
+	readyFn := q.readyFn
 	if !ok {
 		q.mu.Unlock()
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	pub := us.pubKey
@@ -407,7 +520,17 @@ func (q *QuietCoordinator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	copy(signed, "call-quiet\n")
 	copy(signed[len("call-quiet\n"):], body)
 	if !ed25519.Verify(pub, signed, sig) {
-		writeQuietUnauthorized(w)
+		refuse()
+		return
+	}
+
+	// Until the first full call-server poll round has succeeded after chat startup,
+	// answer 503 so the home helper never receives a premature "free".
+	if readyFn != nil && !readyFn() {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"call state syncing"}`))
 		return
 	}
 
@@ -416,13 +539,13 @@ func (q *QuietCoordinator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pruneNonces(us.nonces, now)
 	if _, seen := us.nonces[req.Nonce]; seen {
 		q.mu.Unlock()
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	if len(us.nonces) >= quietMaxNoncesUser {
 		// Evict expired first; if still full, reject to keep memory strictly bounded.
 		q.mu.Unlock()
-		writeQuietUnauthorized(w)
+		refuse()
 		return
 	}
 	us.nonces[req.Nonce] = now.Add(quietNonceTTL)

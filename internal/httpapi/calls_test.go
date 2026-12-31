@@ -123,6 +123,7 @@ func TestCallsHTTPAuthAccessRevocationAndLogoutKick(t *testing.T) {
 		Key:    "k1",
 		Secret: "secret-0123456789abcdef0123456789",
 	}, st, nil, nil)
+	mgr.PollOnce(ctx)
 	proxy := call.NewProxy(mgr, authSvc.UserFromRequest)
 	authSvc.OnLogout = func(lctx context.Context, userID string) {
 		mgr.KickUserEverywhere(lctx, userID, "signed_out", "You signed out.")

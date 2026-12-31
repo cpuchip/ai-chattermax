@@ -241,6 +241,7 @@ func TestManagerAndProxyFullLifecycle(t *testing.T) {
 		WarnBefore:  5 * time.Minute,
 		Now:         getNow,
 	}, st, bc, quiet)
+	mgr.PollOnce(context.Background())
 
 	var currentUser store.User
 	proxy := NewProxy(mgr, func(r *http.Request) (store.User, bool) {
@@ -463,6 +464,7 @@ func TestProxyWebSocketStripsHeadersAndClosesOnKick(t *testing.T) {
 	st.allow(roomID, alice)
 
 	mgr := NewManager(ManagerConfig{URL: lk.srv.URL, Key: key, Secret: secret}, st, nil, nil)
+	mgr.PollOnce(context.Background())
 	proxy := NewProxy(mgr, func(r *http.Request) (store.User, bool) {
 		if r.Header.Get("Cookie") == "chattermax_session=ok" {
 			return alice, true

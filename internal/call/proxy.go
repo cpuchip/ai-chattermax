@@ -248,7 +248,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeProxyJSON(w, http.StatusForbidden, `{"error":"forbidden"}`)
 		return
 	}
-	if !p.manager.AuthorizeEntry(r.Context(), roomID, user.ID, claims.JTI, claims.NBF) {
+	switch p.manager.AuthorizeEntry(r.Context(), roomID, user.ID, claims.JTI, claims.NBF) {
+	case EntryAllow:
+	case EntryNotReady:
+		writeProxyJSON(w, http.StatusServiceUnavailable, `{"error":"call service starting"}`)
+		return
+	default:
 		writeProxyJSON(w, http.StatusForbidden, `{"error":"forbidden"}`)
 		return
 	}

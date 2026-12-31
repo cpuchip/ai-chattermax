@@ -365,12 +365,16 @@ func main() {
 		api.SetShip(shipAsset, shipMgr.AboardCount, authService.UserFromRequest)
 		log.Printf("shared ship ready (server=%s)", shipAsset.ServerID)
 	}
-	callQuiet, qerr := call.NewQuietCoordinator(call.QuietConfig{
-		Keys:           cfg.CallQuietKeys,
-		TrustedProxies: trustedProxies,
-	})
-	if qerr != nil {
-		log.Printf("call quiet coordinator disabled (%v)", qerr)
+	var callQuiet *call.QuietCoordinator
+	if cfg.CallURL != "" && cfg.CallKey != "" && cfg.CallSecret != "" {
+		var qerr error
+		callQuiet, qerr = call.NewQuietCoordinator(call.QuietConfig{
+			Keys:           cfg.CallQuietKeys,
+			TrustedProxies: trustedProxies,
+		})
+		if qerr != nil {
+			log.Printf("call quiet coordinator disabled (%v)", qerr)
+		}
 	}
 	var callMaxDur, callWarnBefore time.Duration
 	if s := strings.TrimSpace(os.Getenv("CALL_MAX_DURATION_SEC")); s != "" {
@@ -394,7 +398,7 @@ func main() {
 	if callMgr != nil {
 		callProxy = call.NewProxy(callMgr, authService.UserFromRequest)
 		authService.OnLogout = func(lctx context.Context, userID string) {
-			callMgr.KickUserEverywhere(lctx, userID, "signed_out", "You signed out.")
+			callMgr.KickUserEverywhere(lctx, userID, "signed_out", "Ended because you signed out on a device.")
 		}
 		callMgr.Start(ctx)
 		log.Printf("calls enabled")

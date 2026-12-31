@@ -23,7 +23,7 @@ func (a *API) SetCallService(mgr *call.Manager, quiet *call.QuietCoordinator, pr
 //   - /call/* -> authenticated /call/rtc* proxy door (404 for every other path or when calls disabled)
 func (a *API) RegisterCallPublic(mux *http.ServeMux) {
 	mux.HandleFunc("POST /call/quiet", func(w http.ResponseWriter, r *http.Request) {
-		if a.callQuiet == nil {
+		if a.callMgr == nil || a.callQuiet == nil {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
