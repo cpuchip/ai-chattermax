@@ -697,4 +697,90 @@ describe('callSession pure logic', () => {
     expect(stoppedTracks).toContain('mic-late')
     expect(callState.status).toBe('idle')
   })
+
+  it('delays the generic Joining dialog by ~400ms and continues mic/cam worker into the next call after a stale refusal', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveJoin!: (v: CallJoinResult) => void
+      vi.spyOn(api, 'joinCall').mockReturnValueOnce(new Promise<CallJoinResult>((res) => { resolveJoin = res }))
+
+      const pJoin = joinCall('r-1', 'porch')
+      // Immediately after tapping Call: no dialog flashed yet
+      expect(callState.status).toBe('quieting')
+      expect((callState as unknown as { joinDialogVisible?: boolean }).joinDialogVisible).toBe(false)
+
+      // After 300ms: still hidden
+      await vi.advanceTimersByTimeAsync(300)
+      expect((callState as unknown as { joinDialogVisible?: boolean }).joinDialogVisible).toBe(false)
+
+      // After 450ms total: generic Joining dialog appears
+      await vi.advanceTimersByTimeAsync(150)
+      expect((callState as unknown as { joinDialogVisible?: boolean }).joinDialogVisible).toBe(true)
+
+      resolveJoin({
+        token: 'tok-c1',
+        roomName: 'call-r-1',
+        ticketId: 'jti-c1',
+        iceServers: [],
+        state: { roomId: 'r-1', active: true, participants: [{ userId: 'u-alice', displayName: 'Alice' }], maxParticipants: 4 },
+      })
+      await pJoin
+      expect((callState as unknown as { joinDialogVisible?: boolean }).joinDialogVisible).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // Stale refused microphone prompt from Call 1 must NOT make Call 2 need two taps
+    let rejectCall1Mic!: (err: Error) => void
+    let callNum = 0
+    const publishedInCall2: unknown[] = []
+    const lp = fakeRoom.localParticipant as unknown as Record<string, unknown>
+    lp.createTracks = vi.fn(() => {
+      callNum++
+      if (callNum === 1) {
+        return new Promise((_res, rej) => { rejectCall1Mic = rej })
+      }
+      return Promise.resolve([{
+        sid: 'mic-c2',
+        kind: 'audio',
+        source: 'microphone',
+        attach: () => document.createElement('audio'),
+        detach: () => [],
+        stop: vi.fn(),
+      }])
+    })
+    lp.publishTrack = vi.fn(async (tr: unknown) => {
+      publishedInCall2.push(tr)
+      const pub: LiveKitPublicationLike = { trackSid: 'mic-c2-pub', source: 'microphone', isMuted: false, track: tr as never }
+      fakeRoom.localParticipant.trackPublications.set('mic', pub)
+      fakeRoom.localParticipant.isMicrophoneEnabled = true
+      return pub
+    })
+    lp.unpublishTrack = vi.fn(async () => {
+      fakeRoom.localParticipant.trackPublications.delete('mic')
+      fakeRoom.localParticipant.isMicrophoneEnabled = false
+    })
+    vi.spyOn(api, 'leaveCall').mockResolvedValue({ roomId: 'r-1', active: false, participants: [], maxParticipants: 4 })
+
+    // Tap Mic in Call 1 (browser prompt stays open), hang up, join Call 2, tap Mic ONCE in Call 2
+    const pMic1 = toggleMic()
+    await hangUp()
+
+    vi.spyOn(api, 'joinCall').mockResolvedValueOnce({
+      token: 'tok-c2',
+      roomName: 'call-r-1',
+      ticketId: 'jti-c2',
+      iceServers: [],
+      state: { roomId: 'r-1', active: true, participants: [{ userId: 'u-alice', displayName: 'Alice' }], maxParticipants: 4 },
+    })
+    await joinCall('r-1', 'porch')
+    const pMic2 = toggleMic() // ONE tap in Call 2 while Call 1 prompt is still open
+
+    // Now the old Call 1 prompt is refused -> worker must continue into Call 2 without needing a second tap!
+    rejectCall1Mic(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))
+    await Promise.all([pMic1, pMic2])
+    expect(publishedInCall2.length).toBe(1)
+    expect(callState.micOn).toBe(true)
+    expect(callState.error).toBe('')
+  })
 })

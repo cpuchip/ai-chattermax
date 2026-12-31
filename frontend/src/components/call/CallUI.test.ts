@@ -225,5 +225,22 @@ describe('Call UI components (4 movable parts + RoomView integration)', () => {
     expect(state.roomCalls.r1?.active).toBe(true)
     actions.closeShip()
     expect(state.roomCalls.r1?.active).toBe(true)
+
+    // While joining (status === 'quieting'): hidden until joinDialogVisible, then shows only "Joining #porch..." (no listening device mention)
+    callState.status = 'quieting'
+    callState.roomName = 'porch'
+    ;(callState as unknown as { joinDialogVisible?: boolean }).joinDialogVisible = false
+    const wJoinHidden = mount(CallBar)
+    expect(wJoinHidden.find('[data-testid="call-quiet-dialog"]').exists()).toBe(false)
+    wJoinHidden.unmount()
+
+    ;(callState as unknown as { joinDialogVisible?: boolean }).joinDialogVisible = true
+    const wJoinShown = mount(CallBar)
+    const dlg = wJoinShown.find('[data-testid="call-quiet-dialog"]')
+    expect(dlg.exists()).toBe(true)
+    expect(dlg.text()).toContain('Joining #porch')
+    expect(dlg.text()).toContain('Cancel')
+    expect(dlg.text().toLowerCase()).not.toContain('listening device')
+    wJoinShown.unmount()
   })
 })

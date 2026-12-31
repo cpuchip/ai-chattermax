@@ -90,19 +90,18 @@ function joinAnywayQuiet() {
 </script>
 
 <template>
-  <!-- Quieting progress / unconfirmed listening-device prompt -->
+  <!-- Delayed joining dialog (after 400 ms) or server-prompted listening-device check -->
   <div
-    v-if="callState.status === 'quieting' || callState.status === 'quiet_prompt'"
+    v-if="(callState.status === 'quieting' && callState.joinDialogVisible) || callState.status === 'quiet_prompt'"
     class="cm-call-modal-backdrop"
     role="dialog"
     aria-modal="true"
-    aria-label="Listening device check"
+    :aria-label="callState.status === 'quiet_prompt' ? 'Listening device check' : 'Joining call'"
     data-testid="call-quiet-dialog"
   >
     <div class="cm-call-modal">
       <template v-if="callState.status === 'quieting'">
-        <h3 class="cm-call-modal-title">Quieting your listening device&hellip;</h3>
-        <p class="cm-call-modal-body">Waiting for your listening device at home to confirm it is quiet before joining #{{ callState.roomName }}.</p>
+        <h3 class="cm-call-modal-title">Joining #{{ callState.roomName }}&hellip;</h3>
         <div class="cm-call-modal-actions">
           <button type="button" class="cm-btn alt" @click="hangUp">Cancel</button>
         </div>

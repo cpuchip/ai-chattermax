@@ -61,6 +61,7 @@ export interface ActiveCallState {
   error: string
   notice: string
   shareConfirmOpen: boolean
+  joinDialogVisible: boolean
   quietPromptRoomId: string
   quietPromptRoomName: string
   quietPromptMessage: string
@@ -204,6 +205,7 @@ export const callState = reactive<ActiveCallState>({
   error: '',
   notice: '',
   shareConfirmOpen: false,
+  joinDialogVisible: false,
   quietPromptRoomId: '',
   quietPromptRoomName: '',
   quietPromptMessage: '',
@@ -237,6 +239,7 @@ const attachedAudioEls = new Map<string, HTMLMediaElement>()
 let meterCtx: AudioContext | null = null
 let meterSrc: MediaStreamAudioSourceNode | null = null
 let meterTimer: ReturnType<typeof setInterval> | null = null
+let joinDialogTimer: ReturnType<typeof setTimeout> | null = null
 let pagehideInstalled = false
 let shareConflictError = false
 let lastDisconnected: { roomId: string; ticketId: string; at: number } | null = null
@@ -676,7 +679,16 @@ function installPagehideCleanup() {
   })
 }
 
+function clearJoinDialogTimer() {
+  if (joinDialogTimer !== null) {
+    clearTimeout(joinDialogTimer)
+    joinDialogTimer = null
+  }
+  callState.joinDialogVisible = false
+}
+
 function resetLocalCallState(opts?: { keepNotice?: string; keepError?: string }) {
+  clearJoinDialogTimer()
   stopMicLevelMeter()
   clearAllRemoteAudio()
   activeRoom = null
@@ -829,6 +841,7 @@ export async function joinCall(roomId: string, roomName: string, opts?: { joinAn
   }
 
   const seq = ++joinSeq
+  clearJoinDialogTimer()
   callState.error = ''
   callState.notice = ''
   callState.quietPromptRoomId = ''
@@ -839,12 +852,19 @@ export async function joinCall(roomId: string, roomName: string, opts?: { joinAn
   callState.status = 'quieting'
   callState.canShareScreen = detectCanShareScreen()
   callState.canSelectSpeaker = detectCanSelectSpeaker()
+  joinDialogTimer = setTimeout(() => {
+    joinDialogTimer = null
+    if (seq === joinSeq && callState.status === 'quieting') {
+      callState.joinDialogVisible = true
+    }
+  }, 400)
 
   let joinRes
   try {
     joinRes = await api.joinCall(roomId, tabClientId, Boolean(opts?.joinAnyway))
   } catch (e: unknown) {
     if (seq !== joinSeq) return
+    clearJoinDialogTimer()
     const err = e as { status?: number; data?: { code?: string; error?: string }; body?: { code?: string; error?: string }; message?: string }
     const payload = err?.data ?? err?.body
     const code = payload?.code
@@ -860,6 +880,7 @@ export async function joinCall(roomId: string, roomName: string, opts?: { joinAn
     return
   }
 
+  clearJoinDialogTimer()
   if (seq !== joinSeq) {
     // User hung up while join HTTP was in flight.
     void api.leaveCall(roomId, joinRes.ticketId).catch(() => {})
@@ -1146,12 +1167,13 @@ async function drainMicWorker(): Promise<void> {
         }
       } catch (e: unknown) {
         stopMicLevelMeter()
-        if (isSessionCurrent(room, roomId, ticketId)) {
-          micWanted = false
-          shareConflictError = false
-          callState.error = friendlyMediaError('microphone', e)
-          syncRoomParticipants()
+        if (!isSessionCurrent(room, roomId, ticketId)) {
+          continue
         }
+        micWanted = false
+        shareConflictError = false
+        callState.error = friendlyMediaError('microphone', e)
+        syncRoomParticipants()
         break
       } finally {
         callState.micPending = false
@@ -1259,12 +1281,13 @@ async function drainCamWorker(): Promise<void> {
           syncRoomParticipants()
         }
       } catch (e: unknown) {
-        if (isSessionCurrent(room, roomId, ticketId)) {
-          camWanted = false
-          shareConflictError = false
-          callState.error = friendlyMediaError('camera', e)
-          syncRoomParticipants()
+        if (!isSessionCurrent(room, roomId, ticketId)) {
+          continue
         }
+        camWanted = false
+        shareConflictError = false
+        callState.error = friendlyMediaError('camera', e)
+        syncRoomParticipants()
         break
       } finally {
         callState.camPending = false
@@ -1443,10 +1466,10 @@ export async function confirmStartShare() {
     }
     syncRoomParticipants()
   } catch (e: unknown) {
-    shareWanted = false
     // Release server presenter slot immediately if browser picker was cancelled or failed.
     void api.stopCallShare(roomId).then(applyServerCallState).catch(() => {})
     if (isSessionCurrent(room, roomId, ticketId)) {
+      shareWanted = false
       const name = (e as { name?: string } | null)?.name ?? ''
       if (name !== 'AbortError' && name !== 'NotAllowedError') {
         callState.error = friendlyMediaError('screen', e)
@@ -1454,7 +1477,9 @@ export async function confirmStartShare() {
       syncRoomParticipants()
     }
   } finally {
-    callState.sharePending = false
+    if (isSessionCurrent(room, roomId, ticketId)) {
+      callState.sharePending = false
+    }
   }
 }
 
