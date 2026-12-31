@@ -14,11 +14,13 @@ import (
 )
 
 const (
-	defaultShipTickInterval       = 100 * time.Millisecond // at most 10 pictures/s
-	defaultShipSilenceTimeout     = 150 * time.Second      // 2.5 minutes of silence = gone
-	defaultShipMembershipInterval = 30 * time.Second       // re-check all aboard in ONE query
-	shipMaxMePerSecond            = 12                     // headroom above the ship's 125 ms pace
-	shipTableMinInterval          = 400 * time.Millisecond // per-connection throttle on DB table writes
+	defaultShipTickInterval         = 100 * time.Millisecond // at most 10 pictures/s
+	defaultShipSilenceTimeout       = 150 * time.Second      // 2.5 minutes of silence = gone
+	defaultShipMembershipInterval   = 30 * time.Second       // re-check all aboard in ONE query
+	defaultShipPartnerCheckInterval = 2 * time.Second        // poll live partner connections outside s.mu
+	defaultShipPartnerGrace         = 60 * time.Second       // keep partner aboard up to 60 s after last live check
+	shipMaxMePerSecond              = 12                     // headroom above the ship's 125 ms pace
+	shipTableMinInterval            = 400 * time.Millisecond // per-connection throttle on DB table writes
 )
 
 var (
@@ -106,30 +108,56 @@ type ShipManager struct {
 	fixedSeats map[string]int
 	allowedAt  map[string]bool
 	partners   map[string][]ship.PartnerConfig
+	partnerIDs []string
 	st         *store.Store
 	hub        *Hub
 
-	mu                 sync.Mutex
-	aboardMu           sync.Mutex // serializes ship.aboard broadcasts so rapid join/leave never sends stale counts
-	tableMu            sync.Mutex // serializes DB ship_table write + in-memory s.table update
-	people             map[string]*shipPersonState
-	connToUser         map[*Client]string
-	table              *store.ShipTableState
-	tableLoaded        bool
-	dirty              bool
-	lastBroadcastCount int
+	mu                    sync.Mutex
+	aboardMu              sync.Mutex // serializes ship.aboard broadcasts so rapid join/leave never sends stale counts
+	tableMu               sync.Mutex // serializes DB ship_table write + in-memory s.table update
+	partnerRefreshMu      sync.Mutex // serializes DB+Hub partner checks outside s.mu so older queries never overwrite newer ones
+	people                map[string]*shipPersonState
+	connToUser            map[*Client]string
+	table                 *store.ShipTableState
+	tableLoaded           bool
+	partnerValid          map[string]bool
+	partnerValidityLoaded bool
+	partnerLastSeen       map[string]time.Time
+	lastVisiblePartners   string
+	dirty                 bool
+	lastBroadcastCount    int
 
-	tickInterval       time.Duration
-	silenceTimeout     time.Duration
-	membershipInterval time.Duration
-	nowFn              func() time.Time
+	tickInterval         time.Duration
+	silenceTimeout       time.Duration
+	membershipInterval   time.Duration
+	partnerCheckInterval time.Duration
+	partnerGrace         time.Duration
+	nowFn                func() time.Time
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
 }
 
+func collectPartnerIDs(partners map[string][]ship.PartnerConfig) []string {
+	if len(partners) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var ids []string
+	for _, list := range partners {
+		for _, p := range list {
+			if p.ID != "" && !seen[p.ID] {
+				seen[p.ID] = true
+				ids = append(ids, p.ID)
+			}
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // NewShipManager builds a ShipManager for asset.ServerID and starts its
-// background broadcast, silence-timeout, and membership-check loops.
+// background broadcast, silence-timeout, partner-presence, and membership loops.
 func NewShipManager(ctx context.Context, asset *ship.Asset, st *store.Store, hub *Hub) *ShipManager {
 	if asset == nil {
 		return nil
@@ -139,19 +167,24 @@ func NewShipManager(ctx context.Context, asset *ship.Asset, st *store.Store, hub
 		allowedAt = ship.DefaultAllowedAt()
 	}
 	sm := &ShipManager{
-		serverID:           asset.ServerID,
-		fixedSeats:         asset.Seats,
-		allowedAt:          allowedAt,
-		partners:           asset.Partners,
-		st:                 st,
-		hub:                hub,
-		people:             make(map[string]*shipPersonState),
-		connToUser:         make(map[*Client]string),
-		lastBroadcastCount: -1,
-		tickInterval:       defaultShipTickInterval,
-		silenceTimeout:     defaultShipSilenceTimeout,
-		membershipInterval: defaultShipMembershipInterval,
-		stopCh:             make(chan struct{}),
+		serverID:             asset.ServerID,
+		fixedSeats:           asset.Seats,
+		allowedAt:            allowedAt,
+		partners:             asset.Partners,
+		partnerIDs:           collectPartnerIDs(asset.Partners),
+		st:                   st,
+		hub:                  hub,
+		people:               make(map[string]*shipPersonState),
+		connToUser:           make(map[*Client]string),
+		partnerValid:         make(map[string]bool),
+		partnerLastSeen:      make(map[string]time.Time),
+		lastBroadcastCount:   -1,
+		tickInterval:         defaultShipTickInterval,
+		silenceTimeout:       defaultShipSilenceTimeout,
+		membershipInterval:   defaultShipMembershipInterval,
+		partnerCheckInterval: defaultShipPartnerCheckInterval,
+		partnerGrace:         defaultShipPartnerGrace,
+		stopCh:               make(chan struct{}),
 	}
 	if st != nil {
 		if tbl, err := st.GetShipTable(ctx, asset.ServerID); err == nil {
@@ -178,23 +211,31 @@ func NewShipManagerForTest(
 		allowedAt = ship.DefaultAllowedAt()
 	}
 	sm := &ShipManager{
-		serverID:           asset.ServerID,
-		fixedSeats:         asset.Seats,
-		allowedAt:          allowedAt,
-		partners:           asset.Partners,
-		st:                 st,
-		hub:                hub,
-		people:             make(map[string]*shipPersonState),
-		connToUser:         make(map[*Client]string),
-		lastBroadcastCount: -1,
-		tickInterval:       tickInterval,
-		silenceTimeout:     silenceTimeout,
-		membershipInterval: membershipInterval,
-		nowFn:              nowFn,
-		stopCh:             make(chan struct{}),
+		serverID:             asset.ServerID,
+		fixedSeats:           asset.Seats,
+		allowedAt:            allowedAt,
+		partners:             asset.Partners,
+		partnerIDs:           collectPartnerIDs(asset.Partners),
+		st:                   st,
+		hub:                  hub,
+		people:               make(map[string]*shipPersonState),
+		connToUser:           make(map[*Client]string),
+		partnerValid:         make(map[string]bool),
+		partnerLastSeen:      make(map[string]time.Time),
+		lastBroadcastCount:   -1,
+		tickInterval:         tickInterval,
+		silenceTimeout:       silenceTimeout,
+		membershipInterval:   membershipInterval,
+		partnerCheckInterval: defaultShipPartnerCheckInterval,
+		partnerGrace:         defaultShipPartnerGrace,
+		nowFn:                nowFn,
+		stopCh:               make(chan struct{}),
 	}
 	if sm.tickInterval <= 0 {
 		sm.tickInterval = 10 * time.Millisecond
+	}
+	if sm.tickInterval <= 50*time.Millisecond {
+		sm.partnerCheckInterval = 25 * time.Millisecond
 	}
 	if sm.silenceTimeout <= 0 {
 		sm.silenceTimeout = defaultShipSilenceTimeout
@@ -279,6 +320,13 @@ func (s *ShipManager) Join(ctx context.Context, c *Client, user store.User, serv
 		}
 	}
 
+	// Refresh partner validity and live hub status OUTSIDE s.mu before building
+	// the first picture so a connected partner appears immediately on Join.
+	if len(s.partnerIDs) > 0 {
+		s.RefreshPartners(ctx, len(s.partners[user.ID]) > 0)
+	}
+
+	now = s.now()
 	s.mu.Lock()
 	if needTable && !s.tableLoaded {
 		s.table = loadedTable
@@ -321,6 +369,7 @@ func (s *ShipManager) Join(ctx context.Context, c *Client, user store.User, serv
 	}
 	person.activeClient = c
 	s.connToUser[c] = user.ID
+	s.lastVisiblePartners = s.visiblePartnersKeyLocked(now)
 	s.dirty = true
 	crew, tbl, count := s.snapshotLocked()
 	s.mu.Unlock()
@@ -530,6 +579,7 @@ func (s *ShipManager) removeClientLocked(c *Client) (bool, int) {
 	delete(person.conns, c)
 	if len(person.conns) == 0 {
 		delete(s.people, uid)
+		s.lastVisiblePartners = s.visiblePartnersKeyLocked(s.now())
 		s.dirty = true
 		return true, len(s.people)
 	}
@@ -551,7 +601,109 @@ func (s *ShipManager) removeClientLocked(c *Client) (bool, int) {
 	return true, len(s.people)
 }
 
+func (s *ShipManager) isPartnerVisibleLocked(partnerID string, now time.Time) bool {
+	if s.st != nil && (!s.partnerValidityLoaded || !s.partnerValid[partnerID]) {
+		return false
+	}
+	last, ok := s.partnerLastSeen[partnerID]
+	if !ok || last.IsZero() {
+		return false
+	}
+	return now.Sub(last) <= s.partnerGrace
+}
+
+func (s *ShipManager) visiblePartnersKeyLocked(now time.Time) string {
+	if len(s.people) == 0 || len(s.partnerIDs) == 0 {
+		return ""
+	}
+	var entries []string
+	for uid := range s.people {
+		for _, partner := range s.partners[uid] {
+			if s.isPartnerVisibleLocked(partner.ID, now) {
+				entries = append(entries, uid+":"+partner.ID)
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	sort.Strings(entries)
+	return strings.Join(entries, ",")
+}
+
+// RefreshPartners queries store validity (when requested or not yet loaded) and
+// Hub.PersonaLiveStatus OUTSIDE s.mu, then updates in-memory last-seen state
+// under s.mu and marks dirty only if the visible partner list changed.
+func (s *ShipManager) RefreshPartners(ctx context.Context, refreshValidity bool) {
+	if s == nil || len(s.partnerIDs) == 0 {
+		return
+	}
+	s.partnerRefreshMu.Lock()
+	defer s.partnerRefreshMu.Unlock()
+
+	needDB := refreshValidity
+	if !needDB && s.st != nil {
+		s.mu.Lock()
+		needDB = !s.partnerValidityLoaded
+		s.mu.Unlock()
+	}
+
+	var (
+		validIDs   []string
+		dbChecked  bool
+		dbQueryErr error
+	)
+	if needDB && s.st != nil {
+		validIDs, dbQueryErr = s.st.FilterActiveServerPersonasWithKeys(ctx, s.serverID, s.partnerIDs)
+		dbChecked = dbQueryErr == nil
+	}
+
+	var liveIDs []string
+	if s.hub != nil {
+		for _, pid := range s.partnerIDs {
+			if live, _, _ := s.hub.PersonaLiveStatus(pid); live {
+				liveIDs = append(liveIDs, pid)
+			}
+		}
+	}
+
+	now := s.now()
+	s.mu.Lock()
+	if dbChecked {
+		nextValid := make(map[string]bool, len(validIDs))
+		for _, pid := range validIDs {
+			nextValid[pid] = true
+		}
+		s.partnerValid = nextValid
+		s.partnerValidityLoaded = true
+		for pid := range s.partnerLastSeen {
+			if !nextValid[pid] {
+				delete(s.partnerLastSeen, pid)
+			}
+		}
+	}
+	for _, pid := range liveIDs {
+		if s.st == nil || (s.partnerValidityLoaded && s.partnerValid[pid]) {
+			s.partnerLastSeen[pid] = now
+		}
+	}
+	for pid, last := range s.partnerLastSeen {
+		if now.Sub(last) > s.partnerGrace {
+			delete(s.partnerLastSeen, pid)
+		}
+	}
+	visKey := s.visiblePartnersKeyLocked(now)
+	if visKey != s.lastVisiblePartners {
+		s.lastVisiblePartners = visKey
+		if len(s.people) > 0 {
+			s.dirty = true
+		}
+	}
+	s.mu.Unlock()
+}
+
 func (s *ShipManager) snapshotLocked() ([]ShipCrewMember, *store.ShipTableState, int) {
+	now := s.now()
 	people := make([]*shipPersonState, 0, len(s.people))
 	for _, p := range s.people {
 		people = append(people, p)
@@ -599,8 +751,12 @@ func (s *ShipManager) snapshotLocked() ([]ShipCrewMember, *store.ShipTableState,
 			Y:    y,
 			P:    pitch,
 		})
-		// Server attaches configured partners automatically ("beside" their person).
+		// Server attaches configured partners only when valid on this server and
+		// seen connected within the grace window (in memory only; never touches Hub).
 		for _, partner := range s.partners[p.userID] {
+			if !s.isPartnerVisibleLocked(partner.ID, now) {
+				continue
+			}
 			ofID := p.userID
 			var pSeat *int
 			if seatCopy != nil {
@@ -647,6 +803,9 @@ func (s *ShipManager) run(ctx context.Context) {
 	memberTicker := time.NewTicker(s.membershipInterval)
 	defer memberTicker.Stop()
 
+	partnerTicker := time.NewTicker(s.partnerCheckInterval)
+	defer partnerTicker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -659,6 +818,8 @@ func (s *ShipManager) run(ctx context.Context) {
 			s.SweepSilent()
 		case <-memberTicker.C:
 			s.CheckMembership(ctx)
+		case <-partnerTicker.C:
+			s.RefreshPartners(ctx, false)
 		}
 	}
 }
@@ -754,6 +915,9 @@ func (s *ShipManager) CheckMembership(ctx context.Context) {
 		if !allowedSet[uid] {
 			s.EvictUser(s.serverID, uid, "You are no longer a member of this server.")
 		}
+	}
+	if len(s.partnerIDs) > 0 {
+		s.RefreshPartners(ctx, true)
 	}
 }
 

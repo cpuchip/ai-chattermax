@@ -116,3 +116,47 @@ func (s *Store) FilterServerMembers(ctx context.Context, serverID string, userID
 	}
 	return out, rows.Err()
 }
+
+// FilterActiveServerPersonasWithKeys returns the subset of personaIDs that are
+// active personas belonging to serverID and currently hold at least one
+// unrevoked API key, in ONE query. Invalid UUIDs are ignored silently.
+func (s *Store) FilterActiveServerPersonasWithKeys(ctx context.Context, serverID string, personaIDs []string) ([]string, error) {
+	if !IsValidUUID(serverID) || len(personaIDs) == 0 {
+		return nil, nil
+	}
+	valid := make([]string, 0, len(personaIDs))
+	for _, pid := range personaIDs {
+		if IsValidUUID(pid) {
+			valid = append(valid, pid)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id::text
+		FROM personas p
+		WHERE p.server_id = $1::uuid
+		  AND p.status = 'active'
+		  AND p.id = ANY($2::uuid[])
+		  AND EXISTS (
+		      SELECT 1
+		      FROM persona_keys k
+		      WHERE k.persona_id = p.id
+		        AND k.revoked_at IS NULL
+		  )`,
+		serverID, valid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		out = append(out, pid)
+	}
+	return out, rows.Err()
+}
