@@ -667,6 +667,9 @@ func (m *Manager) Leave(ctx context.Context, userID, roomID, ticketID string) (C
 	if m == nil {
 		return CallState{}, ErrDisabled
 	}
+	if !store.IsValidUUID(roomID) {
+		return CallState{}, ErrRoomNotFound
+	}
 	unlockRoom := m.lockRoom(roomID)
 	var lkRoom string
 	var deleteRoom bool

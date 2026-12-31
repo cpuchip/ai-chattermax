@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cpuchip/ai-chattermax/internal/store"
+	"github.com/gorilla/websocket"
 )
 
 func postQuietSigned(q *QuietCoordinator, uid string, priv ed25519.PrivateKey, now time.Time, nonce, st string, seen int64) *httptest.ResponseRecorder {
@@ -669,5 +670,129 @@ func TestStaleLiveKitJoinedAtDoesNotClearNewDeviceGrace(t *testing.T) {
 
 	if got := len(mgr.State(roomID).Participants); got != 1 {
 		t.Fatalf("expected new device to retain connect grace, got %d participants", got)
+	}
+}
+
+// Leave must reject non-UUID channel IDs before touching per-room locks so
+// arbitrary long paths cannot allocate unbounded lock map entries.
+func TestLeaveRejectsNonUUIDWithoutAllocatingRoomLock(t *testing.T) {
+	const (
+		key    = "lk-k"
+		secret = "lk-s-0123456789abcdef0123456789abcdef"
+	)
+	alice := store.User{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", DisplayName: "Alice"}
+	st := newFakeAccessStore()
+	lk := newFakeLKServer(t)
+
+	mgr := NewManager(ManagerConfig{URL: lk.srv.URL, Key: key, Secret: secret}, st, nil, nil)
+	badID := "not-a-uuid-" + strings.Repeat("x", 1024)
+	if _, err := mgr.Leave(context.Background(), alice.ID, badID, ""); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("expected ErrRoomNotFound for non-UUID Leave, got %v", err)
+	}
+
+	mgr.mu.Lock()
+	lockCount := len(mgr.roomLocks)
+	mgr.mu.Unlock()
+	if lockCount != 0 {
+		t.Fatalf("expected 0 roomLocks entries after non-UUID Leave, got %d", lockCount)
+	}
+}
+
+// Proxy WebSocket connections must cap message sizes from both the browser
+// (256 KB) and the call server (1 MB) so oversized frames close the line instead
+// of growing chat server memory unboundedly.
+func TestProxyWebSocketReadLimits(t *testing.T) {
+	const (
+		key    = "lk-k"
+		secret = "lk-s-0123456789abcdef0123456789abcdef"
+		roomID = "88888888-8888-8888-8888-888888888888"
+	)
+	alice := store.User{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", DisplayName: "Alice"}
+	st := newFakeAccessStore()
+	st.allow(roomID, alice)
+
+	var sendOversizedFromUpstream atomic.Bool
+	var upstreamGotOversized atomic.Bool
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	lk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rtc" {
+			c, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			if sendOversizedFromUpstream.Load() {
+				_ = c.WriteMessage(websocket.BinaryMessage, make([]byte, (1<<20)+4096))
+				_, _, _ = c.ReadMessage()
+				return
+			}
+			for {
+				mt, msg, err := c.ReadMessage()
+				if err != nil {
+					return
+				}
+				if len(msg) > 256<<10 {
+					upstreamGotOversized.Store(true)
+				}
+				_ = c.WriteMessage(mt, []byte("ack"))
+			}
+		}
+		if strings.HasSuffix(r.URL.Path, "/ListRooms") {
+			_, _ = w.Write([]byte(`{"rooms":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer lk.Close()
+
+	now := time.Now().UTC()
+	mgr := NewManager(ManagerConfig{URL: lk.URL, Key: key, Secret: secret, Now: func() time.Time { return now }}, st, nil, nil)
+	mgr.PollOnce(context.Background())
+
+	res, err := mgr.Join(context.Background(), alice, roomID, "dev-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy := NewProxy(mgr, func(*http.Request) (store.User, bool) { return alice, true })
+	front := httptest.NewServer(proxy)
+	defer front.Close()
+
+	dialProxy := func() *websocket.Conn {
+		wsURL := "ws" + strings.TrimPrefix(front.URL, "http") + "/call/rtc?access_token=" + res.Token
+		hdr := http.Header{"Origin": {front.URL}}
+		c, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+		if err != nil {
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+			}
+			t.Fatalf("dial proxy (status=%d): %v", status, err)
+		}
+		return c
+	}
+
+	// 1. Oversized frame from browser (>256 KB) must close the connection without reaching upstream.
+	c1 := dialProxy()
+	defer c1.Close()
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := c1.WriteMessage(websocket.BinaryMessage, make([]byte, (256<<10)+4096)); err != nil {
+		// Write may already fail if peer closed immediately; either way read must fail.
+	}
+	if _, msg, err := c1.ReadMessage(); err == nil {
+		t.Fatalf("expected proxy to reject >256 KB browser frame, got reply %q", string(msg))
+	}
+	if upstreamGotOversized.Load() {
+		t.Fatalf("oversized browser frame reached upstream call server")
+	}
+
+	// 2. Oversized frame from call server (>1 MB) must close the connection without reaching browser.
+	sendOversizedFromUpstream.Store(true)
+	c2 := dialProxy()
+	defer c2.Close()
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, msg, err := c2.ReadMessage(); err == nil {
+		t.Fatalf("expected proxy to reject >1 MB upstream frame, got %d bytes", len(msg))
 	}
 }

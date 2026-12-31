@@ -12,6 +12,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	maxSignalBytes   = 256 << 10
+	maxUpstreamBytes = 1 << 20
+)
+
 // UserResolver resolves the signed-in human from the session cookie.
 type UserResolver func(r *http.Request) (store.User, bool)
 
@@ -346,6 +351,11 @@ func (p *Proxy) proxyWebSocket(w http.ResponseWriter, r *http.Request, upstreamP
 		_ = upConn.Close()
 		return
 	}
+
+	// The call server refuses larger signalling messages anyway; without a limit here
+	// one frame would be held in the chat's memory whole.
+	clientConn.SetReadLimit(maxSignalBytes)
+	upConn.SetReadLimit(maxUpstreamBytes)
 
 	pc := &proxiedConn{
 		roomID:   roomID,
