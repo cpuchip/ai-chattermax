@@ -114,14 +114,14 @@ func TestValidatePoseAndTable(t *testing.T) {
 			t.Fatalf("expected invalid pose to fail: %+v", tc)
 		}
 	}
-	for _, ok := range []string{"", "star"} {
+	for _, ok := range []string{"", "star", "heart", "lighthouse"} {
 		if !IsAllowedTableWhat(ok) {
 			t.Fatalf("expected %q to be allowed table item", ok)
 		}
 	}
-	for _, bad := range []string{"lighthouse", "heart", "thing", "rocket", "script"} {
+	for _, bad := range []string{"thing", "rocket", "script"} {
 		if IsAllowedTableWhat(bad) {
-			t.Fatalf("expected %q to be rejected as table item in step 1", bad)
+			t.Fatalf("expected %q to be rejected as table item", bad)
 		}
 	}
 	// Custom SHIP_PLACES setting overrides default deck places cleanly.

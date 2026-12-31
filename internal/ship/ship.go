@@ -39,10 +39,11 @@ const (
 // the frame.
 const PrologueScript = `(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSessionDescription'])try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})}catch(e){}for(const[o,k]of[[Element.prototype,'attachShadow'],[Element.prototype,'setHTMLUnsafe'],[ShadowRoot.prototype,'setHTMLUnsafe'],[Document,'parseHTMLUnsafe']])try{delete o[k];if(k in o)Object.defineProperty(o,k,{value:undefined})}catch(e){}const kill=()=>{for(const f of document.querySelectorAll('iframe,frame,object,embed'))f.remove()};new MutationObserver(kill).observe(document,{childList:true,subtree:true});let u=false;const acs=[];const unlock=()=>{if(u)return;u=true;for(const a of acs)try{a.resume&&a.resume()}catch(e){}};for(const ev of ['pointerdown','touchstart','keydown'])window.addEventListener(ev,unlock,{capture:true,once:true,passive:true});window.addEventListener('keydown',e=>{if(e.key==='Escape'&&window.parent!==window){setTimeout(()=>{if(!e.defaultPrevented){try{window.parent.postMessage({ship:1,word:'escape'},'*')}catch(x){}}},0)}},true);for(const n of ['AudioContext','webkitAudioContext']){const C=window[n];if(typeof C==='function'){const W=function(...a){const i=new C(...a);if(!u){acs.push(i);try{i.suspend&&i.suspend()}catch(e){}}return i};W.prototype=C.prototype;try{window[n]=W}catch(e){}}}if(window.HTMLMediaElement){const op=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...a){if(!u){this.muted=true;return Promise.resolve()}return op.apply(this,a)}}})()`
 
-// AllowedTableWhat is the single canonical list of valid table item names in
-// step 1 ("star" or empty/null to clear).
+// AllowedTableWhat is the single canonical list of valid table item names.
 var AllowedTableWhat = map[string]bool{
-	"star": true,
+	"star":       true,
+	"heart":      true,
+	"lighthouse": true,
 }
 
 // IsAllowedTableWhat reports whether what is a valid table item name (or empty

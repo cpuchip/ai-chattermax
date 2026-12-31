@@ -97,18 +97,30 @@ describe('Shared ship step 1', () => {
     expect(validateShipMessageFromFrame({ ship: 1, word: 'eval', code: 'alert(1)' })).toBeNull()
 
     expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: 'star' })).toEqual({ word: 'table', what: 'star' })
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: 'heart' })).toEqual({ word: 'table', what: 'heart' })
+    expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: 'lighthouse' })).toEqual({ word: 'table', what: 'lighthouse' })
     expect(validateShipMessageFromFrame({ ship: 1, word: 'table', what: null })).toEqual({ word: 'table', what: null })
 
-    // Outbound picture contains ONLY v, you, crew, table (with byName).
-    const pic = sanitizeShipPictureForFrame({
+    // Outbound picture contains ONLY v, you, crew, table (with byName), accepting star, heart, and lighthouse.
+    for (const item of ['star', 'heart', 'lighthouse']) {
+      const pic = sanitizeShipPictureForFrame({
+        v: 1,
+        you: 'u-alice',
+        crew: [{ id: 'u-alice', name: 'Alice', kind: 'person', of: null, seat: 0, at: 'seat', e: null, y: 0, p: 0 }],
+        table: { what: item, by: 'u-alice', byName: 'Alice', when: 1700000000000 },
+        extraSecret: 'must-not-leak',
+      } as unknown as ShipState)
+      expect(Object.keys(pic).sort()).toEqual(['crew', 'table', 'v', 'you'])
+      expect(pic.table?.what).toBe(item)
+      expect(pic.table?.byName).toBe('Alice')
+    }
+    const unknownPic = sanitizeShipPictureForFrame({
       v: 1,
       you: 'u-alice',
       crew: [{ id: 'u-alice', name: 'Alice', kind: 'person', of: null, seat: 0, at: 'seat', e: null, y: 0, p: 0 }],
-      table: { what: 'star', by: 'u-alice', byName: 'Alice', when: 1700000000000 },
-      extraSecret: 'must-not-leak',
-    } as unknown as ShipState)
-    expect(Object.keys(pic).sort()).toEqual(['crew', 'table', 'v', 'you'])
-    expect(pic.table?.byName).toBe('Alice')
+      table: { what: 'rocket', by: 'u-alice', byName: 'Alice', when: 1700000000000 },
+    })
+    expect(unknownPic.table).toBeNull()
   })
 
   it('shows The ship entry in Sidebar only when enabled, with aboard count', async () => {

@@ -3,7 +3,7 @@
 // `ship: 1`; frame -> page uses `word: 'ready' | 'me' | 'table'`; page -> frame
 // sends `{ ship: 1, state }` and `{ ship: 1, line: boolean }`.
 
-export const ALLOWED_SHIP_TABLE_WHAT = new Set<string>(['star'])
+export const ALLOWED_SHIP_TABLE_WHAT = new Set<string>(['star', 'heart', 'lighthouse'])
 
 export const DEFAULT_SHIP_PLACES = [
   'seat',
