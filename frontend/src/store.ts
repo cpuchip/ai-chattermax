@@ -199,6 +199,7 @@ function latestKnownDMMessage(dmId: string): { id: string; num: number } {
 function clearAllRoomReadMarkState() {
   state.roomUnread = {}
   state.roomReadMarks = {}
+  state.roomServerById = {}
   countedUnreadNums.clear()
   roomCountedToNum.clear()
   roomUnreadRemoveSeq = 0
@@ -247,9 +248,10 @@ function applyServerRoomUnreadSnapshot(
   state.roomUnread[ch] = Math.min(100, Math.max(0, unreadCount) + extraLive)
 }
 
-function applyRoomUnreadRows(rows: RoomUnread[]) {
+function applyRoomUnreadRows(rows: RoomUnread[], serverId?: string) {
   for (const u of rows) {
     if (!u.roomId) continue
+    if (serverId) state.roomServerById[u.roomId] = serverId
     applyServerRoomUnreadSnapshot(
       u.roomId,
       Boolean(u.hasReadMark),
@@ -264,6 +266,7 @@ function applyRoomUnreadRows(rows: RoomUnread[]) {
 function syncRoomsUnreadsAndInit(serverId: string, fetchedRooms: Room[]) {
   const missingMarkIds: string[] = []
   for (const r of fetchedRooms) {
+    if (serverId && r.id) state.roomServerById[r.id] = serverId
     if (r.hasReadMark !== undefined || r.unreadCount !== undefined) {
       applyServerRoomUnreadSnapshot(
         r.id,
@@ -293,12 +296,13 @@ function syncRoomsUnreadsAndInit(serverId: string, fetchedRooms: Room[]) {
       try { localStorage.removeItem(LEGACY_READ_PREFIX + rid) } catch { /* ignore */ }
     }
     if (!state.me || state.currentServerId !== serverId) return
-    applyRoomUnreadRows(res.rooms ?? [])
+    applyRoomUnreadRows(res.rooms ?? [], serverId)
   }).catch(() => { /* non-fatal; retried on next server sync */ })
 }
 
 function applyRoomUnreadEvent(serverId: string, ch: string, op: 'add' | 'remove', messageNum: number) {
   if (!ch || messageNum <= 0) return
+  if (serverId) state.roomServerById[ch] = serverId
   const mark = state.roomReadMarks[ch]
   if (mark && mark.hasMark && messageNum <= mark.lastReadNum) return
   if (op === 'add') {
@@ -505,6 +509,7 @@ interface State {
   roomNotifPrefs: Record<string, RoomNotificationPref>
   roomNotifOpen: boolean
   roomUnread: Record<string, number>
+  roomServerById: Record<string, string>
   dmUnread: Record<string, number>
   dmHasUnreadDot: Record<string, boolean>
   roomReadMarks: Record<string, { hasMark: boolean; lastReadNum: number; lastReadId: string }>
@@ -619,6 +624,7 @@ export const state = reactive<State>({
   roomNotifPrefs: {},
   roomNotifOpen: false,
   roomUnread: {},
+  roomServerById: {},
   dmUnread: {},
   dmHasUnreadDot: {},
   roomReadMarks: {},
@@ -2136,6 +2142,7 @@ function ensureGateway() {
           if (state.currentServerId) {
             void actions.refreshServerState(state.currentServerId)
           }
+          void actions.refreshOtherServerUnreads()
           void api.listDMs().then((dms) => { if (state.me) actions.syncDMs(dms) }).catch(() => {})
           void actions.loadMeOpen()
           void refreshNotificationsQuiet()
@@ -2344,7 +2351,8 @@ function ensureGateway() {
     onRoomUnread: (serverId, ch, op, messageNum) => {
       applyRoomUnreadEvent(serverId, ch, op, messageNum)
     },
-    onRoomRead: (_serverId, ch, lastReadNum, lastReadId, unreadCount, countedToNum) => {
+    onRoomRead: (serverId, ch, lastReadNum, lastReadId, unreadCount, countedToNum) => {
+      if (serverId && ch) state.roomServerById[ch] = serverId
       applyRoomReadMark(ch, lastReadNum, lastReadId, unreadCount, countedToNum)
     },
     onUnsubscribed: (ch) => {
@@ -2912,6 +2920,7 @@ export const actions = {
       ? remembered
       : state.servers[0]?.id
     if (pick) await this.selectServer(pick)
+    void this.refreshOtherServerUnreads()
     if (preservedLinkError) state.linkError = preservedLinkError
     if (isAttachRoute()) {
       state.ui.view = 'attach'
@@ -3729,6 +3738,15 @@ export const actions = {
   serverWaitingCount(serverId: string): number {
     if (!serverId) return 0
     return state.openWaitingByServer[serverId] ?? 0
+  },
+  serverHasNew(serverId: string): boolean {
+    if (!serverId || serverId === state.currentServerId) return false
+    if (this.serverWaitingCount(serverId) > 0) return true
+    if (state.notifications.some((n) => isRingingNotification(n) && n.serverId === serverId)) return true
+    for (const [roomId, count] of Object.entries(state.roomUnread)) {
+      if (count > 0 && state.roomServerById[roomId] === serverId) return true
+    }
+    return false
   },
   async loadMeOpen(scope?: 'server' | 'all') {
     if (!state.me) return
@@ -4663,9 +4681,32 @@ export const actions = {
     }
   },
 
+  async refreshOtherServerUnreads() {
+    if (!state.me) return
+    const others = state.servers.filter((s) => s.id && s.id !== state.currentServerId)
+    await Promise.all(
+      others.map(async (s) => {
+        try {
+          const res = await api.serverUnreads(s.id)
+          if (!state.me) return
+          applyRoomUnreadRows(res.rooms ?? [], s.id)
+        } catch { /* non-fatal */ }
+      }),
+    )
+  },
+
   async refreshServerUnreads(serverId?: string) {
     const sid = serverId || state.currentServerId
     if (!sid || !state.me) return
+    if (sid !== state.currentServerId) {
+      if (!state.servers.some((s) => s.id === sid)) return
+      try {
+        const res = await api.serverUnreads(sid)
+        if (!state.me) return
+        applyRoomUnreadRows(res.rooms ?? [], sid)
+      } catch { /* non-fatal */ }
+      return
+    }
     if (unreadRefreshInFlightServer === sid) {
       unreadRefreshNeedsRerun = true
       return
@@ -4681,7 +4722,7 @@ export const actions = {
           unreadRefreshNeedsRerun = false
           continue
         }
-        applyRoomUnreadRows(res.rooms ?? [])
+        applyRoomUnreadRows(res.rooms ?? [], sid)
         return
       }
     } catch { /* non-fatal */ } finally {
