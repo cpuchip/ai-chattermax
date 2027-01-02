@@ -854,8 +854,6 @@ function focusPlace(p: ScenePlace) {
   } else if (p.kind === 'table') {
     placeStatusMsg.value = `${p.label || p.name}: open table.`
     openTable.value = { id: p.name, label: p.label || p.name }
-  } else if (p.kind === 'window') {
-    placeStatusMsg.value = `${p.label || p.name}: stars of finished tasks will appear here.`
   } else if (p.kind === 'door') {
     placeStatusMsg.value = `${p.label || p.name}: room entrance.`
   } else {

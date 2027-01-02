@@ -374,4 +374,34 @@ describe('SceneRoomView', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.cm-scene-alerts').exists()).toBe(false)
   })
+
+  it('tapping a window says "... focused." instead of a placeholder message', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      media: '',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const scene = makeScene()
+    const win = scene.places.find((p) => p.kind === 'window')!
+    win.label = 'Front window'
+    state.roomScenes['room-1'] = {
+      exists: true,
+      canEdit: false,
+      scene,
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await wrapper.vm.$nextTick()
+
+    await wrapper.find('[data-testid="scene-place-window"]').trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const status = wrapper.find('.cm-scene-status').text()
+    expect(status).toContain('Front window focused.')
+    expect(status).not.toContain('stars of finished tasks')
+  })
 })
