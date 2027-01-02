@@ -56,7 +56,8 @@ describe('Sound toggle (per person, persisted across reload)', () => {
       const toggle = w.find('button[data-sounds-off]')
       expect(toggle.exists()).toBe(true)
       expect(toggle.attributes('role')).toBe('switch')
-      expect(toggle.attributes('aria-checked')).toBe('false')
+      expect(toggle.attributes('aria-label')).toBe('All sounds')
+      expect(toggle.attributes('aria-checked')).toBe('true')
 
       // Default (sounds on): ready tone creates AudioContext
       createBrowserVoiceEnv().playReadyTone()
@@ -65,7 +66,8 @@ describe('Sound toggle (per person, persisted across reload)', () => {
       // Turn all sounds off for Alice
       await toggle.trigger('click')
       expect(state.soundsOff).toBe(true)
-      expect(toggle.attributes('aria-checked')).toBe('true')
+      expect(toggle.attributes('aria-label')).toBe('All sounds')
+      expect(toggle.attributes('aria-checked')).toBe('false')
 
       // While off, ready tone must NOT create AudioContext
       createBrowserVoiceEnv().playReadyTone()
@@ -95,7 +97,8 @@ describe('Sound toggle (per person, persisted across reload)', () => {
       await toggle.trigger('click')
       actions.hydrateDrafts()
       expect(state.soundsOff).toBe(false)
-      expect(toggle.attributes('aria-checked')).toBe('false')
+      expect(toggle.attributes('aria-label')).toBe('All sounds')
+      expect(toggle.attributes('aria-checked')).toBe('true')
       createBrowserVoiceEnv().playReadyTone()
       expect(audioCtxCreated).toBe(3)
 

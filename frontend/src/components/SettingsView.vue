@@ -589,15 +589,21 @@ function clearVoiceStats() {
               Turns tones and sound effects off in this browser for your account. Voices in a live call are not affected.
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="state.soundsOff"
-            data-sounds-off
-            class="cm-btn sm"
-            :class="state.soundsOff ? '' : 'alt'"
-            @click="onToggleSoundsOff"
-          >{{ state.soundsOff ? 'Sounds off' : 'Sounds on' }}</button>
+          <div class="cm-people-only-ctrl">
+            <span class="cm-switch-state" aria-hidden="true">{{ state.soundsOff ? 'Off' : 'On' }}</span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="!state.soundsOff"
+              aria-label="All sounds"
+              data-sounds-off
+              class="cm-switch"
+              :class="{ on: !state.soundsOff }"
+              @click="onToggleSoundsOff"
+            >
+              <span class="cm-switch-thumb" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
       </div>
 
