@@ -6384,12 +6384,20 @@ input, textarea, select { font-family: inherit; }
 }
 
 /* --- Channel Room Scene (Slice 1) ----------------------------------------- */
-@media (min-width: 1024px) {
+@media (min-width: 861px) {
   .cm-app.has-scene:not(.has-picture) {
     grid-template-columns: var(--ship-rail) 1fr;
   }
   .cm-app.has-scene:not(.has-picture) .cm-rosterpanel {
     display: none;
+  }
+}
+@media (min-width: 861px) and (max-width: 1120px) {
+  .cm-app.has-scene:not(.has-picture) {
+    --ship-rail: 196px;
+  }
+  .cm-app.has-scene:not(.has-picture) .cm-scene-body {
+    grid-template-columns: minmax(0, 1fr) 196px;
   }
 }
 .cm-main.is-scene {
