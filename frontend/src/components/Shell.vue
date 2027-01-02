@@ -88,10 +88,20 @@ const activeLabel = computed(() => {
   if (state.ui.view === 'waits') return 'Waits for me'
   if (sharedOpen.value) return "What we're building"
   if (bridgeOpen.value) return 'Bridge'
+  if (state.closedPlace) return state.closedPlace.label || state.closedPlace.message
   if (dm.value) return dm.value.otherName
   if (room.value) return (room.value.visibility === 'private' ? '🔒 ' : '#') + room.value.name
   return actions.currentServer()?.name ?? 'AI Chattermax'
 })
+const closedDraftCopied = ref(false)
+async function copyClosedDraft(val: string) {
+  if (!val) return
+  try {
+    await navigator.clipboard.writeText(val)
+    closedDraftCopied.value = true
+    setTimeout(() => { closedDraftCopied.value = false }, 1800)
+  } catch { /* clipboard blocked */ }
+}
 const isPrivateRoom = computed(() => !dm.value && room.value?.visibility === 'private')
 const isRoomAdmin = computed(() => {
   const sv = actions.currentServer()
@@ -405,6 +415,47 @@ onUnmounted(() => {
     <WaitsForMeView v-else-if="state.ui.view === 'waits'" />
     <SharedPageView v-else-if="sharedOpen" />
     <BridgeView v-else-if="bridgeOpen" />
+    <section v-else-if="state.ui.view === 'chat' && state.closedPlace" class="cm-main cm-closed-place" data-testid="closed-place" role="status" aria-live="polite">
+      <header class="cm-roomhead">
+        <span class="h">{{ state.closedPlace.label || 'Channel unavailable' }}</span>
+        <span class="topic">{{ state.closedPlace.message }}</span>
+      </header>
+      <div class="cm-closed-place-body">
+        <div class="cm-closed-place-card">
+          <h2 class="cm-closed-place-title">{{ state.closedPlace.message }}</h2>
+          <p v-if="state.closedPlace.inFlightNotice" class="cm-closed-place-inflight" role="alert" data-testid="closed-place-inflight">
+            {{ state.closedPlace.inFlightNotice }}
+          </p>
+          <div v-if="state.closedPlace.unsentDraft" class="cm-closed-place-draft-wrap">
+            <div class="cm-closed-place-draft-head">
+              <span>Your unsent message (not sent)</span>
+              <button type="button" class="cm-btn xs alt" @click="copyClosedDraft(state.closedPlace.unsentDraft)">
+                {{ closedDraftCopied ? 'Copied' : 'Copy text' }}
+              </button>
+            </div>
+            <pre class="cm-closed-place-draft" data-testid="closed-place-draft">{{ state.closedPlace.unsentDraft }}</pre>
+          </div>
+          <div v-if="state.closedPlace.threadUnsentDraft" class="cm-closed-place-draft-wrap">
+            <div class="cm-closed-place-draft-head">
+              <span>Your unsent thread reply (not sent)</span>
+              <button type="button" class="cm-btn xs alt" @click="copyClosedDraft(state.closedPlace.threadUnsentDraft)">
+                {{ closedDraftCopied ? 'Copied' : 'Copy text' }}
+              </button>
+            </div>
+            <pre class="cm-closed-place-draft" data-testid="closed-place-thread-draft">{{ state.closedPlace.threadUnsentDraft }}</pre>
+          </div>
+          <button
+            v-if="state.rooms.length"
+            type="button"
+            class="cm-btn cm-closed-place-go"
+            data-testid="closed-place-go"
+            @click="actions.selectRoom(state.rooms[0].id)"
+          >
+            Go to {{ state.rooms[0].visibility === 'private' ? '🔒 ' : '#' }}{{ state.rooms[0].name }}
+          </button>
+        </div>
+      </div>
+    </section>
     <section v-else class="cm-main">
       <p class="cm-empty" style="margin:auto">Pick a channel to begin.</p>
     </section>

@@ -1753,6 +1753,7 @@ function ensureRoomBuckets(roomId: string) {
 function addRoomUploading(roomId: string, delta: number) {
   const next = Math.max(0, (uploadingCountByRoom.value[roomId] ?? 0) + delta)
   uploadingCountByRoom.value = { ...uploadingCountByRoom.value, [roomId]: next }
+  actions.addRoomUploadingCount(roomId, delta)
 }
 
 function openFilePicker() {
@@ -1785,6 +1786,13 @@ async function uploadWithRetry(file: File, roomId: string, idempotencyKey: strin
 async function uploadSinglePrepared(item: PreparedPhoto, roomId: string, idempotencyKey: string) {
   ensureRoomBuckets(roomId)
   const res = await uploadWithRetry(item.file, roomId, idempotencyKey)
+  if (!actions.isChannelLive(roomId)) {
+    for (const att of res.attachments) {
+      actions.removeFile(att.id).catch(() => { /* best effort */ })
+    }
+    actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
+    return
+  }
   for (const att of res.attachments) {
     state.pendingAttachments[roomId].push(att)
     metaByRoom.value[roomId][att.id] = {
@@ -1812,11 +1820,23 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
   try {
     // Upload each file in its own request pinned to the channel chosen when picking.
     for (const rawFile of files) {
+      if (!actions.isChannelLive(roomId)) {
+        actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
+        break
+      }
       const item = await preparePhotoForUpload(rawFile)
+      if (!actions.isChannelLive(roomId)) {
+        actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
+        break
+      }
       const idempotencyKey = makeIdempotencyKey()
       try {
         await uploadSinglePrepared(item, roomId, idempotencyKey)
       } catch (e: unknown) {
+        if (!actions.isChannelLive(roomId)) {
+          actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
+          break
+        }
         failedByRoom.value[roomId].push({
           id: `fail-${++failSeq}`,
           roomId,
@@ -1876,6 +1896,13 @@ async function sendOriginalPending(attId: string) {
   uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: '' }
   try {
     const res = await actions.uploadFiles([orig], targetRoomId, origKey)
+    if (!actions.isChannelLive(targetRoomId)) {
+      for (const att of res.attachments) {
+        actions.removeFile(att.id).catch(() => { /* best effort */ })
+      }
+      actions.noteClosedPlaceInFlight(targetRoomId, "Your upload was not sent because you're no longer in this channel.")
+      return
+    }
     if (res.attachments.length) {
       ensureRoomBuckets(targetRoomId)
       state.pendingAttachments[targetRoomId] = state.pendingAttachments[targetRoomId].filter((a) => a.id !== attId)
@@ -1943,7 +1970,7 @@ function performSubmit(expectedCh?: string) {
     return
   }
   const ch = activeChannelId.value
-  if (expectedCh && ch !== expectedCh) return
+  if (!ch || (expectedCh && ch !== expectedCh) || state.closedPlace?.channelId === ch) return
   if (taRef.value && taRef.value.value !== text.value) {
     text.value = taRef.value.value
   }
@@ -2066,6 +2093,11 @@ function onComposerInput(e: Event) {
   stopCountdown('typing')
   text.value = el.value
   const ch = activeChannelId.value
+  if (ch) {
+    if (el.value) state.drafts[ch] = el.value
+    else delete state.drafts[ch]
+    actions.persistChannelDraft(ch)
+  }
   if (ch && !el.value.trim() && state.spokenDrafts[ch]) {
     actions.discardSpokenDraft(ch)
     clearSuggestions()

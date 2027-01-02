@@ -95,9 +95,37 @@ import { captureAttachHashFromLocation, isAttachRoute } from './lib/attach'
 import { loadVoiceAutoSend, saveVoiceAutoSend, recordVoiceOutcome } from './lib/voicePrefs'
 import { clearAllVoiceCaches, pruneOldVoiceCaches } from './lib/voiceRecorder'
 
+export interface ClosedPlaceNotice {
+  kind: 'dm-deleted' | 'room-gone' | 'server-gone'
+  channelId: string
+  label: string
+  message: string
+  unsentDraft: string
+  threadUnsentDraft?: string
+  inFlightNotice?: string
+}
+
 const logoutCleanups: Array<() => void> = []
 export function registerLogoutCleanup(fn: () => void) {
   logoutCleanups.push(fn)
+}
+
+const channelGoneCleanups: Array<(channelId: string, reason: 'dm-deleted' | 'room-gone' | 'server-gone') => string | void> = []
+export function registerChannelGoneCleanup(
+  fn: (channelId: string, reason: 'dm-deleted' | 'room-gone' | 'server-gone') => string | void,
+) {
+  channelGoneCleanups.push(fn)
+}
+
+function runChannelGoneCleanups(channelId: string, reason: 'dm-deleted' | 'room-gone' | 'server-gone'): string[] {
+  const notices: string[] = []
+  for (const fn of channelGoneCleanups) {
+    try {
+      const msg = fn(channelId, reason)
+      if (msg && !notices.includes(msg)) notices.push(msg)
+    } catch { /* ignore */ }
+  }
+  return notices
 }
 
 const ROOM_READ_THROTTLE_MS = 2000
@@ -558,7 +586,9 @@ interface State {
   threadDrafts: Record<string, string>
   unsentIds: Record<string, boolean>
   pendingAttachments: Record<string, Attachment[]>
+  uploadingCountByRoom: Record<string, number>
   expiredPictureNotice: Record<string, string>
+  closedPlace: ClosedPlaceNotice | null
   activePicture: { roomId: string; messageId: string; sender: string; attachment: Attachment; selectNoteId?: string } | null
   pictureNotes: Record<string, PictureNote[]>
   pins: Record<string, RoomPin[]>
@@ -673,7 +703,9 @@ export const state = reactive<State>({
   threadDrafts: {},
   unsentIds: {},
   pendingAttachments: {},
+  uploadingCountByRoom: {},
   expiredPictureNotice: {},
+  closedPlace: null,
   activePicture: null,
   pictureNotes: {},
   pins: {},
@@ -1940,6 +1972,13 @@ function pruneRoomFromOpenBoard(ch: string) {
 }
 
 function handleUnsubscribed(ch: string) {
+  const prevRoom = state.rooms.find((r) => r.id === ch)
+  const wasCurrent = !state.currentDMId && state.currentRoomId === ch
+  const capturedDraft = (state.drafts[ch] ?? '').trimEnd()
+  const capturedThreadDraft = state.activeThread?.roomId === ch
+    ? (state.threadDrafts[state.activeThread.rootId] ?? '').trimEnd()
+    : ''
+  const hadUploading = (state.uploadingCountByRoom[ch] ?? 0) > 0
   const existed = state.rooms.some((r) => r.id === ch)
   if (existed) {
     state.rooms = state.rooms.filter((r) => r.id !== ch)
@@ -1967,14 +2006,26 @@ function handleUnsubscribed(ch: string) {
   delete state.unsentThreadNotice[ch]
   delete state.viewingAround[ch]
   delete state.hasOlder[ch]
+  delete state.drafts[ch]
+  delete state.pendingAttachments[ch]
+  delete state.expiredPictureNotice[ch]
+  delete state.spokenDrafts[ch]
+  actions.persistChannelDraft(ch)
   if (state.replyTarget?.channel === ch) state.replyTarget = null
   if (state.activeThread?.roomId === ch) {
     const rootId = state.activeThread.rootId
     state.activeThread = null
     delete state.threadRoots[rootId]
     delete state.threadMessages[rootId]
+    delete state.threadDrafts[rootId]
+    delete state.spokenDrafts[`thread:${rootId}`]
+    actions.persistThreadDraft(rootId)
   }
   if (state.activePicture?.roomId === ch) state.activePicture = null
+  const inFlightNotices = runChannelGoneCleanups(ch, 'room-gone')
+  if (hadUploading) {
+    inFlightNotices.push("Your upload was not sent because you're no longer in this channel.")
+  }
   let removedRinging = 0
   state.notifications = state.notifications.filter((n) => {
     if (n.roomId !== ch) return true
@@ -1996,16 +2047,26 @@ function handleUnsubscribed(ch: string) {
   }
   pruneRoomFromOpenBoard(ch)
   scheduleRefreshMeOpen(0)
-  if (state.currentRoomId === ch) {
+  if (wasCurrent) {
     state.ui.membersPanelOpen = false
     state.ui.setupSceneConfirmRoomId = ''
+    state.ui.channelMenuOpen = false
     state.pinsOpen = false
     state.roomNotifOpen = false
-    if (state.rooms.length) {
-      actions.selectRoom(state.rooms[0].id)
-    } else {
-      state.currentRoomId = ''
+    state.pendingComposerFocus = false
+    state.currentRoomId = ''
+    state.closedPlace = {
+      kind: 'room-gone',
+      channelId: ch,
+      label: prevRoom ? `${prevRoom.visibility === 'private' ? '🔒 ' : '#'}${prevRoom.name}` : '',
+      message: "You're no longer in this channel.",
+      unsentDraft: capturedDraft,
+      threadUnsentDraft: capturedThreadDraft || undefined,
+      inFlightNotice: inFlightNotices.length ? inFlightNotices.join(' ') : undefined,
     }
+    syncSceneFocus()
+  } else if (state.currentRoomId === ch) {
+    state.currentRoomId = ''
   }
 }
 
@@ -2827,7 +2888,7 @@ export const actions = {
     state.dmUnread = {}
     state.dmHasUnreadDot = {}
     state.currentServerId = ''; state.currentRoomId = ''; state.currentDMId = ''
-    state.drafts = {}; state.threadDrafts = {}; state.unsentIds = {}; state.pendingAttachments = {}; state.expiredPictureNotice = {}; state.pendingComposerFocus = false
+    state.drafts = {}; state.threadDrafts = {}; state.unsentIds = {}; state.pendingAttachments = {}; state.uploadingCountByRoom = {}; state.expiredPictureNotice = {}; state.closedPlace = null; state.pendingComposerFocus = false
     resetAllPendingSends()
     state.activePicture = null; state.pictureNotes = {}
     state.pins = {}; state.pinsOpen = false; state.viewingAround = {}; state.hasOlder = {}; state.highlightMessageId = ''; state.highlightChannelId = ''; state.highlightThreadMessageId = ''; state.threadNotice = ''; state.linkError = ''
@@ -2933,6 +2994,7 @@ export const actions = {
     try { localStorage.setItem('cm.lastServerId', id) } catch { /* private mode */ }
     state.currentServerToken = ''
     state.currentDMId = ''
+    state.closedPlace = null
     state.bridgeEnabled = false
     state.shipEnabled = false
     state.shipAboard = 0
@@ -3046,6 +3108,7 @@ export const actions = {
   selectRoom(id: string) {
     state.currentRoomId = id
     state.currentDMId = ''
+    state.closedPlace = null
     state.activePicture = null
     state.pinsOpen = false
     state.roomNotifOpen = false
@@ -3087,7 +3150,35 @@ export const actions = {
       if (roomUnreadRemoveSeq !== startRemoveSeq) {
         void actions.refreshServerUnreads(serverId)
       }
-    } catch {
+      if (!state.currentDMId && state.currentRoomId && prevById.has(state.currentRoomId) && !state.rooms.some((r) => r.id === state.currentRoomId)) {
+        handleUnsubscribed(state.currentRoomId)
+      }
+    } catch (err) {
+      const status = (err as ApiError | null)?.status
+      if ((status === 403 || status === 404) && state.me && state.currentServerId === serverId && !state.currentDMId && state.currentRoomId) {
+        const ch = state.currentRoomId
+        const draft = (state.drafts[ch] ?? '').trimEnd()
+        const threadDraft = state.activeThread?.roomId === ch
+          ? (state.threadDrafts[state.activeThread.rootId] ?? '').trimEnd()
+          : ''
+        const notices = runChannelGoneCleanups(ch, 'server-gone')
+        if ((state.uploadingCountByRoom[ch] ?? 0) > 0) {
+          notices.push('Your upload was not sent because this server is no longer available.')
+        }
+        const svName = state.servers.find((s) => s.id === serverId)?.name ?? ''
+        state.currentRoomId = ''
+        state.activeThread = null
+        state.closedPlace = {
+          kind: 'server-gone',
+          channelId: ch,
+          label: svName,
+          message: "You're no longer in this server.",
+          unsentDraft: draft,
+          threadUnsentDraft: threadDraft || undefined,
+          inFlightNotice: notices.length ? notices.join(' ') : undefined,
+        }
+        syncSceneFocus()
+      }
       // Non-fatal: keep existing room list until next refresh.
     }
     try {
@@ -3260,6 +3351,7 @@ export const actions = {
 
   selectDM(id: string) {
     state.currentDMId = id
+    state.closedPlace = null
     state.activePicture = null
     state.pinsOpen = false
     state.roomNotifOpen = false
@@ -3367,6 +3459,7 @@ export const actions = {
         } else {
           state.currentRoomId = roomId
           state.currentDMId = ''
+          state.closedPlace = null
           state.ui.view = 'chat'
           state.ui.drawer = false
           void this.loadDndRoster(roomId)
@@ -3407,6 +3500,7 @@ export const actions = {
         await this.selectServer(state.servers[0].id)
       }
       state.currentDMId = dmId
+      state.closedPlace = null
       state.ui.view = 'chat'
       state.ui.drawer = false
       state.viewingAround[dmId] = res.hasNewer
@@ -3520,6 +3614,42 @@ export const actions = {
 
   activeChannelId(): string { return state.currentDMId || state.currentRoomId },
   currentDM(): DMSummary | undefined { return state.dms.find((d) => d.id === state.currentDMId) },
+  isChannelLive(ch: string): boolean {
+    if (!ch) return false
+    if (state.closedPlace?.channelId === ch) return false
+    return state.dms.some((d) => d.id === ch) || state.rooms.some((r) => r.id === ch)
+  },
+  addRoomUploadingCount(roomId: string, delta: number) {
+    if (!roomId) return
+    const next = Math.max(0, (state.uploadingCountByRoom[roomId] ?? 0) + delta)
+    if (next > 0) state.uploadingCountByRoom[roomId] = next
+    else delete state.uploadingCountByRoom[roomId]
+  },
+  noteClosedPlaceInFlight(channelId: string, notice: string) {
+    if (!notice) return
+    if (state.closedPlace && state.closedPlace.channelId === channelId) {
+      if (!state.closedPlace.inFlightNotice) {
+        state.closedPlace.inFlightNotice = notice
+      } else if (!state.closedPlace.inFlightNotice.includes(notice)) {
+        state.closedPlace.inFlightNotice = `${state.closedPlace.inFlightNotice} ${notice}`
+      }
+      return
+    }
+    state.sendError = notice
+  },
+  noteClosedPlaceDraft(channelId: string, text: string, isThread = false) {
+    const clean = text.trim()
+    if (!clean || !state.closedPlace || state.closedPlace.channelId !== channelId) return
+    if (isThread) {
+      state.closedPlace.threadUnsentDraft = state.closedPlace.threadUnsentDraft
+        ? `${state.closedPlace.threadUnsentDraft}\n${clean}`
+        : clean
+    } else {
+      state.closedPlace.unsentDraft = state.closedPlace.unsentDraft
+        ? `${state.closedPlace.unsentDraft}\n${clean}`
+        : clean
+    }
+  },
 
   async deletePersona(id: string) {
     await api.deletePersona(id)
@@ -3528,6 +3658,11 @@ export const actions = {
   },
 
   syncDMs(dms: DMSummary[]) {
+    const prevOpenDM = state.currentDMId
+    const wasListed = prevOpenDM && state.dms.some((d) => d.id === prevOpenDM)
+    if (wasListed && !dms.some((d) => d.id === prevOpenDM)) {
+      this.applyDMDeleted(prevOpenDM)
+    }
     state.dms = dms
     if (!state.me) {
       state.dmHasUnreadDot = {}
@@ -3627,6 +3762,12 @@ export const actions = {
 
   applyDMDeleted(id: string) {
     if (!id) return
+    const wasCurrent = state.currentDMId === id
+    const prevDM = state.dms.find((d) => d.id === id)
+    const capturedDraft = (state.drafts[id] ?? '').trimEnd()
+    const capturedThreadDraft = state.activeThread?.roomId === id
+      ? (state.threadDrafts[state.activeThread.rootId] ?? '').trimEnd()
+      : ''
     gateway?.unsubscribe(id)
     state.dms = state.dms.filter((d) => d.id !== id)
     delete state.dmUnread[id]
@@ -3635,16 +3776,40 @@ export const actions = {
     delete state.drafts[id]
     delete state.pendingAttachments[id]
     delete state.expiredPictureNotice[id]
+    delete state.spokenDrafts[id]
     this.persistChannelDraft(id)
+    if (state.replyTarget?.channel === id) state.replyTarget = null
     if (state.activeThread?.roomId === id) {
+      const rootId = state.activeThread.rootId
       state.activeThread = null
+      delete state.threadRoots[rootId]
+      delete state.threadMessages[rootId]
+      delete state.threadDrafts[rootId]
+      delete state.spokenDrafts[`thread:${rootId}`]
+      this.persistThreadDraft(rootId)
     }
     if (state.activePicture?.roomId === id) {
       state.activePicture = null
     }
-    if (state.currentDMId === id) {
+    const inFlightNotices = runChannelGoneCleanups(id, 'dm-deleted')
+    if (wasCurrent) {
       state.currentDMId = ''
-      if (state.rooms.length) this.selectRoom(state.rooms[0].id)
+      state.currentRoomId = ''
+      state.ui.membersPanelOpen = false
+      state.ui.channelMenuOpen = false
+      state.pinsOpen = false
+      state.roomNotifOpen = false
+      state.pendingComposerFocus = false
+      state.closedPlace = {
+        kind: 'dm-deleted',
+        channelId: id,
+        label: prevDM ? `${prevDM.otherKind === 'persona' ? '◆ ' : '@'}${prevDM.otherName}` : '',
+        message: 'This conversation was deleted.',
+        unsentDraft: capturedDraft,
+        threadUnsentDraft: capturedThreadDraft || undefined,
+        inFlightNotice: inFlightNotices.length ? inFlightNotices.join(' ') : undefined,
+      }
+      syncSceneFocus()
     }
   },
 
@@ -4374,6 +4539,13 @@ export const actions = {
   sendThreadReply(roomId: string, rootId: string, body: string, opts?: { spoken?: boolean }) {
     const text = body.trim()
     if (!roomId || !rootId || !text || !state.me) return
+    if (
+      state.closedPlace?.channelId === roomId ||
+      (state.currentRoomId !== roomId && !state.rooms.some((r) => r.id === roomId))
+    ) {
+      this.noteClosedPlaceInFlight(roomId, "Your thread reply was not sent because you're no longer in this channel.")
+      return
+    }
     if (!state.connected) {
       state.sendError = OFFLINE_SEND_NOTICE
       return
@@ -4800,12 +4972,17 @@ export const actions = {
     return true
   },
 
-  send(body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { spoken?: boolean }) {
-    const ch = state.currentDMId || state.currentRoomId
+  send(body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { spoken?: boolean; channelId?: string }) {
+    const activeCh = state.currentDMId || state.currentRoomId
+    const ch = opts?.channelId ?? activeCh
     const hasAtts = !!(attachmentIds && attachmentIds.length)
     const hasGifs = !!(gifs && gifs.length)
     const text = body.trimEnd()
     if (!ch || (!text.trim() && !hasAtts && !hasGifs) || !state.me) return
+    if (state.closedPlace?.channelId === ch || (opts?.channelId && opts.channelId !== activeCh)) {
+      this.noteClosedPlaceInFlight(ch, 'Your message was not sent because this channel is no longer available.')
+      return
+    }
     // /char is a client command: only match when '/' is at index 0 (leading space escapes it).
     const charCmd = text.match(/^\/char(?:\s+(.+))?$/i)
     if (charCmd) {

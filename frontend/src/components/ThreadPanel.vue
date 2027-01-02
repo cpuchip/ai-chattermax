@@ -655,6 +655,11 @@ function onThreadDraftInput(e: Event) {
   const val = (e.target as HTMLTextAreaElement).value
   stopCountdown('typing')
   draft.value = val
+  if (active.value) {
+    if (val) state.threadDrafts[active.value.rootId] = val
+    else delete state.threadDrafts[active.value.rootId]
+    actions.persistThreadDraft(active.value.rootId)
+  }
   if (active.value && !val.trim() && state.spokenDrafts[`thread:${active.value.rootId}`]) {
     actions.discardSpokenDraft(active.value.roomId, active.value.rootId)
     clearSuggestions()

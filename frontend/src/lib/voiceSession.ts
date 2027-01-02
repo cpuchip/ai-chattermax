@@ -5,7 +5,7 @@
 // countdown with every safety guard.
 
 import { reactive, watch } from 'vue'
-import { state, actions, registerLogoutCleanup, OFFLINE_SEND_NOTICE } from '../store'
+import { state, actions, registerLogoutCleanup, registerChannelGoneCleanup, OFFLINE_SEND_NOTICE } from '../store'
 import {
   isVoiceModelApproved,
   saveVoiceModelApproved,
@@ -408,6 +408,21 @@ function ensureController(): VoiceController {
           voiceState.canRetry = false
         }
 
+        if (
+          !ev.target.cardKey &&
+          (state.closedPlace?.channelId === ev.target.channelId ||
+            (!actions.isChannelLive(ev.target.channelId) && currentActiveChannel() !== ev.target.channelId))
+        ) {
+          actions.noteClosedPlaceDraft(ev.target.channelId, text, Boolean(ev.target.threadRootId))
+          actions.noteClosedPlaceInFlight(
+            ev.target.channelId,
+            state.closedPlace?.kind === 'dm-deleted'
+              ? 'Your spoken message was not sent because this conversation was deleted.'
+              : "Your spoken message was not sent because you're no longer in this channel.",
+          )
+          return
+        }
+
         const key = composerKey(ev.target.channelId, ev.target.threadRootId, ev.target.cardKey)
         const adapter = composerAdapters.get(key)
         const visBefore = adapter?.getVisibleState() ?? null
@@ -531,6 +546,22 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
     if (!state.connected) {
       state.sendError = OFFLINE_SEND_NOTICE
       return
+    }
+    if (!target.cardKey) {
+      const channelGone =
+        state.closedPlace?.channelId === target.channelId ||
+        currentActiveChannel() !== target.channelId ||
+        (Boolean(target.threadRootId) &&
+          (state.activeThread?.roomId !== target.channelId || state.activeThread?.rootId !== target.threadRootId))
+      if (channelGone) {
+        actions.noteClosedPlaceInFlight(
+          target.channelId,
+          state.closedPlace?.kind === 'dm-deleted'
+            ? 'Your spoken message was not sent because this conversation was deleted.'
+            : "Your spoken message was not sent because you're no longer in this channel.",
+        )
+        return
+      }
     }
     if (!isManual) {
       // Re-check every invariant right at send time (another tab may have turned
@@ -792,6 +823,30 @@ export async function removeVoiceFilesFromBrowser(): Promise<void> {
 }
 
 registerLogoutCleanup(() => clearVoiceSessionOnLogout())
+
+registerChannelGoneCleanup((channelId, reason) => {
+  const reasonText = reason === 'dm-deleted'
+    ? 'Your spoken message was not sent because this conversation was deleted.'
+    : reason === 'server-gone'
+      ? 'Your spoken message was not sent because this server is no longer available.'
+      : "Your spoken message was not sent because you're no longer in this channel."
+  let affected = false
+  if (voiceState.countdownActive && voiceState.countdownChannelId === channelId) {
+    stopCountdown('channel_gone')
+    affected = true
+  }
+  if (
+    voiceState.targetChannelId === channelId &&
+    (controller?.isHolding || voiceState.phase === 'opening' || voiceState.phase === 'listening' || voiceState.phase === 'trailing' || voiceState.phase === 'transcribing')
+  ) {
+    controller?.interruptHold(false)
+    affected = true
+  }
+  if (voiceState.suggestionsChannelId === channelId) {
+    clearSuggestions()
+  }
+  return affected ? reasonText : undefined
+})
 
 export function resetVoiceSessionForTest(env?: VoiceEnvironment | null) {
   stopCountdown('reset')

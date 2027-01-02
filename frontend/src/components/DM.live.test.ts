@@ -450,7 +450,9 @@ describe('First-time DM live push and unread badge', () => {
     expect(state.dmUnread['dm-alice']).toBeUndefined()
     expect(state.dmHasUnreadDot['dm-alice']).toBeUndefined()
     expect(state.currentDMId).toBe('')
-    expect(state.currentRoomId).toBe('room-porch')
+    expect(state.currentRoomId).toBe('')
+    expect(state.closedPlace?.kind).toBe('dm-deleted')
+    expect(state.closedPlace?.message).toBe('This conversation was deleted.')
     expect(sb.text()).not.toContain('Alice')
     expect(sb.text()).toContain('Cora')
 
