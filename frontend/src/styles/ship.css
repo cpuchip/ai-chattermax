@@ -6650,14 +6650,14 @@ input, textarea, select { font-family: inherit; }
 }
 .cm-scene-place {
   position: absolute;
-  box-sizing: border-box;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 8px;
+  min-width: calc(44px / var(--scene-scale, 1));
+  min-height: calc(44px / var(--scene-scale, 1));
   border-radius: 14px;
   border: 3px solid rgba(148, 163, 184, 0.65);
   background: rgba(51, 65, 85, 0.82);
@@ -6726,24 +6726,14 @@ input, textarea, select { font-family: inherit; }
   border-style: dashed;
 }
 .cm-place-title {
-  max-width: 100%;
-  overflow-wrap: anywhere;
   font-size: clamp(22px, calc(12px / var(--scene-scale, 1)), 40px);
   font-weight: 800;
   line-height: 1.15;
 }
 .cm-place-sub {
-  max-width: 100%;
-  overflow-wrap: anywhere;
   font-size: clamp(16px, calc(9px / var(--scene-scale, 1)), 28px);
   color: #e2e8f0;
   line-height: 1.2;
-}
-.cm-scene-place.kind-figure .cm-place-title {
-  font-size: clamp(18px, calc(10px / var(--scene-scale, 1)), 32px);
-}
-.cm-scene-place.kind-figure .cm-place-sub {
-  font-size: clamp(14px, calc(8px / var(--scene-scale, 1)), 24px);
 }
 .cm-place-wait-pill {
   margin-top: 4px;
@@ -6755,6 +6745,90 @@ input, textarea, select { font-family: inherit; }
   font-size: clamp(15px, calc(9px / var(--scene-scale, 1)), 24px);
   font-weight: 800;
   line-height: 1.2;
+}
+.cm-scene-stage.is-gray-default .cm-scene-layer-gray {
+  justify-content: flex-end;
+  padding: 10px 18px;
+}
+.cm-scene-stage.is-gray-default .cm-scene-layer-name {
+  font-size: clamp(20px, calc(11.5px / var(--scene-scale, 1)), 34px);
+  opacity: 0.65;
+}
+.cm-scene-stage.is-gray-default .cm-scene-place {
+  box-sizing: border-box;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  gap: 4px;
+  padding: 6px;
+}
+.cm-scene-stage.is-gray-default .cm-place-title {
+  max-width: 100%;
+  overflow-wrap: break-word;
+  font-size: clamp(22px, calc(13px / var(--scene-scale, 1)), 48px);
+  line-height: 1.12;
+}
+.cm-scene-stage.is-gray-default .cm-place-sub {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: clamp(18px, calc(11.5px / var(--scene-scale, 1)), 42px);
+  line-height: 1.15;
+}
+.cm-scene-stage.is-gray-default .cm-place-wait-pill {
+  margin-top: 2px;
+  font-size: clamp(16px, calc(11.5px / var(--scene-scale, 1)), 38px);
+  line-height: 1.15;
+}
+.cm-scene-stage.is-gray-default.is-portrait-gray .cm-scene-place.kind-figure .cm-place-title {
+  font-size: clamp(20px, calc(12px / var(--scene-scale, 1)), 40px);
+}
+.cm-scene-stage.is-gray-default.is-portrait-gray .cm-scene-place.kind-figure .cm-place-sub {
+  font-size: clamp(18px, calc(11.5px / var(--scene-scale, 1)), 34px);
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-layer-gray {
+  display: none;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-chair {
+  gap: 3px;
+  padding: 6px 8px;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-chair .cm-place-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: max(56px, calc(11.5px / var(--scene-scale, 1)));
+  line-height: 1.08;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-chair .cm-place-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: max(55px, calc(11px / var(--scene-scale, 1)));
+  line-height: 1.08;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-chair .cm-place-wait-pill {
+  margin-top: 2px;
+  white-space: nowrap;
+  font-size: max(55px, calc(11px / var(--scene-scale, 1)));
+  padding: 2px 12px;
+  line-height: 1.08;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-table .cm-place-sub,
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-figure .cm-place-sub {
+  display: none;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-table .cm-place-title,
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-console .cm-place-title,
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-window .cm-place-title,
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-floor .cm-place-title {
+  font-size: 36px;
+  overflow-wrap: break-word;
+  line-height: 1.1;
+}
+.cm-scene-stage.is-gray-default.is-compact-landscape .cm-scene-place.kind-figure .cm-place-title {
+  font-size: 32px;
+  overflow-wrap: break-word;
+  line-height: 1.1;
 }
 .cm-scene-sec-head {
   display: flex;

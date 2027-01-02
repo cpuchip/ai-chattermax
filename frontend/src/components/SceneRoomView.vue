@@ -3,7 +3,14 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { state, actions } from '../store'
 import { api, type ApiError, type ChairSeat, type OpenBoard, type OpenItem, type Room, type SceneDefinition, type SceneLayer, type SceneLayerStatus, type ScenePlace, type SceneTableSummary, type TaskView } from '../api'
 import { SceneCameraController, type SceneCameraState } from '../lib/sceneCamera'
-import { defaultRoomScene, normalizeGrayRoomScene, resolveRenderedLayers, resolveVisibleFigures } from '../lib/sceneDefaults'
+import {
+  defaultPortraitGrayRoomScene,
+  defaultRoomScene,
+  isDefaultGrayRoomScene,
+  normalizeGrayRoomScene,
+  resolveRenderedLayers,
+  resolveVisibleFigures,
+} from '../lib/sceneDefaults'
 import QuestionCard from './QuestionCard.vue'
 import SceneTableModal from './SceneTableModal.vue'
 import TaskCard from './TaskCard.vue'
@@ -85,9 +92,31 @@ const editorBusy = ref(false)
 const removeConfirmOpen = ref(false)
 
 const sceneData = computed(() => state.roomScenes[props.room.id])
-const sceneDef = computed<SceneDefinition>(() =>
-  sceneData.value?.scene ? normalizeGrayRoomScene(sceneData.value.scene) : defaultRoomScene(),
+const stageViewport = ref<{ width: number; height: number }>({ width: 640, height: 360 })
+
+const isGrayDefaultLayout = computed(() => {
+  const saved = sceneData.value?.scene
+  if (!saved) return true
+  return isDefaultGrayRoomScene(saved)
+})
+
+const isPortraitGrayLayout = computed(() =>
+  Boolean(isGrayDefaultLayout.value && isPhoneLayout.value && stageViewport.value.width < stageViewport.value.height),
 )
+
+const isCompactLandscapeGray = computed(() =>
+  Boolean(isGrayDefaultLayout.value && !isPortraitGrayLayout.value && camState.value.scale < 0.3),
+)
+
+const sceneDef = computed<SceneDefinition>(() => {
+  const saved = sceneData.value?.scene
+  if (!saved) {
+    return isPortraitGrayLayout.value ? defaultPortraitGrayRoomScene() : defaultRoomScene()
+  }
+  if (!isGrayDefaultLayout.value) return saved
+  const base = normalizeGrayRoomScene(saved)
+  return isPortraitGrayLayout.value ? defaultPortraitGrayRoomScene(base) : base
+})
 const layerStatuses = computed<SceneLayerStatus[]>(() => sceneData.value?.layerStatuses ?? [])
 const sceneTablesList = computed<SceneTableSummary[]>(() => sceneData.value?.tables ?? [])
 const tableSummaryById = computed(() => {
@@ -494,7 +523,10 @@ function attachStageObserver() {
   stageRO = null
   if (typeof ResizeObserver !== 'undefined' && stageWrapRef.value) {
     stageRO = new ResizeObserver(() => {
-      camCtrl?.setViewportSize(stageSize(), !userAdjustedCamera)
+      const sz = stageSize()
+      stageViewport.value = sz
+      const refit = isGrayDefaultLayout.value ? !userAdjustedCamera : !isPhoneLayout.value
+      camCtrl?.setViewportSize(sz, refit)
     })
     stageRO.observe(stageWrapRef.value)
   }
@@ -505,17 +537,24 @@ function initCamera() {
   camCtrl = null
   if (!stageWrapRef.value) return
   userAdjustedCamera = false
+  const sz = stageSize()
+  stageViewport.value = sz
   const w = sceneDef.value.width
   const h = sceneDef.value.height
   camCtrl = new SceneCameraController(
     w,
     h,
-    stageSize(),
+    sz,
     (next) => {
       camState.value = next
     },
-    isPhoneLayout.value ? { paddingPx: 6 } : {},
+    isGrayDefaultLayout.value && isPhoneLayout.value ? { paddingPx: 6 } : {},
   )
+  // On narrow phones, painted and custom rooms keep the centered focus framing
+  // while the default gray room opens fitted to the full room.
+  if (isPhoneLayout.value && !isGrayDefaultLayout.value) {
+    camCtrl.focusRect({ x: w * 0.38, y: h * 0.34, w: w * 0.24, h: h * 0.32 })
+  }
   attachStageObserver()
 }
 
@@ -855,7 +894,7 @@ const removeSummary = computed(() => {
 function openEditor() {
   editorErr.value = ''
   removeConfirmOpen.value = false
-  editorJson.value = JSON.stringify(sceneDef.value, null, 2)
+  editorJson.value = JSON.stringify(sceneData.value?.scene ?? defaultRoomScene(), null, 2)
   editorOpen.value = true
   void actions.loadRoomScene(props.room.id)
 }
@@ -1049,6 +1088,11 @@ const stageTransform = computed(() =>
 
         <div
           class="cm-scene-stage"
+          :class="{
+            'is-gray-default': isGrayDefaultLayout,
+            'is-portrait-gray': isPortraitGrayLayout,
+            'is-compact-landscape': isCompactLandscapeGray,
+          }"
           :style="{
             width: sceneDef.width + 'px',
             height: sceneDef.height + 'px',
@@ -1114,7 +1158,7 @@ const stageTransform = computed(() =>
                 <template v-if="chairByName.get(p.name)?.state === 'reconnecting'"> · reconnecting</template>
                 <template v-else-if="chairByName.get(p.name)?.away"> · away</template>
               </span>
-              <span v-else class="cm-place-sub">Empty · tap to sit</span>
+              <span v-else class="cm-place-sub">{{ isCompactLandscapeGray ? 'Empty' : 'Empty · tap to sit' }}</span>
               <span
                 v-if="state.me && chairByName.get(p.name)?.userId === state.me.id && myChairWaitingCount > 0"
                 class="cm-place-wait-pill"

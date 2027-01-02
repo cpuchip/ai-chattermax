@@ -1,8 +1,40 @@
 import type { SceneDefinition, SceneLayer, SceneLayerStatus, ScenePerson, ScenePlace } from '../api'
 
+type PlaceRect = {
+  name: string
+  kind: ScenePlace['kind']
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+const LEGACY_DEFAULT_PLACES: PlaceRect[] = [
+  { name: 'window', kind: 'window', x: 440, y: 22, w: 725, h: 368 },
+  { name: 'table-pictures', kind: 'table', x: 10, y: 268, w: 172, h: 372 },
+  { name: 'table-ideas', kind: 'table', x: 218, y: 195, w: 228, h: 310 },
+  { name: 'table-building', kind: 'table', x: 1050, y: 312, w: 250, h: 222 },
+  { name: 'table-sound', kind: 'table', x: 1305, y: 295, w: 145, h: 290 },
+  { name: 'standing-place', kind: 'floor', x: 700, y: 770, w: 198, h: 102 },
+  { name: 'intercom', kind: 'figure', x: 1284, y: 476, w: 50, h: 238 },
+  { name: 'kettle', kind: 'figure', x: 62, y: 545, w: 128, h: 190 },
+  { name: 'shelf', kind: 'figure', x: 103, y: 186, w: 77, h: 44 },
+  { name: 'console', kind: 'console', x: 670, y: 520, w: 260, h: 195 },
+  { name: 'work-over-console', kind: 'console', x: 723, y: 297, w: 203, h: 225 },
+  { name: 'figure-1', kind: 'figure', x: 565, y: 310, w: 142, h: 297 },
+  { name: 'figure-2', kind: 'figure', x: 186, y: 350, w: 188, h: 258 },
+  { name: 'figure-3', kind: 'figure', x: 398, y: 264, w: 168, h: 255 },
+  { name: 'figure-4', kind: 'figure', x: 1165, y: 312, w: 140, h: 222 },
+  { name: 'figure-5', kind: 'figure', x: 1375, y: 372, w: 192, h: 350 },
+  { name: 'chair-3', kind: 'chair', x: 430, y: 443, w: 178, h: 205 },
+  { name: 'chair-4', kind: 'chair', x: 996, y: 463, w: 172, h: 205 },
+  { name: 'chair-1', kind: 'chair', x: 353, y: 588, w: 235, h: 245 },
+  { name: 'chair-2', kind: 'chair', x: 1012, y: 588, w: 235, h: 245 },
+]
+
 // Default 1600 x 900 gray-box room layout with 20 neutral places arranged without
 // overlap so chairs, tables, landmarks, and connected figures stay distinct at full
-// room fit on both phone and desktop screens.
+// room fit on both desktop and landscape phone screens.
 export function defaultRoomScene(): SceneDefinition {
   return {
     version: 1,
@@ -12,50 +44,132 @@ export function defaultRoomScene(): SceneDefinition {
       { name: 'room-base', file: '', z: 1 },
     ],
     places: [
-      { name: 'window', kind: 'window', x: 505, y: 20, w: 590, h: 200, z: 5, label: 'Window' },
-      { name: 'table-pictures', kind: 'table', x: 20, y: 20, w: 220, h: 200, z: 10, label: 'Pictures', open: false },
-      { name: 'table-ideas', kind: 'table', x: 260, y: 20, w: 220, h: 200, z: 10, label: 'Ideas', open: true },
-      { name: 'table-building', kind: 'table', x: 1120, y: 20, w: 220, h: 200, z: 10, label: 'Building', open: true },
-      { name: 'table-sound', kind: 'table', x: 1360, y: 20, w: 220, h: 200, z: 10, label: 'Sound', open: false },
-      { name: 'standing-place', kind: 'floor', x: 680, y: 690, w: 240, h: 175, z: 12, label: 'Standing place' },
-      { name: 'intercom', kind: 'figure', x: 1490, y: 780, w: 90, h: 100, z: 14, label: 'Intercom' },
-      { name: 'kettle', kind: 'figure', x: 20, y: 814, w: 90, h: 66, z: 14, label: 'Kettle' },
-      { name: 'shelf', kind: 'figure', x: 20, y: 760, w: 90, h: 44, z: 14, label: 'Shelf' },
-      { name: 'console', kind: 'console', x: 665, y: 455, w: 270, h: 200, z: 15, label: 'Console' },
-      { name: 'work-over-console', kind: 'console', x: 685, y: 250, w: 230, h: 175, z: 16, label: 'Work display' },
-      { name: 'figure-1', kind: 'figure', x: 185, y: 250, w: 160, h: 145, z: 18, label: 'Figure 1' },
-      { name: 'figure-2', kind: 'figure', x: 185, y: 420, w: 160, h: 145, z: 18, label: 'Figure 2' },
-      { name: 'figure-3', kind: 'figure', x: 185, y: 590, w: 160, h: 145, z: 18, label: 'Figure 3' },
-      { name: 'figure-4', kind: 'figure', x: 1255, y: 250, w: 160, h: 145, z: 18, label: 'Figure 4' },
-      { name: 'figure-5', kind: 'figure', x: 1255, y: 420, w: 160, h: 145, z: 18, label: 'Figure 5' },
-      { name: 'chair-3', kind: 'chair', x: 375, y: 390, w: 245, h: 220, z: 22, label: 'Chair 3' },
-      { name: 'chair-4', kind: 'chair', x: 980, y: 390, w: 245, h: 220, z: 22, label: 'Chair 4' },
-      { name: 'chair-1', kind: 'chair', x: 375, y: 645, w: 245, h: 220, z: 24, label: 'Chair 1' },
-      { name: 'chair-2', kind: 'chair', x: 980, y: 645, w: 245, h: 220, z: 24, label: 'Chair 2' },
+      { name: 'window', kind: 'window', x: 456, y: 16, w: 688, h: 170, z: 5, label: 'Window' },
+      { name: 'table-pictures', kind: 'table', x: 20, y: 16, w: 200, h: 170, z: 10, label: 'Pictures', open: false },
+      { name: 'table-ideas', kind: 'table', x: 236, y: 16, w: 200, h: 170, z: 10, label: 'Ideas', open: true },
+      { name: 'table-building', kind: 'table', x: 1164, y: 16, w: 200, h: 170, z: 10, label: 'Building', open: true },
+      { name: 'table-sound', kind: 'table', x: 1380, y: 16, w: 200, h: 170, z: 10, label: 'Sound', open: false },
+      { name: 'standing-place', kind: 'floor', x: 690, y: 616, w: 220, h: 165, z: 12, label: 'Standing place' },
+      { name: 'intercom', kind: 'figure', x: 1498, y: 780, w: 90, h: 100, z: 14, label: 'Intercom' },
+      { name: 'kettle', kind: 'figure', x: 12, y: 814, w: 90, h: 66, z: 14, label: 'Kettle' },
+      { name: 'shelf', kind: 'figure', x: 12, y: 760, w: 90, h: 44, z: 14, label: 'Shelf' },
+      { name: 'console', kind: 'console', x: 690, y: 398, w: 220, h: 195, z: 15, label: 'Console' },
+      { name: 'work-over-console', kind: 'console', x: 695, y: 210, w: 210, h: 165, z: 16, label: 'Work display' },
+      { name: 'figure-1', kind: 'figure', x: 175, y: 215, w: 150, h: 150, z: 18, label: 'Figure 1' },
+      { name: 'figure-2', kind: 'figure', x: 175, y: 385, w: 150, h: 150, z: 18, label: 'Figure 2' },
+      { name: 'figure-3', kind: 'figure', x: 175, y: 555, w: 150, h: 150, z: 18, label: 'Figure 3' },
+      { name: 'figure-4', kind: 'figure', x: 1275, y: 215, w: 150, h: 150, z: 18, label: 'Figure 4' },
+      { name: 'figure-5', kind: 'figure', x: 1275, y: 385, w: 150, h: 150, z: 18, label: 'Figure 5' },
+      { name: 'chair-3', kind: 'chair', x: 345, y: 300, w: 325, h: 265, z: 22, label: 'Chair 3' },
+      { name: 'chair-4', kind: 'chair', x: 930, y: 300, w: 325, h: 265, z: 22, label: 'Chair 4' },
+      { name: 'chair-1', kind: 'chair', x: 345, y: 590, w: 325, h: 265, z: 24, label: 'Chair 1' },
+      { name: 'chair-2', kind: 'chair', x: 930, y: 590, w: 325, h: 265, z: 24, label: 'Chair 2' },
     ],
   }
 }
 
-// Upgrade an already-saved unpainted default gray room that still carries the
-// original overlapping chair boxes, while leaving painted rooms and custom
-// layouts completely untouched.
-export function normalizeGrayRoomScene(scene: SceneDefinition): SceneDefinition {
-  if (scene.width !== 1600 || scene.height !== 900) return scene
-  if (scene.layers.some((l) => Boolean(l.file && l.file.trim()))) return scene
+// Tall 900 x 1080 portrait display arrangement for the unpainted default gray room
+// on narrow upright phone screens. Chosen at display time by viewport shape and
+// never saved over the room's stored 1600 x 900 scene.
+export function defaultPortraitGrayRoomScene(source?: SceneDefinition): SceneDefinition {
+  const portraitPlaces: ScenePlace[] = [
+    { name: 'window', kind: 'window', x: 20, y: 10, w: 860, h: 68, z: 5, label: 'Window' },
+    { name: 'table-pictures', kind: 'table', x: 20, y: 88, w: 205, h: 108, z: 10, label: 'Pictures', open: false },
+    { name: 'table-ideas', kind: 'table', x: 238, y: 88, w: 205, h: 108, z: 10, label: 'Ideas', open: true },
+    { name: 'table-building', kind: 'table', x: 457, y: 88, w: 205, h: 108, z: 10, label: 'Building', open: true },
+    { name: 'table-sound', kind: 'table', x: 675, y: 88, w: 205, h: 108, z: 10, label: 'Sound', open: false },
+    { name: 'work-over-console', kind: 'console', x: 20, y: 206, w: 274, h: 92, z: 16, label: 'Work display' },
+    { name: 'console', kind: 'console', x: 313, y: 206, w: 274, h: 92, z: 15, label: 'Console' },
+    { name: 'standing-place', kind: 'floor', x: 606, y: 206, w: 274, h: 92, z: 12, label: 'Standing place' },
+    { name: 'chair-3', kind: 'chair', x: 20, y: 310, w: 420, h: 204, z: 22, label: 'Chair 3' },
+    { name: 'chair-4', kind: 'chair', x: 460, y: 310, w: 420, h: 204, z: 22, label: 'Chair 4' },
+    { name: 'chair-1', kind: 'chair', x: 20, y: 526, w: 420, h: 204, z: 24, label: 'Chair 1' },
+    { name: 'chair-2', kind: 'chair', x: 460, y: 526, w: 420, h: 204, z: 24, label: 'Chair 2' },
+    { name: 'figure-1', kind: 'figure', x: 20, y: 742, w: 205, h: 88, z: 18, label: 'Figure 1' },
+    { name: 'figure-2', kind: 'figure', x: 238, y: 742, w: 205, h: 88, z: 18, label: 'Figure 2' },
+    { name: 'figure-3', kind: 'figure', x: 457, y: 742, w: 205, h: 88, z: 18, label: 'Figure 3' },
+    { name: 'figure-4', kind: 'figure', x: 675, y: 742, w: 205, h: 88, z: 18, label: 'Figure 4' },
+    { name: 'figure-5', kind: 'figure', x: 20, y: 840, w: 205, h: 88, z: 18, label: 'Figure 5' },
+    { name: 'shelf', kind: 'figure', x: 20, y: 945, w: 90, h: 44, z: 14, label: 'Shelf' },
+    { name: 'kettle', kind: 'figure', x: 20, y: 1000, w: 90, h: 60, z: 14, label: 'Kettle' },
+    { name: 'intercom', kind: 'figure', x: 380, y: 960, w: 90, h: 90, z: 14, label: 'Intercom' },
+  ]
+
+  if (!source) {
+    return {
+      version: 1,
+      width: 900,
+      height: 1080,
+      layers: [{ name: 'room-base', file: '', z: 1 }],
+      places: portraitPlaces,
+    }
+  }
 
   const byName = new Map<string, ScenePlace>()
-  for (const p of scene.places) byName.set(p.name, p)
-  const c1 = byName.get('chair-1')
-  const c2 = byName.get('chair-2')
-  const c3 = byName.get('chair-3')
-  const c4 = byName.get('chair-4')
-  const isLegacyDefaultChairs = Boolean(
-    c1 && c1.x === 353 && c1.y === 588 && c1.w === 235 && c1.h === 245 &&
-    c2 && c2.x === 1012 && c2.y === 588 && c2.w === 235 && c2.h === 245 &&
-    c3 && c3.x === 430 && c3.y === 443 && c3.w === 178 && c3.h === 205 &&
-    c4 && c4.x === 996 && (c4.y === 443 || c4.y === 463) && c4.w === 172 && c4.h === 205,
-  )
-  if (!isLegacyDefaultChairs) return scene
+  for (const p of portraitPlaces) byName.set(p.name, p)
+
+  return {
+    ...source,
+    width: 900,
+    height: 1080,
+    places: source.places.map((p) => {
+      const mapped = byName.get(p.name)
+      if (!mapped || mapped.kind !== p.kind) return p
+      return { ...p, x: mapped.x, y: mapped.y, w: mapped.w, h: mapped.h }
+    }),
+  }
+}
+
+function matchesAllPlaces(
+  scene: SceneDefinition,
+  expected: PlaceRect[],
+  allowLegacyChair4Y = false,
+): boolean {
+  if (scene.width !== 1600 || scene.height !== 900) return false
+  if (scene.layers.some((l) => Boolean(l.file && l.file.trim()))) return false
+  if (scene.places.length !== expected.length) return false
+
+  const byName = new Map<string, ScenePlace>()
+  for (const p of scene.places) {
+    if (byName.has(p.name)) return false
+    byName.set(p.name, p)
+  }
+
+  for (const exp of expected) {
+    const got = byName.get(exp.name)
+    if (!got || got.kind !== exp.kind) return false
+    const yOk = allowLegacyChair4Y && exp.name === 'chair-4'
+      ? (got.y === 443 || got.y === 463)
+      : got.y === exp.y
+    if (got.x !== exp.x || !yOk || got.w !== exp.w || got.h !== exp.h) {
+      return false
+    }
+  }
+  return true
+}
+
+export function isLegacyDefaultGrayScene(scene: SceneDefinition): boolean {
+  return matchesAllPlaces(scene, LEGACY_DEFAULT_PLACES, true)
+}
+
+export function isDefaultGrayRoomScene(scene: SceneDefinition): boolean {
+  if (isLegacyDefaultGrayScene(scene)) return true
+  const current = defaultRoomScene().places.map((p) => ({
+    name: p.name,
+    kind: p.kind,
+    x: p.x,
+    y: p.y,
+    w: p.w,
+    h: p.h,
+  }))
+  return matchesAllPlaces(scene, current, false)
+}
+
+// Upgrade an already-saved unpainted default gray room ONLY when all 20 places
+// still sit at the exact legacy default positions. Any painted room or any
+// custom move (even a single table) is left completely untouched.
+export function normalizeGrayRoomScene(scene: SceneDefinition): SceneDefinition {
+  if (!isLegacyDefaultGrayScene(scene)) return scene
 
   const freshByName = new Map<string, ScenePlace>()
   for (const p of defaultRoomScene().places) freshByName.set(p.name, p)
@@ -111,26 +225,33 @@ function findOverflowSlot(
   sceneH: number,
   overflowIdx: number,
 ): BoxRect {
-  const slotW = Math.min(160, Math.max(72, Math.round(sceneW * 0.1)))
-  const slotH = Math.min(145, Math.max(90, Math.round(sceneH * 0.16)))
+  const isPortrait = sceneW === 900 && sceneH === 1080
+  const slotW = isPortrait ? 205 : Math.min(150, Math.max(72, Math.round(sceneW * 0.095)))
+  const slotH = isPortrait ? 88 : Math.min(150, Math.max(90, Math.round(sceneH * 0.165)))
   const margin = 12
-  const pad = 12
+  const pad = isPortrait ? 8 : 12
 
   // Preferred open-room positions keep the bottom-right clear of phone zoom controls
-  // until all left, upper, and inner-right spots are filled.
-  const preferred: Array<[number, number]> = [
-    [12, 250],
-    [12, 420],
-    [12, 590],
-    [1255, 590],
-    [400, 245],
-    [1005, 245],
-    [185, 745],
-    [1255, 745],
-    [1428, 250],
-    [1428, 420],
-    [1428, 590],
-  ]
+  // until all left, upper, and inner spots are filled.
+  const preferred: Array<[number, number]> = isPortrait
+    ? [
+        [238, 840],
+        [457, 840],
+        [675, 840],
+        [20, 940],
+        [238, 940],
+      ]
+    : [
+        [12, 215],
+        [12, 385],
+        [12, 555],
+        [1275, 555],
+        [1438, 215],
+        [1438, 385],
+        [1438, 555],
+        [175, 725],
+        [1275, 725],
+      ]
 
   for (const [px, py] of preferred) {
     const cand: BoxRect = { x: px, y: py, w: slotW, h: slotH }

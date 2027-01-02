@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { defaultRoomScene, normalizeGrayRoomScene, resolveVisibleFigures } from './sceneDefaults'
+import {
+  defaultPortraitGrayRoomScene,
+  defaultRoomScene,
+  normalizeGrayRoomScene,
+  resolveVisibleFigures,
+} from './sceneDefaults'
 import { fitCamera } from './sceneCamera'
 import type { SceneDefinition, ScenePerson, ScenePlace } from '../api'
 
@@ -133,13 +138,29 @@ describe('defaultRoomScene gray-room geometry', () => {
     }
   })
 
-  it('upgrades legacy unpainted default gray scenes while leaving painted and custom scenes untouched', () => {
+  it('upgrades legacy unpainted default gray scenes only when all 20 places match the legacy default', () => {
     const legacy: SceneDefinition = {
       version: 1,
       width: 1600,
       height: 900,
       layers: [{ name: 'room-base', file: '', z: 1 }],
       places: [
+        { name: 'window', kind: 'window', x: 440, y: 22, w: 725, h: 368, z: 5, label: 'Window' },
+        { name: 'table-pictures', kind: 'table', x: 10, y: 268, w: 172, h: 372, z: 10, label: 'Pictures', open: false },
+        { name: 'table-ideas', kind: 'table', x: 218, y: 195, w: 228, h: 310, z: 10, label: 'Ideas', open: true },
+        { name: 'table-building', kind: 'table', x: 1050, y: 312, w: 250, h: 222, z: 10, label: 'Building', open: true },
+        { name: 'table-sound', kind: 'table', x: 1305, y: 295, w: 145, h: 290, z: 10, label: 'Sound', open: false },
+        { name: 'standing-place', kind: 'floor', x: 700, y: 770, w: 198, h: 102, z: 12, label: 'Standing place' },
+        { name: 'intercom', kind: 'figure', x: 1284, y: 476, w: 50, h: 238, z: 14, label: 'Intercom' },
+        { name: 'kettle', kind: 'figure', x: 62, y: 545, w: 128, h: 190, z: 14, label: 'Kettle' },
+        { name: 'shelf', kind: 'figure', x: 103, y: 186, w: 77, h: 44, z: 14, label: 'Shelf' },
+        { name: 'console', kind: 'console', x: 670, y: 520, w: 260, h: 195, z: 15, label: 'Console' },
+        { name: 'work-over-console', kind: 'console', x: 723, y: 297, w: 203, h: 225, z: 16, label: 'Work display' },
+        { name: 'figure-1', kind: 'figure', x: 565, y: 310, w: 142, h: 297, z: 18, label: 'Figure 1' },
+        { name: 'figure-2', kind: 'figure', x: 186, y: 350, w: 188, h: 258, z: 18, label: 'Figure 2' },
+        { name: 'figure-3', kind: 'figure', x: 398, y: 264, w: 168, h: 255, z: 18, label: 'Figure 3' },
+        { name: 'figure-4', kind: 'figure', x: 1165, y: 312, w: 140, h: 222, z: 18, label: 'Figure 4' },
+        { name: 'figure-5', kind: 'figure', x: 1375, y: 372, w: 192, h: 350, z: 18, label: 'Figure 5' },
         { name: 'chair-3', kind: 'chair', x: 430, y: 443, w: 178, h: 205, z: 22, label: 'West Chair' },
         { name: 'chair-4', kind: 'chair', x: 996, y: 443, w: 172, h: 205, z: 22, label: 'East Chair' },
         { name: 'chair-1', kind: 'chair', x: 353, y: 588, w: 235, h: 245, z: 24, label: 'Chair 1' },
@@ -162,10 +183,61 @@ describe('defaultRoomScene gray-room geometry', () => {
     }
     expect(normalizeGrayRoomScene(painted)).toBe(painted)
 
-    const custom: SceneDefinition = {
+    // Moving even a single table leaves the entire custom layout untouched.
+    const movedTable: SceneDefinition = {
+      ...legacy,
+      places: legacy.places.map((p) => (p.name === 'table-ideas' ? { ...p, x: 250 } : p)),
+    }
+    expect(normalizeGrayRoomScene(movedTable)).toBe(movedTable)
+
+    const movedChair: SceneDefinition = {
       ...legacy,
       places: legacy.places.map((p) => (p.name === 'chair-1' ? { ...p, x: 100 } : p)),
     }
-    expect(normalizeGrayRoomScene(custom)).toBe(custom)
+    expect(normalizeGrayRoomScene(movedChair)).toBe(movedChair)
+  })
+
+  it('builds a tall portrait gray-room arrangement with zero overlaps and room for 9 people', () => {
+    const portrait = defaultPortraitGrayRoomScene()
+    expect(portrait.width).toBe(900)
+    expect(portrait.height).toBe(1080)
+    const visiblePlaces = portrait.places.filter((p) => !isPropFigure(p))
+    for (let i = 0; i < visiblePlaces.length; i++) {
+      const a = visiblePlaces[i]
+      expect(a.x).toBeGreaterThanOrEqual(0)
+      expect(a.y).toBeGreaterThanOrEqual(0)
+      expect(a.x + a.w).toBeLessThanOrEqual(portrait.width)
+      expect(a.y + a.h).toBeLessThanOrEqual(portrait.height)
+      for (let j = i + 1; j < visiblePlaces.length; j++) {
+        expect(overlapArea(a, visiblePlaces[j]), `${a.name} overlaps ${visiblePlaces[j].name}`).toBe(0)
+      }
+    }
+
+    const agents: ScenePerson[] = Array.from({ length: 8 }, (_, idx) => ({
+      id: `a-${idx + 1}`,
+      name: `Helper ${idx + 1}`,
+      kind: 'persona',
+      status: 'working',
+    }))
+    const figs = resolveVisibleFigures(
+      portrait.places,
+      [{ id: 'u-1', name: 'Alice', kind: 'human' }, ...agents],
+      new Map(),
+      new Set(),
+      portrait.width,
+      portrait.height,
+    )
+    expect(figs.length).toBe(8)
+    const staticVisible = portrait.places.filter((p) => p.kind !== 'figure')
+    for (let i = 0; i < figs.length; i++) {
+      const fp = figs[i].place
+      expect(fp.y + fp.h).toBeLessThanOrEqual(932)
+      for (const s of staticVisible) {
+        expect(overlapArea(fp, s), `${fp.name} overlaps ${s.name}`).toBe(0)
+      }
+      for (let j = i + 1; j < figs.length; j++) {
+        expect(overlapArea(fp, figs[j].place), `${fp.name} overlaps ${figs[j].place.name}`).toBe(0)
+      }
+    }
   })
 })

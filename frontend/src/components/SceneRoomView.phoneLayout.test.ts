@@ -139,12 +139,98 @@ describe('SceneRoomView phone gray room fit and layout', () => {
     await nextTick()
 
     const stage = wrapper.find('.cm-scene-stage')
-    const cam = parseStageTransform(stage.attributes('style') || '')
+    const style = stage.attributes('style') || ''
+    const cam = parseStageTransform(style)
+    const stageW = Number(style.match(/width:\s*(\d+)px/)?.[1] || 1600)
+    const stageH = Number(style.match(/height:\s*(\d+)px/)?.[1] || 900)
+    if (width < height) {
+      expect(stageW).toBe(900)
+      expect(stageH).toBe(1080)
+      expect(cam.scale).toBeGreaterThanOrEqual(0.38)
+    } else {
+      expect(stageW).toBe(1600)
+      expect(stageH).toBe(900)
+    }
     expect(cam.x).toBeGreaterThanOrEqual(0)
     expect(cam.y).toBeGreaterThanOrEqual(0)
-    expect(cam.x + 1600 * cam.scale).toBeLessThanOrEqual(width + 0.5)
-    expect(cam.y + 900 * cam.scale).toBeLessThanOrEqual(height + 0.5)
+    expect(cam.x + stageW * cam.scale).toBeLessThanOrEqual(width + 0.5)
+    expect(cam.y + stageH * cam.scale).toBeLessThanOrEqual(height + 0.5)
 
+    wrapper.unmount()
+  })
+
+  it('keeps painted and custom rooms opening centered/zoomed on phone without gray-default class', async () => {
+    vi.useFakeTimers()
+    mockedRect = { width: 360, height: 433 }
+    const painted = makeLegacySavedGrayScene()
+    painted.layers = [{ name: 'room-base', file: 'file-art-1', z: 1 }]
+    state.roomScenes['room-phone'] = {
+      exists: true,
+      canEdit: true,
+      scene: painted,
+      layerStatuses: [{ name: 'room-base', file: 'file-art-1', url: '/api/files/file-art-1', missing: false }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+
+    const stage = wrapper.find('.cm-scene-stage')
+    expect(stage.classes()).not.toContain('is-gray-default')
+    const cam = parseStageTransform(stage.attributes('style') || '')
+    expect(cam.scale).toBeGreaterThan(0.45)
+    wrapper.unmount()
+
+    // Custom gray room (only one table moved) also keeps its saved coordinates and non-gray-default camera.
+    const movedTable = makeLegacySavedGrayScene()
+    movedTable.places = movedTable.places.map((p) => (p.name === 'table-ideas' ? { ...p, x: 250 } : p))
+    state.roomScenes['room-phone'] = {
+      exists: true,
+      canEdit: true,
+      scene: movedTable,
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+    const w2 = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await w2.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+    expect(w2.find('.cm-scene-stage').classes()).not.toContain('is-gray-default')
+    expect(w2.find('[data-testid="scene-place-table-ideas"]').attributes('style')).toContain('left: 250px')
+    w2.unmount()
+  })
+
+  it('shows the exact saved JSON in Edit scene rather than the upgraded or portrait display layout', async () => {
+    mockedRect = { width: 360, height: 433 }
+    const saved = makeLegacySavedGrayScene()
+    state.roomScenes['room-phone'] = {
+      exists: true,
+      canEdit: true,
+      scene: saved,
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [{ id: 'u-alice', name: 'Alice', kind: 'human' }],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await wrapper.find('[data-testid="scene-edit-btn"]').trigger('click')
+    await nextTick()
+
+    const ta = wrapper.find('.cm-scene-editor-ta')
+    const parsed = JSON.parse((ta.element as HTMLTextAreaElement).value) as SceneDefinition
+    expect(parsed.width).toBe(1600)
+    expect(parsed.height).toBe(900)
+    expect(parsed.places.find((p) => p.name === 'chair-3')?.x).toBe(430)
+    expect(parsed.places.find((p) => p.name === 'chair-3')?.y).toBe(443)
     wrapper.unmount()
   })
 
