@@ -36,7 +36,7 @@ import (
 
 // buildTag is surfaced at GET /api/version so a deploy's freshness is verifiable
 // (Dokploy has silently served stale binaries). Bump it with backend changes.
-const buildTag = "release-small-2027-01-02"
+const buildTag = "release-page-2027-01-02"
 
 func handleCLIArgs(args []string, stdout, stderr io.Writer) (handled bool, exitCode int) {
 	if len(args) == 0 {
