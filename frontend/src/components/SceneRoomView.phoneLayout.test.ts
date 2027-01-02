@@ -61,14 +61,16 @@ function makeLegacySavedGrayScene(): SceneDefinition {
 describe('SceneRoomView phone gray room fit and layout', () => {
   let roCallback: (() => void) | null = null
   let mockedRect = { width: 360, height: 433 }
+  let isPhoneViewport = true
 
   beforeEach(() => {
     vi.restoreAllMocks()
     roCallback = null
     mockedRect = { width: 360, height: 433 }
+    isPhoneViewport = true
 
     vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query.includes('max-width: 820px'),
+      matches: isPhoneViewport && query.includes('max-width: 820px'),
       media: query,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -392,6 +394,138 @@ describe('SceneRoomView phone gray room fit and layout', () => {
     expect(sitSpy).toHaveBeenCalledTimes(1)
     expect(sitSpy).toHaveBeenLastCalledWith('room-phone', 'chair-3')
 
+    wrapper.unmount()
+  })
+
+  it('refits on desktop window resize even when a text input has focus', async () => {
+    vi.useFakeTimers()
+    isPhoneViewport = false
+    mockedRect = { width: 726, height: 456 }
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+
+    const before = parseStageTransform(wrapper.find('.cm-scene-stage').attributes('style') || '')
+    expect(before.scale).toBeCloseTo((726 - 24) / 1600, 2)
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+
+    // Desktop window shrinks vertically (e.g. 1280x600) while cursor is in message box -> must refit!
+    mockedRect = { width: 726, height: 336 }
+    roCallback?.()
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+
+    const after = parseStageTransform(wrapper.find('.cm-scene-stage').attributes('style') || '')
+    expect(after.scale).toBeLessThan(before.scale)
+    expect(after.y + 900 * after.scale).toBeLessThanOrEqual(336.5)
+
+    input.remove()
+    wrapper.unmount()
+  })
+
+  it('refits to landscape when rotating a phone sideways even if the text input still holds focus', async () => {
+    vi.useFakeTimers()
+    mockedRect = { width: 338, height: 341 }
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+
+    // Keyboard opens (same width, smaller height) -> holds still at 900x900.
+    mockedRect = { width: 338, height: 80 }
+    roCallback?.()
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+    expect(wrapper.find('.cm-scene-stage').attributes('style') || '').toContain('width: 900px')
+
+    // Keyboard closes, then user turns phone sideways while input still holds focus (width changes 338 -> 579).
+    mockedRect = { width: 579, height: 100 }
+    roCallback?.()
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+
+    const stageStyle = wrapper.find('.cm-scene-stage').attributes('style') || ''
+    expect(stageStyle).toContain('width: 1600px')
+    expect(stageStyle).toContain('height: 900px')
+    const after = parseStageTransform(stageStyle)
+    expect(after.y).toBeGreaterThanOrEqual(-0.5)
+    expect(after.y + 900 * after.scale).toBeLessThanOrEqual(100.5)
+
+    input.remove()
+    wrapper.unmount()
+  })
+
+  it('replays a deferred scene height growth (900 -> 1060) once the phone keyboard closes', async () => {
+    vi.useFakeTimers()
+    mockedRect = { width: 338, height: 341 }
+    state.roomScenes['room-phone'] = {
+      exists: true,
+      canEdit: true,
+      scene: makeLegacySavedGrayScene(),
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [
+        { id: 'u-alice', name: 'Alice', kind: 'human' },
+        { id: 'bot-1', name: 'Helper 1', kind: 'persona' },
+        { id: 'bot-2', name: 'Helper 2', kind: 'persona' },
+        { id: 'bot-3', name: 'Helper 3', kind: 'persona' },
+        { id: 'bot-4', name: 'Helper 4', kind: 'persona' },
+      ],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+
+    const before = parseStageTransform(wrapper.find('.cm-scene-stage').attributes('style') || '')
+    expect(wrapper.find('.cm-scene-stage').attributes('style') || '').toContain('height: 900px')
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+
+    // Keyboard opens -> freeze activates.
+    mockedRect = { width: 338, height: 80 }
+    roCallback?.()
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+
+    // Fifth agent arrives while typing -> scene grows 900x900 -> 900x1060, deferred during freeze.
+    state.roomScenes['room-phone'] = {
+      ...state.roomScenes['room-phone'],
+      here: [
+        ...state.roomScenes['room-phone'].here,
+        { id: 'bot-5', name: 'Helper 5', kind: 'persona' },
+      ],
+    }
+    await nextTick()
+    const duringFreeze = parseStageTransform(wrapper.find('.cm-scene-stage').attributes('style') || '')
+    expect(duringFreeze.scale).toBeCloseTo(before.scale, 3)
+
+    // Keyboard closes (height returns to 341) even if focus stays -> camera catches up to 900x1060 and fits whole!
+    mockedRect = { width: 338, height: 341 }
+    roCallback?.()
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+
+    const afterClose = parseStageTransform(wrapper.find('.cm-scene-stage').attributes('style') || '')
+    expect(afterClose.scale).toBeLessThan(before.scale)
+    expect(afterClose.y + 1060 * afterClose.scale).toBeLessThanOrEqual(341.5)
+
+    input.remove()
     wrapper.unmount()
   })
 })

@@ -518,13 +518,17 @@ function stageSize() {
   const el = stageWrapRef.value
   if (!el) return { width: 640, height: 360 }
   const rect = el.getBoundingClientRect()
+  const rawW = rect.width || el.clientWidth || 640
+  const rawH = rect.height || el.clientHeight || 360
   return {
-    width: Math.max(240, rect.width || el.clientWidth || 640),
-    height: Math.max(120, rect.height || el.clientHeight || 360),
+    width: Math.max(240, rawW),
+    height: Math.max(40, rawH),
   }
 }
 
 let userAdjustedCamera = false
+let keyboardFreezeActive = false
+let pendingSceneResize = false
 
 function isTextFieldFocused(): boolean {
   if (typeof document === 'undefined') return false
@@ -532,6 +536,26 @@ function isTextFieldFocused(): boolean {
   if (!el) return false
   const tag = el.tagName
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable)
+}
+
+function isPhoneKeyboardShrink(nextSz: { width: number; height: number }): boolean {
+  return Boolean(
+    isPhoneLayout.value &&
+    isTextFieldFocused() &&
+    Math.abs(nextSz.width - stageViewport.value.width) <= 2 &&
+    nextSz.height < stageViewport.value.height,
+  )
+}
+
+function applyViewportResize(sz: { width: number; height: number }) {
+  keyboardFreezeActive = false
+  stageViewport.value = sz
+  const refit = isGrayDefaultLayout.value ? !userAdjustedCamera : !isPhoneLayout.value
+  if (pendingSceneResize) {
+    pendingSceneResize = false
+    camCtrl?.setSceneSize(sceneDef.value.width, sceneDef.value.height)
+  }
+  camCtrl?.setViewportSize(sz, refit)
 }
 
 let focusOutTimer: ReturnType<typeof setTimeout> | null = null
@@ -548,10 +572,7 @@ function onWindowFocusOut() {
   focusOutTimer = setTimeout(() => {
     focusOutTimer = null
     if (isTextFieldFocused() || !stageWrapRef.value) return
-    const sz = stageSize()
-    stageViewport.value = sz
-    const refit = isGrayDefaultLayout.value ? !userAdjustedCamera : !isPhoneLayout.value
-    camCtrl?.setViewportSize(sz, refit)
+    applyViewportResize(stageSize())
   }, 80)
 }
 
@@ -560,11 +581,12 @@ function attachStageObserver() {
   stageRO = null
   if (typeof ResizeObserver !== 'undefined' && stageWrapRef.value) {
     stageRO = new ResizeObserver(() => {
-      if (isTextFieldFocused()) return
       const sz = stageSize()
-      stageViewport.value = sz
-      const refit = isGrayDefaultLayout.value ? !userAdjustedCamera : !isPhoneLayout.value
-      camCtrl?.setViewportSize(sz, refit)
+      if (isPhoneKeyboardShrink(sz)) {
+        keyboardFreezeActive = true
+        return
+      }
+      applyViewportResize(sz)
     })
     stageRO.observe(stageWrapRef.value)
   }
@@ -575,6 +597,8 @@ function initCamera() {
   camCtrl = null
   if (!stageWrapRef.value) return
   userAdjustedCamera = false
+  keyboardFreezeActive = false
+  pendingSceneResize = false
   const sz = stageSize()
   stageViewport.value = sz
   const w = sceneDef.value.width
@@ -656,6 +680,8 @@ watch(
       lastPinchDist = 0
       dragMoved = false
       userAdjustedCamera = false
+      keyboardFreezeActive = false
+      pendingSceneResize = false
       selectedPlace.value = ''
       openTable.value = null
       placeStatusMsg.value = ''
@@ -664,7 +690,10 @@ watch(
       removeConfirmOpen.value = false
       void actions.loadRoomScene(props.room.id)
     }
-    if (!isTextFieldFocused()) {
+    if (keyboardFreezeActive && isPhoneLayout.value && isTextFieldFocused()) {
+      pendingSceneResize = true
+    } else {
+      pendingSceneResize = false
       camCtrl?.setSceneSize(w, h)
     }
   },
