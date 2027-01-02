@@ -2433,6 +2433,25 @@ function ensureGateway() {
     },
     onTaskChanged: (ch, task) => {
       upsertTask(ch, task)
+      if (state.me && (task.state === 'finished' || task.deleted)) {
+        const nowIso = new Date().toISOString()
+        let clearedRinging = 0
+        for (const n of state.notifications) {
+          if (n.kind === 'task_asked' && n.taskId === task.id && !n.readAt) {
+            if (isRingingNotification(n)) clearedRinging++
+            n.readAt = nowIso
+          }
+        }
+        if (clearedRinging > 0 && state.notificationsServerUnread !== null) {
+          state.notificationsServerUnread = Math.max(0, state.notificationsServerUnread - clearedRinging)
+          if (state.notificationsServerUnread <= 50) state.notificationsCapped = false
+        }
+        if (actions.unreadCount() === 0) {
+          state.notificationsCapped = false
+          state.notificationsCappedRooms = {}
+        }
+        void refreshNotificationsQuiet()
+      }
       scheduleRefreshMeOpen()
     },
     onCardChanged: (ch, card) => {

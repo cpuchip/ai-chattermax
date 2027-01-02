@@ -263,7 +263,7 @@ export interface RoomUsage {
   totals: TurnCounts
   agents: PersonaTurnUsage[]
 }
-export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; roomVisibility?: string; cardId?: string; cardTitle?: string; messageId: string; threadRootId?: string; from: string; snippet: string; quiet?: boolean; createdAt: string; readAt?: string }
+export interface Notification { id: string; kind: string; serverId?: string; roomId: string; roomName?: string; roomVisibility?: string; cardId?: string; cardTitle?: string; taskId?: string; messageId: string; threadRootId?: string; from: string; snippet: string; quiet?: boolean; createdAt: string; readAt?: string }
 export interface RoomNotificationPref { roomId: string; roomKind: 'people' | 'working'; mode: 'called' | 'silent'; summary: string }
 export interface CardWaiter { id: string; name: string }
 export interface CardAnswer { by: string; byId: string; choice: string; note?: string; at: string }

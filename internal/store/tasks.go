@@ -1268,9 +1268,9 @@ func (s *Store) createTask(ctx context.Context, actor TaskActor, in CreateTaskIn
 			var nid string
 			var createdAt time.Time
 			if nerr := tx.QueryRow(ctx, `
-				INSERT INTO notifications (user_id, kind, room_id, body, quiet)
-				VALUES ($1, 'task_asked', $2, $3, $4)
-				RETURNING id, created_at`, *askedID, t.roomID, body, quiet).Scan(&nid, &createdAt); nerr != nil {
+				INSERT INTO notifications (user_id, kind, room_id, task_id, body, quiet)
+				VALUES ($1, 'task_asked', $2, $3, $4, $5)
+				RETURNING id, created_at`, *askedID, t.roomID, t.id, body, quiet).Scan(&nid, &createdAt); nerr != nil {
 				return TaskView{}, nerr
 			}
 			if !quiet && outNotifs != nil {
@@ -1284,6 +1284,7 @@ func (s *Store) createTask(ctx context.Context, actor TaskActor, in CreateTaskIn
 						ServerID:  t.serverID,
 						RoomID:    t.roomID,
 						RoomName:  roomName,
+						TaskID:    t.id,
 						From:      "Chattermax",
 						Snippet:   body,
 						Quiet:     false,
@@ -2442,6 +2443,12 @@ func (s *Store) CheckTask(ctx context.Context, actor TaskActor, taskID string, i
 		if err := s.recordTaskEventTx(ctx, tx, t.id, actor, "finished", note, evDetail); err != nil {
 			return TaskView{}, err
 		}
+		if _, merr := tx.Exec(ctx, `
+			UPDATE notifications
+			SET read_at = now()
+			WHERE task_id = $1 AND read_at IS NULL`, t.id); merr != nil {
+			return TaskView{}, merr
+		}
 		// Wake builder persona once when task passes (working room or human checker).
 		if handin.By.Kind == "persona" {
 			if err := queueTaskWakeTx(ctx, tx, actor, t.id, t.roomID, handin.By.ID, "passed", t.goalVersion, t.handinVersion); err != nil {
@@ -3156,6 +3163,12 @@ func (s *Store) DeleteTask(ctx context.Context, actor TaskActor, taskID string) 
 		UPDATE task_wakes
 		SET notified_at = $2, wake_status = 'cancelled'
 		WHERE task_id = $1 AND notified_at IS NULL`, t.id, now); err != nil {
+		return TaskView{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE notifications
+		SET read_at = $2
+		WHERE task_id = $1 AND read_at IS NULL`, t.id, now); err != nil {
 		return TaskView{}, err
 	}
 	var newRev int

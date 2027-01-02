@@ -32,6 +32,7 @@ type Notification struct {
 	RoomVisibility string     `json:"roomVisibility,omitempty"`
 	CardID         string     `json:"cardId,omitempty"`
 	CardTitle      string     `json:"cardTitle,omitempty"`
+	TaskID         string     `json:"taskId,omitempty"`
 	MessageID      string     `json:"messageId"`
 	ThreadRootID   string     `json:"threadRootId,omitempty"`
 	From           string     `json:"from"`
@@ -500,6 +501,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 		       COALESCE(r.server_id::text,''),
 		       COALESCE(n.room_id::text,''), COALESCE(r.name,''), COALESCE(r.visibility,''),
 		       COALESCE(n.card_id::text,''), COALESCE(c.title,''),
+		       COALESCE(n.task_id::text,''),
 		       COALESCE(n.message_id::text,''),
 		       COALESCE(m.thread_root_id::text,''),
 		       COALESCE(sp.display_name, p.display_name, u.display_name, CASE WHEN n.kind IN ('room_resting', 'task_asked', 'decision_card') THEN 'Chattermax' ELSE '' END),
@@ -529,7 +531,7 @@ func (s *Store) ListNotifications(ctx context.Context, userID string, limit int)
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.RoomVisibility, &n.CardID, &n.CardTitle, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.Quiet, &n.CreatedAt, &n.ReadAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.ServerID, &n.RoomID, &n.RoomName, &n.RoomVisibility, &n.CardID, &n.CardTitle, &n.TaskID, &n.MessageID, &n.ThreadRootID, &n.From, &n.Snippet, &n.Quiet, &n.CreatedAt, &n.ReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

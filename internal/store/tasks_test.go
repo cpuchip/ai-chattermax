@@ -1761,3 +1761,98 @@ func TestTasksPersonGoalProtectionRoomStopWakesRedactAndSameOwner(t *testing.T) 
 		}
 	})
 }
+
+func TestFinishOrDeleteTaskClearsBellNotification(t *testing.T) {
+	st, ctx := testStore(t)
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("alice-tbell"), "Alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, uniq("bob-tbell"), "Bob", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("srv-tbell"), "Bell Ship", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	room, err := st.CreateRoom(ctx, sv.ID, uniq("gen-tbell"), "general", "public", "", alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	uAlice := UserTaskActor(alice)
+	uBob := UserTaskActor(bob)
+
+	t1, notifs1, err := st.CreateTaskWithNotification(ctx, uAlice, CreateTaskInput{
+		RoomID: room.ID,
+		Title:  "First chore",
+		Asked:  &TaskActorRef{Kind: "user", ID: bob.ID},
+		Goal:   &TaskGoalInput{Outcome: "Done", Criteria: []TaskCriterionInput{{Name: "ok", Text: "Checked"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notifs1) != 1 {
+		t.Fatalf("expected 1 notification for t1, got %d", len(notifs1))
+	}
+	t2, notifs2, err := st.CreateTaskWithNotification(ctx, uAlice, CreateTaskInput{
+		RoomID: room.ID,
+		Title:  "Second chore",
+		Asked:  &TaskActorRef{Kind: "user", ID: bob.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notifs2) != 1 {
+		t.Fatalf("expected 1 notification for t2, got %d", len(notifs2))
+	}
+
+	cnt, err := st.CountUnreadNotifications(ctx, bob.ID)
+	if err != nil || cnt != 2 {
+		t.Fatalf("unread before finish: got %d err=%v, want 2", cnt, err)
+	}
+
+	// Bob promises, hands in, and Alice passes t1 -> finished.
+	t1, err = st.PromiseTask(ctx, uBob, t1.ID, "On it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err = st.SubmitTaskHandin(ctx, uBob, t1.ID, TaskHandinInput{
+		Answers: []TaskHandinAnswerInput{{Criterion: "ok", Answer: "Done", Evidence: "Verified"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err = st.CheckTask(ctx, uAlice, t1.ID, TaskCheckInput{
+		Rev:           t1.Rev,
+		GoalVersion:   t1.GoalVersion,
+		HandinVersion: t1.HandinVersion,
+		Verdict:       "passed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t1.State != "finished" {
+		t.Fatalf("expected finished state, got %q", t1.State)
+	}
+
+	// Finishing t1 must mark ONLY t1's bell line read, leaving t2 unread.
+	cnt, err = st.CountUnreadNotifications(ctx, bob.ID)
+	if err != nil || cnt != 1 {
+		t.Fatalf("unread after finishing t1: got %d err=%v, want 1", cnt, err)
+	}
+
+	// Deleting t2 clears t2's bell line too.
+	if _, err := st.DeleteTask(ctx, uAlice, t2.ID); err != nil {
+		t.Fatal(err)
+	}
+	cnt, err = st.CountUnreadNotifications(ctx, bob.ID)
+	if err != nil || cnt != 0 {
+		t.Fatalf("unread after deleting t2: got %d err=%v, want 0", cnt, err)
+	}
+}
