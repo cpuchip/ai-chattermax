@@ -1786,7 +1786,7 @@ async function uploadWithRetry(file: File, roomId: string, idempotencyKey: strin
 async function uploadSinglePrepared(item: PreparedPhoto, roomId: string, idempotencyKey: string) {
   ensureRoomBuckets(roomId)
   const res = await uploadWithRetry(item.file, roomId, idempotencyKey)
-  if (!actions.isChannelLive(roomId)) {
+  if (actions.isChannelGone(roomId)) {
     for (const att of res.attachments) {
       actions.removeFile(att.id).catch(() => { /* best effort */ })
     }
@@ -1820,12 +1820,12 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
   try {
     // Upload each file in its own request pinned to the channel chosen when picking.
     for (const rawFile of files) {
-      if (!actions.isChannelLive(roomId)) {
+      if (actions.isChannelGone(roomId)) {
         actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
         break
       }
       const item = await preparePhotoForUpload(rawFile)
-      if (!actions.isChannelLive(roomId)) {
+      if (actions.isChannelGone(roomId)) {
         actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
         break
       }
@@ -1833,7 +1833,7 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
       try {
         await uploadSinglePrepared(item, roomId, idempotencyKey)
       } catch (e: unknown) {
-        if (!actions.isChannelLive(roomId)) {
+        if (actions.isChannelGone(roomId)) {
           actions.noteClosedPlaceInFlight(roomId, "Your upload was not sent because you're no longer in this channel.")
           break
         }
@@ -1896,7 +1896,7 @@ async function sendOriginalPending(attId: string) {
   uploadErrorByRoom.value = { ...uploadErrorByRoom.value, [targetRoomId]: '' }
   try {
     const res = await actions.uploadFiles([orig], targetRoomId, origKey)
-    if (!actions.isChannelLive(targetRoomId)) {
+    if (actions.isChannelGone(targetRoomId)) {
       for (const att of res.attachments) {
         actions.removeFile(att.id).catch(() => { /* best effort */ })
       }
@@ -1970,7 +1970,7 @@ function performSubmit(expectedCh?: string) {
     return
   }
   const ch = activeChannelId.value
-  if (!ch || (expectedCh && ch !== expectedCh) || state.closedPlace?.channelId === ch) return
+  if (!ch || (expectedCh && ch !== expectedCh) || actions.isChannelGone(ch)) return
   if (taRef.value && taRef.value.value !== text.value) {
     text.value = taRef.value.value
   }

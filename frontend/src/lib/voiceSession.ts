@@ -408,11 +408,7 @@ function ensureController(): VoiceController {
           voiceState.canRetry = false
         }
 
-        if (
-          !ev.target.cardKey &&
-          (state.closedPlace?.channelId === ev.target.channelId ||
-            (!actions.isChannelLive(ev.target.channelId) && currentActiveChannel() !== ev.target.channelId))
-        ) {
+        if (!ev.target.cardKey && actions.isChannelGone(ev.target.channelId)) {
           actions.noteClosedPlaceDraft(ev.target.channelId, text, Boolean(ev.target.threadRootId))
           actions.noteClosedPlaceInFlight(
             ev.target.channelId,
@@ -549,17 +545,19 @@ function maybeStartCountdown(target: VoicePressTarget, spokenText: string, hasSu
     }
     if (!target.cardKey) {
       const channelGone =
-        state.closedPlace?.channelId === target.channelId ||
+        actions.isChannelGone(target.channelId) ||
         currentActiveChannel() !== target.channelId ||
         (Boolean(target.threadRootId) &&
           (state.activeThread?.roomId !== target.channelId || state.activeThread?.rootId !== target.threadRootId))
       if (channelGone) {
-        actions.noteClosedPlaceInFlight(
-          target.channelId,
-          state.closedPlace?.kind === 'dm-deleted'
-            ? 'Your spoken message was not sent because this conversation was deleted.'
-            : "Your spoken message was not sent because you're no longer in this channel.",
-        )
+        if (actions.isChannelGone(target.channelId)) {
+          actions.noteClosedPlaceInFlight(
+            target.channelId,
+            state.closedPlace?.kind === 'dm-deleted'
+              ? 'Your spoken message was not sent because this conversation was deleted.'
+              : "Your spoken message was not sent because you're no longer in this channel.",
+          )
+        }
         return
       }
     }
