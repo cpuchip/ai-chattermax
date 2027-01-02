@@ -1303,11 +1303,9 @@ input, textarea, select { font-family: inherit; }
     justify-content: center;
   }
 }
-.cm-mobile-usage { display: none; }
 @media (max-width: 760px) {
   .cm-roomhead.cm-mobile-hide { display: none; }
   .cm-roomhead .cm-mobile-hide { display: none; }
-  .cm-mobile-usage { display: none; }
 }
 .cm-topbar .cm-iconbtn.cm-mobile-pins { display: none; }
 @media (max-width: 760px) {
@@ -1766,6 +1764,7 @@ input, textarea, select { font-family: inherit; }
 .cm-quote-txt.deleted {
   font-style: italic;
   color: var(--ship-text-muted);
+  padding-right: 4px;
 }
 .cm-more-pop {
   position: absolute;
@@ -2885,7 +2884,9 @@ input, textarea, select { font-family: inherit; }
 .cm-att-banner.err { background: rgba(185, 28, 28, 0.28); border: 1px solid var(--ship-danger); color: #fecaca; }
 .cm-att-x {
   background: transparent; border: 0; color: inherit; cursor: pointer;
-  min-width: 32px; min-height: 32px; font-weight: 700;
+  min-width: 44px; min-height: 44px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none;
 }
 .cm-att-pending {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 6px;

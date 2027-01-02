@@ -277,15 +277,6 @@ onUnmounted(() => {
       </div>
 
       <button
-        v-if="state.ui.view === 'chat' && room && !dm"
-        type="button"
-        class="cm-iconbtn cm-mobile-usage"
-        :aria-expanded="state.ui.workPanelOpen"
-        :aria-label="roomSettingsLabel"
-        :title="roomSettingsLabel"
-        @click="actions.toggleWorkPanel()"
-      >📊</button>
-      <button
         v-if="state.ui.view === 'chat' && state.currentRoomId && !state.currentDMId"
         type="button"
         class="cm-iconbtn cm-bell cm-mobile-pins"
