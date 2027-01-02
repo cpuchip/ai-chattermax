@@ -101,21 +101,29 @@ const isGrayDefaultLayout = computed(() => {
 })
 
 const isPortraitGrayLayout = computed(() =>
-  Boolean(isGrayDefaultLayout.value && isPhoneLayout.value && stageViewport.value.width < stageViewport.value.height),
+  Boolean(
+    isGrayDefaultLayout.value &&
+    isPhoneLayout.value &&
+    stageViewport.value.width <= stageViewport.value.height * 1.15,
+  ),
 )
 
 const isCompactLandscapeGray = computed(() =>
   Boolean(isGrayDefaultLayout.value && !isPortraitGrayLayout.value && camState.value.scale < 0.3),
 )
 
+const activeAgentCount = computed(() =>
+  props.room.peopleOnly ? 0 : here.value.filter((p) => p.kind === 'persona' && !p.paused).length,
+)
+
 const sceneDef = computed<SceneDefinition>(() => {
   const saved = sceneData.value?.scene
   if (!saved) {
-    return isPortraitGrayLayout.value ? defaultPortraitGrayRoomScene() : defaultRoomScene()
+    return isPortraitGrayLayout.value ? defaultPortraitGrayRoomScene(undefined, activeAgentCount.value) : defaultRoomScene()
   }
   if (!isGrayDefaultLayout.value) return saved
   const base = normalizeGrayRoomScene(saved)
-  return isPortraitGrayLayout.value ? defaultPortraitGrayRoomScene(base) : base
+  return isPortraitGrayLayout.value ? defaultPortraitGrayRoomScene(base, activeAgentCount.value) : base
 })
 const layerStatuses = computed<SceneLayerStatus[]>(() => sceneData.value?.layerStatuses ?? [])
 const sceneTablesList = computed<SceneTableSummary[]>(() => sceneData.value?.tables ?? [])
@@ -518,11 +526,41 @@ function stageSize() {
 
 let userAdjustedCamera = false
 
+function isTextFieldFocused(): boolean {
+  if (typeof document === 'undefined') return false
+  const el = document.activeElement as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable)
+}
+
+let focusOutTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearFocusOutTimer() {
+  if (focusOutTimer !== null) {
+    clearTimeout(focusOutTimer)
+    focusOutTimer = null
+  }
+}
+
+function onWindowFocusOut() {
+  clearFocusOutTimer()
+  focusOutTimer = setTimeout(() => {
+    focusOutTimer = null
+    if (isTextFieldFocused() || !stageWrapRef.value) return
+    const sz = stageSize()
+    stageViewport.value = sz
+    const refit = isGrayDefaultLayout.value ? !userAdjustedCamera : !isPhoneLayout.value
+    camCtrl?.setViewportSize(sz, refit)
+  }, 80)
+}
+
 function attachStageObserver() {
   stageRO?.disconnect()
   stageRO = null
   if (typeof ResizeObserver !== 'undefined' && stageWrapRef.value) {
     stageRO = new ResizeObserver(() => {
+      if (isTextFieldFocused()) return
       const sz = stageSize()
       stageViewport.value = sz
       const refit = isGrayDefaultLayout.value ? !userAdjustedCamera : !isPhoneLayout.value
@@ -567,6 +605,7 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('pointerup', onStagePointerUp)
     window.addEventListener('pointercancel', onStagePointerUp)
+    window.addEventListener('focusout', onWindowFocusOut)
   }
   if (showViewport.value) {
     initCamera()
@@ -576,12 +615,14 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearDragResetTimer()
+  clearFocusOutTimer()
   activePointers.clear()
   lastPinchDist = 0
   dragMoved = false
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerup', onStagePointerUp)
     window.removeEventListener('pointercancel', onStagePointerUp)
+    window.removeEventListener('focusout', onWindowFocusOut)
   }
   phoneMql?.removeEventListener?.('change', updatePhoneLayout)
   phoneMql = null
@@ -623,7 +664,9 @@ watch(
       removeConfirmOpen.value = false
       void actions.loadRoomScene(props.room.id)
     }
-    camCtrl?.setSceneSize(w, h)
+    if (!isTextFieldFocused()) {
+      camCtrl?.setSceneSize(w, h)
+    }
   },
 )
 
@@ -965,7 +1008,7 @@ const stageTransform = computed(() =>
 </script>
 
 <template>
-  <section class="cm-scene-shell" aria-label="Channel room view">
+  <section class="cm-scene-shell" :class="{ 'is-phone-room-view': isPhoneLayout && !showList }" aria-label="Channel room view">
     <header class="cm-scene-bar" :class="{ 'is-phone': isPhoneLayout }">
       <template v-if="isPhoneLayout">
         <div class="cm-scene-bar-phone">
@@ -1204,7 +1247,7 @@ const stageTransform = computed(() =>
             :data-testid="'scene-figure-' + fig.persona.id"
           >
             <span class="cm-place-title">{{ fig.persona.name }}</span>
-            <span class="cm-place-sub">
+            <span v-if="fig.persona.id !== '__more__'" class="cm-place-sub">
               <template v-if="fig.persona.paused">Paused</template>
               <template v-else-if="fig.persona.status">{{ fig.persona.status }}</template>
               <template v-else>Connected</template>

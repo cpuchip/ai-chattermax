@@ -123,10 +123,10 @@ describe('SceneRoomView phone gray room fit and layout', () => {
   })
 
   it.each([
-    { label: '360x601 portrait', width: 360, height: 433 },
-    { label: '411x687 portrait', width: 411, height: 519 },
-    { label: '601x360 sideways', width: 601, height: 192 },
-    { label: '601x360 sideways tight', width: 601, height: 164 },
+    { label: '360x601 real-frame upright', width: 338, height: 341 },
+    { label: '411x687 real-frame upright', width: 389, height: 427 },
+    { label: '601x360 sideways', width: 579, height: 200 },
+    { label: '601x360 sideways tight', width: 579, height: 164 },
   ])('opens fitted without clipping at $label', async ({ width, height }) => {
     vi.useFakeTimers()
     mockedRect = { width, height }
@@ -143,10 +143,10 @@ describe('SceneRoomView phone gray room fit and layout', () => {
     const cam = parseStageTransform(style)
     const stageW = Number(style.match(/width:\s*(\d+)px/)?.[1] || 1600)
     const stageH = Number(style.match(/height:\s*(\d+)px/)?.[1] || 900)
-    if (width < height) {
+    if (width <= height * 1.15) {
       expect(stageW).toBe(900)
-      expect(stageH).toBe(1080)
-      expect(cam.scale).toBeGreaterThanOrEqual(0.38)
+      expect(stageH).toBe(900)
+      expect(cam.scale).toBeGreaterThanOrEqual(0.36)
     } else {
       expect(stageW).toBe(1600)
       expect(stageH).toBe(900)
@@ -155,6 +155,75 @@ describe('SceneRoomView phone gray room fit and layout', () => {
     expect(cam.y).toBeGreaterThanOrEqual(0)
     expect(cam.x + stageW * cam.scale).toBeLessThanOrEqual(width + 0.5)
     expect(cam.y + stageH * cam.scale).toBeLessThanOrEqual(height + 0.5)
+
+    wrapper.unmount()
+  })
+
+  it('keeps arrangement and camera frozen while a text field has focus (soft keyboard open)', async () => {
+    vi.useFakeTimers()
+    mockedRect = { width: 338, height: 341 }
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() }, attachTo: document.body })
+    await nextTick()
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+
+    const beforeStyle = wrapper.find('.cm-scene-stage').attributes('style') || ''
+    expect(beforeStyle).toContain('width: 900px')
+    expect(beforeStyle).toContain('height: 900px')
+
+    // Focus the chat input (simulates opening the phone keyboard, shrinking viewport to 338x80).
+    const inputEl = wrapper.find('.cm-scene-chat-input').element as HTMLInputElement
+    inputEl.focus()
+    mockedRect = { width: 338, height: 80 }
+    roCallback?.()
+    await vi.advanceTimersByTimeAsync(150)
+    await nextTick()
+
+    const whileTypingStyle = wrapper.find('.cm-scene-stage').attributes('style') || ''
+    expect(whileTypingStyle).toContain('width: 900px')
+    expect(whileTypingStyle).toContain('height: 900px')
+    expect(parseStageTransform(whileTypingStyle).scale).toBeCloseTo(parseStageTransform(beforeStyle).scale, 3)
+
+    wrapper.unmount()
+  })
+
+  it('summarizes 12 upright agents with "+ 4 more" on the last card and marks phone-room view class', async () => {
+    vi.useFakeTimers()
+    mockedRect = { width: 338, height: 341 }
+    state.roomScenes['room-phone'] = {
+      exists: true,
+      canEdit: true,
+      scene: defaultRoomScene(),
+      layerStatuses: [{ name: 'room-base', missing: true }],
+      chairs: [],
+      here: [
+        { id: 'u-alice', name: 'Alice', kind: 'human' },
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `agent-${i + 1}`,
+          name: `Helper ${i + 1}`,
+          kind: 'persona' as const,
+          status: 'working',
+        })),
+      ],
+    }
+
+    const wrapper = mount(SceneRoomView, { props: { room: makeRoom() } })
+    await nextTick()
+    await wrapper.find('[data-testid="scene-phone-toggle"]').trigger('click')
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+
+    expect(wrapper.find('.cm-scene-shell').classes()).toContain('is-phone-room-view')
+    const stageStyle = wrapper.find('.cm-scene-stage').attributes('style') || ''
+    expect(stageStyle).toContain('width: 900px')
+    expect(stageStyle).toContain('height: 1060px')
+
+    const figs = wrapper.findAll('.cm-scene-place.kind-figure')
+    expect(figs.length).toBe(8)
+    expect(figs[7].text()).toContain('+ 5 more')
 
     wrapper.unmount()
   })

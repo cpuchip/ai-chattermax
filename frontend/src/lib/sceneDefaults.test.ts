@@ -197,10 +197,10 @@ describe('defaultRoomScene gray-room geometry', () => {
     expect(normalizeGrayRoomScene(movedChair)).toBe(movedChair)
   })
 
-  it('builds a tall portrait gray-room arrangement with zero overlaps and room for 9 people', () => {
+  it('builds a nearly-square upright gray room (900x900) that grows downwards for >4 agents and summarizes 9+ agents without overlapping chairs', () => {
     const portrait = defaultPortraitGrayRoomScene()
     expect(portrait.width).toBe(900)
-    expect(portrait.height).toBe(1080)
+    expect(portrait.height).toBe(900)
     const visiblePlaces = portrait.places.filter((p) => !isPropFigure(p))
     for (let i = 0; i < visiblePlaces.length; i++) {
       const a = visiblePlaces[i]
@@ -213,30 +213,44 @@ describe('defaultRoomScene gray-room geometry', () => {
       }
     }
 
-    const agents: ScenePerson[] = Array.from({ length: 8 }, (_, idx) => ({
-      id: `a-${idx + 1}`,
-      name: `Helper ${idx + 1}`,
-      kind: 'persona',
-      status: 'working',
-    }))
-    const figs = resolveVisibleFigures(
-      portrait.places,
-      [{ id: 'u-1', name: 'Alice', kind: 'human' }, ...agents],
-      new Map(),
-      new Set(),
-      portrait.width,
-      portrait.height,
-    )
-    expect(figs.length).toBe(8)
-    const staticVisible = portrait.places.filter((p) => p.kind !== 'figure')
-    for (let i = 0; i < figs.length; i++) {
-      const fp = figs[i].place
-      expect(fp.y + fp.h).toBeLessThanOrEqual(932)
-      for (const s of staticVisible) {
-        expect(overlapArea(fp, s), `${fp.name} overlaps ${s.name}`).toBe(0)
+    const portraitTall = defaultPortraitGrayRoomScene(undefined, 8)
+    expect(portraitTall.width).toBe(900)
+    expect(portraitTall.height).toBe(1060)
+
+    const makeAgents = (n: number): ScenePerson[] =>
+      Array.from({ length: n }, (_, idx) => ({
+        id: `a-${idx + 1}`,
+        name: `Helper ${idx + 1}`,
+        kind: 'persona',
+        status: 'working',
+      }))
+
+    for (const count of [4, 8, 12, 14]) {
+      const sc = defaultPortraitGrayRoomScene(undefined, count)
+      const figs = resolveVisibleFigures(
+        sc.places,
+        [{ id: 'u-1', name: 'Alice', kind: 'human' }, ...makeAgents(count)],
+        new Map(),
+        new Set(),
+        sc.width,
+        sc.height,
+      )
+      if (count <= 8) {
+        expect(figs.length).toBe(count)
+      } else {
+        expect(figs.length).toBe(8)
+        expect(figs[7].persona.name).toBe(`+ ${count - 7} more`)
       }
-      for (let j = i + 1; j < figs.length; j++) {
-        expect(overlapArea(fp, figs[j].place), `${fp.name} overlaps ${figs[j].place.name}`).toBe(0)
+      const staticVisible = sc.places.filter((p) => p.kind !== 'figure')
+      for (let i = 0; i < figs.length; i++) {
+        const fp = figs[i].place
+        expect(fp.y + fp.h).toBeLessThanOrEqual(sc.height - 150)
+        for (const s of staticVisible) {
+          expect(overlapArea(fp, s), `${count} agents: ${fp.name} overlaps ${s.name}`).toBe(0)
+        }
+        for (let j = i + 1; j < figs.length; j++) {
+          expect(overlapArea(fp, figs[j].place), `${count} agents: ${fp.name} overlaps ${figs[j].place.name}`).toBe(0)
+        }
       }
     }
   })

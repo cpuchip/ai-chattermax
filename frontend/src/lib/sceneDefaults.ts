@@ -68,38 +68,41 @@ export function defaultRoomScene(): SceneDefinition {
   }
 }
 
-// Tall 900 x 1080 portrait display arrangement for the unpainted default gray room
-// on narrow upright phone screens. Chosen at display time by viewport shape and
-// never saved over the room's stored 1600 x 900 scene.
-export function defaultPortraitGrayRoomScene(source?: SceneDefinition): SceneDefinition {
+// Upright gray-room display arrangement for narrow/nearly-square phone viewports.
+// Starts at 900 x 900 for up to 4 connected agents and grows downwards to 900 x 1060
+// only when more than 4 agents are present so a second 4-card figure row sits clear
+// above the bottom zoom controls. Chosen by viewport shape at display time and never
+// saved over the room's stored 1600 x 900 scene.
+export function defaultPortraitGrayRoomScene(source?: SceneDefinition, agentCount = 0): SceneDefinition {
+  const height = agentCount > 4 ? 1060 : 900
   const portraitPlaces: ScenePlace[] = [
-    { name: 'window', kind: 'window', x: 20, y: 10, w: 860, h: 68, z: 5, label: 'Window' },
-    { name: 'table-pictures', kind: 'table', x: 20, y: 88, w: 205, h: 108, z: 10, label: 'Pictures', open: false },
-    { name: 'table-ideas', kind: 'table', x: 238, y: 88, w: 205, h: 108, z: 10, label: 'Ideas', open: true },
-    { name: 'table-building', kind: 'table', x: 457, y: 88, w: 205, h: 108, z: 10, label: 'Building', open: true },
-    { name: 'table-sound', kind: 'table', x: 675, y: 88, w: 205, h: 108, z: 10, label: 'Sound', open: false },
-    { name: 'work-over-console', kind: 'console', x: 20, y: 206, w: 274, h: 92, z: 16, label: 'Work display' },
-    { name: 'console', kind: 'console', x: 313, y: 206, w: 274, h: 92, z: 15, label: 'Console' },
-    { name: 'standing-place', kind: 'floor', x: 606, y: 206, w: 274, h: 92, z: 12, label: 'Standing place' },
-    { name: 'chair-3', kind: 'chair', x: 20, y: 310, w: 420, h: 204, z: 22, label: 'Chair 3' },
-    { name: 'chair-4', kind: 'chair', x: 460, y: 310, w: 420, h: 204, z: 22, label: 'Chair 4' },
-    { name: 'chair-1', kind: 'chair', x: 20, y: 526, w: 420, h: 204, z: 24, label: 'Chair 1' },
-    { name: 'chair-2', kind: 'chair', x: 460, y: 526, w: 420, h: 204, z: 24, label: 'Chair 2' },
-    { name: 'figure-1', kind: 'figure', x: 20, y: 742, w: 205, h: 88, z: 18, label: 'Figure 1' },
-    { name: 'figure-2', kind: 'figure', x: 238, y: 742, w: 205, h: 88, z: 18, label: 'Figure 2' },
-    { name: 'figure-3', kind: 'figure', x: 457, y: 742, w: 205, h: 88, z: 18, label: 'Figure 3' },
-    { name: 'figure-4', kind: 'figure', x: 675, y: 742, w: 205, h: 88, z: 18, label: 'Figure 4' },
-    { name: 'figure-5', kind: 'figure', x: 20, y: 840, w: 205, h: 88, z: 18, label: 'Figure 5' },
-    { name: 'shelf', kind: 'figure', x: 20, y: 945, w: 90, h: 44, z: 14, label: 'Shelf' },
-    { name: 'kettle', kind: 'figure', x: 20, y: 1000, w: 90, h: 60, z: 14, label: 'Kettle' },
-    { name: 'intercom', kind: 'figure', x: 380, y: 960, w: 90, h: 90, z: 14, label: 'Intercom' },
+    { name: 'window', kind: 'window', x: 16, y: 8, w: 868, h: 58, z: 5, label: 'Window' },
+    { name: 'table-pictures', kind: 'table', x: 16, y: 72, w: 208, h: 136, z: 10, label: 'Pictures', open: false },
+    { name: 'table-ideas', kind: 'table', x: 236, y: 72, w: 208, h: 136, z: 10, label: 'Ideas', open: true },
+    { name: 'table-building', kind: 'table', x: 456, y: 72, w: 208, h: 136, z: 10, label: 'Building', open: true },
+    { name: 'table-sound', kind: 'table', x: 676, y: 72, w: 208, h: 136, z: 10, label: 'Sound', open: false },
+    { name: 'work-over-console', kind: 'console', x: 16, y: 214, w: 281, h: 64, z: 16, label: 'Work display' },
+    { name: 'console', kind: 'console', x: 309, y: 214, w: 282, h: 64, z: 15, label: 'Console' },
+    { name: 'standing-place', kind: 'floor', x: 603, y: 214, w: 281, h: 64, z: 12, label: 'Standing place' },
+    { name: 'chair-3', kind: 'chair', x: 16, y: 286, w: 428, h: 176, z: 22, label: 'Chair 3' },
+    { name: 'chair-4', kind: 'chair', x: 456, y: 286, w: 428, h: 176, z: 22, label: 'Chair 4' },
+    { name: 'chair-1', kind: 'chair', x: 16, y: 470, w: 428, h: 176, z: 24, label: 'Chair 1' },
+    { name: 'chair-2', kind: 'chair', x: 456, y: 470, w: 428, h: 176, z: 24, label: 'Chair 2' },
+    { name: 'figure-1', kind: 'figure', x: 16, y: 654, w: 208, h: 86, z: 18, label: 'Figure 1' },
+    { name: 'figure-2', kind: 'figure', x: 236, y: 654, w: 208, h: 86, z: 18, label: 'Figure 2' },
+    { name: 'figure-3', kind: 'figure', x: 456, y: 654, w: 208, h: 86, z: 18, label: 'Figure 3' },
+    { name: 'figure-4', kind: 'figure', x: 676, y: 654, w: 208, h: 86, z: 18, label: 'Figure 4' },
+    { name: 'figure-5', kind: 'figure', x: 16, y: 748, w: 208, h: 86, z: 18, label: 'Figure 5' },
+    { name: 'shelf', kind: 'figure', x: 16, y: height - 110, w: 90, h: 40, z: 14, label: 'Shelf' },
+    { name: 'kettle', kind: 'figure', x: 16, y: height - 64, w: 90, h: 52, z: 14, label: 'Kettle' },
+    { name: 'intercom', kind: 'figure', x: 350, y: height - 96, w: 90, h: 84, z: 14, label: 'Intercom' },
   ]
 
   if (!source) {
     return {
       version: 1,
       width: 900,
-      height: 1080,
+      height,
       layers: [{ name: 'room-base', file: '', z: 1 }],
       places: portraitPlaces,
     }
@@ -111,7 +114,7 @@ export function defaultPortraitGrayRoomScene(source?: SceneDefinition): SceneDef
   return {
     ...source,
     width: 900,
-    height: 1080,
+    height,
     places: source.places.map((p) => {
       const mapped = byName.get(p.name)
       if (!mapped || mapped.kind !== p.kind) return p
@@ -219,27 +222,28 @@ function rectsOverlap(a: BoxRect, b: BoxRect, pad = 0): boolean {
   )
 }
 
+function isUprightGraySceneSize(sceneW: number, sceneH: number): boolean {
+  return sceneW === 900 && (sceneH === 900 || sceneH === 1060)
+}
+
 function findOverflowSlot(
   obstacles: BoxRect[],
   sceneW: number,
   sceneH: number,
-  overflowIdx: number,
-): BoxRect {
-  const isPortrait = sceneW === 900 && sceneH === 1080
-  const slotW = isPortrait ? 205 : Math.min(150, Math.max(72, Math.round(sceneW * 0.095)))
-  const slotH = isPortrait ? 88 : Math.min(150, Math.max(90, Math.round(sceneH * 0.165)))
+): BoxRect | null {
+  const isUpright = isUprightGraySceneSize(sceneW, sceneH)
+  const slotW = isUpright ? 208 : Math.min(150, Math.max(72, Math.round(sceneW * 0.095)))
+  const slotH = isUpright ? 86 : Math.min(150, Math.max(90, Math.round(sceneH * 0.165)))
   const margin = 12
-  const pad = isPortrait ? 8 : 12
+  const pad = isUpright ? 8 : 12
 
   // Preferred open-room positions keep the bottom-right clear of phone zoom controls
-  // until all left, upper, and inner spots are filled.
-  const preferred: Array<[number, number]> = isPortrait
+  // and never touch chairs or tables.
+  const preferred: Array<[number, number]> = isUpright
     ? [
-        [238, 840],
-        [457, 840],
-        [675, 840],
-        [20, 940],
-        [238, 940],
+        [236, 748],
+        [456, 748],
+        [676, 748],
       ]
     : [
         [12, 215],
@@ -253,9 +257,10 @@ function findOverflowSlot(
         [1275, 725],
       ]
 
+  const maxBottom = isUpright ? sceneH - 200 : sceneH - margin
   for (const [px, py] of preferred) {
     const cand: BoxRect = { x: px, y: py, w: slotW, h: slotH }
-    if (cand.x < 0 || cand.y < 0 || cand.x + cand.w > sceneW || cand.y + cand.h > sceneH) {
+    if (cand.x < 0 || cand.y < 0 || cand.x + cand.w > sceneW || cand.y + cand.h > maxBottom) {
       continue
     }
     if (!obstacles.some((o) => rectsOverlap(cand, o, pad))) {
@@ -263,7 +268,11 @@ function findOverflowSlot(
     }
   }
 
-  // General non-overlapping grid scan for custom room dimensions or very large groups.
+  // In the upright gray layout, cap cleanly at the two figure rows so overflow
+  // collapses into a "+ N more" card instead of encroaching on chairs or controls.
+  if (isUpright) return null
+
+  // General non-overlapping grid scan for custom room dimensions.
   const stepX = Math.max(24, Math.floor((slotW + pad) / 2))
   const stepY = Math.max(24, Math.floor((slotH + pad) / 2))
   for (let y = margin; y + slotH <= sceneH - margin; y += stepY) {
@@ -275,15 +284,13 @@ function findOverflowSlot(
     }
   }
 
-  // Last resort if the room is completely packed.
-  const startX = Math.max(margin, Math.min(sceneW - slotW - margin, margin + overflowIdx * (slotW + pad)))
-  const startY = Math.max(margin, Math.min(sceneH - slotH - margin, Math.round(sceneH * 0.28)))
-  return { x: startX, y: startY, w: slotW, h: slotH }
+  return null
 }
 
 // Match only REALLY connected personas to figure places. Disconnected agents
 // never appear. Connected agents without a painted figure receive a gray figure
-// box with their name.
+// box with their name. When no non-overlapping figure slots remain, the last
+// gray card summarizes the remaining count as "+ N more".
 export function resolveVisibleFigures(
   places: ScenePlace[],
   here: ScenePerson[],
@@ -314,7 +321,8 @@ export function resolveVisibleFigures(
   let genericIdx = 0
   let overflowIdx = 0
 
-  for (const agent of connectedAgents) {
+  for (let idx = 0; idx < connectedAgents.length; idx++) {
+    const agent = connectedAgents[idx]
     const dedicated = byPersona.get(agent.id)
     if (dedicated) {
       const layerName = dedicated.layer || ''
@@ -333,7 +341,25 @@ export function resolveVisibleFigures(
 
     let spot = genericSpots[genericIdx++]
     if (!spot) {
-      const slot = findOverflowSlot(obstacles, sceneW, sceneH, overflowIdx)
+      const slot = findOverflowSlot(obstacles, sceneW, sceneH)
+      if (!slot) {
+        // Collapse this agent and all remaining agents into the last gray figure card.
+        const remaining = connectedAgents.length - idx
+        const lastIdx = out.length - 1
+        if (lastIdx >= 0 && !out[lastIdx].painted) {
+          const totalHidden = remaining + 1
+          const summaryLabel = `+ ${totalHidden} more`
+          const prev = out[lastIdx]
+          out[lastIdx] = {
+            key: 'fig-more',
+            persona: { id: '__more__', name: summaryLabel, kind: 'persona' },
+            place: { ...prev.place, label: summaryLabel },
+            painted: false,
+            layerName: '',
+          }
+        }
+        break
+      }
       overflowIdx++
       spot = {
         name: `agent-gray-${overflowIdx}`,
