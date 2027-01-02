@@ -14,7 +14,7 @@ function kindTag(kind: string): string {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') actions.openChat()
+  if (e.key === 'Escape' && !e.defaultPrevented) actions.openChat()
 }
 onMounted(() => window.addEventListener('keydown', onKey))
 onUnmounted(() => window.removeEventListener('keydown', onKey))

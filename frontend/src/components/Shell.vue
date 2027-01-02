@@ -171,6 +171,20 @@ function onGlobalKeydown(e: KeyboardEvent) {
     callScreenExpanded.value = false
     return
   }
+  if (
+    e.key === 'Escape' &&
+    !e.defaultPrevented &&
+    state.ui.drawer &&
+    !channelMenuOpen.value &&
+    !state.ui.switcherOpen &&
+    !state.ui.searchOpen &&
+    !state.activePicture &&
+    !state.shipOpen
+  ) {
+    e.preventDefault()
+    state.ui.drawer = false
+    return
+  }
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return
   const key = e.key.toLowerCase()
   if (key === 'k' && !e.shiftKey) {
