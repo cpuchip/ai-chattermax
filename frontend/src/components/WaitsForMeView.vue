@@ -50,8 +50,17 @@ const sections = computed(() => [
   },
 ])
 
+const AGE_TICK_MS = 15_000
+const nowMs = ref(Date.now())
+let ageTimer: ReturnType<typeof setInterval> | null = null
+
+function tickAgeClock() {
+  if (typeof document !== 'undefined' && document.hidden) return
+  nowMs.value = Date.now()
+}
+
 function ageOf(iso: string): string {
-  const ms = Math.max(0, Date.now() - Date.parse(iso))
+  const ms = Math.max(0, nowMs.value - Date.parse(iso))
   const mins = Math.floor(ms / 60000)
   if (mins < 1) return 'now'
   if (mins < 60) return `${mins}m`
@@ -182,6 +191,11 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  nowMs.value = Date.now()
+  ageTimer = setInterval(tickAgeClock, AGE_TICK_MS)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', tickAgeClock)
+  }
   if (state.openFocusCardId) {
     void resolveFocusCard()
   }
@@ -189,6 +203,13 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
+  if (ageTimer !== null) {
+    clearInterval(ageTimer)
+    ageTimer = null
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', tickAgeClock)
+  }
 })
 
 const hasAny = computed(() =>
