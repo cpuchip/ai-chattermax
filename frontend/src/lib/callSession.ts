@@ -880,12 +880,12 @@ export async function joinCall(roomId: string, roomName: string, opts?: { joinAn
     return
   }
 
-  clearJoinDialogTimer()
   if (seq !== joinSeq) {
     // User hung up while join HTTP was in flight.
     void api.leaveCall(roomId, joinRes.ticketId).catch(() => {})
     return
   }
+  clearJoinDialogTimer()
 
   callState.status = 'connecting'
   callState.ticketId = joinRes.ticketId

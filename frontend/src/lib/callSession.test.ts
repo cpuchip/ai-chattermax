@@ -783,4 +783,52 @@ describe('callSession pure logic', () => {
     expect(callState.micOn).toBe(true)
     expect(callState.error).toBe('')
   })
+
+  it('late joinCall response from a cancelled attempt does not clear the newer Joining dialog', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveFirst!: (v: Awaited<ReturnType<typeof api.joinCall>>) => void
+      let resolveSecond!: (v: Awaited<ReturnType<typeof api.joinCall>>) => void
+      const firstJoin = new Promise<Awaited<ReturnType<typeof api.joinCall>>>((res) => { resolveFirst = res })
+      const secondJoin = new Promise<Awaited<ReturnType<typeof api.joinCall>>>((res) => { resolveSecond = res })
+      vi.spyOn(api, 'joinCall')
+        .mockImplementationOnce(() => firstJoin)
+        .mockImplementationOnce(() => secondJoin)
+      vi.spyOn(api, 'leaveCall').mockResolvedValue({ roomId: 'r-1', active: false, participants: [], maxParticipants: 4 })
+
+      const p1 = joinCall('r-1', 'porch')
+      await hangUp()
+      const p2 = joinCall('r-2', 'kitchen')
+
+      // Advance past 400ms so the second join's "Joining #kitchen..." dialog is visible
+      vi.advanceTimersByTime(450)
+      expect(callState.status).toBe('quieting')
+      expect(callState.joinDialogVisible).toBe(true)
+
+      // Now the stale first join resolves late -> MUST NOT hide the second join's dialog!
+      resolveFirst({
+        token: 'tok-stale',
+        roomName: 'call-r-1',
+        ticketId: 'jti-stale',
+        iceServers: [],
+        state: { roomId: 'r-1', active: true, participants: [], maxParticipants: 4 },
+      })
+      await p1
+      expect(callState.status).toBe('quieting')
+      expect(callState.joinDialogVisible).toBe(true)
+
+      // Clean up second join
+      resolveSecond({
+        token: 'tok-2',
+        roomName: 'call-r-2',
+        ticketId: 'jti-2',
+        iceServers: [],
+        state: { roomId: 'r-2', active: true, participants: [{ userId: 'u-alice', displayName: 'Alice' }], maxParticipants: 4 },
+      })
+      await p2
+      expect(callState.joinDialogVisible).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
