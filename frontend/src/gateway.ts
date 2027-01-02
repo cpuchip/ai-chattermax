@@ -37,6 +37,7 @@ export interface GatewayHandlers {
   onRoomUpdated?: (channel: string, roomKind: 'people' | 'working', workingUntil?: string, workingPaused?: boolean, stops?: RoomStop[], workingPausedOrphan?: boolean, workRev?: number, peopleOnly?: boolean) => void
   onRoomAdded?: (room: Room) => void
   onDMAdded?: (dm: DMSummary, hasUnread: boolean) => void
+  onDMDeleted?: (dmId: string) => void
   onRoomUnread?: (serverId: string, channel: string, op: 'add' | 'remove', messageNum: number) => void
   onRoomRead?: (serverId: string, channel: string, lastReadNum: number, lastReadId: string, unreadCount: number, countedToNum: number) => void
   onUnsubscribed?: (channel: string) => void
@@ -204,6 +205,10 @@ export class Gateway {
   subscribe(channel: string) {
     this.subs.add(channel)
     this.rawSubscribe(channel)
+  }
+
+  unsubscribe(channel: string) {
+    this.subs.delete(channel)
   }
 
   send(channel: string, body: string, attachmentIds?: string[], gifs?: GifSendItem[], opts?: { replyTo?: string; threadRootId?: string; echo?: boolean; spoken?: boolean; aboutCardId?: string }) {
@@ -425,6 +430,11 @@ export class Gateway {
       case 'dm.added':
         if (f.dm && typeof f.dm.id === 'string') {
           this.handlers.onDMAdded?.(f.dm as DMSummary, Boolean(f.hasUnread))
+        }
+        break
+      case 'dm.deleted':
+        if (typeof f.dmId === 'string' && f.dmId) {
+          this.handlers.onDMDeleted?.(f.dmId)
         }
         break
       case 'room.unread':

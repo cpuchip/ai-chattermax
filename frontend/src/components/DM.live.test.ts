@@ -418,4 +418,42 @@ describe('First-time DM live push and unread badge', () => {
     }])
     expect(Boolean(state.dmHasUnreadDot['dm-a'])).toBe(true)
   })
+
+  it('Gateway parses dm.deleted and removes the DM live without a reload, leaving it safely if currently open', async () => {
+    const onDMDeleted = vi.fn()
+    const gw = new Gateway({ onDMDeleted })
+    const handle = (gw as unknown as { handle: (raw: string) => void }).handle.bind(gw)
+    handle(JSON.stringify({
+      type: 'dm.deleted',
+      dmId: 'dm-alice',
+    }))
+    expect(onDMDeleted).toHaveBeenCalledTimes(1)
+    expect(onDMDeleted).toHaveBeenCalledWith('dm-alice')
+
+    state.dms = [
+      { id: 'dm-alice', kind: 'user_user', otherId: 'u-alice', otherName: 'Alice', otherKind: 'human' },
+      { id: 'dm-cora', kind: 'user_user', otherId: 'u-cora', otherName: 'Cora', otherKind: 'human' },
+    ]
+    state.dmUnread['dm-alice'] = 3
+    state.dmHasUnreadDot['dm-alice'] = true
+    actions.selectDM('dm-alice')
+
+    const sb = mount(Sidebar)
+    await flushPromises()
+    expect(sb.text()).toContain('Alice')
+    expect(sb.text()).toContain('Cora')
+
+    actions.applyDMDeleted('dm-alice')
+    await flushPromises()
+
+    expect(state.dms.map((d) => d.id)).toEqual(['dm-cora'])
+    expect(state.dmUnread['dm-alice']).toBeUndefined()
+    expect(state.dmHasUnreadDot['dm-alice']).toBeUndefined()
+    expect(state.currentDMId).toBe('')
+    expect(state.currentRoomId).toBe('room-porch')
+    expect(sb.text()).not.toContain('Alice')
+    expect(sb.text()).toContain('Cora')
+
+    sb.unmount()
+  })
 })

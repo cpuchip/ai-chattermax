@@ -113,12 +113,27 @@ func TestDMLivePushToRecipientAndIsolation(t *testing.T) {
 		}
 	}
 
-	// 3. Alice deletes the DM, then Bob opens a fresh DM with Alice and sends a message.
+	// 3. Alice deletes the DM -> both participants receive dm.deleted live, outsider Cora gets zero,
+	//    then Bob opens a fresh DM with Alice and sends a message.
 	delResp := doLockedReq(t, srv, http.MethodDelete, "/api/dms/"+opened.ID, aliceTok, "", "", "", "")
 	if delResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete DM status=%d", delResp.StatusCode)
 	}
 	delResp.Body.Close()
+
+	bobDelFrame := bobWS.waitType(t, "dm.deleted", 3*time.Second)
+	if bobDelFrame["dmId"] != opened.ID {
+		t.Fatalf("unexpected bob dm.deleted: %+v", bobDelFrame)
+	}
+	aliceDelFrame := aliceWS.waitType(t, "dm.deleted", 3*time.Second)
+	if aliceDelFrame["dmId"] != opened.ID {
+		t.Fatalf("unexpected alice dm.deleted: %+v", aliceDelFrame)
+	}
+	for _, f := range coraWS.drain(250 * time.Millisecond) {
+		if f["type"] == "dm.deleted" {
+			t.Fatalf("outsider Cora received dm.deleted: %+v", f)
+		}
+	}
 
 	reopenBody := fmt.Sprintf(`{"kind":"user_user","serverId":%q,"userId":%q}`, sv.ID, alice.ID)
 	reResp := doLockedReq(t, srv, http.MethodPost, "/api/dms", bobTok, "", "", "", reopenBody)
@@ -256,5 +271,113 @@ func TestListDMsIncludesLastMessageMetadata(t *testing.T) {
 	b3 := fetchDM(bobTok)
 	if b3["lastMessageId"] != m1.ID || b3["lastMessageNum"] != float64(m1.Num) || b3["lastMessageByOther"] != true {
 		t.Fatalf("bob after m2 deleted: got %+v, want fallback id=%s num=%d byOther=true", b3, m1.ID, m1.Num)
+	}
+}
+
+func TestDMDeletedIsolationAgentAndSignedOut(t *testing.T) {
+	st, srv, _, cleanup := setupLockedRoomsEnv(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	uniq := func(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
+
+	alice, err := st.UpsertUserBySubject(ctx, uniq("dev:alice-deliso"), "Alice", "", "")
+	if err != nil {
+		t.Fatalf("alice: %v", err)
+	}
+	bob, err := st.UpsertUserBySubject(ctx, uniq("dev:bob-deliso"), "Bob", "", "")
+	if err != nil {
+		t.Fatalf("bob: %v", err)
+	}
+	sv, err := st.CreateServer(ctx, uniq("srv-deliso"), "Iso Ship", alice.ID)
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	if err := st.AddServerMember(ctx, sv.ID, bob.ID, "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+
+	// Create an agent (persona) with an active API key and connect it to the gateway.
+	scout, err := st.CreatePersona(ctx, sv.ID, alice.ID, "scout", "Scout", "", "")
+	if err != nil {
+		t.Fatalf("create persona: %v", err)
+	}
+	if err := st.SetPersonaDMEnabled(ctx, scout.ID, true); err != nil {
+		t.Fatalf("enable persona dm: %v", err)
+	}
+	scoutKey, err := st.MintPersonaKey(ctx, scout.ID, "test-key")
+	if err != nil {
+		t.Fatalf("mint key: %v", err)
+	}
+
+	aliceTok, _ := st.CreateSession(ctx, alice.ID)
+	bobTok, _ := st.CreateSession(ctx, bob.ID)
+
+	aliceWS := dialGateway(t, srv, aliceTok, "")
+	defer aliceWS.Close()
+	bobWS := dialGateway(t, srv, bobTok, "")
+	defer bobWS.Close()
+	scoutWS := dialGateway(t, srv, "", scoutKey)
+	defer scoutWS.Close()
+
+	// Case 1: Agent in a user_persona DM hears ZERO dm.deleted frames when Alice deletes it.
+	openPersonaBody := fmt.Sprintf(`{"kind":"user_persona","serverId":%q,"personaId":%q}`, sv.ID, scout.ID)
+	resp := doLockedReq(t, srv, http.MethodPost, "/api/dms", aliceTok, "", "", "", openPersonaBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("open persona DM status=%d", resp.StatusCode)
+	}
+	var pDM struct{ ID string `json:"id"` }
+	if err := json.NewDecoder(resp.Body).Decode(&pDM); err != nil {
+		t.Fatalf("decode persona DM: %v", err)
+	}
+	resp.Body.Close()
+	_ = aliceWS.waitType(t, "dm.added", 3*time.Second)
+
+	delP := doLockedReq(t, srv, http.MethodDelete, "/api/dms/"+pDM.ID, aliceTok, "", "", "", "")
+	delP.Body.Close()
+	if delP.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete persona DM status=%d", delP.StatusCode)
+	}
+	alicePDel := aliceWS.waitType(t, "dm.deleted", 3*time.Second)
+	if alicePDel["dmId"] != pDM.ID {
+		t.Fatalf("expected alice dm.deleted for %s, got %+v", pDM.ID, alicePDel)
+	}
+	for _, f := range scoutWS.drain(250 * time.Millisecond) {
+		if f["type"] == "dm.deleted" {
+			t.Fatalf("persona Scout in DM received dm.deleted: %+v", f)
+		}
+	}
+
+	// Case 2: Bob signs out meanwhile (session deleted) while his old WS is still open -> hears ZERO dm.deleted frames.
+	openBobBody := fmt.Sprintf(`{"kind":"user_user","serverId":%q,"userId":%q}`, sv.ID, bob.ID)
+	resp2 := doLockedReq(t, srv, http.MethodPost, "/api/dms", aliceTok, "", "", "", openBobBody)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("open user DM status=%d", resp2.StatusCode)
+	}
+	var uDM struct{ ID string `json:"id"` }
+	if err := json.NewDecoder(resp2.Body).Decode(&uDM); err != nil {
+		t.Fatalf("decode user DM: %v", err)
+	}
+	resp2.Body.Close()
+	_ = aliceWS.waitType(t, "dm.added", 3*time.Second)
+	_ = bobWS.waitType(t, "dm.added", 3*time.Second)
+
+	if err := st.DeleteSession(ctx, bobTok); err != nil {
+		t.Fatalf("delete bob session: %v", err)
+	}
+
+	delU := doLockedReq(t, srv, http.MethodDelete, "/api/dms/"+uDM.ID, aliceTok, "", "", "", "")
+	delU.Body.Close()
+	if delU.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete user DM status=%d", delU.StatusCode)
+	}
+	aliceUDel := aliceWS.waitType(t, "dm.deleted", 3*time.Second)
+	if aliceUDel["dmId"] != uDM.ID {
+		t.Fatalf("expected alice dm.deleted for %s, got %+v", uDM.ID, aliceUDel)
+	}
+	for _, f := range bobWS.drain(300 * time.Millisecond) {
+		if f["type"] == "dm.deleted" {
+			t.Fatalf("signed-out Bob received dm.deleted: %+v", f)
+		}
 	}
 }

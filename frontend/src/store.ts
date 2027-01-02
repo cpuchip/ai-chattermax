@@ -2338,6 +2338,9 @@ function ensureGateway() {
     onDMAdded: (dm, hasUnread) => {
       actions.applyDMAdded(dm, hasUnread)
     },
+    onDMDeleted: (dmId) => {
+      actions.applyDMDeleted(dmId)
+    },
     onRoomUnread: (serverId, ch, op, messageNum) => {
       applyRoomUnreadEvent(serverId, ch, op, messageNum)
     },
@@ -3613,8 +3616,9 @@ export const actions = {
     }
   },
 
-  async deleteDM(id: string) {
-    await api.deleteDM(id)
+  applyDMDeleted(id: string) {
+    if (!id) return
+    gateway?.unsubscribe(id)
     state.dms = state.dms.filter((d) => d.id !== id)
     delete state.dmUnread[id]
     delete state.dmHasUnreadDot[id]
@@ -3623,10 +3627,21 @@ export const actions = {
     delete state.pendingAttachments[id]
     delete state.expiredPictureNotice[id]
     this.persistChannelDraft(id)
+    if (state.activeThread?.roomId === id) {
+      state.activeThread = null
+    }
+    if (state.activePicture?.roomId === id) {
+      state.activePicture = null
+    }
     if (state.currentDMId === id) {
       state.currentDMId = ''
       if (state.rooms.length) this.selectRoom(state.rooms[0].id)
     }
+  },
+
+  async deleteDM(id: string) {
+    await api.deleteDM(id)
+    this.applyDMDeleted(id)
   },
 
   // REM-3 — mention alerts + mood. Quiet notices sit on the alert list

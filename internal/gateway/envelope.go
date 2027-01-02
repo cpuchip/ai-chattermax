@@ -18,7 +18,7 @@ import (
 // "message.edited", "message.deleted", "history", "presence", "typing",
 // "reaction", "mood", "status", "cast", "program", "initiative",
 // "notification", "policy", "notice", "unsubscribed", "room.updated",
-// "room.added", "dm.added", "room.members", "room.unread", "room.read", "server.roles",
+// "room.added", "dm.added", "dm.deleted", "room.members", "room.unread", "room.read", "server.roles",
 // "persona.paused", "card.changed", "task.changed", "pins.changed",
 // "picture.note", "picture.note.updated", "picture.note.deleted",
 // "attachment.removed", "emoji.changed", "user.avatar", "scene.state",
@@ -303,6 +303,11 @@ type dmAddedFrame struct {
 	Type      string          `json:"type"` // "dm.added"
 	DM        store.DMSummary `json:"dm"`
 	HasUnread bool            `json:"hasUnread"`
+}
+
+type dmDeletedFrame struct {
+	Type string `json:"type"` // "dm.deleted"
+	DMID string `json:"dmId"`
 }
 
 type roomMembersChangedFrame struct {

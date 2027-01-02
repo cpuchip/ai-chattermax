@@ -35,6 +35,7 @@ type AccessSyncer interface {
 	UnsubscribeUserChannel(userID, channel string)
 	SendRoomAdded(userID string, room store.Room)
 	SendDMAdded(userID string, dm store.DMSummary, hasUnread bool)
+	SendDMDeleted(userID, dmID string)
 	SendRoomReadMark(userID, serverID, roomID string, lastReadNum int64, lastReadID string, unreadCount int, countedToNum int64)
 	BroadcastRoomMembersChanged(roomID string)
 	BroadcastServerRolesChanged(serverID string, userIDs []string)
@@ -1294,9 +1295,18 @@ func (a *API) deleteDM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "no access to this conversation")
 		return
 	}
+	var participants []string
+	if a.syncer != nil {
+		participants, _ = a.store.DMHumanUserIDs(r.Context(), dmID)
+	}
 	if err := a.store.DeleteDM(r.Context(), dmID); err != nil {
 		writeErr(w, 500, "could not delete conversation")
 		return
+	}
+	if a.syncer != nil {
+		for _, uid := range participants {
+			a.syncer.SendDMDeleted(uid, dmID)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -269,6 +269,27 @@ func (s *Store) PersonaDMs(ctx context.Context, personaID string) ([]DMSummary, 
 	return out, rows.Err()
 }
 
+// DMHumanUserIDs returns the user IDs of all human participants in dmID.
+func (s *Store) DMHumanUserIDs(ctx context.Context, dmID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT user_id::text
+		FROM dm_participants
+		WHERE dm_id = $1 AND user_id IS NOT NULL`, dmID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		ids = append(ids, uid)
+	}
+	return ids, rows.Err()
+}
+
 // DeleteDM removes a DM thread and all its messages (ON DELETE CASCADE drops
 // participants + messages). Caller must verify the requester is a participant.
 func (s *Store) DeleteDM(ctx context.Context, dmID string) error {

@@ -69,6 +69,12 @@ type Handler struct {
 // NewHandler builds the gateway handler. dndClient may be a disabled client
 // (no URL) — the D&D commands then explain themselves instead of working.
 func NewHandler(hub *Hub, st *store.Store, resolve UserResolver, dndClient *dnd.Client) *Handler {
+	if hub != nil && st != nil {
+		hub.SetSessionValidator(func(ctx context.Context, token string) bool {
+			_, ok, err := st.SessionUser(ctx, token)
+			return err == nil && ok
+		})
+	}
 	return &Handler{
 		hub:      hub,
 		store:    st,
@@ -113,14 +119,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Printf("gateway upgrade: %v", err)
 		return
 	}
+	var sessionToken string
+	if who.Kind == "human" {
+		if ck, cerr := r.Cookie("chattermax_session"); cerr == nil {
+			sessionToken = ck.Value
+		}
+	}
 	c := &Client{
-		hub:        h.hub,
-		conn:       conn,
-		send:       make(chan []byte, sendBuffer),
-		shipNotify: make(chan struct{}, 1),
-		who:        who,
-		keyID:      keyID,
-		subs:       make(map[string]bool),
+		hub:          h.hub,
+		conn:         conn,
+		send:         make(chan []byte, sendBuffer),
+		shipNotify:   make(chan struct{}, 1),
+		who:          who,
+		keyID:        keyID,
+		sessionToken: sessionToken,
+		subs:         make(map[string]bool),
 	}
 	h.hub.register(c)
 	c.enqueue(marshal(readyFrame{Type: "ready", Session: who, Version: h.version, BootID: h.hub.BootID()}))

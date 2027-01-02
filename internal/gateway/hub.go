@@ -18,8 +18,9 @@ type Client struct {
 	hub    *Hub
 	conn   *websocket.Conn
 	send   chan []byte
-	who    Participant
-	keyID  string // persona_keys.id for persona connections; empty for humans
+	who          Participant
+	keyID        string // persona_keys.id for persona connections; empty for humans
+	sessionToken string // session cookie token for human connections; empty for personas
 	mu           sync.Mutex
 	closed       bool
 	shipLatest   []byte        // latest-only coalesced ship.state payload (never queued)
@@ -47,6 +48,7 @@ type Hub struct {
 	roomAccess       func(ctx context.Context, roomID string, who Participant) (bool, error)
 	roomAccessFilter func(ctx context.Context, roomID string, userIDs []string) (string, []string, error)
 	roomPeopleOnly   func(ctx context.Context, roomID string) (bool, error)
+	sessionActive    func(ctx context.Context, token string) bool
 	shipMgr          *ShipManager
 	nowFn            func() time.Time
 	bootID           string
@@ -585,6 +587,47 @@ func (h *Hub) SendDMAdded(userID string, dm store.DMSummary, hasUnread bool) {
 	}
 	h.mu.RUnlock()
 	for _, c := range targets {
+		c.enqueue(payload)
+	}
+}
+
+// SetSessionValidator wires a live session check for human gateway sockets so
+// signed-out sessions do not receive sensitive live events like dm.deleted.
+func (h *Hub) SetSessionValidator(fn func(ctx context.Context, token string) bool) {
+	h.mu.Lock()
+	h.sessionActive = fn
+	h.mu.Unlock()
+}
+
+// SendDMDeleted notifies a human user's open connections that a DM thread was
+// deleted so it leaves their sidebar live without a reload. Strictly active
+// human sessions for userID only (never personas, never signed-out sessions).
+func (h *Hub) SendDMDeleted(userID, dmID string) {
+	if userID == "" || dmID == "" {
+		return
+	}
+	payload := marshal(dmDeletedFrame{Type: "dm.deleted", DMID: dmID})
+	h.mu.RLock()
+	validator := h.sessionActive
+	targets := make([]*Client, 0, 2)
+	for c := range h.clients {
+		if c.who.Kind == "human" && c.who.ID == userID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		if validator != nil && c.sessionToken != "" {
+			vctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ok := validator(vctx, c.sessionToken)
+			cancel()
+			if !ok {
+				if c.conn != nil {
+					_ = c.conn.Close()
+				}
+				continue
+			}
+		}
 		c.enqueue(payload)
 	}
 }
