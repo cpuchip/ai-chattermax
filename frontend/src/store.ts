@@ -2,6 +2,7 @@
 // into view state. Components read `state` and call `actions`.
 import { reactive, watch } from 'vue'
 import { safeAvatarUrl } from './lib/avatar'
+import { loadSoundsOff, saveSoundsOff, setSoundsOffState } from './lib/soundPrefs'
 import type { ShipState } from './lib/ship'
 import {
   applyServerCallState,
@@ -529,6 +530,7 @@ interface State {
   voiceHash: string
   voiceDownloadMB: number
   voiceAutoSend: boolean
+  soundsOff: boolean
   spokenDrafts: Record<string, { rawText: string; spoken: boolean }>
   cardTalkDrafts: Record<string, string>
   cardTalkSpoken: Record<string, boolean>
@@ -642,6 +644,7 @@ export const state = reactive<State>({
   voiceHash: '',
   voiceDownloadMB: 0,
   voiceAutoSend: false,
+  soundsOff: false,
   spokenDrafts: {},
   cardTalkDrafts: {},
   cardTalkSpoken: {},
@@ -2649,10 +2652,14 @@ export const actions = {
       state.cardTalkMeta = {}
       state.activeVoiceCardKey = ''
       state.voiceAutoSend = false
+      state.soundsOff = false
+      setSoundsOffState(false)
       state.pendingAttachments = {}
       return
     }
     state.voiceAutoSend = loadVoiceAutoSend(state.me.id)
+    state.soundsOff = loadSoundsOff(state.me.id)
+    setSoundsOffState(state.soundsOff)
     const stored = loadAllUserDrafts(state.me.id)
     state.drafts = stored.text
     state.pendingAttachments = stored.pending
@@ -2830,6 +2837,8 @@ export const actions = {
     state.shipErrorMessage = ''
     state.roomCalls = {}
     state.giphy = { enabled: false, apiKey: '', rating: 'g' }
+    state.soundsOff = false
+    setSoundsOffState(false)
   },
 
   async afterAuth() {
@@ -4258,6 +4267,11 @@ export const actions = {
   setVoiceAutoSend(enabled: boolean) {
     state.voiceAutoSend = Boolean(enabled)
     if (state.me) saveVoiceAutoSend(state.me.id, state.voiceAutoSend)
+  },
+  setSoundsOff(off: boolean) {
+    state.soundsOff = Boolean(off)
+    setSoundsOffState(state.soundsOff)
+    if (state.me) saveSoundsOff(state.me.id, state.soundsOff)
   },
 
   appendCardTalkDraft(cardKey: string, spokenText: string) {

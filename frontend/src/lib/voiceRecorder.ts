@@ -10,6 +10,8 @@
 // - Worker load/transcribe requests time out after 30 s; worker terminates after
 //   5 idle minutes to free browser memory while keeping Browser Cache intact.
 
+import { areSoundsOff } from './soundPrefs'
+
 export const VOICE_TRAILING_MS = 330
 export const VOICE_WARN_MS = 25_000
 export const VOICE_MAX_HOLD_MS = 30_000
@@ -181,6 +183,7 @@ export function concatFloat32(chunks: Float32Array[]): Float32Array {
 }
 
 function defaultPlayReadyTone() {
+  if (areSoundsOff()) return
   try {
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!Ctor) return

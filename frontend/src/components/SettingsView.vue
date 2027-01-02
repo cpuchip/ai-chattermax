@@ -507,6 +507,9 @@ function onToggleVoiceAutoSend(e: Event) {
   const checked = (e.target as HTMLInputElement).checked
   actions.setVoiceAutoSend(checked)
 }
+function onToggleSoundsOff() {
+  actions.setSoundsOff(!state.soundsOff)
+}
 async function copyVoiceSummary() {
   voiceStats.value = loadVoiceStats(state.me?.id ?? '')
   try {
@@ -575,6 +578,27 @@ function clearVoiceStats() {
         <p v-if="state.filesEnabled" class="cm-hint">Upload your own picture here; otherwise your letter is shown. JPEG or PNG up to 5 MB, and location and photo details are removed automatically.</p>
         <p v-if="avatarMsg" class="cm-hint" role="status">{{ avatarMsg }}</p>
         <p v-if="avatarErr" class="cm-err" style="text-align:left" role="alert">{{ avatarErr }}</p>
+      </div>
+
+      <div class="cm-sec">Sound</div>
+      <div class="cm-card">
+        <div class="row">
+          <div>
+            <span class="pname">All sounds</span>
+            <div class="cm-hint" style="margin-top:4px">
+              Turns tones and sound effects off in this browser for your account. Voices in a live call are not affected.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="state.soundsOff"
+            data-sounds-off
+            class="cm-btn sm"
+            :class="state.soundsOff ? '' : 'alt'"
+            @click="onToggleSoundsOff"
+          >{{ state.soundsOff ? 'Sounds off' : 'Sounds on' }}</button>
+        </div>
       </div>
 
       <template v-if="state.voiceEnabled">
