@@ -29,7 +29,7 @@ export interface SceneCameraConfig {
 }
 
 export const DEFAULT_CAMERA_CONFIG: SceneCameraConfig = {
-  minScale: 0.2,
+  minScale: 0.1,
   maxScale: 3.0,
   maxFps: 30,
   easeMs: 220,
@@ -55,7 +55,8 @@ export function fitCamera(
   const availW = Math.max(1, view.width - cfg.paddingPx * 2)
   const availH = Math.max(1, view.height - cfg.paddingPx * 2)
   const rawScale = Math.min(availW / sceneW, availH / sceneH)
-  const scale = Math.max(cfg.minScale, Math.min(cfg.maxScale, rawScale))
+  const minFit = Math.min(cfg.minScale, rawScale)
+  const scale = Math.max(0.05, Math.min(cfg.maxScale, Math.max(minFit, rawScale)))
   const x = (view.width - sceneW * scale) / 2
   const y = (view.height - sceneH * scale) / 2
   return { x, y, scale }

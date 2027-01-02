@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { state, actions } from '../store'
 import { api, type ApiError, type ChairSeat, type OpenBoard, type OpenItem, type Room, type SceneDefinition, type SceneLayer, type SceneLayerStatus, type ScenePlace, type SceneTableSummary, type TaskView } from '../api'
 import { SceneCameraController, type SceneCameraState } from '../lib/sceneCamera'
-import { defaultRoomScene, resolveRenderedLayers, resolveVisibleFigures } from '../lib/sceneDefaults'
+import { defaultRoomScene, normalizeGrayRoomScene, resolveRenderedLayers, resolveVisibleFigures } from '../lib/sceneDefaults'
 import QuestionCard from './QuestionCard.vue'
 import SceneTableModal from './SceneTableModal.vue'
 import TaskCard from './TaskCard.vue'
@@ -85,7 +85,9 @@ const editorBusy = ref(false)
 const removeConfirmOpen = ref(false)
 
 const sceneData = computed(() => state.roomScenes[props.room.id])
-const sceneDef = computed<SceneDefinition>(() => sceneData.value?.scene ?? defaultRoomScene())
+const sceneDef = computed<SceneDefinition>(() =>
+  sceneData.value?.scene ? normalizeGrayRoomScene(sceneData.value.scene) : defaultRoomScene(),
+)
 const layerStatuses = computed<SceneLayerStatus[]>(() => sceneData.value?.layerStatuses ?? [])
 const sceneTablesList = computed<SceneTableSummary[]>(() => sceneData.value?.tables ?? [])
 const tableSummaryById = computed(() => {
@@ -481,16 +483,18 @@ function stageSize() {
   const rect = el.getBoundingClientRect()
   return {
     width: Math.max(240, rect.width || el.clientWidth || 640),
-    height: Math.max(200, rect.height || el.clientHeight || 360),
+    height: Math.max(120, rect.height || el.clientHeight || 360),
   }
 }
+
+let userAdjustedCamera = false
 
 function attachStageObserver() {
   stageRO?.disconnect()
   stageRO = null
   if (typeof ResizeObserver !== 'undefined' && stageWrapRef.value) {
     stageRO = new ResizeObserver(() => {
-      camCtrl?.setViewportSize(stageSize(), !isPhoneLayout.value)
+      camCtrl?.setViewportSize(stageSize(), !userAdjustedCamera)
     })
     stageRO.observe(stageWrapRef.value)
   }
@@ -500,6 +504,7 @@ function initCamera() {
   camCtrl?.destroy()
   camCtrl = null
   if (!stageWrapRef.value) return
+  userAdjustedCamera = false
   const w = sceneDef.value.width
   const h = sceneDef.value.height
   camCtrl = new SceneCameraController(
@@ -509,14 +514,8 @@ function initCamera() {
     (next) => {
       camState.value = next
     },
+    isPhoneLayout.value ? { paddingPx: 6 } : {},
   )
-  // On narrow phones, open zoomed into the central active area (chairs, console, window)
-  // so place labels are legible right away; Fit zooms out to the whole room.
-  if (isPhoneLayout.value) {
-    // focusRectCamera targets 55% of the viewport, so framing the central ~24% width
-    // yields ~0.5x scale on 360px phones (showing ~720px of the center chairs/tables legibly).
-    camCtrl.focusRect({ x: w * 0.38, y: h * 0.34, w: w * 0.24, h: h * 0.32 })
-  }
   attachStageObserver()
 }
 
@@ -576,6 +575,7 @@ watch(
       activePointers.clear()
       lastPinchDist = 0
       dragMoved = false
+      userAdjustedCamera = false
       selectedPlace.value = ''
       openTable.value = null
       placeStatusMsg.value = ''
@@ -673,6 +673,7 @@ function onStagePointerMove(e: PointerEvent) {
   if (!next.dragging || !camCtrl) return
   const ptrs = [...activePointers.values()]
   if (ptrs.length === 1) {
+    userAdjustedCamera = true
     if (crossedThreshold) {
       camCtrl.panBy(next.x - prev.startX, next.y - prev.startY)
     } else {
@@ -683,6 +684,7 @@ function onStagePointerMove(e: PointerEvent) {
   if (ptrs.length === 2 && stageWrapRef.value) {
     const dist = Math.hypot(ptrs[1].x - ptrs[0].x, ptrs[1].y - ptrs[0].y)
     if (lastPinchDist > 4 && dist > 4) {
+      userAdjustedCamera = true
       const rect = stageWrapRef.value.getBoundingClientRect()
       const midX = (ptrs[0].x + ptrs[1].x) / 2 - rect.left
       const midY = (ptrs[0].y + ptrs[1].y) / 2 - rect.top
@@ -709,26 +711,31 @@ function onStagePointerUp(e: PointerEvent) {
 function onStageWheel(e: WheelEvent) {
   if (!camCtrl || !stageWrapRef.value) return
   e.preventDefault()
+  userAdjustedCamera = true
   const rect = stageWrapRef.value.getBoundingClientRect()
   const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
   camCtrl.zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top, false)
 }
 
 function zoomIn() {
+  userAdjustedCamera = true
   camCtrl?.zoomStep(1)
 }
 
 function zoomOut() {
+  userAdjustedCamera = true
   camCtrl?.zoomStep(-1)
 }
 
 function resetView() {
   selectedPlace.value = ''
+  userAdjustedCamera = false
   camCtrl?.reset(true)
 }
 
 function focusPlace(p: ScenePlace) {
   selectedPlace.value = p.name
+  userAdjustedCamera = true
   camCtrl?.focusRect({ x: p.x, y: p.y, w: p.w, h: p.h })
   if (p.kind === 'table' && p.open === false) {
     openTable.value = null
@@ -1046,7 +1053,7 @@ const stageTransform = computed(() =>
             width: sceneDef.width + 'px',
             height: sceneDef.height + 'px',
             transform: stageTransform,
-            '--scene-scale': String(Math.max(0.2, camState.scale)),
+            '--scene-scale': String(Math.max(0.15, camState.scale)),
           }"
         >
           <!-- Layers sorted by z: real images via /api/files/{id} or gray boxes with layer name -->

@@ -21,6 +21,14 @@ describe('sceneCamera math and controller', () => {
     expect(cam.y).toBeGreaterThanOrEqual(0)
   })
 
+  it('fits a 1600x900 room inside a short sideways phone viewport without vertical clipping', () => {
+    const cam = fitCamera(1600, 900, { width: 601, height: 164 })
+    expect(cam.x).toBeGreaterThanOrEqual(0)
+    expect(cam.y).toBeGreaterThanOrEqual(0)
+    expect(cam.x + 1600 * cam.scale).toBeLessThanOrEqual(601.5)
+    expect(cam.y + 900 * cam.scale).toBeLessThanOrEqual(164.5)
+  })
+
   it('clamps pan within bounds and zooms around an anchor point', () => {
     const view = { width: 800, height: 450 }
     const start = fitCamera(1600, 900, view)

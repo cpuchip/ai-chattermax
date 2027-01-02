@@ -1,8 +1,8 @@
 import type { SceneDefinition, SceneLayer, SceneLayerStatus, ScenePerson, ScenePlace } from '../api'
 
-// Default 1600 x 900 gray-box room layout with 20 neutral places ordered by z
-// so overlapping regions hit what is visually in front, while every place stays
-// reachable by keyboard and through the plain accessible list.
+// Default 1600 x 900 gray-box room layout with 20 neutral places arranged without
+// overlap so chairs, tables, landmarks, and connected figures stay distinct at full
+// room fit on both phone and desktop screens.
 export function defaultRoomScene(): SceneDefinition {
   return {
     version: 1,
@@ -12,27 +12,67 @@ export function defaultRoomScene(): SceneDefinition {
       { name: 'room-base', file: '', z: 1 },
     ],
     places: [
-      { name: 'window', kind: 'window', x: 440, y: 22, w: 725, h: 368, z: 5, label: 'Window' },
-      { name: 'table-pictures', kind: 'table', x: 10, y: 268, w: 172, h: 372, z: 10, label: 'Pictures', open: false },
-      { name: 'table-ideas', kind: 'table', x: 218, y: 195, w: 228, h: 310, z: 10, label: 'Ideas', open: true },
-      { name: 'table-building', kind: 'table', x: 1050, y: 312, w: 250, h: 222, z: 10, label: 'Building', open: true },
-      { name: 'table-sound', kind: 'table', x: 1305, y: 295, w: 145, h: 290, z: 10, label: 'Sound', open: false },
-      { name: 'standing-place', kind: 'floor', x: 700, y: 770, w: 198, h: 102, z: 12, label: 'Standing place' },
-      { name: 'intercom', kind: 'figure', x: 1284, y: 476, w: 50, h: 238, z: 14, label: 'Intercom' },
-      { name: 'kettle', kind: 'figure', x: 62, y: 545, w: 128, h: 190, z: 14, label: 'Kettle' },
-      { name: 'shelf', kind: 'figure', x: 103, y: 186, w: 77, h: 44, z: 14, label: 'Shelf' },
-      { name: 'console', kind: 'console', x: 670, y: 520, w: 260, h: 195, z: 15, label: 'Console' },
-      { name: 'work-over-console', kind: 'console', x: 723, y: 297, w: 203, h: 225, z: 16, label: 'Work display' },
-      { name: 'figure-1', kind: 'figure', x: 565, y: 310, w: 142, h: 297, z: 18, label: 'Figure 1' },
-      { name: 'figure-2', kind: 'figure', x: 186, y: 350, w: 188, h: 258, z: 18, label: 'Figure 2' },
-      { name: 'figure-3', kind: 'figure', x: 398, y: 264, w: 168, h: 255, z: 18, label: 'Figure 3' },
-      { name: 'figure-4', kind: 'figure', x: 1165, y: 312, w: 140, h: 222, z: 18, label: 'Figure 4' },
-      { name: 'figure-5', kind: 'figure', x: 1375, y: 372, w: 192, h: 350, z: 18, label: 'Figure 5' },
-      { name: 'chair-3', kind: 'chair', x: 430, y: 443, w: 178, h: 205, z: 22, label: 'Chair 3' },
-      { name: 'chair-4', kind: 'chair', x: 996, y: 463, w: 172, h: 205, z: 22, label: 'Chair 4' },
-      { name: 'chair-1', kind: 'chair', x: 353, y: 588, w: 235, h: 245, z: 24, label: 'Chair 1' },
-      { name: 'chair-2', kind: 'chair', x: 1012, y: 588, w: 235, h: 245, z: 24, label: 'Chair 2' },
+      { name: 'window', kind: 'window', x: 505, y: 20, w: 590, h: 200, z: 5, label: 'Window' },
+      { name: 'table-pictures', kind: 'table', x: 20, y: 20, w: 220, h: 200, z: 10, label: 'Pictures', open: false },
+      { name: 'table-ideas', kind: 'table', x: 260, y: 20, w: 220, h: 200, z: 10, label: 'Ideas', open: true },
+      { name: 'table-building', kind: 'table', x: 1120, y: 20, w: 220, h: 200, z: 10, label: 'Building', open: true },
+      { name: 'table-sound', kind: 'table', x: 1360, y: 20, w: 220, h: 200, z: 10, label: 'Sound', open: false },
+      { name: 'standing-place', kind: 'floor', x: 680, y: 690, w: 240, h: 175, z: 12, label: 'Standing place' },
+      { name: 'intercom', kind: 'figure', x: 1490, y: 780, w: 90, h: 100, z: 14, label: 'Intercom' },
+      { name: 'kettle', kind: 'figure', x: 20, y: 814, w: 90, h: 66, z: 14, label: 'Kettle' },
+      { name: 'shelf', kind: 'figure', x: 20, y: 760, w: 90, h: 44, z: 14, label: 'Shelf' },
+      { name: 'console', kind: 'console', x: 665, y: 455, w: 270, h: 200, z: 15, label: 'Console' },
+      { name: 'work-over-console', kind: 'console', x: 685, y: 250, w: 230, h: 175, z: 16, label: 'Work display' },
+      { name: 'figure-1', kind: 'figure', x: 185, y: 250, w: 160, h: 145, z: 18, label: 'Figure 1' },
+      { name: 'figure-2', kind: 'figure', x: 185, y: 420, w: 160, h: 145, z: 18, label: 'Figure 2' },
+      { name: 'figure-3', kind: 'figure', x: 185, y: 590, w: 160, h: 145, z: 18, label: 'Figure 3' },
+      { name: 'figure-4', kind: 'figure', x: 1255, y: 250, w: 160, h: 145, z: 18, label: 'Figure 4' },
+      { name: 'figure-5', kind: 'figure', x: 1255, y: 420, w: 160, h: 145, z: 18, label: 'Figure 5' },
+      { name: 'chair-3', kind: 'chair', x: 375, y: 390, w: 245, h: 220, z: 22, label: 'Chair 3' },
+      { name: 'chair-4', kind: 'chair', x: 980, y: 390, w: 245, h: 220, z: 22, label: 'Chair 4' },
+      { name: 'chair-1', kind: 'chair', x: 375, y: 645, w: 245, h: 220, z: 24, label: 'Chair 1' },
+      { name: 'chair-2', kind: 'chair', x: 980, y: 645, w: 245, h: 220, z: 24, label: 'Chair 2' },
     ],
+  }
+}
+
+// Upgrade an already-saved unpainted default gray room that still carries the
+// original overlapping chair boxes, while leaving painted rooms and custom
+// layouts completely untouched.
+export function normalizeGrayRoomScene(scene: SceneDefinition): SceneDefinition {
+  if (scene.width !== 1600 || scene.height !== 900) return scene
+  if (scene.layers.some((l) => Boolean(l.file && l.file.trim()))) return scene
+
+  const byName = new Map<string, ScenePlace>()
+  for (const p of scene.places) byName.set(p.name, p)
+  const c1 = byName.get('chair-1')
+  const c2 = byName.get('chair-2')
+  const c3 = byName.get('chair-3')
+  const c4 = byName.get('chair-4')
+  const isLegacyDefaultChairs = Boolean(
+    c1 && c1.x === 353 && c1.y === 588 && c1.w === 235 && c1.h === 245 &&
+    c2 && c2.x === 1012 && c2.y === 588 && c2.w === 235 && c2.h === 245 &&
+    c3 && c3.x === 430 && c3.y === 443 && c3.w === 178 && c3.h === 205 &&
+    c4 && c4.x === 996 && (c4.y === 443 || c4.y === 463) && c4.w === 172 && c4.h === 205,
+  )
+  if (!isLegacyDefaultChairs) return scene
+
+  const freshByName = new Map<string, ScenePlace>()
+  for (const p of defaultRoomScene().places) freshByName.set(p.name, p)
+
+  return {
+    ...scene,
+    places: scene.places.map((p) => {
+      const upgraded = freshByName.get(p.name)
+      if (!upgraded || upgraded.kind !== p.kind) return p
+      return {
+        ...p,
+        x: upgraded.x,
+        y: upgraded.y,
+        w: upgraded.w,
+        h: upgraded.h,
+      }
+    }),
   }
 }
 
@@ -47,6 +87,77 @@ export interface VisibleFigure {
 function isPropFigure(name: string): boolean {
   const n = name.toLowerCase()
   return n === 'intercom' || n === 'kettle' || n === 'shelf'
+}
+
+interface BoxRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+function rectsOverlap(a: BoxRect, b: BoxRect, pad = 0): boolean {
+  return (
+    a.x < b.x + b.w + pad &&
+    a.x + a.w + pad > b.x &&
+    a.y < b.y + b.h + pad &&
+    a.y + a.h + pad > b.y
+  )
+}
+
+function findOverflowSlot(
+  obstacles: BoxRect[],
+  sceneW: number,
+  sceneH: number,
+  overflowIdx: number,
+): BoxRect {
+  const slotW = Math.min(160, Math.max(72, Math.round(sceneW * 0.1)))
+  const slotH = Math.min(145, Math.max(90, Math.round(sceneH * 0.16)))
+  const margin = 12
+  const pad = 12
+
+  // Preferred open-room positions keep the bottom-right clear of phone zoom controls
+  // until all left, upper, and inner-right spots are filled.
+  const preferred: Array<[number, number]> = [
+    [12, 250],
+    [12, 420],
+    [12, 590],
+    [1255, 590],
+    [400, 245],
+    [1005, 245],
+    [185, 745],
+    [1255, 745],
+    [1428, 250],
+    [1428, 420],
+    [1428, 590],
+  ]
+
+  for (const [px, py] of preferred) {
+    const cand: BoxRect = { x: px, y: py, w: slotW, h: slotH }
+    if (cand.x < 0 || cand.y < 0 || cand.x + cand.w > sceneW || cand.y + cand.h > sceneH) {
+      continue
+    }
+    if (!obstacles.some((o) => rectsOverlap(cand, o, pad))) {
+      return cand
+    }
+  }
+
+  // General non-overlapping grid scan for custom room dimensions or very large groups.
+  const stepX = Math.max(24, Math.floor((slotW + pad) / 2))
+  const stepY = Math.max(24, Math.floor((slotH + pad) / 2))
+  for (let y = margin; y + slotH <= sceneH - margin; y += stepY) {
+    for (let x = margin; x + slotW <= sceneW - margin; x += stepX) {
+      const cand: BoxRect = { x, y, w: slotW, h: slotH }
+      if (!obstacles.some((o) => rectsOverlap(cand, o, pad))) {
+        return cand
+      }
+    }
+  }
+
+  // Last resort if the room is completely packed.
+  const startX = Math.max(margin, Math.min(sceneW - slotW - margin, margin + overflowIdx * (slotW + pad)))
+  const startY = Math.max(margin, Math.min(sceneH - slotH - margin, Math.round(sceneH * 0.28)))
+  return { x: startX, y: startY, w: slotW, h: slotH }
 }
 
 // Match only REALLY connected personas to figure places. Disconnected agents
@@ -74,6 +185,10 @@ export function resolveVisibleFigures(
     }
   }
 
+  const obstacles: BoxRect[] = places
+    .filter((p) => p.kind !== 'figure')
+    .map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h }))
+
   const out: VisibleFigure[] = []
   let genericIdx = 0
   let overflowIdx = 0
@@ -91,27 +206,26 @@ export function resolveVisibleFigures(
         painted,
         layerName,
       })
+      obstacles.push({ x: dedicated.x, y: dedicated.y, w: dedicated.w, h: dedicated.h })
       continue
     }
 
     let spot = genericSpots[genericIdx++]
     if (!spot) {
-      const slotW = Math.min(110, Math.max(72, sceneW * 0.07))
-      const slotH = Math.min(140, Math.max(90, sceneH * 0.15))
-      const startX = Math.max(40, Math.min(sceneW - slotW - 40, sceneW * 0.32 + overflowIdx * (slotW + 16)))
-      const startY = Math.max(40, Math.min(sceneH - slotH - 40, sceneH * 0.32))
+      const slot = findOverflowSlot(obstacles, sceneW, sceneH, overflowIdx)
       overflowIdx++
       spot = {
         name: `agent-gray-${overflowIdx}`,
         kind: 'figure',
-        x: startX,
-        y: startY,
-        w: slotW,
-        h: slotH,
+        x: slot.x,
+        y: slot.y,
+        w: slot.w,
+        h: slot.h,
         z: 18,
         label: agent.name,
       }
     }
+    obstacles.push({ x: spot.x, y: spot.y, w: spot.w, h: spot.h })
     out.push({
       key: `fig-${agent.id}`,
       persona: agent,
